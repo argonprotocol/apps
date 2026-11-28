@@ -73,4 +73,17 @@ export class VaultsTable extends BaseTable {
   public async deleteAll(): Promise<void> {
     await this.db.execute('DELETE FROM Vaults', []);
   }
+
+  public async getCompletedCollectTransactions(): Promise<Set<number>> {
+    const rows = await this.db.select<{ transactionId: number }[]>('SELECT transactionId FROM VaultCollectCompletions');
+    return new Set(rows.map(row => row.transactionId));
+  }
+
+  public async recordCollectCompletion(transactionId: number, vaultId: number): Promise<boolean> {
+    const result = await this.db.execute(
+      'INSERT INTO VaultCollectCompletions (transactionId, vaultId) VALUES (?, ?) ON CONFLICT(transactionId) DO NOTHING',
+      [transactionId, vaultId],
+    );
+    return result.rowsAffected > 0;
+  }
 }

@@ -11,15 +11,23 @@ import {
 import { Metadata, TypeRegistry, type Option } from '@polkadot/types';
 import { getBundledMetadata, runtimeClient, toPlain } from '@argonprotocol/runtime-client';
 import { ArgonBonds } from '../lib/ArgonBonds.ts';
+import { getBondEarnings } from '../lib/BondEarnings.ts';
 import { ArgonBondsFinancials } from '../lib/financials/ArgonBonds.ts';
 import { VaultFinancials } from '../lib/financials/MyVault.ts';
 import { calculatePositionReturn } from '../lib/financials/index.ts';
 import { VaultHistory } from '../lib/recovery/MyVault.ts';
 import { didFailedReleaseRemoveHold } from '../lib/recovery/ArgonBonds.ts';
 import { createTestDb } from './helpers/db.ts';
+import { createMockWalletKeys } from './helpers/wallet.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
 
-const registry = getOfflineRegistry();
+const registry = new TypeRegistry();
+registry.setMetadata(
+  new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-161'))![1]),
+  undefined,
+  undefined,
+  true,
+);
 const owner = registry.createType('AccountId32', `0x${'22'.repeat(32)}`).toString();
 const block: IBlockHeaderInfo = {
   blockNumber: 150,
@@ -1223,5 +1231,259 @@ describe('failed bond release reconstruction', () => {
       releaseReason: releaseReason ?? null,
       lockedFrameTerms: null,
     });
+  }
+});
+
+it('publishes indexed bond income after collection without losing first-block participation, and retries the durable handoff', async () => {
+  const currentRegistry = getOfflineRegistry();
+  const db = await createTestDb();
+  const parent = { ...block, blockNumber: 149, blockHash: '0x149', frameId: 9 };
+  const first = { ...parent, blockNumber: 140, blockHash: '0x140' };
+  const beforeFirst = { ...first, blockNumber: 139, blockHash: '0x139', frameId: 8 };
+  const allocated: RuntimeSystemEventRecord = {
+    phase: { type: 'Initialization' },
+    topics: [],
+    event: {
+      section: 'treasury',
+      method: 'FrameEarningsAllocated',
+      data: {
+        frameId: 9,
+        bidPoolAllocated: 3_000n,
+        bondEarnings: 3_000n,
+        stakeEarnings: 0n,
+        bitcoinEarnings: 0n,
+        vaultEarnings: 0n,
+        reservedFromCirculation: 0n,
+        participatingVaults: 1,
+      },
+    },
+  };
+  const nativeLots = (released: boolean) =>
+    new Map(
+      [7, 8].map(id => [
+        id,
+        currentRegistry.createType('Option<PalletTreasuryBondLot>', {
+          owner,
+          program: { Vault: { vaultId: 4, sharingPercent: 0, bonusPercent: 0 } },
+          bonds: id === 7 ? 2 : 1,
+          createdFrameId: 8,
+          releaseReason: id === 8 && released ? 'UserLiquidation' : null,
+          releaseFrameId: id === 8 && released ? 12 : null,
+        }),
+      ]),
+    );
+  const snapshot = (released: boolean, collected: boolean) => {
+    const lots = nativeLots(released);
+    return runtimeClient({
+      consts: { treasuryPositions: { maxEarningChangesPerCall: currentRegistry.createType('u32', 64) } },
+      query: {
+        treasury: {
+          bondLotIdsByAccount: { keys: async () => [...lots.keys()].map(id => ({ args: [owner, id] })) },
+          bondLotById: Object.assign(async (id: number) => lots.get(id), {
+            multi: async (ids: number[]) => ids.map(id => lots.get(id)),
+          }),
+        },
+        treasuryPositions: {
+          positionsByAccount: async () =>
+            currentRegistry.createType('Option<PalletTreasuryPositionsPosition>', {
+              earningPositions: {
+                bonds: {
+                  quantity: collected ? 2 : 3,
+                  checkpoint: { index: collected ? 1_000_000_000_000_000_000_000n : 0 },
+                },
+              },
+              collected: { bondEarnings: collected ? 3_000 : 0 },
+            }),
+          earningsIndexes: async () =>
+            currentRegistry.createType('PalletTreasuryPositionsEarningsIndexState', {
+              values: { bonds: collected ? 1_000_000_000_000_000_000_000n : 0 },
+              startFrame: 9,
+              lastProcessedFrame: collected ? 9 : 8,
+            }),
+        },
+      },
+    });
+  };
+  const start = snapshot(false, false);
+  const released = snapshot(true, false);
+  const paid = snapshot(true, true);
+  const watchState = {
+    bestBlockHeader: parent,
+    finalizedBlockHeader: parent as IBlockHeaderInfo,
+    events: { on: () => () => undefined },
+    start: async () => undefined,
+    getHeader: async (height: number) => {
+      if (height === 139) return beforeFirst;
+      if (height === 140) return first;
+      if (height === 149) return parent;
+      return block;
+    },
+    getEvents: async (header: IBlockHeaderInfo) => (header.blockNumber === 150 ? [allocated] : []),
+    getApi: async (header: IBlockHeaderInfo) => {
+      if (header.blockNumber === 139) return start;
+      if (header.blockNumber === 150) return paid;
+      return released;
+    },
+    getCurrentApi: async () => paid,
+  };
+  const miningFrames = {
+    blockWatch: watchState,
+    load: async () => undefined,
+    frames: [
+      { frameId: 9, firstBlockNumber: 140, firstBlockSpecVersion: 162 },
+      { frameId: 10, firstBlockNumber: 150, firstBlockSpecVersion: 162 },
+    ],
+    getFrameStart: async () => ({ frame: { firstBlockNumber: 140 }, api: released }),
+    framesById: { 9: { firstBlockNumber: 140 } },
+  } as unknown as MiningFrames;
+  const createDomain = () => {
+    const domain = new ArgonBonds(
+      Promise.resolve(db),
+      { isLoadedPromise: Promise.resolve(), upstreamOperator: undefined },
+      { isLoadedPromise: Promise.resolve() } as any,
+      miningFrames,
+      { defaultArgonAddress: owner } as any,
+    );
+    domain.data = reactive(domain.data) as ArgonBonds['data'];
+    return domain;
+  };
+  await db.syncStateTable.upsert(SyncStateKeys.BondHistory, { accountId: owner, blockNumber: 149, blockHash: '0x149' });
+  const domain = createDomain();
+  await domain.load();
+  const liveLot = domain.data.bondLots.find(lot => lot.id === 7)!;
+  expect(liveLot.earningsDestination).toBe('Collect');
+  expect(
+    getBondEarnings(
+      liveLot,
+      domain.data.bondHistory.find(history => history.bondLotId === 7),
+      domain.data.dailyEarnings,
+      9,
+    ).attributionIsComplete,
+  ).toBe(false);
+  let visible = domain.data.dailyEarnings;
+  const stop = watch(
+    () => domain.data.financialRevision,
+    () => {
+      visible = domain.data.dailyEarnings;
+    },
+    { flush: 'sync' },
+  );
+  await domain.beginHistoryReplay();
+  await domain.recoverDailyEarnings(150, 139);
+  await db.execute(
+    "CREATE TEMP TRIGGER FailIndexedIncome BEFORE INSERT ON BondEarnings BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END",
+  );
+  await expect(domain.publishRecoveredHistory(150)).rejects.toThrow('storage unavailable');
+  expect(visible).toEqual([]);
+  expect(await db.bondEarningsTable.fetchAll(owner)).toEqual([]);
+  await db.execute('DROP TRIGGER FailIndexedIncome');
+  watchState.finalizedBlockHeader = block;
+  await domain.publishRecoveredHistory(150);
+  expect(visible).toEqual([
+    expect.objectContaining({ bondLotId: 7, earningsMicrogons: 2_000n, earningsDestination: 'Collect' }),
+    expect.objectContaining({ bondLotId: 8, earningsMicrogons: 1_000n, earningsDestination: 'Collect' }),
+  ]);
+  expect(domain.getEarningsHistory(7).lifetimeEarnings).toBe(2_000n);
+  const positions = new ArgonBondsFinancials(domain).createFinancialPositions({
+    bondLots: domain.data.bondLots,
+    historyRecords: domain.data.bondHistory,
+    dailyEarnings: visible,
+    completedFrame: 9,
+    frameDates: new Map([[8, new Date(block.blockTime - 86_400_000)]]),
+  });
+  const returns = calculatePositionReturn(positions, {
+    positions,
+    observation: { observedAt: new Date(block.blockTime) },
+  });
+  expect(returns.paidIncome).toBe(3_000n);
+  expect(returns.apy).toBeCloseTo((Math.pow(1.001, 365) - 1) * 100, 5);
+  const restarted = createDomain();
+  await restarted.load();
+  expect(restarted.data.dailyEarnings).toEqual(visible);
+  expect(restarted.getEarningsHistory(7).lifetimeEarnings).toBe(2_000n);
+  stop();
+});
+
+it('advances finalized bond history past the genesis-frame payout', async () => {
+  const db = await createTestDb();
+  const keys = createMockWalletKeys();
+  const currentRegistry = getOfflineRegistry();
+  const genesis = { ...block, blockNumber: 0, blockHash: '0x0', frameId: 0 };
+  const payout = { ...block, blockNumber: 1, blockHash: '0x1', parentHash: '0x0', frameId: 1 };
+  const allocation: RuntimeSystemEventRecord = {
+    phase: { type: 'Initialization' },
+    topics: [],
+    event: {
+      section: 'treasury',
+      method: 'FrameEarningsAllocated',
+      data: {
+        frameId: 0,
+        bidPoolAllocated: 0n,
+        bondEarnings: 0n,
+        stakeEarnings: 0n,
+        bitcoinEarnings: 0n,
+        vaultEarnings: 0n,
+        reservedFromCirculation: 0n,
+        participatingVaults: 0,
+      },
+    },
+  };
+  const api = runtimeClient({
+    query: {
+      treasury: {
+        bondLotIdsByAccount: { keys: async () => [] },
+        bondLotById: { multi: async () => [] },
+      },
+      treasuryPositions: {
+        positionsByAccount: async () => currentRegistry.createType('Option<PalletTreasuryPositionsPosition>'),
+        earningsIndexes: async () =>
+          currentRegistry.createType('PalletTreasuryPositionsEarningsIndexState', {
+            startFrame: 0,
+            lastProcessedFrame: 0,
+          }),
+      },
+    },
+  });
+  const watchState = {
+    bestBlockHeader: genesis,
+    finalizedBlockHeader: genesis,
+    start: async () => undefined,
+    events: { on: () => () => undefined },
+    getHeader: async (height: number) => {
+      if (height < 0) throw new Error('There is no block before genesis');
+      return height === 0 ? genesis : payout;
+    },
+    getApi: async () => api,
+    getEvents: async (header: IBlockHeaderInfo) => (header.blockNumber === 1 ? [allocation] : []),
+  };
+  const frames = {
+    load: async () => undefined,
+    blockWatch: watchState,
+    frames: [
+      { frameId: 0, firstBlockNumber: 0 },
+      { frameId: 1, firstBlockNumber: 1 },
+    ],
+    framesById: { 0: { firstBlockNumber: 0 } },
+  } as unknown as MiningFrames;
+  const domain = new ArgonBonds(
+    Promise.resolve(db),
+    { isLoadedPromise: Promise.resolve(), upstreamOperator: undefined },
+    { isLoadedPromise: Promise.resolve(), fetchMainchainRatesAtBlock: vi.fn() },
+    frames,
+    keys,
+  );
+  try {
+    await domain.load();
+    watchState.finalizedBlockHeader = payout;
+    await domain.recordFinalizedTransaction(1);
+    expect(await db.syncStateTable.get(SyncStateKeys.BondHistory)).toMatchObject({
+      accountId: keys.defaultArgonAddress,
+      blockNumber: 1,
+      blockHash: '0x1',
+    });
+    expect(domain.data.historyError).toBeUndefined();
+    expect(domain.data.historyCoveragePending).toBe(false);
+  } finally {
+    await db.close();
   }
 });

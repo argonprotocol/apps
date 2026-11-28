@@ -1,6 +1,13 @@
-import { bigIntMax, bigIntMin, calculatePrincipalPositionValue, Currency } from '@argonprotocol/apps-core';
+import {
+  bigIntMax,
+  bigIntMin,
+  calculatePrincipalPositionValue,
+  Currency,
+  collectCategories,
+} from '@argonprotocol/apps-core';
 import type {
   IFinancialPositionSource,
+  ICollectibleEarningsFinancialPosition,
   IWalletBalanceFinancialPosition,
   IWalletHoldingFinancialPosition,
 } from '../../interfaces/IFinancialPosition.ts';
@@ -22,10 +29,14 @@ export type ArgonotHoldingBasis = {
   incompleteAccounts: ReadonlySet<string>;
 };
 
-type WalletFinancialPosition = IWalletBalanceFinancialPosition | IWalletHoldingFinancialPosition;
+type WalletFinancialPosition =
+  | IWalletBalanceFinancialPosition
+  | IWalletHoldingFinancialPosition
+  | ICollectibleEarningsFinancialPosition;
 
 type WalletFinancialPositionArgs = {
   accounts: readonly IArgonAccountBalance[];
+  collectibleAccounts?: readonly IArgonAccountBalance[];
   claimedHolds: { treasury: boolean; miningSlot: boolean; vaults: boolean; stabilizerBuys?: boolean };
   claimedMicronotsByAccount?: ReadonlyMap<string, bigint>;
   liveArgonotRateMicrogons?: bigint;
@@ -84,13 +95,51 @@ export class WalletFinancials
       balancesByAccount,
     });
 
+    const collectiblePositions: ICollectibleEarningsFinancialPosition[] = [];
+    for (const account of args.collectibleAccounts ?? args.accounts) {
+      const earnings = account.earnings;
+      if (!earnings) continue;
+
+      for (const category of collectCategories) {
+        // These claims are already included by their owning financial projections.
+        if (category === 'vaultEarnings' && args.claimedHolds.vaults) continue;
+        if (category === 'stabilizerBuyEarnings' && args.claimedHolds.stabilizerBuys) continue;
+
+        const nativeAmount = earnings.available[category];
+        const usesEarningsIndex =
+          category === 'bondEarnings' || category === 'stakeEarnings' || category === 'bitcoinEarnings';
+        const indexedAmountIsPartial = usesEarningsIndex && earnings.hasMoreIndexedEarnings;
+        const poolAmountIsPartial = category === 'stabilizerPoolEarnings' && earnings.hasPoolPositions;
+        const amountIsComplete = !indexedAmountIsPartial && !poolAmountIsPartial;
+        if (nativeAmount === 0n && amountIsComplete) continue;
+
+        let currentValue: bigint | undefined = nativeAmount;
+        if (category === 'miningMicronots') {
+          if (args.liveArgonotRateMicrogons > 0n) {
+            currentValue = Currency.convertMicronotToMicrogonAtPrice(nativeAmount, args.liveArgonotRateMicrogons);
+          } else {
+            currentValue = undefined;
+          }
+        }
+        collectiblePositions.push(
+          createFinancialPosition('collectible-earnings', {
+            id: `earnings:${account.address}:${category}`,
+            label: 'Uncollected earnings',
+            lifecycle: 'available',
+            accountId: account.address,
+            category,
+            nativeAmount,
+            currentValue,
+            currentValueIsComplete: amountIsComplete,
+          }),
+        );
+      }
+    }
+
     return [
-      ...createResidualWalletBalancePositions({
-        ...args,
-        balancesByAccount,
-        holdingPositions,
-      }),
+      ...createResidualWalletBalancePositions({ ...args, balancesByAccount, holdingPositions }),
       ...holdingPositions,
+      ...collectiblePositions,
     ];
   }
 
@@ -245,6 +294,7 @@ function isClaimedFinancialHold(
 
 function createResidualWalletBalancePositions(args: {
   accounts: readonly IArgonAccountBalance[];
+  collectibleAccounts?: readonly IArgonAccountBalance[];
   balancesByAccount: ReadonlyMap<string, ReturnType<typeof getBalanceBuckets>>;
   holdingPositions: readonly IWalletHoldingFinancialPosition[];
   liveArgonotRateMicrogons: bigint;
@@ -357,6 +407,7 @@ function createCompletedWalletHoldingPosition(
 function createArgonotHoldingPositions(args: {
   holdingBasis: ArgonotHoldingBasis;
   accounts: readonly IArgonAccountBalance[];
+  collectibleAccounts?: readonly IArgonAccountBalance[];
   balancesByAccount: ReadonlyMap<string, ReturnType<typeof getBalanceBuckets>>;
   liveArgonotRateMicrogons: bigint;
   claimedMicronotsByAccount?: ReadonlyMap<string, bigint>;

@@ -8,7 +8,6 @@ import {
   type PalletVaultsVaultConfig,
 } from '@argonprotocol/mainchain';
 import { bigNumberToBigInt, bigIntMax, bigIntMin } from './utils.js';
-import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 
 type RuntimeVault = NonNullable<RuntimeQueryResult<CurrentRuntimeQueries['vaults']['vaultsById']>>;
 type SecuritizationScheduleEntry = RuntimeVault['securitizationReleaseSchedule'][string];
@@ -56,7 +55,6 @@ export class Vault implements Omit<RuntimeVault, 'securitizationReleaseSchedule'
     this.securitizedSatoshis = vault.securitizedSatoshis;
     this.totalSatoshis = vault.totalSatoshis;
     this.committedMicrogons = vault.committedMicrogons;
-    if ('securitizationRatio' in vault) this.securitizationRatio = vault.securitizationRatio;
     this.isClosed = vault.isClosed;
     this.terms = vault.terms;
     this.pendingTerms = vault.pendingTerms;
@@ -244,22 +242,7 @@ export class Vault implements Omit<RuntimeVault, 'securitizationReleaseSchedule'
   }
 
   public buildModifyFundingTx(client: ArgonClient, securitization: bigint) {
-    const modifyFunding = client.tx.vaults.modifyFunding as
-      | typeof client.tx.vaults.modifyFunding
-      | PreviousRuntimeSpec.Transactions<'promise'>['vaults']['modifyFunding'];
-    if (modifyFunding.meta.args.length === 2) {
-      return client.tx.vaults.modifyFunding(this.vaultId, securitization);
-    }
-
-    if (!this.securitizationRatio)
-      throw new Error('The connected vault funding contract requires its securitization ratio.');
-    const previousModifyFunding =
-      modifyFunding as PreviousRuntimeSpec.Transactions<'promise'>['vaults']['modifyFunding'];
-    return previousModifyFunding(
-      this.vaultId,
-      securitization,
-      toFixedNumber(this.securitizationRatio, FIXED_U128_DECIMALS),
-    );
+    return client.tx.vaults.modifyFunding(this.vaultId, securitization);
   }
 
   public static async get(
@@ -278,6 +261,30 @@ export class Vault implements Omit<RuntimeVault, 'securitizationReleaseSchedule'
 
   public static async getArgonotSecuritization(client: ArgonQueryClient, vaultId: number) {
     return await client.query.vaults.argonotSecuritizationByVaultId(vaultId);
+  }
+
+  public static async getPendingCosigns(client: ArgonCurrentQueryClient, vaultId: number) {
+    const lockIds: number[] = [];
+    const orphanCounts = new Map<string, number>();
+    const requests = await client.query.vaults.pendingCosignsByVault?.keys(vaultId);
+    if (requests) {
+      for (const key of requests) {
+        const request = key.args[1][1];
+        if (request.type === 'Lock') lockIds.push(Number(request.value));
+        else {
+          const owner = request.value.owner;
+          orphanCounts.set(owner, (orphanCounts.get(owner) ?? 0) + 1);
+        }
+      }
+      return { lockIds, orphanCounts };
+    }
+
+    const [pendingLocks, owners] = await Promise.all([
+      client.query.vaults.pendingCosignByVaultId(vaultId),
+      client.query.vaults.orphanedUtxoAccountsByVaultId.entries(vaultId),
+    ]);
+    for (const [key, count] of owners ?? []) orphanCounts.set(key.args[1], count);
+    return { lockIds: pendingLocks ?? [], orphanCounts };
   }
 
   public static buildSetArgonotSecuritizationTx(client: ArgonClient, amount: bigint) {

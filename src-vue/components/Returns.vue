@@ -1,14 +1,20 @@
 <template>
-  <span :title="uncappedPercentTitle">
+  <span :title="returnTitle">
     <template v-if="percent !== undefined">
-      {{
-        numeral(percent).formatIfElseCapped(
-          Math.abs(percent) < hideDecimalsAt,
-          Math.abs(percent) < 10 ? '0,0.[00]' : '0,0.[0]',
-          '0,0',
-          9_999,
-        )
-      }}%
+      <template v-if="percent !== 0 && Math.abs(percent) < 0.000001">
+        {{ percent < 0 ? '>-0.000001' : '<0.000001' }}%
+      </template>
+      <template v-else-if="Math.abs(percent) < 0.01">{{ numeral(percent).format('0,0.[000000]') }}%</template>
+      <template v-else>
+        {{
+          numeral(percent).formatIfElseCapped(
+            Math.abs(percent) < hideDecimalsAt,
+            Math.abs(percent) < 10 ? '0,0.[00]' : '0,0.[0]',
+            '0,0',
+            9_999,
+          )
+        }}%
+      </template>
     </template>
     <template v-else>--</template>
     <template v-if="showLabel">{{ ` ${selectedMetric}` }}</template>
@@ -28,6 +34,8 @@ const props = withDefaults(
     showLabel?: boolean;
     metric?: IConfig['returnMetric'];
     hideDecimalsAt?: number;
+    partial?: boolean;
+    stale?: boolean;
   }>(),
   { showLabel: true, hideDecimalsAt: 100 },
 );
@@ -40,12 +48,20 @@ const percent = Vue.computed(() => {
   return props.returns?.percent;
 });
 
-const uncappedPercentTitle = Vue.computed(() => {
+const returnTitle = Vue.computed(() => {
   const value = percent.value;
-  if (value === undefined || !Number.isFinite(value)) return undefined;
-  if (value <= 9_999) return undefined;
+  let title: string | undefined;
+  if (value !== undefined && Number.isFinite(value) && value > 9_999) {
+    if (value >= 1e21) title = `${value}%`;
+    else title = `${value.toLocaleString('en-US', { maximumFractionDigits: 0 })}%`;
+  }
 
-  if (value >= 1e21) return `${value}%`;
-  return `${value.toLocaleString('en-US', { maximumFractionDigits: 0 })}%`;
+  let historyNote: string | undefined;
+  if (props.stale) historyNote = 'Showing the last complete return while history updates.';
+  else if (props.partial) historyNote = 'Based on available return history.';
+
+  if (!title) return historyNote;
+  if (!historyNote) return title;
+  return `${title}\n${historyNote}`;
 });
 </script>

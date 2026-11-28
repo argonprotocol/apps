@@ -538,7 +538,8 @@ export function getOperationalChainProgressFromAccount(
 }
 
 async function getTreasuryReserveBalance(client: ArgonClient): Promise<bigint | undefined> {
-  const treasuryReservesAccount = client.consts.treasury.treasuryReservesAccount;
+  const treasuryReservesAccount =
+    'treasuryReservesAccount' in client.consts.treasury ? client.consts.treasury.treasuryReservesAccount : undefined;
   if (!treasuryReservesAccount) return;
 
   const account = await client.query.system.account(treasuryReservesAccount.toString());

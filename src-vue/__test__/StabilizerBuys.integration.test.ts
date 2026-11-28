@@ -8,7 +8,7 @@ import {
   type StartedArgonTestNetwork,
 } from '@argonprotocol/apps-core/__test__/startArgonTestNetwork.ts';
 import { sudoSubmitAndFinalize } from '@argonprotocol/apps-core/__test__/helpers/mainchain.ts';
-import { integrationAccountUri } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
+import { expectedRuntimeSpec, integrationAccountUri } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
 import { waitFor } from '@argonprotocol/apps-core/__test__/helpers/waitFor.ts';
 import { BlockWatch, MainchainClients, StabilizerBuy, type ArgonClient } from '@argonprotocol/apps-core';
 import { setMainchainClients } from '../stores/mainchain.ts';
@@ -48,12 +48,7 @@ describe('Stabilizer buy manual bids', { tags: ['isolated-argon-network'] }, () 
     );
     const request = { client, account: signer.address, admissionFrame: 12, rewardPercent: 33 };
     const spec = client.runtimeVersion.specVersion.toNumber();
-    expect(spec).toBe(Number(process.env.ARGON_TEST_RUNTIME_SPEC ?? 161));
-    if (spec === 160) {
-      await expect(StabilizerBuy.buildBidTx(request)).rejects.toThrow('runtime upgrade');
-      await expect(StabilizerBuy.getForAccount(client, signer.address)).rejects.toThrow('runtime upgrade');
-      return;
-    }
+    expect(spec).toBe(expectedRuntimeSpec);
 
     // This scenario owns its chain. Seed an admitted purchase and funded auction; the real
     // runtime bid then decides acceptance, writes the ranked bid, and updates its counter.
@@ -91,12 +86,9 @@ describe('Stabilizer buy manual bids', { tags: ['isolated-argon-network'] }, () 
               .toHex(),
           ],
           [
-            raw.query.stabilizerBuys.payoutStateByAccount.key(signer.address),
+            raw.query.treasuryPositions.positionsByAccount.key(signer.address),
             client.registry
-              .createType('PalletStabilizerBuysAccountPayoutState', {
-                payableReward: 37,
-                nextPayoutFrame: null,
-              })
+              .createType('PalletTreasuryPositionsPosition', { collectAccrued: { stabilizerBuyEarnings: 37 } })
               .toHex(),
           ],
         ]),

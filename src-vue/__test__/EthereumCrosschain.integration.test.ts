@@ -1,3 +1,5 @@
+import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
+import { EarningsCollect } from '../lib/EarningsCollect.ts';
 import { AccountSecurityBatch } from '../lib/AccountSecurity.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -6,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import {
+  buildPriceIndexSubmitTx,
   Currency,
   MoveTo,
   MainchainClients,
@@ -26,7 +29,7 @@ import {
   sudoSubmitAndFinalize,
 } from '@argonprotocol/apps-core/__test__/helpers/mainchain.ts';
 import { sudoFundWallet } from '@argonprotocol/apps-core/__test__/helpers/sudoFundWallet.ts';
-import { integrationAccountUri } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
+import { expectedRuntimeSpec, integrationAccountUri } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
 import {
   buildGatewayActivityReceiptProofPayloads,
   discoverMissingGatewayActivityLocators,
@@ -234,7 +237,7 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
 
     db = await createTestDb();
     client = await mainchainClients.get(false);
-    expect(client.runtimeVersion.specVersion.toNumber()).toBe(Number(process.env.ARGON_TEST_RUNTIME_SPEC ?? 161));
+    expect(client.runtimeVersion.specVersion.toNumber()).toBe(expectedRuntimeSpec);
 
     await sudoFundWallet({
       client,
@@ -247,7 +250,7 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
     const currentTick = await client.query.ticks.currentTick();
     await submitAndFinalize(
       client,
-      client.tx.priceIndex.submit(
+      buildPriceIndexSubmitTx(client,
         {
           ...TEST_PRICES,
           tick: BigInt(currentTick),
@@ -445,7 +448,7 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
         throw new Error('Run the whole EthereumCrosschain integration suite. Phase 1 must complete before phase 2.');
       }
 
-      const collectTx = await myVault.collect({ moveTo: MoveTo.DefaultArgon });
+      const collectTx = await new EarningsCollect(myVault, transactionTracker, new WalletsForArgon({ walletKeys, dbPromise: Promise.resolve(db), blockWatch: miningFrames.blockWatch, currency })).collectVault({ moveTo: MoveTo.DefaultArgon });
       if (!collectTx) throw new Error('Expected the pending council approval to produce a collect transaction.');
       await collectTx.txResult.waitForFinalizedBlock;
       await collectTx.waitForPostProcessing;
@@ -770,7 +773,7 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
       // This fixture has no price oracle; earlier transfers can outlive the runtime's price window.
       await submitAndFinalize(
         client,
-        client.tx.priceIndex.submit(
+        buildPriceIndexSubmitTx(client,
           { ...TEST_PRICES, tick: BigInt(await client.query.ticks.currentTick()) },
           null,
         ),

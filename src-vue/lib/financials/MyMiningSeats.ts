@@ -18,11 +18,14 @@ import {
   type IMiningArgonotFinancialPosition,
   type IMiningBalanceFinancialPosition,
   type IMiningCohortFinancialPosition,
+  type IFinancialCollectionReturn,
 } from '../../interfaces/IFinancialPosition.ts';
 import type { IWalletTransferRecord } from '../db/WalletTransfersTable.ts';
 import { takeFifoLots } from '../Utils.ts';
 import type { IArgonAccountBalance } from '../WalletsForArgon.ts';
 import type { MyMiningSeats } from '../MyMiningSeats.ts';
+import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
+import { collectionCutoffs, collectionFrame } from './collections.ts';
 
 export type MiningFinancialPosition = Extract<IFinancialPosition, { group: 'mining' }>;
 type MiningArgonotPosition = IMiningArgonotFinancialPosition | IMiningBalanceFinancialPosition;
@@ -38,6 +41,7 @@ type MiningPositionData = {
   cohorts: readonly IMiningCohortFinancialRecord[];
   cohortFrames?: readonly ICohortFrameRecord[];
   processedFrames?: Readonly<Record<number, boolean>>;
+  argonotPrices?: ReadonlyMap<number, bigint>;
   latestFrameId: number;
   pendingBids: readonly IFrameBidRecord[];
   heldMicronots: bigint;
@@ -116,6 +120,7 @@ export class MiningFinancials
       cohorts,
       cohortFrames,
       processedFrames,
+      argonotPrices: this.seats.financialArgonotPrices,
       latestFrameId: frameId,
       pendingBids: this.seats.currentFrameBids.filter(bid => typeof bid.subAccountIndex === 'number'),
       heldMicronots,
@@ -133,6 +138,7 @@ export class MiningFinancials
     cohorts,
     cohortFrames = [],
     processedFrames = {},
+    argonotPrices = new Map(),
     latestFrameId,
     pendingBids,
     heldMicronots,
@@ -152,12 +158,12 @@ export class MiningFinancials
     }
 
     const positions: MiningFinancialPosition[] = cohorts.map(cohort => {
-      const dailyHistory = this.getCohortDailyReturns({
+      const dailyHistory = getCohortDailyReturns({
         cohort,
         frames: framesByCohort.get(cohort.id) ?? [],
         processedFrames,
+        argonotPrices,
         latestFrameId,
-        liveArgonotRateMicrogons,
       });
       return createMiningCohortFinancialPosition({
         cohort,
@@ -269,52 +275,99 @@ export class MiningFinancials
 
     return positions;
   }
+}
 
-  private getCohortDailyReturns({
-    cohort,
-    frames,
-    processedFrames,
-    latestFrameId,
-    liveArgonotRateMicrogons,
-  }: {
-    cohort: IMiningCohortFinancialRecord;
-    frames: readonly ICohortFrameRecord[];
-    processedFrames: Readonly<Record<number, boolean>>;
-    latestFrameId: number;
-    liveArgonotRateMicrogons?: bigint;
-  }): { returns: IAggregateReturnInput[]; periodDays: number } | null {
-    const termDays = NetworkConfig.framesPerCohort;
-    const bidPrincipal = cohort.microgonsBidPerSeat * BigInt(cohort.seatCountWon);
-    const investedCost = bidPrincipal + cohort.transactionFeesTotal;
-    if (investedCost <= 0n) return null;
+export function createMiningCollectionReturns(
+  seats: Pick<
+    MyMiningSeats,
+    'miningCohorts' | 'financialCohortFrames' | 'financialProcessedFrames' | 'financialArgonotPrices'
+  > & { miningFrames: Pick<MyMiningSeats['miningFrames'], 'frames' | 'getFrameDate'> },
+  collections: readonly IAccountCollectionRecord[],
+  account: string,
+): IFinancialCollectionReturn[] {
+  const categories = ['miningEarnings', 'miningMints', 'miningMicronots'] as const;
+  return collectionCutoffs(collections, account, categories).map(collection => {
+    const snapshot: IFinancialCollectionReturn = { categories, collection };
+    const frameId = collectionFrame(collection, seats.miningFrames.frames);
+    if (frameId === undefined) return snapshot;
 
-    let periodDays = 0;
-    while (periodDays < termDays && cohort.id + periodDays < latestFrameId && processedFrames[cohort.id + periodDays]) {
-      periodDays += 1;
+    const investments: NonNullable<IFinancialCollectionReturn['investments']>[number][] = [];
+    for (const cohort of seats.miningCohorts) {
+      if (cohort.id >= frameId) continue;
+      const startingCapital = cohort.microgonsBidPerSeat * BigInt(cohort.seatCountWon) + cohort.transactionFeesTotal;
+      if (startingCapital <= 0n) continue;
+      const daily = getCohortDailyReturns({
+        cohort,
+        frames: seats.financialCohortFrames.filter(frame => frame.cohortId === cohort.id),
+        processedFrames: seats.financialProcessedFrames,
+        argonotPrices: seats.financialArgonotPrices,
+        latestFrameId: frameId,
+      });
+      const completedDays = Math.min(NetworkConfig.framesPerCohort, frameId - cohort.id);
+      if (!daily || daily.periodDays !== completedDays) return snapshot;
+      const startedAt = seats.miningFrames.getFrameDate(cohort.id);
+      let endedAt = collection.blockTime;
+      if (cohort.id + NetworkConfig.framesPerCohort <= frameId) {
+        endedAt = seats.miningFrames.getFrameDate(cohort.id + NetworkConfig.framesPerCohort);
+      }
+      investments.push({
+        positionId: `mining-cohort:${cohort.id}`,
+        startingDate: startedAt,
+        endingDate: endedAt,
+        startingCapital,
+        endingCapital:
+          startingCapital + daily.returns.reduce((sum, day) => sum + day.endingCapital - day.startingCapital, 0n),
+        dailyReturns: daily.returns,
+        dailyReturnPeriodDays: daily.periodDays,
+      });
     }
-    if (periodDays === 0) return { returns: [], periodDays: 0 };
+    if (investments.length) snapshot.investments = investments;
+    return snapshot;
+  });
+}
 
-    const isCompleted = cohort.id + termDays <= latestFrameId;
-    const argonotRate = isCompleted ? cohort.closingArgonotPrice : liveArgonotRateMicrogons;
-    if (!argonotRate && frames.some(frame => frame.micronotsMinedTotal > 0n)) return null;
+function getCohortDailyReturns({
+  cohort,
+  frames,
+  processedFrames,
+  argonotPrices,
+  latestFrameId,
+}: {
+  cohort: IMiningCohortFinancialRecord;
+  frames: readonly ICohortFrameRecord[];
+  processedFrames: Readonly<Record<number, boolean>>;
+  argonotPrices: ReadonlyMap<number, bigint>;
+  latestFrameId: number;
+}): { returns: IAggregateReturnInput[]; periodDays: number } | null {
+  const termDays = NetworkConfig.framesPerCohort;
+  const bidPrincipal = cohort.microgonsBidPerSeat * BigInt(cohort.seatCountWon);
+  const investedCost = bidPrincipal + cohort.transactionFeesTotal;
+  if (investedCost <= 0n) return null;
 
-    const byFrame = new Map(frames.map(frame => [frame.frameId, frame]));
-    const returns: IAggregateReturnInput[] = [];
-    for (let day = 0; day < periodDays; day += 1) {
-      const frame = byFrame.get(cohort.id + day);
-      const income =
-        (frame?.microgonsMinedTotal ?? 0n) +
-        (frame?.microgonsMintedTotal ?? 0n) +
-        (frame?.microgonFeesCollectedTotal ?? 0n) +
-        Currency.convertMicronotToMicrogonAtPrice(frame?.micronotsMinedTotal ?? 0n, argonotRate ?? 0n);
-      const cost =
-        (bidPrincipal * BigInt(day + 1)) / BigInt(termDays) -
-        (bidPrincipal * BigInt(day)) / BigInt(termDays) +
-        (day === 0 ? cohort.transactionFeesTotal : 0n);
-      returns.push({ startingCapital: investedCost, endingCapital: investedCost + income - cost });
-    }
-    return { returns, periodDays };
+  let periodDays = 0;
+  while (periodDays < termDays && cohort.id + periodDays < latestFrameId && processedFrames[cohort.id + periodDays]) {
+    periodDays += 1;
   }
+  if (periodDays === 0) return { returns: [], periodDays: 0 };
+
+  const byFrame = new Map(frames.map(frame => [frame.frameId, frame]));
+  const returns: IAggregateReturnInput[] = [];
+  for (let day = 0; day < periodDays; day += 1) {
+    const frame = byFrame.get(cohort.id + day);
+    const argonotRate = argonotPrices.get(cohort.id + day);
+    if (!argonotRate && (frame?.micronotsMinedTotal ?? 0n) > 0n) return null;
+    const income =
+      (frame?.microgonsMinedTotal ?? 0n) +
+      (frame?.microgonsMintedTotal ?? 0n) +
+      (frame?.microgonFeesCollectedTotal ?? 0n) +
+      Currency.convertMicronotToMicrogonAtPrice(frame?.micronotsMinedTotal ?? 0n, argonotRate ?? 0n);
+    const cost =
+      (bidPrincipal * BigInt(day + 1)) / BigInt(termDays) -
+      (bidPrincipal * BigInt(day)) / BigInt(termDays) +
+      (day === 0 ? cohort.transactionFeesTotal : 0n);
+    returns.push({ startingCapital: investedCost, endingCapital: investedCost + income - cost });
+  }
+  return { returns, periodDays };
 }
 
 export function createMiningCohortFinancialPosition({

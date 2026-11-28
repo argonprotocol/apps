@@ -58,6 +58,7 @@ import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import relativeTime from 'dayjs/plugin/relativeTime';
+import { sumCollectedEarnings, totalCollectArgons } from '@argonprotocol/apps-core';
 import { bigIntAbs, MoveFrom, MoveTo, MoveToken } from '@argonprotocol/apps-core';
 import { open as openUrl } from '@tauri-apps/plugin-shell';
 import OverlayBase from './OverlayBase.vue';
@@ -190,6 +191,8 @@ function transactionLabel(transaction: ITransactionRecord): string {
       return 'Funded Vault';
     case ExtrinsicType.VaultIncreaseAllocation:
       return 'Updated Vault Capital';
+    case ExtrinsicType.EarningsCollect:
+      return 'Collected Earnings';
     case ExtrinsicType.VaultCollect: {
       const metadata = transaction.metadataJson as IVaultCollectMetadata;
       if (metadata.actionType === 'collectRevenue') return 'Collected Vault Revenue';
@@ -368,6 +371,10 @@ function amountLabel(activity: IWalletActivityRecord): string {
     case ExtrinsicType.VaultSetCommittedArgonots: {
       const metadata = transaction.metadataJson as IVaultCommittedArgonotsMetadata;
       return formatTokenAmount(metadata.committedMicronots, 'argonot');
+    }
+    case ExtrinsicType.EarningsCollect: {
+      const amounts = sumCollectedEarnings(transaction.blockExtrinsicEventsJson);
+      return formatAssetAmounts(totalCollectArgons(amounts), amounts.miningMicronots);
     }
     case ExtrinsicType.VaultCollect: {
       const metadata = transaction.metadataJson as IVaultCollectMetadata;

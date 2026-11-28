@@ -9,7 +9,7 @@ import type { Db } from '../Db.ts';
 import { FinalizedHistoryScheduler } from './Scheduler.ts';
 import { findAddressActivity } from '../IndexerClient.ts';
 import { WalletForArgon } from '../WalletForArgon.ts';
-import { type IWalletHistoryRevisions } from '../WalletsForArgon.ts';
+import { readCollectionReceipts, type IWalletHistoryRevisions } from '../WalletsForArgon.ts';
 import { type ISyncSchemas, SyncStateKeys } from '../db/SyncStateTable.ts';
 
 export type IIndexedWalletActivityBlock = IIndexerSpec['/v2/activity/:address']['responseType']['blocks'][number];
@@ -235,6 +235,12 @@ export class WalletHistoryRecovery {
       // Archive reads are parallel within a small window, while database writes
       // remain ordered exactly as they occurred on chain.
       for (const { block, eventSnapshot } of prefetchedBlocks) {
+        const collections = readCollectionReceipts(block, eventSnapshot.events, this.ownedAddresses);
+        if (collections.length) {
+          await db.transaction(async transaction => {
+            for (const record of collections) await transaction.accountCollectionsTable.insert(record);
+          });
+        }
         let prices: { USD: bigint; ARGNOT: bigint } | undefined;
         for (const wallet of this.recoveryWallets) {
           const filter = new AccountEventsFilter(wallet.address, this.ownedAddresses);

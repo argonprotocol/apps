@@ -1,3 +1,5 @@
+import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
+import { EarningsCollect } from '../lib/EarningsCollect.ts';
 import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -22,8 +24,8 @@ import {
   type MiningFrames,
 } from '@argonprotocol/apps-core';
 import { Metadata, TypeRegistry } from '@polkadot/types';
-import { getBundledMetadata, getHistoricalEventFields, runtimeClient } from '@argonprotocol/runtime-client';
-import type { BitcoinLocksLocksByIdResultSpec159Variant1 } from '@argonprotocol/runtime-client';
+import { getBundledMetadata, getHistoricalEventFields, runtimeClient, toPlain } from '@argonprotocol/runtime-client';
+import type { BitcoinLocksLocksByIdResultSpec159Variant1, LiveQueryRecord } from '@argonprotocol/runtime-client';
 import BigNumber from 'bignumber.js';
 import * as Vue from 'vue';
 import { BitcoinCooperativeReleases } from '../lib/BitcoinCooperativeReleases.ts';
@@ -352,7 +354,7 @@ describe('cooperative release approval with simulated chain observations', () =>
         network: 'regtest',
         status: BitcoinLockStatus.LockPendingFunding,
       });
-      const storedLock = BitcoinLock.fromRuntime(42, fixture.storage);
+      const storedLock = BitcoinLock.fromRuntime(42, fixture.currentStorage);
       let lock = await appDb.bitcoinLocksTable.finalizePending({
         uuid: pending.uuid,
         lock: storedLock,
@@ -367,7 +369,7 @@ describe('cooperative release approval with simulated chain observations', () =>
         lock = store.getLockById(42)!;
         expect(lock.isHistoryRecoveryPending).toBeFalsy();
         expect(lock.createdAtArgonBlock).toBe(123);
-        await store.utxoTracking.syncFundingUtxos(lock, BitcoinLock.fromRuntime(42, fixture.storage));
+        await store.utxoTracking.syncFundingUtxos(lock, BitcoinLock.fromRuntime(42, fixture.currentStorage));
         expect(lock.createdAtArgonBlock).toBe(123);
         expect((await appDb.bitcoinLocksTable.getByLockId(42))?.createdAtArgonBlock).toBe(123);
       }
@@ -391,7 +393,10 @@ describe('cooperative release approval with simulated chain observations', () =>
           fundedSatoshis: fixture.request.satoshis,
           fundingUtxos: [[{ ...fixture.request.utxoRef, outputIndex: 1 }, fixture.request.satoshis]],
         };
-        await store.utxoTracking.syncFundingUtxos(lock, BitcoinLock.fromRuntime(42, fixture.currentLock));
+        await store.utxoTracking.syncFundingUtxos(
+          lock,
+          BitcoinLock.fromRuntime(42, fixture.toCurrentStorage(fixture.currentLock)),
+        );
         expect(lock.status).toBe(BitcoinLockStatus.LockFunded);
       }
 
@@ -544,7 +549,19 @@ describe('cooperative release approval with simulated chain observations', () =>
         await vault.load();
         vi.spyOn(mainchain, 'getFinalizedClient').mockResolvedValue(fixture.client);
         await operatorStore.cooperativeReleases.refresh({ server: fixture.server, vaultId: 7 });
-        await expect(vault.collect({ moveTo: MoveTo.DefaultArgon })).resolves.toBeUndefined();
+        await expect(
+          new EarningsCollect(
+            vault,
+            tracker,
+            new WalletsForArgon({
+              walletKeys,
+              dbPromise: Promise.resolve(operatorDb),
+              blockWatch: fixture.blockWatch,
+              currency: {} as import('@argonprotocol/apps-core').Currency,
+            }),
+            () => fixture.server,
+          ).collectVault({ moveTo: MoveTo.DefaultArgon }),
+        ).resolves.toBeUndefined();
         const delivered = fixture.db.bitcoinCooperativeReleasesTable.fetch(persisted.id)!;
         expect(delivered.vaultSignatureHex).toBeTruthy();
         expect(submitAndWatch).not.toHaveBeenCalled();
@@ -688,7 +705,7 @@ describe('cooperative release approval with simulated chain observations', () =>
       expect(unattachedAfterRejection.value.map(record => record.id)).toEqual([secondInput.id]);
       await afterRejection.utxoTracking.syncFundingUtxos(
         afterRejection.data.locksByLockId[42],
-        BitcoinLock.fromRuntime(42, acceptedFunding),
+        BitcoinLock.fromRuntime(42, fixture.toCurrentStorage(acceptedFunding)),
       );
       expect(fundingAfterRejection.value).toEqual([]);
       expect(unattachedAfterRejection.value).toEqual([]);
@@ -759,7 +776,7 @@ describe('cooperative release approval with simulated chain observations', () =>
       });
       const lock = await appDb.bitcoinLocksTable.finalizePending({
         uuid: pending.uuid,
-        lock: BitcoinLock.fromRuntime(42, fixture.storage),
+        lock: BitcoinLock.fromRuntime(42, fixture.currentStorage),
       });
       store.data.locksByLockId[42] = lock;
       const input = await store.utxoTracking.upsertUtxoRecord(lock, {
@@ -813,7 +830,10 @@ describe('cooperative release approval with simulated chain observations', () =>
         priorBroadcastAttempt ? release.id : undefined,
       );
 
-      await store.utxoTracking.syncFundingUtxos(lock, BitcoinLock.fromRuntime(42, acceptedFunding));
+      await store.utxoTracking.syncFundingUtxos(
+        lock,
+        BitcoinLock.fromRuntime(42, fixture.toCurrentStorage(acceptedFunding)),
+      );
       const restarted = createStore({
         db: appDb,
         blockWatch: fixture.blockWatch,
@@ -1342,7 +1362,7 @@ async function createFixture(inputSatoshis = 50_000n, historicalSpecVersion = 15
     fundingSpend: undefined as TxOutspend | undefined,
     broadcasts: [] as string[],
     reorgedFundingTxid: '',
-    currentRuntimeSpecVersion: 160,
+    currentRuntimeSpecVersion: 161,
     minimumSatoshis: 100_000n,
   };
   const query = {
@@ -1376,7 +1396,7 @@ async function createFixture(inputSatoshis = 50_000n, historicalSpecVersion = 15
   historicalRegistry.setMetadata(new Metadata(historicalRegistry, historicalMetadata), undefined, undefined, true);
 
   const liveRegistry = new TypeRegistry();
-  const liveMetadata = Object.entries(metadataByRuntime).find(([key]) => key.endsWith('-160'))![1];
+  const liveMetadata = Object.entries(metadataByRuntime).find(([key]) => key.endsWith('-161'))![1];
   liveRegistry.setMetadata(new Metadata(liveRegistry, liveMetadata), undefined, undefined, true);
 
   const lockCodec = (codecRegistry: TypeRegistry, snapshot: BitcoinLocksLocksByIdResultSpec159Variant1) => {
@@ -1388,6 +1408,11 @@ async function createFixture(inputSatoshis = 50_000n, historicalSpecVersion = 15
     if (!snapshot) return codecRegistry.createType(type, null);
     return codecRegistry.createType(type, {
       ...snapshot,
+      cosignerGuarantee: {
+        basis: { ...snapshot.securitizationBasis, tick: snapshot.securitizationTick },
+        guaranteedMicrogons: snapshot.securitizationCoverageMicrogons,
+        fundHoldExtensions: snapshot.fundHoldExtensions,
+      },
       fundingUtxos: new Map(snapshot.fundingUtxos),
       obligationId: 1n,
       lockPrice: snapshot.securitizationBasis.microgonsAtTargetPerBtc,
@@ -1622,6 +1647,12 @@ async function createFixture(inputSatoshis = 50_000n, historicalSpecVersion = 15
     account,
     lock,
     storage,
+    toCurrentStorage(snapshot: NonNullable<BitcoinLocksLocksByIdResultSpec159Variant1>) {
+      return toPlain(lockCodec(liveRegistry, snapshot)) as NonNullable<LiveQueryRecord<'bitcoinLocks', 'locksById'>>;
+    },
+    get currentStorage() {
+      return toPlain(lockCodec(liveRegistry, storage)) as NonNullable<LiveQueryRecord<'bitcoinLocks', 'locksById'>>;
+    },
     blockWatch,
     mempool,
     bitcoinHost: `http://127.0.0.1:${(bitcoinServer.address() as AddressInfo).port}`,

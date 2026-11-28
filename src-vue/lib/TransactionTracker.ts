@@ -567,11 +567,12 @@ export class TransactionTracker {
       mortalityPeriod: txResult.extrinsic.mortalityPeriod,
     });
 
-    const txInfo = new TransactionInfo<T>({ tx: record, txResult });
-    this.data.txInfos.unshift(txInfo);
+    this.data.txInfos.unshift(new TransactionInfo<T>({ tx: record, txResult }));
+    // Submission callbacks must update the same observable object that consumers read.
+    const txInfo = this.data.txInfos[0] as TransactionInfo<T>;
     this.data.txInfosByType[extrinsicType] = txInfo;
     if (txResult.submissionError) {
-      await this.recordSubmissionError(record, txResult.submissionError);
+      await this.recordSubmissionError(txInfo.tx, txResult.submissionError);
     }
 
     return txInfo;

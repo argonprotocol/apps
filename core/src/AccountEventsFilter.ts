@@ -291,4 +291,5 @@ const allowedTransferEvents: Readonly<Record<string, '*' | readonly string[]>> =
   balances: ['Withdraw', 'Deposit', 'Transfer', 'Endowed'],
   ownership: ['Transfer', 'Endowed', 'Deposit', 'Withdraw'],
   transactionPayment: '*',
+  treasuryPositions: ['CollectFunded', 'CollectAccrued'],
 };

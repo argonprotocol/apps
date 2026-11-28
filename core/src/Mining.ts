@@ -1,5 +1,4 @@
 import type { ArgonClient, ArgonCurrentQueryClient, ArgonQueryClient, MainchainClients } from './MainchainClients.js';
-import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 import type { LiveQueryRecord } from '@argonprotocol/runtime-client';
 import { bigIntMax, bigIntMin, bigNumberToBigInt, numericToAlpha } from './utils.js';
 import type { IWinningBid } from './interfaces/index.js';
@@ -78,19 +77,7 @@ export class Mining {
     },
   ) {
     const { bidAmount, keys, address, frameId, maxHash } = options;
-    const bid = client.tx.miningSlot.bid as
-      | ArgonClient['tx']['miningSlot']['bid']
-      | PreviousRuntimeSpec.Transactions<'promise'>['miningSlot']['bid'];
-    if (bid.meta.args.length === 5) {
-      return (bid as ArgonClient['tx']['miningSlot']['bid'])(
-        bidAmount,
-        keys,
-        address,
-        frameId ?? null,
-        maxHash ?? null,
-      );
-    }
-    return (bid as PreviousRuntimeSpec.Transactions<'promise'>['miningSlot']['bid'])(bidAmount, keys, address);
+    return client.tx.miningSlot.bid(bidAmount, keys, address, frameId ?? null, maxHash ?? null);
   }
 
   public static async fetchBidMaxima(

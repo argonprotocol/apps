@@ -1,5 +1,7 @@
 import { decodeAddress, EvmContracts } from '@argonprotocol/mainchain';
-import type { LiveQueryRecord } from '@argonprotocol/runtime-client';
+import type { HistoricalQueryRecord } from '@argonprotocol/runtime-client';
+import type { ArgonClient, ArgonQueryClient } from './MainchainClients.js';
+import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 import type { Registry } from '@polkadot/types/types';
 import {
   BaseError,
@@ -13,7 +15,6 @@ import {
   type Hex,
   type PublicClient,
 } from 'viem';
-import type { ArgonQueryClient } from './MainchainClients.js';
 
 /** Minimum ordinary transfer from Ethereum, in six-decimal runtime units. */
 export const ETHEREUM_MIN_TRANSFER_AMOUNT = 10_000n;
@@ -31,15 +32,15 @@ export function getNewEthereumCouncilVersion(registry: Registry): 0 | 1 {
 }
 
 export function toEthereumGatewayCouncil(
-  council: NonNullable<LiveQueryRecord<'crosschainTransfer', 'globalIssuanceCouncilByHash'>>,
+  council: NonNullable<HistoricalQueryRecord<'crosschainTransfer', 'globalIssuanceCouncilByHash'>>,
 ): EvmContracts.MintingGatewayGlobalIssuanceCouncilHashArgs {
   const members = Object.entries(council.members).sort(([left], [right]) => left.localeCompare(right));
   return {
     signers: members.map(([signer]) => getAddress(signer)),
     weights: members.map(([, member]) => member.weight),
-    version: 'version' in council ? council.version : 0,
+    version: council.version ?? 0,
     epochMicrogonsPerArgonot: council.epochMicrogonsPerArgonot,
-    inflationPercentSinceLaunch: 'inflationPercentSinceLaunch' in council ? council.inflationPercentSinceLaunch : 0n,
+    inflationPercentSinceLaunch: council.inflationPercentSinceLaunch ?? 0n,
   };
 }
 
@@ -115,4 +116,26 @@ export async function getLatestArgonFinalizedExecutionHeader(client: ArgonQueryC
 
 export function toArgonAccountIdHex(address: string): Hex {
   return toHex(decodeAddress(address), { size: 32 });
+}
+
+/** Keep collateral selection additive while the deployed runtime still has five arguments. */
+export function buildRegisterMintingAuthorityTx(
+  client: ArgonClient,
+  ...args: Parameters<ArgonClient['tx']['crosschainTransfer']['registerMintingAuthority']>
+) {
+  const register = client.tx.crosschainTransfer.registerMintingAuthority as
+    | ArgonClient['tx']['crosschainTransfer']['registerMintingAuthority']
+    | PreviousRuntimeSpec.Transactions<'promise'>['crosschainTransfer']['registerMintingAuthority'];
+  if (register.meta.args.length === 5) {
+    const [chain, key, signature, microgons, micronots, bondLotIds] = args;
+    if (bondLotIds != null) throw new Error('Selecting bond collateral requires a network runtime upgrade.');
+    return (register as PreviousRuntimeSpec.Transactions<'promise'>['crosschainTransfer']['registerMintingAuthority'])(
+      chain,
+      key,
+      signature,
+      microgons,
+      micronots,
+    );
+  }
+  return client.tx.crosschainTransfer.registerMintingAuthority(...args);
 }

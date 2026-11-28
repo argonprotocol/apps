@@ -124,26 +124,85 @@
             </div>
             <div class="min-h-full min-w-px bg-slate-600/20" />
             <div class="w-1/3 px-3">
+              <header class="text-sm font-bold opacity-40">
+                <PopoverRoot v-if="disbursementHistory.length">
+                  <PopoverTrigger as-child>
+                    <button
+                      type="button"
+                      class="inline-flex cursor-pointer items-center gap-x-1 hover:text-slate-600"
+                      aria-label="View distribution history"
+                    >
+                      DISBURSEMENTS
+                      <ChevronDownIcon class="size-4" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverPortal>
+                    <PopoverContent
+                      side="bottom"
+                      align="start"
+                      :sideOffset="8"
+                      :collisionPadding="24"
+                      :style="{ zIndex: floatingZIndex }"
+                      class="w-90 rounded-md border border-gray-800/20 bg-white px-5 py-4 text-left text-sm font-normal text-slate-600 shadow-xl"
+                    >
+                      <h2 class="border-b border-slate-200 pb-2 font-bold text-slate-700">Distribution history</h2>
+                      <ol class="max-h-80 overflow-y-auto">
+                        <li
+                          v-for="receipt in disbursementHistory"
+                          :key="`${receipt.blockHash}:${receipt.extrinsicIndex}:${receipt.collectionIndex}`"
+                          class="flex items-baseline justify-between gap-x-6 border-b border-slate-100 py-2 last:border-b-0"
+                        >
+                          <span class="text-slate-500">
+                            {{ dayjs(receipt.blockTime).format('MMM D, YYYY h:mm A') }}
+                          </span>
+                          <strong class="whitespace-nowrap text-slate-700">
+                            {{ argonSymbol
+                            }}{{
+                              microgonToArgonNm(receipt.bitcoinEarningsByLiquid![liquid.liquidId]).formatIfElse(
+                                '< 0.01',
+                                '0,0.00[0000]',
+                                '0,0.00',
+                              )
+                            }}
+                          </strong>
+                        </li>
+                      </ol>
+                      <PopoverArrow :width="24" :height="12" class="-mt-px fill-white stroke-gray-400/30" />
+                    </PopoverContent>
+                  </PopoverPortal>
+                </PopoverRoot>
+                <template v-else>DISBURSEMENTS</template>
+              </header>
+              <div
+                v-if="financialPosition?.paidIncome !== undefined"
+                data-testid="BitcoinLiquid.details.disbursements"
+                class="py-1 text-2xl font-bold text-slate-600"
+              >
+                {{ argonSymbol }}{{ microgonToArgonNm(financialPosition.paidIncome).format('0,0.00') }}
+              </div>
+              <div
+                v-else
+                data-testid="BitcoinLiquid.details.disbursements"
+                class="py-1 text-2xl font-bold text-slate-400"
+              >
+                &mdash;
+              </div>
+              <div
+                v-if="financialPosition?.disbursementsAreComplete === false || bitcoinFissions.data.disbursementError"
+                class="text-sm text-slate-500"
+                :title="bitcoinFissions.data.disbursementError?.message"
+              >
+                Collected earnings · Partial
+              </div>
+              <div v-else class="text-sm text-slate-500">Collected earnings to date</div>
+            </div>
+            <div class="min-h-full min-w-px bg-slate-600/20" />
+            <div class="w-1/3 px-3">
               <header class="text-sm font-bold opacity-40">{{ config.returnMetric }}</header>
               <div data-testid="BitcoinLiquid.details.return" class="py-1 text-2xl font-bold text-slate-600">
                 <Returns :returns="liquidReturns" :showLabel="false" />
               </div>
               <div class="text-sm text-slate-500">Since this Liquid opened</div>
-            </div>
-            <div class="min-h-full min-w-px bg-slate-600/20" />
-            <div class="w-1/3 px-3">
-              <header class="text-sm font-bold opacity-40">TOTAL FEES</header>
-              <div
-                v-if="financialPosition?.totalFees !== undefined"
-                data-testid="BitcoinLiquid.details.totalFees"
-                class="py-1 text-2xl font-bold text-slate-600"
-              >
-                {{ argonSymbol }}{{ microgonToArgonNm(financialPosition.totalFees).format('0,0.00') }}
-              </div>
-              <div v-else data-testid="BitcoinLiquid.details.totalFees" class="py-1 text-2xl font-bold text-slate-400">
-                &mdash;
-              </div>
-              <div class="text-sm text-slate-500">Recorded costs to date</div>
             </div>
           </div>
         </section>
@@ -703,6 +762,16 @@ const liquidReturns = Vue.computed(() =>
 );
 const closeHistoryEntry = Vue.computed(
   () => financialPosition.value?.liquid.closeHistoryEntry ?? liquid.value.closeHistoryEntry,
+);
+const disbursementHistory = Vue.computed(() =>
+  bitcoinFissions.data.collections
+    .filter(receipt => (receipt.bitcoinEarningsByLiquid?.[liquid.value.liquidId] ?? 0n) > 0n)
+    .toSorted(
+      (left, right) =>
+        right.blockNumber - left.blockNumber ||
+        right.extrinsicIndex - left.extrinsicIndex ||
+        right.collectionIndex - left.collectionIndex,
+    ),
 );
 const fullHistory = Vue.computed(() => {
   const paydowns = market.liquidPaydowns

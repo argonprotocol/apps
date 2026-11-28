@@ -550,7 +550,7 @@ export class StabilizerBuyContracts {
     const index = observations?.findIndex(observation => observation !== null) ?? -1;
     if (index < 0) return;
 
-    const accepted = observations![index]?.prices;
+    const accepted = observations[index]?.prices;
     if (!accepted) return;
 
     const prices: IStabilizerBuyPriceReference = {

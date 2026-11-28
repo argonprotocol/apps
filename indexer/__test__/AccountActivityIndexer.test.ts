@@ -9,7 +9,7 @@ import {
   type FrameSystemEventRecord,
   type GenericEvent,
 } from '@argonprotocol/mainchain';
-import { BlockWatch, type IBlockHeaderInfo } from '@argonprotocol/apps-core';
+import { AccountActivityKind, BlockWatch, type IBlockHeaderInfo } from '@argonprotocol/apps-core';
 import type { ApiDecoration } from '@polkadot/api/types';
 import { AccountActivityIndexer } from '../src/AccountActivityIndexer.ts';
 import { IndexerDb } from '../src/IndexerDb.ts';
@@ -249,31 +249,174 @@ it('attributes a flexibility change to the bond owner as well as the vault opera
   }
 });
 
-it.each(['parent', 'release-event'] as const)('resolves earnings backfill owner from %s when the lot is deleted in the block', async evidence => {
-  const directory = fs.mkdtempSync(Path.join(os.tmpdir(), 'activity-earnings-owner-'));
+it.each(['parent', 'release-event'] as const)(
+  'resolves earnings backfill owner from %s when the lot is deleted in the block',
+  async evidence => {
+    const directory = fs.mkdtempSync(Path.join(os.tmpdir(), 'activity-earnings-owner-'));
+    const db = new IndexerDb(Path.join(directory, 'test.db'));
+    const owner = getOfflineRegistry().createType('AccountId32', new Uint8Array(32).fill(4)).toString();
+    db.recordBlocks([
+      {
+        blockNumber: 1,
+        blockHash: Uint8Array.of(1),
+        specVersion: 160,
+        systemEvents: Uint8Array.of(),
+        accounts: [],
+        vaults: [],
+        vaultOwners: [{ vaultId: 4, address: owner }],
+      },
+    ]);
+    const backfill = {
+      section: 'treasury',
+      method: 'BondLotEarningsBackfilled',
+      data: createHistoricalEventData(160, 'treasury', 'BondLotEarningsBackfilled', {
+        bondLotId: 9,
+        addedFrames: 2,
+        addedEarnings: 2_000_000n,
+      }),
+    } as GenericEvent;
+    const events = [appliedEvent(backfill, 0)];
+    if (evidence === 'release-event')
+      events.push(
+        appliedEvent(
+          {
+            section: 'treasury',
+            method: 'BondLotReleased',
+            data: createHistoricalEventData(160, 'treasury', 'BondLotReleased', {
+              frameId: 10,
+              programId: { Vault: { vaultId: 4 } },
+              bondLotId: 9,
+              accountId: owner,
+              bonds: 10,
+            }),
+          } as GenericEvent,
+          1,
+        ),
+      );
+    const runtime = eventApi(160, new Map([['0x02', events]]), ['0x02']);
+    const parent = eventApi(160, new Map(), [], owner);
+    const client = activityClient({
+      latestBlock: 2,
+      specVersions: new Map([['0x02', 160]]),
+      apis: new Map([
+        ['0x02', runtime.api],
+        ['0x01', parent.api],
+      ]),
+    });
+    const readHeader = vi.spyOn(BlockWatch, 'readHeader').mockReturnValue(header(2));
+    const indexer = new AccountActivityIndexer(db);
+    try {
+      await indexer.start(client.client);
+      await indexer.close({ drain: true });
+      expect(db.findAddressActivity(owner, { activityMask: 1 << 5 })).toMatchObject([
+        { blockNumber: 2, activityMask: 1 << 5 },
+      ]);
+      expect(indexer.coverageGap).toBeUndefined();
+    } finally {
+      readHeader.mockRestore();
+      db.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+it('indexes pool beneficiaries across a report, same-block ownership change and continuation', async () => {
+  const directory = fs.mkdtempSync(Path.join(os.tmpdir(), 'activity-pool-beneficiary-'));
   const db = new IndexerDb(Path.join(directory, 'test.db'));
-  const owner = getOfflineRegistry().createType('AccountId32', new Uint8Array(32).fill(4)).toString();
-  db.recordBlocks([{ blockNumber: 1, blockHash: Uint8Array.of(1), specVersion: 160,
-    systemEvents: Uint8Array.of(), accounts: [], vaults: [], vaultOwners: [{ vaultId: 4, address: owner }] }]);
-  const backfill = { section: 'treasury', method: 'BondLotEarningsBackfilled',
-    data: createHistoricalEventData(160, 'treasury', 'BondLotEarningsBackfilled', {
-      bondLotId: 9, addedFrames: 2, addedEarnings: 2_000_000n,
-    }) } as GenericEvent;
-  const events = [appliedEvent(backfill, 0)];
-  if (evidence === 'release-event') events.push(appliedEvent({ section: 'treasury', method: 'BondLotReleased',
-    data: createHistoricalEventData(160, 'treasury', 'BondLotReleased', { frameId: 10, programId: { Vault: { vaultId: 4 } }, bondLotId: 9, accountId: owner, bonds: 10 }),
-  } as GenericEvent, 1));
-  const runtime = eventApi(160, new Map([['0x02', events]]), ['0x02']);
-  const parent = eventApi(160, new Map(), [], owner);
-  const client = activityClient({ latestBlock: 2, specVersions: new Map([['0x02', 160]]),
-    apis: new Map([['0x02', runtime.api], ['0x01', parent.api]]) });
+  db.recordBlocks([
+    {
+      blockNumber: 1,
+      blockHash: Uint8Array.of(1),
+      specVersion: 162,
+      systemEvents: Uint8Array.of(),
+      accounts: [],
+      vaults: [],
+      vaultOwners: [],
+    },
+  ]);
+  const registry = getOfflineRegistry();
+  const previous = encodeAddress(new Uint8Array(32).fill(31));
+  const current = encodeAddress(new Uint8Array(32).fill(32));
+  const position = { positionManager: `0x${'33'.repeat(20)}`, uniswapNftId: 1n };
+  const replacement = { ...position, uniswapNftId: 2n };
+  const report = {
+    section: 'stabilizerPools',
+    method: 'PositionChangeReported',
+    data: createHistoricalEventData(162, 'stabilizerPools', 'PositionChangeReported', {
+      position,
+      observedAt: {},
+    }),
+  } as GenericEvent;
+  const checkpoint = {
+    section: 'stabilizerPools',
+    method: 'PositionCheckpointed',
+    data: createHistoricalEventData(162, 'stabilizerPools', 'PositionCheckpointed', {
+      positionManager: position.positionManager,
+      tokenId: position.uniswapNftId,
+      checkpoint: { beneficiary: current },
+      outcome: 'Registered',
+    }),
+  } as GenericEvent;
+  const continued = {
+    section: 'stabilizerPools',
+    method: 'PositionContinued',
+    data: createHistoricalEventData(162, 'stabilizerPools', 'PositionContinued', {
+      position,
+      replacement,
+      firstEligibleFrameId: 8,
+    }),
+  } as GenericEvent;
+  const replacementReport = {
+    ...report,
+    data: createHistoricalEventData(162, 'stabilizerPools', 'PositionChangeReported', {
+      position: replacement,
+      observedAt: {},
+    }),
+  } as GenericEvent;
+  const runtime = eventApi(
+    162,
+    new Map([
+      [
+        '0x02',
+        [
+          appliedEvent(report, 0),
+          appliedEvent(checkpoint, 1),
+          appliedEvent(continued, 2),
+          appliedEvent(replacementReport, 3),
+        ],
+      ],
+    ]),
+    ['0x02'],
+  );
+  const parent = eventApi(162, new Map(), []);
+  Object.assign(parent.api.query, {
+    stabilizerPools: {
+      positionCheckpoints: {
+        multi: async () => [
+          registry.createType('Option<PalletStabilizerPoolsPositionCheckpoint>', { beneficiary: previous }),
+        ],
+      },
+    },
+  });
+  const client = activityClient({
+    latestBlock: 2,
+    specVersions: new Map([['0x02', 162]]),
+    apis: new Map([
+      ['0x02', runtime.api],
+      ['0x01', parent.api],
+    ]),
+  });
   const readHeader = vi.spyOn(BlockWatch, 'readHeader').mockReturnValue(header(2));
   const indexer = new AccountActivityIndexer(db);
   try {
     await indexer.start(client.client);
     await indexer.close({ drain: true });
-    expect(db.findAddressActivity(owner, { activityMask: 1 << 5 })).toMatchObject([{ blockNumber: 2, activityMask: 1 << 5 }]);
     expect(indexer.coverageGap).toBeUndefined();
+    for (const beneficiary of [previous, current]) {
+      expect(db.findAddressActivity(beneficiary, { activityMask: AccountActivityKind.StabilizerPool })).toMatchObject([
+        { blockNumber: 2, activityMask: AccountActivityKind.StabilizerPool },
+      ]);
+    }
   } finally {
     readHeader.mockRestore();
     db.close();

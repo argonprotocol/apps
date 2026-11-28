@@ -50,6 +50,8 @@ export function createBitcoinFlowContext(flow: IE2EFlowRuntime, flowName: string
 export type IBitcoinFlowLockState = IBitcoinUnlockReleaseState & {
   isSelectedLockActive: boolean;
   releaseTxid?: string;
+  releaseStatus?: string;
+  releaseError?: string;
 };
 
 export async function readBitcoinLockState(flow: IE2EFlowRuntime, lockUuid?: string): Promise<IBitcoinFlowLockState> {
@@ -68,6 +70,8 @@ export async function readBitcoinLockState(flow: IE2EFlowRuntime, lockUuid?: str
         ...releaseState,
         isSelectedLockActive: !!lock && !refs.bitcoinLocks.isTerminalLock(lock),
         releaseTxid: release?.bitcoinFirstSeenAt ? release.bitcoinTxid : undefined,
+        releaseStatus: release?.status,
+        releaseError: release?.statusError,
       };
     },
     { args: { lockUuid }, timeoutMs: 20_000 },

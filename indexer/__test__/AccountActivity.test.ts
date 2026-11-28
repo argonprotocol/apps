@@ -2,32 +2,96 @@ import { describe, expect, it } from 'vitest';
 import { encodeAddress, getOfflineRegistry } from '@argonprotocol/mainchain';
 import { historicalEventChanges } from '@argonprotocol/runtime-client/events.generated';
 import { toHistoricalEvent } from '@argonprotocol/runtime-client/events';
-import { AccountEventsFilter } from '@argonprotocol/apps-core';
+import { AccountEventsFilter, emptyCollectAmounts } from '@argonprotocol/apps-core';
 import { AccountActivityDecoder, AccountActivityKind, classifyEvent } from '../src/AccountActivity.ts';
 import { createHistoricalEventData } from './helpers/historicalEvents.ts';
 
 const emptyEventData = Object.assign([], { names: [], typeDef: [] });
 
 describe('AccountActivityDecoder', () => {
-  it('collects and indexes a transfer sent through account security for its recipient', () => {
+  it('indexes native account collection for both the owner and recipient across reward sources', () => {
+    const account = encodeAddress(new Uint8Array(32).fill(51));
+    const recipient = encodeAddress(new Uint8Array(32).fill(52));
+    const relayer = encodeAddress(new Uint8Array(32).fill(53));
+    const amounts = {
+      ...emptyCollectAmounts(),
+      bondEarnings: 1n,
+      stakeEarnings: 2n,
+      bitcoinEarnings: 3n,
+      stabilizerPoolEarnings: 4n,
+      stabilizerBuyEarnings: 5n,
+      liquidRepaymentEarnings: 6n,
+      vaultEarnings: 7n,
+      miningEarnings: 8n,
+      miningMints: 9n,
+      miningMicronots: 10n,
+    };
+    const event = {
+      section: 'treasuryPositions',
+      method: 'Collected',
+      data: createHistoricalEventData(162, 'treasuryPositions', 'Collected', { account, recipient, amounts }),
+    };
+    const mask =
+      AccountActivityKind.AccountBalance |
+      AccountActivityKind.Transfer |
+      AccountActivityKind.BondPosition |
+      AccountActivityKind.BitcoinLock |
+      AccountActivityKind.StabilizerPool |
+      AccountActivityKind.StabilizerBuy |
+      AccountActivityKind.VaultRevenue |
+      AccountActivityKind.MiningSeat;
+    const result = new AccountActivityDecoder().decode({
+      eventGroups: [{ sourceAccount: relayer, extrinsicIndex: 1, extrinsicEvents: [event] }],
+      specVersion: 162,
+    });
+    expect(result.accounts).toEqual(
+      expect.arrayContaining([
+        { address: account, mask },
+        { address: recipient, mask },
+      ]),
+    );
+    expect(result.accounts.some(entry => entry.address === relayer)).toBe(false);
+  });
+  it.each([161, 162])('collects and indexes a secured transfer with runtime %s fee events', spec => {
     const from = encodeAddress(new Uint8Array(32).fill(41));
     const to = encodeAddress(new Uint8Array(32).fill(42));
+    const miner = encodeAddress(new Uint8Array(32).fill(43));
     const events = [
       {
         section: 'balances',
         method: 'Transfer',
-        data: createHistoricalEventData(161, 'balances', 'Transfer', { from, to, amount: 25_000_000n }),
+        data: createHistoricalEventData(spec, 'balances', 'Transfer', { from, to, amount: 25_000_000n }),
       },
       {
         section: 'accountSecurity',
         method: 'Executed',
-        data: createHistoricalEventData(161, 'accountSecurity', 'Executed', {
+        data: createHistoricalEventData(spec, 'accountSecurity', 'Executed', {
           account: from,
           nonce: 0n,
           result: { Ok: null },
         }),
       },
     ];
+    if (spec === 162) {
+      events.push(
+        {
+          section: 'treasuryPositions',
+          method: 'CollectFunded',
+          data: createHistoricalEventData(spec, 'treasuryPositions', 'CollectFunded', {
+            amounts: { ...emptyCollectAmounts(), miningEarnings: 50n },
+          }),
+        },
+        {
+          section: 'treasuryPositions',
+          method: 'CollectAccrued',
+          data: createHistoricalEventData(spec, 'treasuryPositions', 'CollectAccrued', {
+            account: miner,
+            source: 'MiningEarnings',
+            amount: 50n,
+          }),
+        },
+      );
+    }
     const filter = new AccountEventsFilter(to, [to]);
     filter.process(
       events.map(event => ({
@@ -42,12 +106,14 @@ describe('AccountActivityDecoder', () => {
     expect(
       new AccountActivityDecoder().decode({
         eventGroups: [{ extrinsicIndex: 0, extrinsicEvents: events }],
-        specVersion: 161,
+        specVersion: spec,
       }).accounts,
-    ).toEqual([
-      { address: from, mask: AccountActivityKind.Transfer },
-      { address: to, mask: AccountActivityKind.Transfer },
-    ]);
+    ).toEqual(
+      expect.arrayContaining([
+        { address: from, mask: AccountActivityKind.Transfer },
+        { address: to, mask: AccountActivityKind.Transfer },
+      ]),
+    );
   });
 
   it('indexes a swap settlement and reward history for the Argon recipient', () => {
@@ -141,8 +207,18 @@ describe('AccountActivityDecoder', () => {
     for (const method of globalEvents) {
       expect(classifyEvent({ section: 'stabilizerBuys', method, data: emptyEventData } as any)).toBe(0);
     }
-    for (const method of ['PoolRegistered', 'PositionCheckpointed']) {
-      expect(classifyEvent({ section: 'stabilizerPools', method, data: emptyEventData } as any)).toBe(0);
+    expect(classifyEvent({ section: 'stabilizerPools', method: 'PoolRegistered', data: emptyEventData } as any)).toBe(
+      0,
+    );
+    for (const method of [
+      'PositionCheckpointed',
+      'PositionChangeReported',
+      'PositionContinued',
+      'PositionEarningsAccrued',
+    ]) {
+      expect(classifyEvent({ section: 'stabilizerPools', method, data: emptyEventData } as any)).toBe(
+        AccountActivityKind.StabilizerPool,
+      );
     }
     expect(
       classifyEvent({ section: 'ethereumVerifier', method: 'GloasForkScheduled', data: emptyEventData } as any),
@@ -287,6 +363,7 @@ describe('AccountActivityDecoder', () => {
       vaults: [],
       vaultOwners: [],
       bondLots: [],
+      stabilizerPoolPositions: [],
       bitcoinLocks: [],
       bitcoinLockOwners: [],
       mintingAuthorities: [],
@@ -815,4 +892,8 @@ const ignoredTreasuryMethods = [
   'CouldNotDistributeEarningsToBondLot',
   'CouldNotTransferToTreasuryReserves',
   'FrameEarningsDistributed',
+  'FrameEarningsAllocated',
+  'CouldNotFundBidPool',
+  'CouldNotFundReserveTopup',
+  'RewardTaperingPolicyConfigured',
 ];

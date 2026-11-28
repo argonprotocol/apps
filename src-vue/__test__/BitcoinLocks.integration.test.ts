@@ -1,3 +1,5 @@
+import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
+import { EarningsCollect } from '../lib/EarningsCollect.ts';
 import { integrationNetwork as sharedNetwork } from '@argonprotocol/apps-core/__test__/integration.setup.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -448,7 +450,7 @@ describe.skipIf(skipE2E).sequential('BitcoinLocks integration', { timeout: 240e3
             inputUtxoIds,
           });
 
-          await collectVaultSignatureFromAlert(operator.myVault, 0);
+          await collectVaultSignatureFromAlert(operator, 0);
           const broadcastingRelease = await waitFor(60e3, 'multi-input release broadcast', async () => {
             await restarted!.bitcoinLocks.releases.syncLockVaultCosign(restoredLock);
             await restarted!.bitcoinLocks.releases.reconcileLockRelease(restoredLock, false);
@@ -495,10 +497,9 @@ describe.skipIf(skipE2E).sequential('BitcoinLocks integration', { timeout: 240e3
           expect(completed.currentRelease.bitcoinTxid).toBe(broadcastingRelease.bitcoinTxid);
           const runtimeClient = await restarted.clients.get(false);
           const retainedLock = await BitcoinLock.get(runtimeClient, restoredLock.lockId!);
-          const specVersion = runtimeClient.runtimeVersion.specVersion.toNumber();
           expect(retainedLock).toMatchObject({
             fundedSatoshis: changeSatoshis,
-            securitizedSatoshis: specVersion === 161 ? changeSatoshis - fissionSatoshis : changeSatoshis,
+            securitizedSatoshis: changeSatoshis - fissionSatoshis,
             fissionedSatoshis: fissionSatoshis,
           });
           expect(await BitcoinFission.getAllByOwner(runtimeClient, txSigner.address)).toEqual([
@@ -675,7 +676,7 @@ describe.skipIf(skipE2E).sequential('BitcoinLocks integration', { timeout: 240e3
         await returnTx.txResult.waitForFinalizedBlock;
         await returnTx.waitForPostProcessing;
 
-        await collectVaultSignatureFromAlert(operator.myVault, 1);
+        await collectVaultSignatureFromAlert(operator, 1);
 
         const returningRelease = await waitFor(
           60e3,
@@ -934,9 +935,10 @@ async function createLock(
 }
 
 async function collectVaultSignatureFromAlert(
-  operatorVault: MyVault,
+  operator: TestHarness,
   expectedOrphanSignatureCount: number,
 ): Promise<void> {
+  const operatorVault = operator.myVault;
   const notice = await waitFor(30e3, 'vault signature alert', () => {
     const current = operatorVault.collectBuilder.getNotice();
     if (!current?.signatureCount) return;
@@ -947,7 +949,16 @@ async function collectVaultSignatureFromAlert(
   expect(notice.signatureCount).toBeGreaterThanOrEqual(1);
   expect(notice.orphanSignatureCount).toBe(expectedOrphanSignatureCount);
 
-  const collectTx = await operatorVault.collect({ moveTo: MoveTo.DefaultArgon });
+  const collectTx = await new EarningsCollect(
+    operatorVault,
+    operator.transactionTracker,
+    new WalletsForArgon({
+      walletKeys: operator.walletKeys,
+      dbPromise: Promise.resolve(operator.db),
+      blockWatch: operator.miningFrames.blockWatch,
+      currency: operator.currency,
+    }),
+  ).collectVault({ moveTo: MoveTo.DefaultArgon });
   if (!collectTx) throw new Error('Expected the vault signature alert to produce a collect transaction.');
   await collectTx.txResult.waitForFinalizedBlock;
 }

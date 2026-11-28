@@ -1,3 +1,4 @@
+import { emptyCollectAmounts } from '@argonprotocol/apps-core';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import * as Vue from 'vue';
 import { fn, mocked, within } from 'storybook/test';
@@ -100,6 +101,25 @@ export const CurrentAndPriorRecords: Story = {
         micronotCollateral: 2_000_000n,
       }),
     ];
+
+    const collected = createTransaction(11, ExtrinsicType.EarningsCollect, {});
+    collected.blockExtrinsicEventsJson = [
+      {
+        section: 'treasuryPositions',
+        method: 'Collected',
+        data: {
+          account: collected.accountAddress,
+          recipient: collected.accountAddress,
+          amounts: {
+            ...emptyCollectAmounts(),
+            bondEarnings: 12_000_000n,
+            miningEarnings: 6_000_000n,
+            miningMicronots: 125_000n,
+          },
+        },
+      },
+    ];
+    transactions.push(collected);
 
     mocked(getDbPromise).mockReturnValue(
       Promise.resolve({

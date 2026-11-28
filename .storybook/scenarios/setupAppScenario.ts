@@ -1,5 +1,7 @@
+import { useEarnings } from '../../src-vue/stores/earnings.ts';
 import * as Vue from 'vue';
 import {
+  emptyCollectAmounts,
   BondLot,
   TreasuryRewards,
   defaultMicrogonsPer,
@@ -271,6 +273,7 @@ export function setupAppScenario({
     minimumRatchetPercent: 5n,
     readiness: 'ready' as const,
     financialRevision: 1,
+    collections: [],
   });
   bitcoinFissions.load = fn(async () => undefined);
   Object.defineProperty(bitcoinFissions, 'currentLoadPromise', {
@@ -302,6 +305,7 @@ export function setupAppScenario({
       botActivityLastBlockNumber: 0,
       latestFrameId: 0,
     },
+    financialArgonotPrices: new Map([[9_999, 2_000_000n]]),
     activeSeats: {
       seatCount: 0,
       microgonsBidTotal: 0n,
@@ -315,6 +319,24 @@ export function setupAppScenario({
       microgonValueRemaining: 0n,
     },
   });
+  mocked(useEarnings).mockReturnValue(
+    Vue.reactive({
+      accounts: [],
+      pendingCollections: [],
+      failedCollections: [],
+      collectionHistory: [],
+      isSupported: false,
+      available: emptyCollectAmounts(),
+      collected: emptyCollectAmounts(),
+      totalMicrogons: 0n,
+      argonotPriceMicrogons: 2_000_000n,
+      hasEarnings: false,
+      hasPoolPositions: false,
+      canSettlePoolEarnings: false,
+      earningsStartFrame: 1,
+      hasMoreIndexedEarnings: false,
+    }) as unknown as ReturnType<typeof useEarnings>,
+  );
   mocked(getTransactionTracker, { partial: true }).mockReturnValue({
     data: { txInfos: [], txInfosByType: {} },
     load: fn(async () => undefined),

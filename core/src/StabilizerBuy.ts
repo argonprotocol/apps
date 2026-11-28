@@ -65,14 +65,12 @@ export class StabilizerBuy {
   }
 
   public static async getForAccount(client: ArgonCurrentQueryClient, account: string) {
-    const entriesQuery = client.query.stabilizerBuys.buysByAccountAndFrame.entries(account);
-    if (!entriesQuery) throw new StabilizerBuysUnavailableError();
-
     const [entries, buys, repaymentEntries] = await Promise.all([
-      entriesQuery,
-      client.query.stabilizerBuys.payoutStateByAccount(account),
+      client.query.stabilizerBuys.buysByAccountAndFrame.entries(account),
+      this.getPayoutState(client, account),
       client.query.stabilizerBuys.liquidRepaysByAccountAndGatewayNonce.entries(account),
     ]);
+    if (!entries) throw new StabilizerBuysUnavailableError();
     if (!buys) throw new StabilizerBuysUnavailableError();
 
     const liquidRepayments: LiquidRepayment[] = [];
@@ -102,6 +100,20 @@ export class StabilizerBuy {
 
     positions.sort((a, b) => b.admissionFrame - a.admissionFrame);
     return { ...buys, positions };
+  }
+
+  public static async getPayoutState(client: ArgonCurrentQueryClient, account: string) {
+    const payout = await client.query.stabilizerBuys.payoutStateByAccount(account);
+    if (payout) return payout;
+
+    const [position, nextPayoutFrame] = await Promise.all([
+      client.query.treasuryPositions.positionsByAccount(account),
+      client.query.stabilizerBuys.nextSettlementFrameByAccount(account),
+    ]);
+    return {
+      payableReward: position && 'collectAccrued' in position ? position.collectAccrued.stabilizerBuyEarnings : 0n,
+      nextPayoutFrame,
+    };
   }
 
   public static async getBids(client: ArgonCurrentQueryClient, admissionFrame: number) {
@@ -178,13 +190,11 @@ export class StabilizerBuy {
   public static async getSettledAuctions(client: ArgonCurrentQueryClient, admissionFrames: number[]) {
     if (!admissionFrames.length) return new Map<number, Auction>();
 
-    const queuedQuery = client.query.stabilizerBuys.auctionAllocationQueue.keys();
-    if (!queuedQuery) throw new StabilizerBuysUnavailableError();
-
     const [queued, auctions] = await Promise.all([
-      queuedQuery,
+      client.query.stabilizerBuys.auctionAllocationQueue.keys(),
       Promise.all(admissionFrames.map(async frame => client.query.stabilizerBuys.auctions(frame))),
     ]);
+    if (!queued) throw new StabilizerBuysUnavailableError();
     const pendingFrames = new Set(queued.map(key => Number(BigInt(key.args[0].orderedId))));
     const settled = new Map<number, Auction>();
     for (const [index, auction] of auctions.entries()) {

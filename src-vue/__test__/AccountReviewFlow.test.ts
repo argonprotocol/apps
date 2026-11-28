@@ -71,11 +71,15 @@ it.each([
       'BitcoinLiquid.grantedLiquidity-1': displayIsCurrent ? '₳120.00' : '₳20.00',
       'BitcoinLiquid.details.receivedLiquidity': displayIsCurrent ? '₳60.00' : '₳20.00',
       'BitcoinLiquid.details.return': '10%',
-      'BitcoinLiquid.details.totalFees': '₳1.00',
+      'BitcoinLiquid.details.disbursements': '₳0.00',
       BitcoinLiquidDetailOverlay: 'Bitcoin Liquid Details',
     };
     vi.stubGlobal('document', {
-      querySelector: (selector: string) => ({ textContent: texts[selector.match(/data-testid="([^"]+)"/)?.[1] ?? ''] }),
+      querySelector: (selector: string) => {
+        const text = texts[selector.match(/data-testid="([^"]+)"/)?.[1] ?? ''];
+        if (text === undefined) return null;
+        return { textContent: text };
+      },
     });
 
     const data = new Map<string, unknown>();

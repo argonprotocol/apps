@@ -28,8 +28,8 @@ export function createHistoricalEventData(
   }
 
   const fields = Object.entries(declarations[0]);
-  const registry = specVersion === 161 ? getOfflineRegistry() : new TypeRegistry();
-  if (specVersion !== 161) {
+  const registry = specVersion === 162 ? getOfflineRegistry() : new TypeRegistry();
+  if (specVersion !== 162) {
     const metadata =
       Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${specVersion}`))?.[1] ??
       historicalMetadata[specVersion];

@@ -9,8 +9,7 @@ import { CrosschainHistory, type ICrosschainHistoryRecord } from '../../../src-v
 import { createKnownCrosschainSourceIdentities } from '../../../src-vue/lib/CrosschainTransferView.ts';
 import type { IMintingAuthorityAuthorization } from '../../../src-vue/lib/MintingAuthorities.ts';
 import type { IVaultCollectNotice } from '../../../src-vue/lib/VaultCollectBuilder.ts';
-import VaultAlert from '../../../src-vue/alerts/VaultAlert.vue';
-import VaultCollectOverlay from '../../../src-vue/overlays/VaultCollectOverlay.vue';
+import CollectOverlay from '../../../src-vue/overlays/CollectOverlay.vue';
 import CrosschainTransfers from '../../../src-vue/screens/CrosschainTransfers.vue';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
 import {
@@ -98,22 +97,10 @@ export const CouncilAppliedOnEthereum: Story = {
   beforeEach: () => setupCouncilApprovalScenario(7n),
 };
 
-export const PendingTipAlert: Story = {
-  render: () => ({
-    components: { VaultAlert },
-    setup: () => ({ notice: pendingTipNotice }),
-    template: '<div class="w-screen"><VaultAlert :notice="notice" variant="bar" /></div>',
-  }),
-  beforeEach: () => {
-    setupAppScenario({ selectedTab: TopTab.CrosschainTransfers, config: { hasActivatedCrosschain: true } });
-    selectUsdCurrency();
-  },
-};
-
 export const PendingAuthorizationOverlay: Story = {
   render: () => ({
-    components: { VaultCollectOverlay },
-    template: '<VaultCollectOverlay />',
+    components: { CollectOverlay },
+    template: '<CollectOverlay />',
   }),
   beforeEach: () => {
     setupAppScenario({ selectedTab: TopTab.CrosschainTransfers, config: { hasActivatedCrosschain: true } });

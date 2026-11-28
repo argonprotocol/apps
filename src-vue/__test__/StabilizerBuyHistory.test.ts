@@ -7,6 +7,7 @@ import { getOfflineRegistry } from '@argonprotocol/mainchain';
 import {
   createTypedEventEmitter,
   JsonExt,
+  emptyCollectAmounts,
   type IEthereumGatewayCatchUpRequest,
   type StabilizerBuy,
   type BlockWatch,
@@ -30,7 +31,12 @@ import {
   type IStabilizerBuyRecord,
 } from '../interfaces/IStabilizerBuyPurchase.ts';
 import { getGatewayActivityWaitEstimateMs, toArgonAccountIdHex } from '../lib/EthereumClient.ts';
-import { createStabilizerBuyFinancialPositions } from '../lib/financials/StabilizerBuys.ts';
+import {
+  createStabilizerBuyFinancialPositions,
+  createStabilizerCollectionReturns,
+} from '../lib/financials/StabilizerBuys.ts';
+import { calculateRecognizedPerformance } from '../lib/financials/collections.ts';
+import { readCollectionReceipts } from '../lib/WalletsForArgon.ts';
 import { calculatePositionReturn, reduceFinancialPositions } from '../lib/financials/index.ts';
 import { getStabilizerBuyBidNotice } from '../lib/Alerts.ts';
 import { findAddressActivity } from '../lib/IndexerClient.ts';
@@ -201,7 +207,7 @@ describe('Stabilizer purchase history and total returns', () => {
       eligibleRewardPercent: BigNumber(0.05),
       microgonsAtTargetPerBtc: BigNumber(68_000_000_000),
       purchaseRValue: BigNumber(0.75),
-      priceWindow: { nextFrame: 12n, nextTick: 10n, rValueHighWater: BigNumber(0.75) },
+      priceWindow: { nextFrame: 12, nextTick: 10n, rValueHighWater: BigNumber(0.75) },
     });
     chain.framePrices.set(12, { firstTick: 10n, endTick: null, rValue: BigNumber(0.75) });
     chain.advance(10, 0n, 0n, 12);
@@ -853,6 +859,17 @@ describe('Stabilizer purchase history and total returns', () => {
       hasPayout: false,
     },
     {
+      name: 'runtime 162 repayment accrual followed by account collection',
+      runtime: 162,
+      burned: 95_000_000n,
+      ordinary: 50_000_000n,
+      refund: 5_000_000n,
+      bonus: 5_000_000n,
+      award: 5_000_000n,
+      paidAward: 5_000_000n,
+      hasPayout: true,
+    },
+    {
       name: 'unreceivable ordinary reward',
       burned: 99_999_999n,
       ordinary: 0n,
@@ -873,6 +890,8 @@ describe('Stabilizer purchase history and total returns', () => {
       hasPayout: true,
     },
   ])('reconciles $name as repayment capital, wallet refunds and actual rewards across restart', async scenario => {
+    const usesCollect = 'runtime' in scenario;
+    if (usesCollect) chain.runtime.specVersion = 162;
     const purchase = {
       ...chain.purchase,
       data: { ...chain.purchase.data, purchase: { ...chain.purchase.data.purchase, repayLiquidId: 3 } },
@@ -947,7 +966,7 @@ describe('Stabilizer purchase history and total returns', () => {
           data: {
             account: chain.accountId,
             principal: scenario.ordinary + scenario.refund,
-            reward: scenario.paidAward + scenario.bonus,
+            reward: usesCollect ? scenario.bonus : scenario.paidAward + scenario.bonus,
           },
         }),
       );
@@ -995,15 +1014,56 @@ describe('Stabilizer purchase history and total returns', () => {
     chain.advance(12, scenario.ordinary, scenario.award);
     await buys.refresh(block(12));
     chain.liquidRepayments.clear();
-    chain.advance(14, 0n, 0n);
+    chain.advance(14, 0n, usesCollect ? scenario.award : 0n);
     // Even if the supplied total hold is unchanged, missing known claims cannot pass validation.
     await expect(buys.readAccountSnapshot(account, block(14))).rejects.toThrow('finalized');
     await buys.refresh(block(14));
     await buys.refresh(block(14));
+    if (usesCollect) {
+      await buys.recoverHistory(14);
+      expect(buys.data.frameRewards[0].payout).toBeUndefined();
+      expect(buys.data.frameRewards[0].paidReward ?? 0n).toBe(0n);
+      expect(buys.snapshot.payableReward).toBe(scenario.award);
+      expect(buys.data.buys.find(buy => buy.repayLiquidId === 3)?.purchaseArgonReleaseBlockNumber).toBe(14);
+      expect(buys.snapshot.hasPendingHistoryGap).toBe(false);
+      chain.events.set(15, [
+        eventRecord({
+          section: 'treasuryPositions',
+          method: 'Collected',
+          data: {
+            account: chain.accountId,
+            recipient: chain.accountId,
+            amounts: {
+              ...emptyCollectAmounts(),
+              stabilizerBuyEarnings: scenario.award,
+              liquidRepaymentEarnings: scenario.bonus,
+            },
+          },
+        }),
+      ]);
+      chain.advance(15, 0n, 0n);
+      await buys.refresh(block(15));
+      expect(buys.snapshot.payableReward).toBe(0n);
+      expect(buys.data.frameRewards[0].paidReward).toBe(scenario.award);
+      expect(buys.data.frameRewards[0].payout?.blockNumber).toBe(15);
+      expect(buys.data.buys.find(buy => buy.repayLiquidId === 3)?.purchaseArgonReleaseBlockNumber).toBe(14);
+    }
+    const receipts = usesCollect ? readCollectionReceipts(block(15), chain.events.get(15)!, [chain.accountId]) : [];
+    const returnCheckpoints = createStabilizerCollectionReturns(buys.snapshot, receipts);
+    if (usesCollect) {
+      expect(returnCheckpoints[0].investments?.[0]).toMatchObject({
+        startingCapital: 135_000_000n,
+        endingCapital: 160_000_000n,
+        termDays: 30,
+      });
+      const apy = calculateRecognizedPerformance(returnCheckpoints)!.apy!;
+      expect(Math.log1p(apy / 100)).toBeCloseTo(Math.log(160 / 135) * (365 / 30));
+    }
     await buys.close();
     buys = new StabilizerBuys(chain.watch, chain.accountId, Promise.resolve(db));
     await buys.load();
-    await buys.recoverHistory(14);
+    await buys.recoverHistory(usesCollect ? 15 : 14);
+    expect(createStabilizerCollectionReturns(buys.snapshot, receipts)).toEqual(returnCheckpoints);
 
     expect(buys.data.buys.every(buy => buy.status === StabilizerBuyStatus.Complete)).toBe(true);
     const repaid = buys.data.buys.find(buy => buy.repayLiquidId === 3)!;
@@ -1213,7 +1273,7 @@ describe('Stabilizer purchase history and total returns', () => {
       release = resolve;
     });
     const read = chain.watch.getEventsWithSpec.bind(chain.watch);
-    vi.spyOn(chain.watch, 'getEventsWithSpec').mockImplementation(async header => {
+    vi.spyOn(chain.watch, 'getEventsWithSpec').mockImplementationOnce(async header => {
       await barrier;
       return read(header);
     });
@@ -1570,6 +1630,8 @@ function chainHistory() {
   } satisfies StabilizerBuy['purchase'];
   const market = { price: undefined as BigNumber | undefined, biddingOpen: false, competingBasis: 0n };
   let payableReward = 0n;
+  const runtime = { specVersion: 161 };
+  const collectRegistry = getOfflineRegistry();
   let head = block(10);
   const headers = new Map([[head.blockNumber, head]]);
   const purchase: Extract<HistoricalEvent, { method: 'TransferToArgonFromSwapSettled' }> = {
@@ -1723,6 +1785,12 @@ function chainHistory() {
       },
     },
     query: {
+      treasuryPositions: {
+        positionsByAccount: async () =>
+          collectRegistry.createType('Option<PalletTreasuryPositionsPosition>', {
+            collectAccrued: { stabilizerBuyEarnings: payableReward },
+          }),
+      },
       bitcoinFissions: {
         rValueHighWaterByFrame: {
           multi: async (keys: readonly string[]) => keys.map(key => framePrices.get(Number(BigInt(key))) ?? null),
@@ -1811,7 +1879,8 @@ function chainHistory() {
               repayment,
             ]),
         },
-        payoutStateByAccount: async () => ({ payableReward, nextPayoutFrame: 42 }),
+        payoutStateByAccount: async () => (runtime.specVersion === 161 ? { payableReward, nextPayoutFrame: 42 } : null),
+        nextSettlementFrameByAccount: async () => 42,
       },
     },
   };
@@ -1839,20 +1908,27 @@ function chainHistory() {
     getEvents: async (header: IBlockHeaderInfo) => events.get(header.blockNumber) ?? [],
     getEventsWithSpec: async (header: IBlockHeaderInfo) => ({
       events: events.get(header.blockNumber) ?? [],
-      specVersion: 161,
+      specVersion: runtime.specVersion,
       api,
     }),
     withBackgroundArchiveRead: async <T>(read: () => Promise<T>) => read(),
   } as unknown as BlockWatch;
   vi.mocked(findAddressActivity).mockImplementation(async (_address, range) => ({
     asOfBlock: range?.toBlock ?? head.blockNumber,
-    definitionVersion: 5,
+    definitionVersion: 6,
     blocks: [...events.keys()]
       .filter(height => height > (range?.afterBlock ?? 0) && height <= (range?.toBlock ?? head.blockNumber))
       .map(height => {
         const records = events.get(height)!;
         let activityMask = 0;
-        if (records.some(({ event }) => event.section === 'stabilizerBuys' || event.section === 'crosschainTransfer')) {
+        if (
+          records.some(
+            ({ event }) =>
+              event.section === 'stabilizerBuys' ||
+              event.section === 'crosschainTransfer' ||
+              event.section === 'treasuryPositions',
+          )
+        ) {
           activityMask |= 1 << 14;
         }
         if (records.some(({ event }) => event.section === 'transactionPayment')) activityMask |= 1 << 11;
@@ -1860,7 +1936,7 @@ function chainHistory() {
         return {
           blockNumber: height,
           blockHash: block(height).blockHash,
-          specVersion: 161,
+          specVersion: runtime.specVersion,
           activityMask,
         };
       })
@@ -1878,6 +1954,7 @@ function chainHistory() {
     registry,
     api,
     rawApi,
+    runtime,
     maturingKeys,
     pendingAuctionKey,
     nativePurchase,

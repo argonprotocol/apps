@@ -1,4 +1,4 @@
-import { runtimeClient, type BitcoinLocksLocksByIdResult } from '@argonprotocol/runtime-client';
+import { runtimeClient, type CurrentRuntimeQueries, type RuntimeQueryResult } from '@argonprotocol/runtime-client';
 import { Vault, type BlockWatch, type ArgonClient, type TxSigner, type Vaults } from '@argonprotocol/apps-core';
 import BigNumber from 'bignumber.js';
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
@@ -34,14 +34,15 @@ describe('Liquid Bitcoin rate freshness', () => {
     ];
     const runtimeLock = {
       vaultId: 1,
-      securitizationBasis: { satoshis: 1_000n, microgonsAtTargetPerBtc: guaranteeRate },
-      securitizationCoverageMicrogons: 1_200_000n,
-      securitizationTick: 70,
+      cosignerGuarantee: {
+        basis: { satoshis: 1_000n, microgonsAtTargetPerBtc: guaranteeRate, tick: 70 },
+        guaranteedMicrogons: 1_200_000n,
+        fundHoldExtensions: {},
+      },
       fundedSatoshis: 2_000n,
       fundingUtxos: [],
       fissionedSatoshis: 900n,
       ownerAccount,
-      securitizationRatio: new BigNumber(1),
       securityFees: 0n,
       couponPaidFees: 0n,
       vaultPubkey: '0x02',
@@ -51,12 +52,11 @@ describe('Liquid Bitcoin rate freshness', () => {
       vaultClaimHeight: 10_000,
       openClaimHeight: 10_100,
       createdAtHeight: 1,
-      securitizationHoldExpirationBitcoinHeight: 10,
+      securitizationHoldExpirationBitcoinHeight: null,
       utxoScriptPubkey: { type: 'P2WSH', value: { wscriptHash: '0x' + '00'.repeat(32) } },
       isFlexible: false,
-      fundHoldExtensions: {},
       createdAtArgonBlock: 1,
-    } satisfies NonNullable<BitcoinLocksLocksByIdResult>;
+    } satisfies NonNullable<RuntimeQueryResult<CurrentRuntimeQueries['bitcoinLocks']['locksById']>>;
     const registry = getOfflineRegistry();
     const snapshot = {
       registry,
@@ -88,9 +88,14 @@ describe('Liquid Bitcoin rate freshness', () => {
                   satoshis: 900n,
                   microgonsAtTargetPerBtc: guaranteeRate,
                   liquidityPromised: 1_080_000n,
+                  cosignerGuarantee: {
+                    basis: { satoshis: 900n, microgonsAtTargetPerBtc: guaranteeRate, tick: 70 },
+                    guaranteedMicrogons: 1_080_000n,
+                    fundHoldExtensions: {},
+                  },
                   createdAtArgonBlock: 1,
                   ratchetNumber: 0,
-                  lastRatchetTick: 70,
+                  lastRatchetPriceTick: 70,
                   lastUpdatedArgonBlock: 1,
                 },
               ],
@@ -111,10 +116,9 @@ describe('Liquid Bitcoin rate freshness', () => {
         vaultId: 1,
         operatorAccountId: 'synthetic-vault-operator',
         securitization: 2_400_000n,
-        securitizationLocked: 1_200_000n,
+        securitizationLocked: 2_280_000n,
         flexibleSecuritizationLocked: 0n,
         reservedSecuritizationSpace: 0n,
-        securitizationRatio: new BigNumber(1),
         terms: { bitcoinBaseFee: 0n, bitcoinAnnualPercentRate: new BigNumber(0.01) },
       }),
     );
@@ -137,24 +141,30 @@ describe('Liquid Bitcoin rate freshness', () => {
 
   afterEach(() => vi.restoreAllMocks());
 
-  it('includes a 20-tick-old guarantee rate and excludes it at 21 ticks from Max and replacement', async () => {
-    const retained = { allocations: [{ lock, satoshis: 100n }], txSigner, client };
+  it('quotes new Liquids after the price of an existing Fission guarantee expires', async () => {
+    const input = { allocations: [{ lock, satoshis: 100n }], txSigner, client };
     const growth = { allocations: [{ lock, satoshis: 500n }], txSigner, client };
 
-    expect((await operation.preview(retained)).maximumSatoshisByLockId[7]).toBe(1_100n);
-    expect((await operation.preview(growth)).microgonsAtTargetPerBtc).toBe(currentRate);
-
-    currentTick = 101;
-    expect((await operation.preview(retained)).maximumSatoshisByLockId[7]).toBe(433n);
-    await expect(operation.preview(growth)).rejects.toMatchObject({
-      maximumSatoshisByLockId: { 7: 433n },
+    expect(await operation.preview(input)).toMatchObject({
+      maximumSatoshisByLockId: { 7: 1_100n },
+      liquidityMicrogons: 110_000n,
+      microgonsAtTargetPerBtc: currentRate,
+      microgonsAtTargetPerBtcTick: 100,
     });
 
+    currentTick = 101;
+    expect((await operation.preview(growth)).liquidityMicrogons).toBe(550_000n);
+
     currentTick = priceIndexTick = 111;
-    rateHistory = [[111n, currentRate]];
-    await expect(operation.preview(growth)).rejects.toThrow(
-      'Synthetic Vault: Existing Liquids need a Bitcoin price that is no longer available.',
-    );
+    rateHistory = [
+      [90n, 180_000_000_000n],
+      [100n, currentRate],
+    ];
+    expect(await operation.preview(growth)).toMatchObject({
+      maximumSatoshisByLockId: { 7: 1_100n },
+      liquidityMicrogons: 550_000n,
+      microgonsAtTargetPerBtc: currentRate,
+    });
   });
 
   it('uses a fresh current index without changing an unchanged rate’s historical tick', async () => {

@@ -1,3 +1,5 @@
+import { EarningsCollect } from '../../src-vue/lib/EarningsCollect.ts';
+import { WalletsForArgon } from '../../src-vue/lib/WalletsForArgon.ts';
 import { submitAndFinalize } from '@argonprotocol/apps-core/__test__/helpers/mainchain.ts';
 import { runtimeClient, type LiveRuntimeQueries } from '@argonprotocol/runtime-client';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -88,6 +90,7 @@ export class AppVaultOperator {
   public readonly walletKeys: WalletKeys;
   public readonly config: Config;
   public readonly myVault: MyVault;
+  public readonly collect: EarningsCollect;
   public readonly globalCouncil: GlobalCouncil;
   public readonly mintingAuthorities: MintingAuthorities;
   public readonly transactionTracker: TransactionTracker;
@@ -98,6 +101,7 @@ export class AppVaultOperator {
     miningFrames: MiningFrames;
     config: Config;
     myVault: MyVault;
+    collect: EarningsCollect;
     globalCouncil: GlobalCouncil;
     mintingAuthorities: MintingAuthorities;
     transactionTracker: TransactionTracker;
@@ -113,6 +117,7 @@ export class AppVaultOperator {
     this.#miningFrames = args.miningFrames;
     this.config = args.config;
     this.myVault = args.myVault;
+    this.collect = args.collect;
     this.globalCouncil = args.globalCouncil;
     this.mintingAuthorities = args.mintingAuthorities;
     this.transactionTracker = args.transactionTracker;
@@ -248,6 +253,12 @@ export class AppVaultOperator {
       miningFrames,
       config,
       myVault,
+      collect: new EarningsCollect(
+        myVault,
+        transactionTracker,
+        new WalletsForArgon({ walletKeys, dbPromise, blockWatch: miningFrames.blockWatch, currency }),
+        () => serverApiClient,
+      ),
       globalCouncil,
       mintingAuthorities,
       transactionTracker,
@@ -270,6 +281,7 @@ export class AppVaultOperator {
       }
 
       await myVault.load();
+      await actor.collect.load();
       await bitcoinLocks.load();
       await bitcoinFissions.load();
       await Promise.all([bitcoinLockCreate.load(), bitcoinLockResecuritize.load(), bitcoinLiquidCreate.load()]);
@@ -731,7 +743,7 @@ export class AppVaultOperator {
           (notice?.councilApprovalCount ?? 0) > 0;
 
         if (hasVaultSubmission && !notice?.processing) {
-          const txInfo = await this.myVault.collect({ moveTo: MoveTo.DefaultArgon });
+          const txInfo = await this.collect.collectVault({ moveTo: MoveTo.DefaultArgon });
           await txInfo?.waitForPostProcessing;
         }
       } catch (error) {
@@ -774,7 +786,7 @@ export class AppVaultOperator {
   }
 
   public async approvePendingGatewayUpdates(): Promise<boolean> {
-    const txInfo = await this.myVault.collect({ moveTo: MoveTo.DefaultArgon });
+    const txInfo = await this.collect.collectVault({ moveTo: MoveTo.DefaultArgon });
     if (!txInfo) {
       return false;
     }

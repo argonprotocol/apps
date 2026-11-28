@@ -5,6 +5,8 @@ import {
   type IBitcoinLiabilityFinancialPosition,
   type IBitcoinLiquidFinancialPosition,
   withInvestmentBasis,
+  type IFinancialReturnCheckpoint,
+  type IFinancialActionReturn,
 } from '../../interfaces/IFinancialPosition.ts';
 import type { IBitcoinLockSummary } from '../../interfaces/IBitcoinLockSummary.ts';
 import type { IBitcoinLockRecord } from '../../interfaces/IBitcoinLockRecord.ts';
@@ -18,14 +20,22 @@ import {
   type ArgonApi,
   bigIntMax,
   BitcoinFission,
+  NetworkConfig,
   getPercent,
   SATOSHIS_PER_BITCOIN,
   type Currency,
   type IBitcoinFission,
-  type IPerformanceReturnInput,
   type ICapitalFlow,
 } from '@argonprotocol/apps-core';
 import type { PriceIndex } from '@argonprotocol/mainchain';
+import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
+import {
+  collectionCutoffs,
+  collectionKey,
+  compareReturnLocations,
+  isBeforeCollection,
+  returnCheckpointLocation,
+} from './collections.ts';
 
 const activeBitcoinLockStatuses = [BitcoinLockStatus.LockFunded];
 
@@ -46,11 +56,17 @@ export class BitcoinFinancials {
     private readonly dbPromise: Promise<Db>,
   ) {}
 
-  public async loadSnapshot(args: BitcoinFinancialRecordArgs & { clientAt: ArgonApi }): Promise<{
+  public async loadSnapshot(
+    args: BitcoinFinancialRecordArgs & {
+      clientAt: ArgonApi;
+      collections?: readonly IAccountCollectionRecord[];
+      collectedBitcoinEarnings?: bigint;
+    },
+  ): Promise<{
     positions: BitcoinFinancialRecord[];
     summaries: IBitcoinLockSummary[];
-    hodlingInvestments: IPerformanceReturnInput[];
     currentBitcoinDebt: bigint;
+    returnCheckpoints?: readonly IFinancialReturnCheckpoint[];
   }> {
     const securitizationHistory = await this.dbPromise.then(db =>
       db.bitcoinSecuritizationHistoryTable.getPublishedSnapshot(this.fissions.ownerAccount),
@@ -89,7 +105,16 @@ export class BitcoinFinancials {
         terms: securitizationHistory?.terms,
       });
     });
-    const hodlingInvestments: IPerformanceReturnInput[] = [];
+    const returnCheckpoints =
+      args.collections === undefined
+        ? undefined
+        : createBitcoinReturnCheckpoints({
+            collections: args.collections,
+            account: this.fissions.ownerAccount,
+            fissions,
+            terms: securitizationHistory?.terms ?? [],
+            summaries,
+          });
     let currentBitcoinDebt = 0n;
 
     for (const summary of summaries) {
@@ -97,33 +122,6 @@ export class BitcoinFinancials {
 
       if (this.locks.isLockFunded(lock) && lock.lockId !== undefined && activeLiquidLockIds.has(lock.lockId)) {
         currentBitcoinDebt += summary.unlockAmount;
-      }
-      if (
-        !lock.isHistoryRecoveryPending &&
-        (this.locks.isLockFunded(lock) || this.locks.isReleaseStatus(lock)) &&
-        lock.lockId !== undefined
-      ) {
-        let startingCapital = 0n;
-        let hodlingSatoshis = 0n;
-
-        for (const fission of fissionsByLockId.get(lock.lockId) ?? []) {
-          const opening = fission.ratchets[0];
-          if (opening) {
-            startingCapital += getFissionTargetValue(fission, opening.microgonsAtTargetPerBtc, opening.source);
-            hodlingSatoshis += fission.satoshis;
-          } else if (activeFissionIds.has(fission.fissionId)) {
-            startingCapital += getFissionTargetValue(fission, fission.microgonsAtTargetPerBtc, 'fission');
-            hodlingSatoshis += fission.satoshis;
-          }
-        }
-        if (startingCapital > 0n && summary.satoshis > 0n) {
-          hodlingInvestments.push({
-            startingDate: lock.createdAt,
-            startingCapital,
-            // Compare the same Bitcoin quantity at opening and now, excluding unused lock funds.
-            endingCapital: (summary.valueOfBtc * hodlingSatoshis) / summary.satoshis,
-          });
-        }
       }
     }
 
@@ -136,13 +134,17 @@ export class BitcoinFinancials {
       fissions,
       terms: securitizationHistory?.terms ?? [],
       activeFissionIds,
+      collections: (args.collections ?? this.fissions.data.collections).filter(
+        receipt => receipt.account === this.fissions.ownerAccount,
+      ),
+      collectedBitcoinEarnings: args.collectedBitcoinEarnings,
     });
 
     return {
       positions: [...lockPositions, ...liquidPositions],
       summaries,
-      hodlingInvestments,
       currentBitcoinDebt,
+      returnCheckpoints,
     };
   }
 
@@ -153,15 +155,125 @@ export class BitcoinFinancials {
   }
 }
 
+/** Freeze each Liquid at its own finalized financial actions and collected Treasury payments. */
+export function createBitcoinReturnCheckpoints({
+  collections,
+  account,
+  fissions,
+  terms,
+  summaries,
+}: Pick<Parameters<typeof createBitcoinLiquidPositions>[0], 'fissions' | 'terms' | 'summaries'> & {
+  collections: readonly IAccountCollectionRecord[];
+  account: string;
+}): IFinancialReturnCheckpoint[] {
+  const checkpoints: IFinancialReturnCheckpoint[] = [];
+  const liquidIds = new Set(
+    fissions.filter(fission => fission.ownerAccount === account).map(fission => fission.liquidId),
+  );
+  for (const liquidId of liquidIds) {
+    const positionId = `bitcoin-liquid:${liquidId}`;
+    const liquidFissions = fissions.filter(
+      fission => fission.ownerAccount === account && fission.liquidId === liquidId,
+    );
+    const openings = liquidFissions.flatMap(fission => fission.ratchets.slice(0, 1));
+    const collectionsSinceOpening = collections.filter(receipt =>
+      openings.some(opening => isBeforeCollection(opening, receipt)),
+    );
+    const accountCollections = collectionCutoffs(collectionsSinceOpening, account, ['bitcoinEarnings']);
+    const paid = collectionsSinceOpening.filter(
+      receipt => receipt.bitcoinEarningsByLiquid == null || (receipt.bitcoinEarningsByLiquid[liquidId] ?? 0n) > 0n,
+    );
+    const liquidCollections = collectionCutoffs(paid, account, ['bitcoinEarnings']);
+    const collectionCheckpoints = new Set([...accountCollections, ...liquidCollections]);
+    for (const collection of collectionCheckpoints) {
+      const updatesApy =
+        collection.bitcoinEarningsByLiquid == null || (collection.bitcoinEarningsByLiquid[liquidId] ?? 0n) > 0n;
+      checkpoints.push({ categories: ['bitcoinEarnings'], positionId, collection, updatesApy });
+    }
+
+    const actions: IFinancialActionReturn['action'][] = [];
+    for (const fission of liquidFissions) {
+      for (const action of [...fission.ratchets.slice(1), ...fission.repayments]) {
+        actions.push({
+          account,
+          blockNumber: action.blockNumber,
+          extrinsicIndex: 'extrinsicIndex' in action ? action.extrinsicIndex : undefined,
+          blockTime:
+            action.blockTime ??
+            (action.tick === undefined ? undefined : new Date(action.tick * NetworkConfig.tickMillis)),
+        });
+      }
+      if (fission.closedAtArgonBlock !== undefined) {
+        actions.push({
+          account,
+          blockNumber: fission.closedAtArgonBlock,
+          extrinsicIndex: fission.closedExtrinsicIndex,
+          blockTime:
+            fission.closedBlockTime ??
+            (fission.closedAtTick === undefined
+              ? undefined
+              : new Date(fission.closedAtTick * NetworkConfig.tickMillis)),
+        });
+      }
+    }
+    // Fission fragments changed by one transaction form one Liquid checkpoint.
+    const uniqueActions = new Map(
+      actions.map(action => [`${action.blockNumber}:${action.extrinsicIndex ?? 'end'}`, action]),
+    );
+    const latestActions = [...uniqueActions.values()].sort(compareReturnLocations).slice(-2);
+    for (const action of latestActions) checkpoints.push({ categories: ['bitcoinEarnings'], positionId, action });
+  }
+
+  const positionsByCutoff = new Map<string, IBitcoinLiquidFinancialPosition[] | undefined>();
+  for (const checkpoint of checkpoints) {
+    const location = returnCheckpointLocation(checkpoint);
+    if (!location.blockTime) continue;
+    const key =
+      'collection' in checkpoint
+        ? collectionKey(checkpoint.collection)
+        : `action:${location.blockNumber}:${location.extrinsicIndex ?? 'end'}`;
+    if (!positionsByCutoff.has(key)) {
+      positionsByCutoff.set(
+        key,
+        createBitcoinPositionsAtCheckpoint({ checkpoint, collections, account, fissions, terms, summaries }),
+      );
+    }
+    const positions = positionsByCutoff.get(key);
+    const position = positions?.find(position => position.id === checkpoint.positionId);
+    if (position?.investedCost === undefined || position.performanceEndingCapital === undefined || !position.startedAt)
+      continue;
+    checkpoint.investments = [
+      {
+        positionId: position.id,
+        startingDate: position.startedAt,
+        endingDate: position.endedAt === undefined ? location.blockTime : new Date(position.endedAt),
+        startingCapital: position.investedCost,
+        endingCapital: position.performanceEndingCapital,
+        capitalFlows: position.capitalFlows,
+      },
+    ];
+  }
+  return checkpoints;
+}
+
 export function createBitcoinLiquidPositions(
   args: BitcoinFinancialRecordArgs & {
     summaries: readonly IBitcoinLockSummary[];
     fissions: readonly BitcoinFission[];
     terms: readonly IBitcoinSecuritizationTerm[];
     activeFissionIds: ReadonlySet<number>;
+    collections?: readonly IAccountCollectionRecord[];
+    collectedBitcoinEarnings?: bigint;
   },
 ): IBitcoinLiquidFinancialPosition[] {
   const { summaries, fissions, terms, activeFissionIds } = args;
+  const collections = args.collections ?? [];
+  const hasAllReceipts =
+    args.collectedBitcoinEarnings === undefined ||
+    collections.reduce((sum, receipt) => sum + receipt.amounts.bitcoinEarnings, 0n) === args.collectedBitcoinEarnings;
+  const hasCompleteDisbursements =
+    hasAllReceipts &&
+    collections.every(receipt => receipt.amounts.bitcoinEarnings === 0n || receipt.bitcoinEarningsByLiquid != null);
   const currentCoverageTerms = mergeCurrentCoverageTerms({ summaries, fissions, terms });
   const costAllocation = allocateBitcoinCosignerGuaranteeCosts({
     terms: currentCoverageTerms,
@@ -189,6 +301,7 @@ export function createBitcoinLiquidPositions(
     let hasCompleteReturn =
       hasCompleteCoverage && uniqueLocks.length === new Set(liquidFissions.map(fission => fission.lockId)).size;
     let hasCompleteTransactionFees = liquid.transactionFees !== undefined;
+    let hasCompleteCapital = true;
     let startingCapital = 0n;
     let performanceBitcoinValue = 0n;
     let recordedPrincipal = 0n;
@@ -199,12 +312,16 @@ export function createBitcoinLiquidPositions(
     const capitalFlows: ICapitalFlow[] = [];
 
     for (const fission of liquidFissions) {
-      if (!fission.hasCompleteRepaymentHistory) hasCompleteReturn = false;
+      if (!fission.hasCompleteRepaymentHistory) {
+        hasCompleteReturn = false;
+        hasCompleteCapital = false;
+      }
       const summary = summariesByLockId.get(fission.lockId);
       const ratchets = fission.ratchets;
       const opening = ratchets[0];
       if (!summary || !opening || summary.satoshis <= 0n) {
         hasCompleteReturn = false;
+        hasCompleteCapital = false;
         continue;
       }
 
@@ -219,7 +336,11 @@ export function createBitcoinLiquidPositions(
 
       const openedAt = fission.createdBlockTime ?? fission.createdAt;
       if (openedAt) capitalFlows.push({ amount: openingTarget, occurredAt: openedAt.getTime() });
-      else hasCompleteReturn = false;
+      else {
+        hasCompleteReturn = false;
+        hasCompleteCapital = false;
+      }
+      if (fission.closedAtArgonBlock !== undefined && !fission.closedBlockTime) hasCompleteCapital = false;
       for (const repayment of fission.repayments) {
         capitalFlows.push({
           amount: (-openingTarget * repayment.satoshis) / fission.originalSatoshis,
@@ -296,12 +417,18 @@ export function createBitcoinLiquidPositions(
       cosignerGuaranteeCost === undefined || knownTransactionFees === undefined
         ? undefined
         : cosignerGuaranteeCost + knownTransactionFees;
+    const disbursements = collections.reduce(
+      (sum, receipt) => sum + (receipt.bitcoinEarningsByLiquid?.[liquidId] ?? 0n),
+      0n,
+    );
     const endingCapital =
       performanceBitcoinValue +
       receivedLiquidity +
       pendingLiquidity -
       recordedPrincipal -
-      (totalFees ?? transactionFees);
+      (totalFees ?? transactionFees) +
+      disbursements;
+    hasCompleteReturn &&= hasCompleteDisbursements;
     const startedAt = liquidFissions
       .map(fission => {
         return fission.createdBlockTime ?? fission.createdAt;
@@ -329,6 +456,7 @@ export function createBitcoinLiquidPositions(
           ...(knownTransactionFees === undefined ? {} : { transactionFees: knownTransactionFees }),
           ...(cosignerGuaranteeCost === undefined ? {} : { cosignerGuaranteeCost, totalFees }),
           receivedLiquidity,
+          disbursementsAreComplete: hasCompleteDisbursements,
           pendingLiquidity,
           repaymentAmount,
           ...(hasCompleteReturn
@@ -339,11 +467,7 @@ export function createBitcoinLiquidPositions(
             : {}),
           startedAt,
           endedAt,
-          ...(liquidFissions.some(
-            fission => fission.repayments.length || (isActive && fission.closedAtArgonBlock !== undefined),
-          )
-            ? { capitalFlows }
-            : {}),
+          ...(hasCompleteCapital ? { capitalFlows } : {}),
         },
         withInvestmentBasis(
           {
@@ -352,7 +476,7 @@ export function createBitcoinLiquidPositions(
             // of those assets, to the balance sheet.
             currentValue: 0n,
             investedCost: startingCapital,
-            paidIncome: totalFees === undefined ? 0n : receivedLiquidity - totalFees,
+            paidIncome: disbursements,
             settledPrincipalValue: 0n,
           },
           hasCompleteReturn,
@@ -623,4 +747,112 @@ export function valueSatoshisAtRate(satoshis?: bigint, microgonsPerBitcoin?: big
   if (satoshis === undefined || microgonsPerBitcoin === undefined || microgonsPerBitcoin <= 0n) return;
 
   return (satoshis * microgonsPerBitcoin) / SATOSHIS_PER_BITCOIN;
+}
+
+/** Reconstruct all sibling Fissions before allocating their shared guarantee costs. */
+function createBitcoinPositionsAtCheckpoint({
+  checkpoint,
+  collections,
+  account,
+  fissions,
+  terms,
+  summaries,
+}: Parameters<typeof createBitcoinReturnCheckpoints>[0] & { checkpoint: IFinancialReturnCheckpoint }):
+  | IBitcoinLiquidFinancialPosition[]
+  | undefined {
+  const cutoff = returnCheckpointLocation(checkpoint);
+  const historicalFissions: BitcoinFission[] = [];
+  for (const fission of fissions) {
+    if (fission.ownerAccount !== account) continue;
+    // A collection needs event order; an action checkpoint includes its whole finalized extrinsic.
+    if (
+      'collection' in checkpoint &&
+      fission.ratchets.some(
+        ratchet => ratchet.blockNumber === cutoff.blockNumber && ratchet.extrinsicIndex === cutoff.extrinsicIndex,
+      )
+    )
+      return;
+    if (
+      'collection' in checkpoint &&
+      fission.closedAtArgonBlock === cutoff.blockNumber &&
+      fission.closedExtrinsicIndex === cutoff.extrinsicIndex
+    )
+      return;
+    const ratchets = fission.ratchets.filter(ratchet => isBeforeCollection(ratchet, cutoff));
+    const latest = ratchets.at(-1);
+    if (!latest) continue;
+    if (!fission.hasCompleteRepaymentHistory) return;
+    const repayments = fission.repayments.filter(repayment => isBeforeCollection(repayment, cutoff));
+    const record = {
+      ...fission,
+      ratchets,
+      repayments,
+      initialSatoshis: fission.originalSatoshis,
+      satoshis: fission.originalSatoshis - repayments.reduce((sum, repayment) => sum + repayment.satoshis, 0n),
+      microgonsAtTargetPerBtc: latest.microgonsAtTargetPerBtc,
+      ratchetNumber: latest.ratchetNumber ?? 0,
+      lastRatchetTick: latest.tick,
+      liquidityPromised: latest.liquidityPromised ?? latest.amountMinted,
+      lastUpdatedArgonBlock: Math.max(latest.blockNumber, ...repayments.map(repayment => repayment.blockNumber)),
+    };
+    if (latest.source === 'lock') {
+      const satoshisAtRatchet =
+        fission.originalSatoshis -
+        repayments
+          .filter(repayment => repayment.blockNumber <= latest.blockNumber)
+          .reduce((sum, repayment) => sum + repayment.satoshis, 0n);
+      if (satoshisAtRatchet <= 0n) return;
+      record.microgonsAtTargetPerBtc = (latest.microgonsAtTargetPerBtc * SATOSHIS_PER_BITCOIN) / satoshisAtRatchet;
+    }
+    const closed =
+      fission.closedAtArgonBlock !== undefined &&
+      isBeforeCollection(
+        { blockNumber: fission.closedAtArgonBlock, extrinsicIndex: fission.closedExtrinsicIndex },
+        cutoff,
+      );
+    if (closed) record.lastUpdatedArgonBlock = Math.max(record.lastUpdatedArgonBlock, fission.closedAtArgonBlock!);
+    else {
+      delete record.closedAtArgonBlock;
+      delete record.closedAtTick;
+      delete record.closedBlockHash;
+      delete record.closedBlockTime;
+      delete record.closedExtrinsicIndex;
+      delete record.closeReason;
+      delete record.redemptionAmount;
+      delete record.closeTxFee;
+    }
+    historicalFissions.push(new BitcoinFission(record));
+  }
+  const historicalTerms = terms
+    .filter(term =>
+      isBeforeCollection({ blockNumber: term.startBlockNumber, extrinsicIndex: term.startExtrinsicIndex }, cutoff),
+    )
+    .map(term => {
+      const record = { ...term };
+      if (
+        record.endBlockNumber !== undefined &&
+        !isBeforeCollection({ blockNumber: record.endBlockNumber, extrinsicIndex: record.endExtrinsicIndex }, cutoff)
+      ) {
+        delete record.endBlockNumber;
+        delete record.endBlockHash;
+        delete record.endExtrinsicIndex;
+        delete record.endTick;
+        delete record.endReason;
+      }
+      return record;
+    });
+  if (historicalFissions.some(fission => !historicalTerms.some(term => term.lockId === fission.lockId))) return;
+  const paidCollections = collections.filter(
+    receipt => receipt.account === account && isBeforeCollection(receipt, cutoff),
+  );
+  return createBitcoinLiquidPositions({
+    summaries,
+    fissions: historicalFissions,
+    terms: historicalTerms,
+    activeFissionIds: new Set(
+      historicalFissions.filter(fission => fission.closedAtArgonBlock === undefined).map(fission => fission.fissionId),
+    ),
+    hasCurrentPrice: false,
+    collections: paidCollections,
+  });
 }

@@ -92,10 +92,10 @@ describe('FinancialReturns', () => {
 
     expect(result).toMatchObject({
       basisPoints: 667n,
-      percent: 6.67,
       eligibleCapitalInvested: 3_000n,
       totalProfits: 200n,
     });
+    expect(result.percent).toBeCloseTo((200 / 3_000) * 100, 12);
   });
 
   it.each([86_400_000, 20_000])('weights mixed-age capital using a %i ms financial day', dayMillis => {
@@ -115,7 +115,7 @@ describe('FinancialReturns', () => {
       { now: new Date(30 * dayMillis), dayMillis },
     );
 
-    expect(result.percent).toBe(9.09);
+    expect(result.percent).toBeCloseTo((100 / 1_100) * 100, 12);
     expect(result.apr).toBeCloseTo(((100 * 365) / 33_000) * 100);
     expect(result.apy).toBeCloseTo((1.1 ** (365 / 30) - 1) * 100 * (30 / 33));
   });
@@ -147,7 +147,7 @@ describe('FinancialReturns', () => {
       { now: new Date('2026-01-31T00:00:00Z') },
     );
 
-    expect(result.percent).toBe(9.09);
+    expect(result.percent).toBeCloseTo((100 / 1_100) * 100, 12);
   });
 
   it('weights external cash flows by how long they were invested', () => {
@@ -196,6 +196,17 @@ describe('FinancialReturns', () => {
   });
 
   it('keeps small period returns when annualizing', () => {
+    const result = calculatePerformanceReturn([
+      {
+        startingCapital: 1_000_000_000n,
+        endingCapital: 1_000_001_000n,
+        startingDate: 0,
+        endingDate: 86_400_000,
+      },
+    ]);
+    expect(result.totalProfits).toBe(1_000n);
+    expect(result.basisPoints).toBe(0n);
+    expect(result.percent).toBe(0.0001);
     expect(
       calculateAnnualPercentageYield({
         startingValue: 1_000_000_000n,

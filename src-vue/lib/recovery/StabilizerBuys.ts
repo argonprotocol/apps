@@ -5,7 +5,7 @@ import {
   type IBlockHeaderInfo,
   type RuntimeSystemEventRecord,
 } from '@argonprotocol/apps-core';
-import type { HistoricalEvent } from '@argonprotocol/runtime-client';
+import { getHistoricalEventFields, type HistoricalEvent } from '@argonprotocol/runtime-client';
 import { findAddressActivity } from '../IndexerClient.ts';
 import {
   StabilizerBuyStatus,
@@ -30,8 +30,15 @@ export async function recoverStabilizerBuyHistory({
     toBlock,
     activityMask: AccountActivityKind.StabilizerBuy | AccountActivityKind.Fee,
   });
-  if (activity.definitionVersion < 5)
-    throw new Error('Upgrade the indexer to restore Stabilizer Buys history (activity definition 5).');
+  const end = await blockWatch.getHeader(toBlock);
+  const { specVersion } = await blockWatch.getEventsWithSpec(end);
+  const minimumDefinitionVersion = getHistoricalEventFields(specVersion, 'treasuryPositions', 'Collected')?.includes(
+    'recipient',
+  )
+    ? 6
+    : 5;
+  if (activity.definitionVersion < minimumDefinitionVersion)
+    throw new Error('Upgrade the indexer to restore Stabilizer Buys history (activity definition 6).');
 
   const gap = activity.coverage.gaps[0];
   if (gap)
@@ -112,6 +119,20 @@ export async function readStabilizerBuyHistoryBlock(
       ownersByExtrinsic.get(extrinsicIndex) ??
       new Set<IStabilizerBuyHistory['frameRewards'][number] | IStabilizerBuyRecord>();
 
+    if (
+      event.section === 'treasuryPositions' &&
+      event.method === 'Collected' &&
+      event.data.account === accountId &&
+      event.data.amounts.stabilizerBuyEarnings > 0n
+    ) {
+      records.payouts.push({
+        principal: 0n,
+        reward: event.data.amounts.stabilizerBuyEarnings,
+        rewardDelivery: 'Collect',
+        ...location,
+      });
+    }
+
     if (event.section === 'stabilizerBuys' && 'account' in event.data && event.data.account === accountId) {
       switch (event.method) {
         case 'PurchaseRecorded':
@@ -153,7 +174,13 @@ export async function readStabilizerBuyHistoryBlock(
         }
         case 'PayoutCompleted': {
           const { account: _account, ...payout } = event.data;
-          records.payouts.push({ ...payout, ...location });
+          const { specVersion } = await blockWatch.getEventsWithSpec(block);
+          const rewardDelivery = getHistoricalEventFields(specVersion, 'treasuryPositions', 'Collected')?.includes(
+            'recipient',
+          )
+            ? ('Accrual' as const)
+            : undefined;
+          records.payouts.push({ ...payout, ...location, ...(rewardDelivery ? { rewardDelivery } : {}) });
           break;
         }
       }

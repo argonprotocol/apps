@@ -75,6 +75,7 @@ describe('Treasury rewards', () => {
           vaultSecuritizedSatoshis: { 4: covered },
         },
         constants: currentConstants,
+        argonotParticipation: { frameId: capital.frameId, factor: new BigNumber(0) },
         fullBidPool: 100_000_000n,
       });
       expect(rewards.vaultRevenuePotential(4)).toMatchObject({
@@ -158,6 +159,60 @@ describe('Treasury rewards', () => {
     expect(rewards.vaultRevenuePotential(4)?.actualEarnings).toBe(13_500n);
     rewards.capital = { ...capital, targetSecuritization: 3_000n };
     expect(rewards.vaultRevenuePotential(4)?.actualEarnings).toBe(16_999n);
+  });
+
+  it('applies the frozen daily taper, excludes disabled Argonot backing, and adjusts its target below the price target', () => {
+    const policy = toPlain(
+      currentRegistry.createType('PalletTreasuryFrameRewardTaperingPolicy', {
+        frameId: 10,
+        policy: {
+          vaultRevenue: {
+            targetDailyReturn: 1_000_000_000_000_000n,
+            excessRewardPayoutPercent: 10,
+            targetDailyReturnWithPriceBelowTarget: {
+              targetDailyReturn: 100_000_000_000_000n,
+              argonPriceDropForTarget: 10,
+            },
+          },
+        },
+      }),
+    ) as NonNullable<
+      import('@argonprotocol/runtime-client').LiveQueryRecord<'treasury', 'currentFrameRewardTaperingPolicy'>
+    >;
+    const rewards = new TreasuryRewards({
+      capital: {
+        ...capital,
+        totalActiveBonds: 1_000n,
+        totalSecuritization: 1_000_000_000n,
+        targetSecuritization: 1_000_000_000n,
+        vaultSecuritizationPositions: {
+          4: {
+            ...position,
+            securitization: 1_000_000_000n,
+            bitcoinLockedMicrogons: 1_000_000_000n,
+            activeBondMicrogons: 1_000_000_000n,
+            argonotSecuritizationInMicrogons: 2_000_000_000n,
+          },
+        },
+      },
+      bitcoin: {
+        frameId: 10,
+        totalNetworkSecuritizedSatoshis: 100_000_000n,
+        targetSecuritizedSatoshis: 100_000_000n,
+        vaultSecuritizedSatoshis: { 4: 100_000_000n },
+      },
+      constants: currentConstants,
+      argonotParticipation: { frameId: 10, factor: new BigNumber(0) },
+      taperingPolicy: policy,
+      argonPriceRatio: new BigNumber(1),
+      fullBidPool: 100_000_000n,
+    });
+    expect(rewards.vaultRevenuePotential(4)?.actualEarnings).toBe(6_000_000n);
+    expect(rewards.argonotSecuritizationTarget(1_000_000_000n)).toBe(0n);
+    rewards.argonPriceRatio = new BigNumber('0.95');
+    expect(rewards.vaultRevenuePotential(4)?.actualEarnings).toBe(5_595_000n);
+    rewards.argonPriceRatio = new BigNumber('0.90');
+    expect(rewards.vaultRevenuePotential(4)?.actualEarnings).toBe(5_190_000n);
   });
 
   it('keeps capture independent of the pool balance and the network denominator', () => {

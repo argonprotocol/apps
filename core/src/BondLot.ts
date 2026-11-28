@@ -1,15 +1,10 @@
 import { MICROGONS_PER_ARGON } from '@argonprotocol/mainchain';
-import type {
-  CurrentRuntimeQueries,
-  LiveQueryRecord,
-  LiveRuntimeQueries,
-  RuntimeQueryResult,
-} from '@argonprotocol/runtime-client';
+import type { LiveQueryRecord, LiveRuntimeQueries } from '@argonprotocol/runtime-client';
 
 import { MICRONOTS_PER_ARGONOT } from './Currency.js';
 import type { ArgonQueryClient } from './MainchainClients.js';
 
-type RuntimeBondLot = NonNullable<RuntimeQueryResult<CurrentRuntimeQueries['treasury']['bondLotById']>>;
+type RuntimeBondLot = NonNullable<LiveQueryRecord<'treasury', 'bondLotById'>>;
 
 export type IBondLotTotals = {
   totalBonds: number;
@@ -23,12 +18,12 @@ export type IBondLotTotals = {
   totalArgonotBondMicronots: bigint;
 };
 
-export class BondLot implements RuntimeBondLot {
+export class BondLot {
   declare public readonly owner: RuntimeBondLot['owner'];
   declare public readonly program: RuntimeBondLot['program'];
   declare public readonly bonds: RuntimeBondLot['bonds'];
   declare public readonly isFlexible: RuntimeBondLot['isFlexible'];
-  declare public readonly lockedFrameTerms: RuntimeBondLot['lockedFrameTerms'];
+  public readonly lockedFrameTerms?: Extract<RuntimeBondLot, { lockedFrameTerms: unknown }>['lockedFrameTerms'];
   declare public readonly createdFrameId: RuntimeBondLot['createdFrameId'];
   declare public readonly participatedFrames: RuntimeBondLot['participatedFrames'];
   declare public readonly lastFrameEarningsFrameId: RuntimeBondLot['lastFrameEarningsFrameId'];
@@ -37,7 +32,7 @@ export class BondLot implements RuntimeBondLot {
   declare public readonly releaseFrameId: RuntimeBondLot['releaseFrameId'];
   declare public readonly releaseReason: RuntimeBondLot['releaseReason'];
 
-  public earningsDestination: 'Owner' | 'VaultForFlexible' = 'Owner';
+  public earningsDestination: 'Owner' | 'VaultForFlexible' | 'Collect' = 'Owner';
 
   constructor(
     public readonly id: number,
@@ -52,7 +47,9 @@ export class BondLot implements RuntimeBondLot {
     lot: NonNullable<LiveQueryRecord<'treasury', 'bondLotById'>>,
     ownAddress?: string,
   ): BondLot {
-    return new BondLot(id, lot, ownAddress);
+    const bondLot = new BondLot(id, lot, ownAddress);
+    if (!('lockedFrameTerms' in lot)) bondLot.earningsDestination = 'Collect';
+    return bondLot;
   }
 
   /** The caller supplies a snapshot in the live runtime compatibility window. */

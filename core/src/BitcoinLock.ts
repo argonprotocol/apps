@@ -18,7 +18,6 @@ import type { TxSigner } from './TxSigner.js';
 import { bigIntMin, bigIntMax, bigNumberToBigInt } from './utils.js';
 import { Vault } from './Vault.js';
 import type { BitcoinFission, IBitcoinFission } from './BitcoinFission.js';
-import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 
 export const SATS_PER_BTC = 100_000_000n;
 
@@ -225,14 +224,11 @@ export class BitcoinLock implements IBitcoinLock {
     const projectedVault = Object.assign(Object.create(Vault.prototype) as Vault, vault);
     projectedVault.securitizationLocked -= lock.securitizationCollateralMicrogons!;
     if (lock.isFlexible) {
-      projectedVault.flexibleSecuritizationLocked -= BitcoinLock.collateralForCoverage(
-        runtimeLock,
-        lock.securitizationCoverageMicrogons,
-      );
+      projectedVault.flexibleSecuritizationLocked -= lock.securitizationCoverageMicrogons;
     }
 
     const availableCollateral = projectedVault.availableSecuritizationSpace(lock.ownerAccount, lock.isFlexible);
-    const replacementCollateral = BitcoinLock.collateralForCoverage(runtimeLock, replacementCoverageMicrogons);
+    const replacementCollateral = replacementCoverageMicrogons;
     const canAfford = replacementCollateral <= availableCollateral;
     projectedVault.securitizationLocked += replacementCollateral;
     if (lock.isFlexible) {
@@ -241,7 +237,7 @@ export class BitcoinLock implements IBitcoinLock {
         basisSatoshis: securitizedSatoshis,
         coverageMicrogons: replacementCoverageMicrogons,
       });
-      projectedVault.flexibleSecuritizationLocked += BitcoinLock.collateralForCoverage(runtimeLock, fundedCoverage);
+      projectedVault.flexibleSecuritizationLocked += fundedCoverage;
     }
     return { canAfford, projectedVault };
   }
@@ -386,12 +382,10 @@ export class BitcoinLock implements IBitcoinLock {
     feeCoupon?: BitcoinLockFeeCoupon;
   }) {
     const { client, lockId, securitizedSatoshis, microgonsAtTargetPerBtc, feeCoupon } = args;
-    const transactions = client.tx.bitcoinLocks as
-      | typeof client.tx.bitcoinLocks
-      | PreviousRuntimeSpec.Transactions<'promise'>['bitcoinLocks'];
-    const options = { microgonsAtTargetPerBtc, feeCoupon: feeCoupon ?? null };
-    if ('setGuarantee' in transactions) return transactions.setGuarantee(lockId, securitizedSatoshis, options);
-    return transactions.resecuritize(lockId, securitizedSatoshis, options);
+    return client.tx.bitcoinLocks.setGuarantee(lockId, securitizedSatoshis, {
+      microgonsAtTargetPerBtc,
+      feeCoupon: feeCoupon ?? null,
+    });
   }
 
   public static calculateResecuritizationFee(args: {
@@ -649,39 +643,16 @@ export class BitcoinLock implements IBitcoinLock {
   ): BitcoinLock {
     const wscriptHash = lock.utxoScriptPubkey.value.wscriptHash.replace('0x', '');
     const [fingerprint, cosignHdIndex, claimHdIndex] = lock.vaultXpubSources;
-    let guarantee: BitcoinCosignerGuarantee;
-    let collateralMicrogons: bigint;
-    let availableSatoshis = lock.fundedSatoshis;
-    let securitizationRatio: number | undefined;
-
-    if ('cosignerGuarantee' in lock) {
-      guarantee = lock.cosignerGuarantee;
-      collateralMicrogons = guarantee.guaranteedMicrogons;
-      availableSatoshis -= lock.fissionedSatoshis;
-    } else {
-      guarantee = {
-        basis: { ...lock.securitizationBasis, tick: lock.securitizationTick },
-        guaranteedMicrogons: lock.securitizationCoverageMicrogons,
-        fundHoldExtensions: lock.fundHoldExtensions,
-      };
-      collateralMicrogons = bigNumberToBigInt(lock.securitizationRatio.multipliedBy(guarantee.guaranteedMicrogons));
-      securitizationRatio = lock.securitizationRatio.toNumber();
-    }
+    const guarantee = lock.cosignerGuarantee;
+    const collateralMicrogons = guarantee.guaranteedMicrogons;
+    const availableSatoshis = lock.fundedSatoshis - lock.fissionedSatoshis;
 
     const { basis, guaranteedMicrogons, fundHoldExtensions } = guarantee;
     const securitizedSatoshis =
       lock.fundedSatoshis === 0n ? basis.satoshis : bigIntMin(availableSatoshis, basis.satoshis);
     let fundedCoverageMicrogons = 0n;
     if (basis.satoshis > 0n) {
-      if ('cosignerGuarantee' in lock) {
-        fundedCoverageMicrogons = (guaranteedMicrogons * securitizedSatoshis) / basis.satoshis;
-      } else {
-        fundedCoverageMicrogons = BitcoinLock.calculateSharedGuaranteeCoverage({
-          fundedSatoshis: securitizedSatoshis,
-          basisSatoshis: basis.satoshis,
-          coverageMicrogons: guaranteedMicrogons,
-        });
-      }
+      fundedCoverageMicrogons = (guaranteedMicrogons * securitizedSatoshis) / basis.satoshis;
     }
 
     return new BitcoinLock({
@@ -695,7 +666,6 @@ export class BitcoinLock implements IBitcoinLock {
       securitizationCollateralMicrogons: collateralMicrogons,
       securitizationTick: basis.tick,
       cosignerGuarantee: guarantee,
-      securitizationRatio,
       fundedSatoshis: lock.fundedSatoshis,
       fundingUtxos: lock.fundingUtxos.map(([utxoRef, satoshis]) => ({
         utxoRef: { txid: utxoRef.txid, vout: utxoRef.outputIndex },
@@ -800,10 +770,7 @@ export class BitcoinLock implements IBitcoinLock {
     const currentCollateral = this.securitizationCollateralMicrogons!;
     remainingCapacity.securitizationLocked -= currentCollateral;
     if (this.isFlexible) {
-      remainingCapacity.flexibleSecuritizationLocked -= BitcoinLock.collateralForCoverage(
-        runtimeLock,
-        this.securitizationCoverageMicrogons,
-      );
+      remainingCapacity.flexibleSecuritizationLocked -= this.securitizationCoverageMicrogons;
     }
     const availableCollateral = remainingCapacity.availableSecuritizationSpace(this.ownerAccount, this.isFlexible);
 
@@ -907,7 +874,7 @@ export class BitcoinLock implements IBitcoinLock {
         microgonsAtTargetPerBtc: lockRate,
       });
 
-      const replacementCollateral = BitcoinLock.collateralForCoverage(runtimeLock, replacementCoverageMicrogons);
+      const replacementCollateral = replacementCoverageMicrogons;
       remainingCapacity.securitizationLocked += replacementCollateral;
       if (this.isFlexible) remainingCapacity.flexibleSecuritizationLocked += replacementCollateral;
     }
@@ -953,8 +920,7 @@ export class BitcoinLock implements IBitcoinLock {
     existingLiquidityPromised: bigint;
     availableCollateral: bigint;
   }): bigint {
-    const { runtimeLock, priceIndex, allocationRate, replacementRate, existingLiquidityPromised, availableCollateral } =
-      args;
+    const { priceIndex, allocationRate, replacementRate, existingLiquidityPromised, availableCollateral } = args;
     const availableSatoshis = bigIntMax(this.fundedSatoshis - this.fissionedSatoshis, 0n);
     const retainedMaximum = BitcoinLock.maximumSatoshisWithinVaultCapacity(availableSatoshis, satoshis => {
       if (this.fissionedSatoshis + satoshis > this.securitizedSatoshis) return false;
@@ -978,7 +944,7 @@ export class BitcoinLock implements IBitcoinLock {
         satoshis: bigIntMax(this.securitizedSatoshis, this.fissionedSatoshis + satoshis),
         microgonsAtTargetPerBtc: replacementRate,
       });
-      const collateral = BitcoinLock.collateralForCoverage(runtimeLock, coverage);
+      const collateral = coverage;
       return collateral <= availableCollateral;
     });
     return bigIntMax(retainedMaximum, replacementMaximum);
@@ -997,15 +963,6 @@ export class BitcoinLock implements IBitcoinLock {
       else upper = middle;
     }
     return lower;
-  }
-
-  private static collateralForCoverage(
-    lock: NonNullable<LiveQueryRecord<'bitcoinLocks', 'locksById'>>,
-    coverageMicrogons: bigint,
-  ): bigint {
-    if ('securitizationRatio' in lock)
-      return bigNumberToBigInt(lock.securitizationRatio.multipliedBy(coverageMicrogons));
-    return coverageMicrogons;
   }
 }
 
@@ -1133,6 +1090,13 @@ export function readBitcoinGuaranteeFee(
       event.data.reason.value.type === 'PendingCollect'
     ) {
       fee += event.data.transferred;
+    }
+    if (
+      event.section === 'treasuryPositions' &&
+      event.method === 'CollectAccrued' &&
+      event.data.source.type === 'Vaults'
+    ) {
+      fee += event.data.amount;
     }
   }
   return fee;

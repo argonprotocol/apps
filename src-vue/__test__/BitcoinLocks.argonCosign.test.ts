@@ -481,12 +481,12 @@ describe('BitcoinLocks Argon cosign gating', () => {
     const firstLock = createLock({ lockId: 11, vaultId: 1 });
     const secondLock = createLock({ uuid: 'lock-2', lockId: 12, vaultId: 2 });
     const sameVaultLock = createLock({ uuid: 'lock-3', lockId: 13, vaultId: 1 });
-    const subscribe = vi.fn(async (_vaultId: number, _owner: string, callback: (count: unknown) => void) => {
-      callback(1);
+    const subscribe = vi.fn(async (_keys: unknown, callback: (orphans: null[]) => void) => {
+      callback([]);
       return vi.fn();
     });
     const client = {
-      query: { vaults: { orphanedUtxoAccountsByVaultId: subscribe } },
+      query: { bitcoinLocks: { orphanedUtxosByAccount: { multi: subscribe } } },
     } as unknown as ArgonClient;
     const store = new BitcoinLocks(
       Promise.resolve({} as Db),
@@ -498,8 +498,8 @@ describe('BitcoinLocks Argon cosign gating', () => {
     store.data.locksByLockId = { 11: firstLock, 12: secondLock, 13: sameVaultLock };
     const orphanUtxos = [
       createFundingUtxo({ lockId: 11, activeReleaseId: 'orphan-release-1' }),
-      createFundingUtxo({ id: 2, lockId: 12, activeReleaseId: 'orphan-release-2' }),
-      createFundingUtxo({ id: 3, lockId: 13, activeReleaseId: 'orphan-release-3' }),
+      createFundingUtxo({ id: 2, lockId: 12, vout: 1, activeReleaseId: 'orphan-release-2' }),
+      createFundingUtxo({ id: 3, lockId: 13, vout: 2, activeReleaseId: 'orphan-release-3' }),
     ];
     store.utxoTracking.load(orphanUtxos);
     store.releases.data.releasesById = Object.fromEntries(
@@ -517,8 +517,13 @@ describe('BitcoinLocks Argon cosign gating', () => {
     await store.releases.syncOrphanCosignCounterSubscriptions(client);
 
     expect(subscribe).toHaveBeenCalledTimes(2);
-    expect(subscribe).toHaveBeenCalledWith(1, ownerAccount, expect.any(Function));
-    expect(subscribe).toHaveBeenCalledWith(2, ownerAccount, expect.any(Function));
+    expect(subscribe.mock.calls.map(([keys]) => keys)).toEqual([
+      [
+        [ownerAccount, { txid: orphanUtxos[0].txid, outputIndex: orphanUtxos[0].vout }],
+        [ownerAccount, { txid: orphanUtxos[2].txid, outputIndex: orphanUtxos[2].vout }],
+      ],
+      [[ownerAccount, { txid: orphanUtxos[1].txid, outputIndex: orphanUtxos[1].vout }]],
+    ]);
   });
 
   it('starts cosign observation after finalization and preserves self-Vault signing', async () => {
@@ -561,20 +566,23 @@ describe('BitcoinLocks Argon cosign gating', () => {
       vaultSignatures: [],
     });
 
-    const subscribe = vi.fn(async (_vaultId: number, _owner: string, callback: (count: number) => void) => {
-      callback(1);
+    const subscribe = vi.fn(async (_keys: unknown, callback: (orphans: object[]) => void) => {
+      callback([{ vaultId: lock.vaultId, cosignRequest: {} }]);
       return vi.fn();
     });
     const client = {
       at: vi.fn(async () => ({ query: { ticks: { currentTick: vi.fn().mockResolvedValue(10) } } })),
-      query: { vaults: { orphanedUtxoAccountsByVaultId: subscribe } },
+      query: { bitcoinLocks: { orphanedUtxosByAccount: { multi: subscribe } } },
     } as unknown as ArgonClient;
     vi.mocked(getMainchainClient).mockResolvedValue(client);
 
     await store.releases.finalizeOrphanRequest(release, new Uint8Array([1]));
 
     expect(release.status).toBe(BitcoinReleaseStatus.WaitingForVaultCosign);
-    expect(subscribe).toHaveBeenCalledWith(lock.vaultId, lock.ownerAccount, expect.any(Function));
+    expect(subscribe).toHaveBeenCalledWith(
+      [[lock.ownerAccount, { txid: orphan.txid, outputIndex: orphan.vout }]],
+      expect.any(Function),
+    );
 
     const signature = new Uint8Array([7, 8, 9]);
     const createVaultSignatureForMyOrphanedUtxoRelease = vi.fn().mockResolvedValue(signature);
@@ -598,20 +606,30 @@ describe('BitcoinLocks Argon cosign gating', () => {
   });
 
   it.each(['before the event', 'after the event', 'ahead of block headers', 'during a Bitcoin broadcast outage'])(
-    'persists an orphan cosign when its counter update arrives %s',
+    'persists an orphan cosign when its storage update arrives %s',
     async timing => {
       const db = await createTestDb();
       const hasBroadcastOutage = timing === 'during a Bitcoin broadcast outage';
       const lock = createLock({ status: BitcoinLockStatus.Released });
       const orphanRecord = await db.bitcoinUtxosTable.insert(createFundingUtxo());
       const counterCallbacks: Array<(count: number) => void> = [];
-      const subscribe = vi.fn(async (_vaultId: number, _owner: string, callback: (count: number) => void) => {
-        counterCallbacks.push(callback);
-        callback(1);
-        return vi.fn();
-      });
       const subscriptionClient = {
-        query: { vaults: { orphanedUtxoAccountsByVaultId: subscribe } },
+        query: {
+          vaults: { orphanedUtxoAccountsByVaultId: () => null },
+          bitcoinLocks: {
+            orphanedUtxosByAccount: {
+              multi: async (
+                _keys: unknown,
+                callback: (orphans: ({ vaultId: number; cosignRequest: object } | null)[]) => void,
+              ) => {
+                const pending = { vaultId: lock.vaultId, cosignRequest: {} };
+                counterCallbacks.push(count => callback(count ? [pending] : [null]));
+                callback([pending]);
+                return vi.fn();
+              },
+            },
+          },
+        },
       } as unknown as ArgonClient;
       const cosignBlockNumber = timing === 'ahead of block headers' ? 104 : 102;
       const cosignEvent = {
@@ -650,7 +668,7 @@ describe('BitcoinLocks Argon cosign gating', () => {
         getEventsWithSpec: vi.fn(async (block: { blockNumber: number }) => ({
           api: blockApi,
           events: await getEvents(block),
-          specVersion: 157,
+          specVersion: 162,
         })),
       };
       const blockWatch = blockWatchStub as unknown as BlockWatch;
@@ -709,8 +727,10 @@ describe('BitcoinLocks Argon cosign gating', () => {
         });
         blockWatchStub.bestBlockHeader = { blockNumber: 105, blockHash: '0x105' };
       }
-      counterCallbacks[0](0);
-      const nextBlock = timing === 'after the event' ? 106 : cosignBlockNumber;
+      for (const callback of counterCallbacks) callback(0);
+      let nextBlock = cosignBlockNumber;
+      if (timing === 'after the event') nextBlock = 106;
+      if (timing === 'before the event') nextBlock = cosignBlockNumber + 1;
       blockWatchStub.bestBlockHeader = { blockNumber: nextBlock, blockHash: `0x${nextBlock}` };
       oracleBitcoinBlockHeight = 101n;
       await testStore.checkIncomingArgonBlocks([blockWatchStub.bestBlockHeader]);
@@ -795,7 +815,7 @@ function createFundingUtxo(overrides: Partial<IBitcoinUtxoRecord> = {}): IBitcoi
     id: overrides.id ?? 1,
     lockId: overrides.lockId ?? 11,
     txid: 'a'.repeat(64),
-    vout: 0,
+    vout: overrides.vout ?? 0,
     satoshis: 10_000n,
     network: 'testnet',
     status: overrides.status ?? BitcoinUtxoStatus.Orphaned,

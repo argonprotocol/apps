@@ -1,5 +1,7 @@
 import {
   BitcoinLock,
+  TreasuryPositions,
+  Vault,
   bigIntMin,
   type ArgonClient,
   type ArgonCurrentQueryClient,
@@ -33,6 +35,8 @@ export type ICollectOrphanCosignMetadata = {
 };
 
 export type IVaultCollectMetadata = {
+  /** Commands before this publication schema already accounted for their fees. */
+  collectionPublicationVersion?: 1;
   vaultId: number;
   actionType: 'approveCouncil' | 'collectRevenue' | 'cosignBitcoin';
   councilApprovalCount?: number;
@@ -43,7 +47,7 @@ export type IVaultCollectMetadata = {
 };
 
 export type IVaultCollectSubmission = {
-  tx: SubmittableExtrinsic;
+  txs: SubmittableExtrinsic[];
   metadata: IVaultCollectMetadata;
 };
 
@@ -223,12 +227,13 @@ export class VaultCollectBuilder {
 
     const { client, finalizedClient, moveTo } = args;
     const vaultId = myVault.createdVault.vaultId;
-    const { bitcoinTxs, cosignedReleases, cosignedOrphanUtxos } = await buildCollectBitcoinTxs({
-      myVault,
-      client,
-      finalizedClient,
-      vaultId,
-    });
+    const { bitcoinTxs, cosignedReleases, cosignedOrphanUtxos, pendingOrphanCosignCount } =
+      await buildCollectBitcoinTxs({
+        myVault,
+        client,
+        finalizedClient,
+        vaultId,
+      });
 
     const frameRevenues = await finalizedClient.query.vaults.revenuePerFrameByVault(vaultId);
     const expectedCollectRevenue = (frameRevenues ?? []).reduce(
@@ -236,8 +241,6 @@ export class VaultCollectBuilder {
       0n,
     );
     const pendingCouncilApprovals = await myVault.globalCouncil.refresh(finalizedClient);
-    const orphanCosignEntries = await finalizedClient.query.vaults.orphanedUtxoAccountsByVaultId.entries(vaultId);
-    const pendingOrphanCosignCount = (orphanCosignEntries ?? []).reduce((total, [, count]) => total + count, 0);
     const hasUnsubmittedOrphanCosigns = pendingOrphanCosignCount > cosignedOrphanUtxos.length;
     const shouldCollectRevenue = expectedCollectRevenue > 0n && !hasUnsubmittedOrphanCosigns;
     const hasCollectWork = shouldCollectRevenue || bitcoinTxs.length > 0;
@@ -256,10 +259,10 @@ export class VaultCollectBuilder {
         ...bitcoinTxs,
       ];
       if (shouldCollectRevenue) {
-        txs.push(client.tx.vaults.collect(vaultId));
+        txs.push(TreasuryPositions.buildCollectTx(client, { vaultId }));
       }
       return {
-        tx: txs.length === 1 ? txs[0] : client.tx.utility.batchAll(txs),
+        txs,
         metadata: {
           ...metadata,
           actionType: shouldCollectRevenue ? 'collectRevenue' : 'cosignBitcoin',
@@ -271,7 +274,7 @@ export class VaultCollectBuilder {
     if (pendingCouncilApprovals.length > 0) {
       const txs = await myVault.globalCouncil.buildApprovePendingGatewayUpdateTxs(client, pendingCouncilApprovals);
       return {
-        tx: txs.length === 1 ? txs[0] : client.tx.utility.batchAll(txs),
+        txs,
         metadata: {
           ...metadata,
           actionType: 'approveCouncil',
@@ -316,11 +319,11 @@ async function buildCollectBitcoinTxs(args: {
   vaultId: number;
 }) {
   const { myVault, client, finalizedClient, vaultId } = args;
-  const pendingCosignLockIds = await finalizedClient.query.vaults.pendingCosignByVaultId(vaultId);
+  const { lockIds, orphanCounts } = await Vault.getPendingCosigns(finalizedClient, vaultId);
   const bitcoinTxs: SubmittableExtrinsic[] = [];
   const cosignedReleases: { lockId: number; releaseNumber: number }[] = [];
 
-  for (const lockId of pendingCosignLockIds ?? []) {
+  for (const lockId of lockIds) {
     const pendingRelease = await finalizedClient.query.bitcoinLocks.lockReleaseRequestsById(lockId);
     if (!pendingRelease) continue;
 
@@ -354,6 +357,7 @@ async function buildCollectBitcoinTxs(args: {
     finalizedClient,
     submitClient: client,
     vaultId,
+    orphanCounts,
   });
 
   bitcoinTxs.push(...orphanCosigns.map(x => x.tx));
@@ -361,5 +365,6 @@ async function buildCollectBitcoinTxs(args: {
     bitcoinTxs,
     cosignedReleases,
     cosignedOrphanUtxos: orphanCosigns.map(x => x.metadata),
+    pendingOrphanCosignCount: [...orphanCounts.values()].reduce((total, count) => total + count, 0),
   };
 }

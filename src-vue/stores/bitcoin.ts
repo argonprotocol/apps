@@ -14,13 +14,13 @@ import { BitcoinLockRelease } from '../lib/txs/BitcoinLock.release.ts';
 import { BitcoinLockResecuritize } from '../lib/txs/BitcoinLock.resecuritize.ts';
 import type { TransactionOperations } from '../lib/txs/index.ts';
 import { getDbPromise } from './helpers/dbPromise';
-import { getBlockWatch } from './mainchain.ts';
+import { getBlockWatch, getMiningFrames } from './mainchain.ts';
 import { getCurrency } from './currency.ts';
 import { getConfig } from './config.ts';
 import { getTransactionTracker } from './transactions.ts';
 import { getUpstreamOperatorClient } from './upstreamOperator.ts';
 import { getVaults } from './vaults.ts';
-import { getWalletKeys } from './wallets.ts';
+import { getWalletKeys, getWalletsForArgon } from './wallets.ts';
 import type { WalletKeys } from '../lib/WalletKeys.ts';
 
 const bitcoinPrices = new BitcoinPrices();
@@ -70,8 +70,17 @@ export function getBitcoinLocks(): BitcoinLocks {
 
 export function getBitcoinFissions(): BitcoinFissions {
   if (!fissions) {
-    fissions = new BitcoinFissions(getDbPromise(), getWalletKeys().defaultArgonAddress, getBlockWatch(), getCurrency());
+    fissions = new BitcoinFissions(
+      getDbPromise(),
+      getWalletKeys().defaultArgonAddress,
+      getBlockWatch(),
+      getCurrency(),
+      getMiningFrames(),
+    );
     fissions.data = Vue.reactive(fissions.data) as BitcoinFissions['data'];
+    const wallets = getWalletsForArgon();
+    wallets.events.on('collections:changed', () => fissions.refreshDisbursements());
+    wallets.events.on('history:recovered', () => fissions.refreshDisbursements());
   }
   void fissions.load().catch(error => {
     console.error('[BitcoinFissions] Unable to load current state', error);

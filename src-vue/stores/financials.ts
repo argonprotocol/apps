@@ -9,9 +9,7 @@ import {
   bigIntMax,
   type BondLot,
   calculateRestabilizationLeverage,
-  calculatePerformanceReturn,
   type IBlockHeaderInfo,
-  type IPerformanceReturnInput,
   NetworkConfig,
   UnitOfMeasurement,
 } from '@argonprotocol/apps-core';
@@ -37,13 +35,16 @@ import { VaultFinancials } from '../lib/financials/MyVault.ts';
 import type { IArgonAccountSnapshot } from '../lib/WalletsForArgon.ts';
 import { WalletFinancials } from '../lib/financials/WalletBalances.ts';
 import { ArgonBondsFinancials } from '../lib/financials/ArgonBonds.ts';
-import { MiningFinancials } from '../lib/financials/MyMiningSeats.ts';
+import { createMiningCollectionReturns, MiningFinancials } from '../lib/financials/MyMiningSeats.ts';
 import type { MyMiningSeats } from '../lib/MyMiningSeats.ts';
 import { useVaultingStats } from './vaultingStats.ts';
 import { getConfig } from './config.ts';
 import { logStartupTiming } from '../lib/Utils.ts';
 import { getStabilizerBuys } from './stabilizerBuys.ts';
-import { createStabilizerBuyFinancialPositions } from '../lib/financials/StabilizerBuys.ts';
+import {
+  createStabilizerBuyFinancialPositions,
+  createStabilizerCollectionReturns,
+} from '../lib/financials/StabilizerBuys.ts';
 
 const mainchainFinancialGroups = ['liquid', 'mining', 'vaulting', 'bonds', 'bitcoin', 'stabilizer'] as const;
 
@@ -74,6 +75,12 @@ export const useFinancials = defineStore('financials', () => {
     return reduceFinancialPositions(financialPositionBook.snapshots);
   });
   const accountSnapshot = Vue.shallowRef<IArgonAccountSnapshot>();
+  walletsForArgon.events.on('collections:changed', () => {
+    if (accountSourcesAreLoaded) void queueAccountRefresh({ force: true });
+  });
+  walletsForArgon.events.on('earnings:changed', header => {
+    if (accountSourcesAreLoaded) void queueAccountRefresh({ header });
+  });
   let queuedAccountHeader: IBlockHeaderInfo | undefined;
   let queuedAccountReconciliation = false;
   let activeAccountHash = '';
@@ -169,6 +176,7 @@ export const useFinancials = defineStore('financials', () => {
     return walletFinancials.loadPositions({
       ...snapshot,
       accounts,
+      collectibleAccounts: snapshot.accounts,
       claimedHolds: {
         treasury: treasuryHoldsAreClaimed,
         miningSlot: miningClaimsHolds,
@@ -193,6 +201,12 @@ export const useFinancials = defineStore('financials', () => {
       account,
       liveArgonotRateMicrogons: currency.microgonsPer.ARGNOT,
     });
+    if (account.earnings) {
+      const history = await myVault.loadPublishedFinancialHistory();
+      const collections = snapshot.collections?.filter(receipt => receipt.account === account.address) ?? [];
+      const returnCheckpoints = bondFinancials.getCollectionReturns(collections, history);
+      return { positions, claimsHolds: true, returnCheckpoints };
+    }
     return { positions, claimsHolds: true };
   }
 
@@ -202,6 +216,10 @@ export const useFinancials = defineStore('financials', () => {
     if (!account) throw new Error('Default Argon account is missing from the wallet snapshot');
     const purchaseSnapshot = await stabilizerBuys.readAccountSnapshot(account, header);
     const positions = purchaseSnapshot ? createStabilizerBuyFinancialPositions(purchaseSnapshot) : [];
+    if (purchaseSnapshot && account.earnings) {
+      const returnCheckpoints = createStabilizerCollectionReturns(purchaseSnapshot, snapshot.collections ?? []);
+      return { positions, claimsHolds: true, returnCheckpoints };
+    }
     return { positions, claimsHolds: true };
   }
 
@@ -225,6 +243,14 @@ export const useFinancials = defineStore('financials', () => {
       hasConfirmedHistoryCoverage,
     });
 
+    if (snapshot.accounts.some(account => account.earnings)) {
+      const returnCheckpoints = createMiningCollectionReturns(
+        getMyMiningSeatsSource(),
+        snapshot.collections ?? [],
+        wallets.miningBotWallet.address,
+      );
+      return { positions, claimsHolds: true, returnCheckpoints };
+    }
     return { positions, claimsHolds: true };
   }
 
@@ -239,6 +265,13 @@ export const useFinancials = defineStore('financials', () => {
       account,
       liveArgonotRateMicrogons: currency.microgonsPer.ARGNOT,
     });
+    if (account.earnings) {
+      const returnCheckpoints = await vaultFinancials.loadCollectionReturns(
+        snapshot.collections ?? [],
+        account.address,
+      );
+      return { positions, claimsHolds: Boolean(myVault.createdVault), returnCheckpoints };
+    }
     return { positions, claimsHolds: Boolean(myVault.createdVault) };
   }
 
@@ -317,6 +350,7 @@ export const useFinancials = defineStore('financials', () => {
           refresh: miningRefresh,
           positions: miningResult.value.positions,
           observation: candidate.observation,
+          returnCheckpoints: miningResult.value.returnCheckpoints,
         });
       }
       if (vaultingResult.status === 'fulfilled' && vaultingResult.value) {
@@ -324,6 +358,7 @@ export const useFinancials = defineStore('financials', () => {
           refresh: vaultingRefresh,
           positions: vaultingResult.value.positions,
           observation: candidate.observation,
+          returnCheckpoints: vaultingResult.value.returnCheckpoints,
         });
       }
       if (bondsResult.status === 'fulfilled' && bondsResult.value) {
@@ -331,6 +366,7 @@ export const useFinancials = defineStore('financials', () => {
           refresh: bondsRefresh,
           positions: bondsResult.value.positions,
           observation: candidate.observation,
+          returnCheckpoints: bondsResult.value.returnCheckpoints,
         });
       }
       if (bitcoinResult.status === 'fulfilled' && bitcoinResult.value) {
@@ -339,6 +375,7 @@ export const useFinancials = defineStore('financials', () => {
           positions: bitcoinResult.value.positions,
           observation: bitcoinResult.value.observation,
           requiredObservation: candidate.observation,
+          returnCheckpoints: bitcoinResult.value.returnCheckpoints,
         });
       }
       if (stabilizerResult.status === 'fulfilled' && stabilizerResult.value && liquidResult.status === 'fulfilled') {
@@ -346,6 +383,7 @@ export const useFinancials = defineStore('financials', () => {
           refresh: stabilizerRefresh,
           positions: stabilizerResult.value.positions,
           observation: candidate.observation,
+          returnCheckpoints: stabilizerResult.value.returnCheckpoints,
         });
       }
       const didCommit = updates.length === 0 || financialPositionBook.commit(updates);
@@ -353,7 +391,6 @@ export const useFinancials = defineStore('financials', () => {
         accountSnapshot.value = candidate;
         if (bitcoinResult.status === 'fulfilled' && bitcoinResult.value) {
           liquidAllRecords.value = bitcoinResult.value.summaries;
-          liquidHodlingInvestments.value = bitcoinResult.value.hodlingInvestments;
           liquidCurrentBitcoinDebt.value = bitcoinResult.value.currentBitcoinDebt;
         }
 
@@ -453,7 +490,6 @@ export const useFinancials = defineStore('financials', () => {
         positions: [],
         observation: snapshot.observation,
         summaries: [],
-        hodlingInvestments: [],
         currentBitcoinDebt: 0n,
       };
     }
@@ -466,6 +502,9 @@ export const useFinancials = defineStore('financials', () => {
     const bitcoin = await bitcoinFinancials.loadSnapshot({
       clientAt,
       hasCurrentPrice,
+      collections: snapshot.accounts.some(account => account.earnings) ? (snapshot.collections ?? []) : undefined,
+      collectedBitcoinEarnings: snapshot.accounts.find(account => account.address === bitcoinFissions.ownerAccount)
+        ?.earnings?.collected.bitcoinEarnings,
       ...(hasCurrentPrice && currency.priceIndex.argonUsdPrice ? { priceIndex: currency.priceIndex } : {}),
     });
 
@@ -663,18 +702,12 @@ export const useFinancials = defineStore('financials', () => {
       .reduce((total, liquid) => total + liquid.satoshis, 0n);
   });
 
-  const liquidPerformanceReturns = Vue.computed(() => {
-    return financialPositionAggregate.value.groupSummaries.bitcoin.returnSummary;
-  });
-
-  const liquidHodlingInvestments = Vue.ref<IPerformanceReturnInput[]>([]);
-  const liquidHodlingReturns = Vue.computed(() => {
-    if (bitcoinLockDisplayRecords.value.some(lock => lock.record.isHistoryRecoveryPending)) return;
-
-    return calculatePerformanceReturn(liquidHodlingInvestments.value, {
-      dayMillis: NetworkConfig.rewardTicksPerFrame * NetworkConfig.tickMillis,
-      now: financialPositionAggregate.value.groupSummaries.bitcoin.observation?.observedAt,
-    });
+  const liquidDistributedEarnings = Vue.computed(() => {
+    const account = accountSnapshot.value?.accounts.find(account => account.address === bitcoinFissions.ownerAccount);
+    if (account?.earnings) return account.earnings.collected.bitcoinEarnings;
+    return accountSnapshot.value?.collections
+      ?.filter(receipt => receipt.account === bitcoinFissions.ownerAccount)
+      .reduce((sum, receipt) => sum + receipt.amounts.bitcoinEarnings, 0n);
   });
 
   const liquidCurrentBitcoinDebt = Vue.ref(0n);
@@ -734,7 +767,12 @@ export const useFinancials = defineStore('financials', () => {
 
   walletsForArgon.events.on('history:recovered', revisions => {
     const historyCutoff = getBlockWatch().finalizedBlockHeader.blockNumber;
-    if (!isLoaded.value || revisions.asOfBlock < historyCutoff) return;
+    if (!isLoaded.value) return;
+    // Published receipts remain valid when recovery finishes behind the moving chain head.
+    if (revisions.asOfBlock < historyCutoff) {
+      void queueAccountRefresh({ force: true });
+      return;
+    }
     if (
       lastCoveredWalletSnapshotBlock >= historyCutoff &&
       lastPublishedArgonotCustodyRevision >= revisions.argonotCustody
@@ -942,10 +980,10 @@ export const useFinancials = defineStore('financials', () => {
     bitcoinWalletTotalSatoshis,
     liquidTotalSatoshis,
     liquidCurrentBitcoinDebt,
-    liquidPerformanceReturns,
-    liquidHodlingReturns,
+    liquidDistributedEarnings,
 
     financialPositionAggregate,
+    accountSnapshot,
   };
 });
 

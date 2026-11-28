@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { encodeAddress } from '@argonprotocol/mainchain';
+import { NetworkConfig } from '@argonprotocol/apps-core';
 import { Operation, runOperation } from '../../e2e/flows/operations/index.ts';
 import { executeFlow } from '../../e2e/flows/runtime.ts';
 import { DriverClient } from '../../e2e/driver/client.ts';
@@ -89,6 +90,7 @@ it('restarts an app query interrupted by a dismissible global overlay', async ()
 });
 
 it('waits at post-run validation for a stale financial snapshot to recover', async () => {
+  NetworkConfig.setNetwork('dev-docker');
   const book = new FinancialPositionBook();
   book.setScope({ ownedAccounts: ['synthetic-account'] });
   const observation = { observedAt: new Date('2026-10-09T12:00:00Z'), blockNumber: 10, blockHash: '0x10' };

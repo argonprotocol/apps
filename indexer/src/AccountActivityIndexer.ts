@@ -3,7 +3,7 @@ import { BlockWatch, getRange, groupEventsByExtrinsic, type IBlockHeaderInfo } f
 import type { ApiDecoration } from '@polkadot/api/types';
 import type { Bytes, Vec } from '@polkadot/types-codec';
 import { hexToU8a } from '@polkadot/util';
-import { AccountActivityDecoder, isGatewayOperationSourceEvent } from './AccountActivity.js';
+import { AccountActivityDecoder, AccountActivityKind, isGatewayOperationSourceEvent } from './AccountActivity.js';
 import type { IAccountActivityBlock, IndexerDb } from './IndexerDb.js';
 import { AccountActivityCoverageError, toHistoricalEvent } from '@argonprotocol/runtime-client/events';
 
@@ -235,6 +235,26 @@ export class AccountActivityIndexer {
               const account = activity.accounts.find(record => record.address === address);
               if (account) account.mask |= mask;
               else activity.accounts.push({ address, mask });
+            }
+          }
+          if (activity.stabilizerPoolPositions.length) {
+            const parentHash = await client.rpc.chain.getBlockHash(blockNumber - 1);
+            const parentApi = await client.at(parentHash);
+            const checkpoints = await parentApi.query.stabilizerPools.positionCheckpoints.multi(
+              activity.stabilizerPoolPositions.map(position => [position.positionManager, position.uniswapNftId]),
+            );
+            for (let i = 0; i < checkpoints.length; i += 1) {
+              const checkpoint = checkpoints[i];
+              if (checkpoint.isNone) {
+                const position = activity.stabilizerPoolPositions[i];
+                throw new AccountActivityCoverageError(
+                  `Pool position ${position.positionManager}:${position.uniswapNftId} has activity at block ${blockNumber} but no beneficiary state`,
+                );
+              }
+              const address = checkpoint.unwrap().beneficiary.toString();
+              const account = activity.accounts.find(record => record.address === address);
+              if (account) account.mask |= AccountActivityKind.StabilizerPool;
+              else activity.accounts.push({ address, mask: AccountActivityKind.StabilizerPool });
             }
           }
           return {

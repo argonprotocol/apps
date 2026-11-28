@@ -14,7 +14,7 @@ export interface IBondEarningsRecord {
   displacedMicrogons?: bigint | null;
   /** Bond-holder earnings after the operator share. Absence means missing evidence, not a zero payout. */
   earningsMicrogons?: bigint | null;
-  earningsDestination: 'Owner' | 'Vault';
+  earningsDestination: 'Owner' | 'Vault' | 'Collect';
   payoutBlockNumber: number;
   payoutBlockHash: string;
 }

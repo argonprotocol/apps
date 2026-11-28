@@ -8,10 +8,10 @@ import { runtimeClient } from '../src/client.ts';
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
 
 describe('runtimeClient', () => {
-  it.each([160, 161])('reads native constants and bond IDs from runtime %s metadata', async spec => {
-    const registry = spec === 161 ? getOfflineRegistry() : new TypeRegistry();
+  it.each([161, 162])('reads native constants and bond IDs from runtime %s metadata', async spec => {
+    const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
     let metadata: Metadata;
-    if (spec === 161) {
+    if (spec === 162) {
       metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
     } else {
       metadata = new Metadata(
@@ -42,7 +42,6 @@ describe('runtimeClient', () => {
     expect(client.consts.blockRewards.minerPayoutPercent).toEqual(new BigNumber(0.75));
     expect(typeof client.consts.treasury.palletId).toBe('string');
     expect(client.consts.treasury.percentForVaultPool).toEqual(new BigNumber(0.51));
-    expect(client.consts.treasury.percentForTreasuryReserves).toBeInstanceOf(BigNumber);
     expect(client.consts.vaults).toHaveProperty('securitizationExitNoticeBlocks');
     const accountKeys = await client.query.treasury.bondLotIdsByAccount.keys(accountId);
     expect(accountKeys[0].args).toEqual([accountId.toString(), 7]);

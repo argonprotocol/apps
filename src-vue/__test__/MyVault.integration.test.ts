@@ -1,3 +1,4 @@
+import { expectedRuntimeSpec } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
 import { runtimeClient } from '@argonprotocol/runtime-client';
 import BigNumber from 'bignumber.js';
 import { integrationNetwork as sharedNetwork } from '@argonprotocol/apps-core/__test__/integration.setup.ts';
@@ -241,10 +242,9 @@ describe.skipIf(skipE2E).sequential('Your Vault tests', {}, () => {
       expect(commitment?.heldMicronots).toBe(vaultSetup.committedMicronots);
       expect(createdVault.operatorAccountId).toBe(walletKeys.vaultingAddress);
       const spec = client.runtimeVersion.specVersion.toNumber();
-      expect(spec).toBe(Number(process.env.ARGON_TEST_RUNTIME_SPEC ?? 161));
+      expect(spec).toBe(expectedRuntimeSpec);
       expect(createdVault.bitcoinCapacityMicrogons()).toBe(vaultSetup.securitizationMicrogons);
-      if (spec === 160) expect(createdVault.securitizationRatio?.toNumber()).toBe(1);
-      else expect(createdVault.securitizationRatio).toBeUndefined();
+      expect(createdVault.securitizationRatio).toBeUndefined();
       const delegateAddress = await walletKeys.getVaultDelegateSigner().then(x => x.address);
       const delegateBalance = await client.query.system.account(delegateAddress).then(x => x.data.free);
       expect(createdVault.delegateAccountId).toBe(delegateAddress);
@@ -392,28 +392,14 @@ describe.skipIf(skipE2E).sequential('Your Vault tests', {}, () => {
     expect(myVault.data.argonotCommitment.heldMicronots).toBe(20_000_000n);
     expect(myVault.argonotSecuritizationTarget).toBe(20_000_000n);
 
-    const spec = client.runtimeVersion.specVersion.toNumber();
-    if (spec === 160) {
-      const existing = await Vault.get(client, vaultId);
-      existing.securitizationRatio = BigNumber(1.5);
-      await submitAndFinalize(
-        client,
-        existing.buildModifyFundingTx(client, existing.securitizationTarget),
-        await walletKeys.getVaultingSigner(),
-      );
-      myVault.data.createdVault = await Vault.get(client, vaultId);
-    }
     const minimumPurchase = client.consts.treasury.minimumArgonsPerContributor;
     const increased = await myVault.setVaultSecuritization({ securitizationMicrogons: minimumPurchase * 3n });
     await increased.waitForPostProcessing;
     expect(myVault.createdVault?.securitizationTarget).toBe(minimumPurchase * 3n);
     const fundedVault = await Vault.get(client, vaultId);
     expect(fundedVault.securitizationTarget).toBe(minimumPurchase * 3n);
-    expect(myVault.createdVault?.bitcoinCapacityMicrogons(fundedVault.securitizationTarget)).toBe(
-      spec === 160 ? minimumPurchase * 2n : minimumPurchase * 3n,
-    );
-    if (spec === 160) expect(fundedVault.securitizationRatio?.toNumber()).toBe(1.5);
-    else expect(fundedVault.securitizationRatio).toBeUndefined();
+    expect(myVault.createdVault?.bitcoinCapacityMicrogons(fundedVault.securitizationTarget)).toBe(minimumPurchase * 3n);
+    expect(fundedVault.securitizationRatio).toBeUndefined();
     const additionalLock = await bitcoinLockCreate.submit({
       satoshis: await myVault.bitcoinLocks.satoshisForArgonLiquidity(
         (myVault.createdVault!.availableBitcoinSpace() * 4n) / 5n,

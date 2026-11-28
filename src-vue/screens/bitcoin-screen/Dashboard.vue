@@ -6,33 +6,31 @@
           <span>{{ currency.symbol }}</span>
           <FormattedMoney :value="totalLiquidSatoshis" :unitOfMeasurement="UnitOfMeasurement.Satoshi" />
         </div>
-        <div class="font-light text-slate-900/70">Market Value of Liquid BTC</div>
+        <div>Market Value of Liquid BTC</div>
       </div>
-      <div class="relative h-full w-px bg-slate-400/30">
-        <div
-          class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-white pt-1 pb-3 text-6xl leading-5 text-slate-500/80"
-        >
-          =
+      <div class="h-full w-px bg-slate-400/30" />
+      <div class="w-1/3 border-b border-slate-400/30 py-5">
+        <div class="text-argon-600 inline-flex text-5xl font-bold">
+          <FormattedMoney
+            v-if="!isSummaryReady || financials.liquidDistributedEarnings !== undefined"
+            :isLoaded="isSummaryReady"
+            :value="financials.liquidDistributedEarnings ?? 0n"
+            :symbol="currency.symbol"
+          />
+          <span v-else>{{ currency.symbol }}&mdash;</span>
         </div>
+        <div>Distributed Earnings</div>
       </div>
+      <div class="h-full w-px bg-slate-400/30" />
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 text-5xl font-bold">
-          <Returns :returns="financials.liquidPerformanceReturns" :showLabel="false" />
+          <Returns :returns="bitcoinSummary.returnSummary" :showLabel="false" />
         </div>
-        <div class="font-light text-slate-900/70">Liquid {{ config.returnMetric }}</div>
-      </div>
-      <div class="relative h-full w-px bg-slate-400/30">
-        <div
-          class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-white pt-2 pb-4 text-4xl leading-5 font-semibold text-slate-500/80"
-        >
-          vs
+        <div>
+          {{ config.returnMetric }}
+          <span v-if="bitcoinSummary.returnSummary.isStale">· Updating</span>
+          <span v-else-if="bitcoinSummary.returnSummary.availability === 'partial'">· Partial</span>
         </div>
-      </div>
-      <div class="w-1/3 border-b border-slate-400/30 py-5">
-        <div class="text-argon-600 text-5xl font-bold">
-          <Returns :returns="financials.liquidHodlingReturns" :showLabel="false" />
-        </div>
-        <div class="font-light text-slate-900/70">Hodling {{ config.returnMetric }}</div>
       </div>
     </section>
 
@@ -346,6 +344,10 @@ dayjs.extend(relativeTime);
 const currency = getCurrency();
 const config = getConfig();
 const financials = useFinancials();
+const bitcoinSummary = Vue.computed(() => financials.financialPositionAggregate.groupSummaries.bitcoin);
+const isSummaryReady = Vue.computed(
+  () => bitcoinSummary.value.state === 'ready' || bitcoinSummary.value.state === 'stale',
+);
 const basics = useBasics();
 const controller = useCertificationController();
 const myVault = getMyVault();

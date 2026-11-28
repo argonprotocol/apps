@@ -30,17 +30,18 @@ export class TransactionInfo<MetadataType = unknown> {
   public tx: ITransactionRecord<MetadataType>;
   public txResult: TxResult;
   public statusAtLoad?: TransactionStatus;
+  public postProcessingError?: Error;
 
   public get isPostProcessed(): boolean {
-    return this.postProcessor?.isSettled ?? true;
+    return this.postProcessingStatus !== 'pending';
   }
 
   public get hasPendingPostProcessing(): boolean {
-    return this.postProcessor ? !this.postProcessor.isSettled : false;
+    return this.postProcessingStatus === 'pending';
   }
 
   public get hasFailedPostProcessing(): boolean {
-    return this.postProcessor?.isRejected ?? false;
+    return this.postProcessingStatus === 'failed';
   }
 
   public get waitForPostProcessing(): Promise<void> {
@@ -52,6 +53,7 @@ export class TransactionInfo<MetadataType = unknown> {
   }
 
   private postProcessor?: IDeferred;
+  private postProcessingStatus?: 'pending' | 'complete' | 'failed';
   private followOnTxInfoDeferred?: IDeferred<TransactionInfo>;
   private resolvedFollowOnTxInfo?: TransactionInfo;
 
@@ -77,11 +79,20 @@ export class TransactionInfo<MetadataType = unknown> {
   }
 
   public createPostProcessor(): IDeferred {
-    if (!this.postProcessor || this.postProcessor.isRejected) {
+    if (!this.postProcessor || this.postProcessingStatus === 'failed') {
       this.postProcessor = createDeferred(false);
+      this.postProcessingStatus = 'pending';
+      this.postProcessingError = undefined;
       void this.postProcessor.promise.then(
-        () => this.updateProgress(),
-        () => this.updateProgress(),
+        () => {
+          this.postProcessingStatus = 'complete';
+          this.updateProgress();
+        },
+        (error: Error) => {
+          this.postProcessingStatus = 'failed';
+          this.postProcessingError = error;
+          this.updateProgress();
+        },
       );
     }
 
@@ -176,7 +187,7 @@ export class TransactionInfo<MetadataType = unknown> {
     const confirmations = this.blockProgress.getConfirmations();
     const expectedConfirmations = this.blockProgress.expectedConfirmations;
 
-    if (progressPct > 99 && this.postProcessor && !this.postProcessor.isSettled) {
+    if (progressPct > 99 && this.hasPendingPostProcessing) {
       progressPct = 99;
     }
 

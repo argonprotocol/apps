@@ -491,6 +491,7 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
       return result;
     };
     const parseRenderedCents = (text: string): bigint => {
+      if (!/\d/.test(text)) throw new Error(`Rendered amount is unavailable: ${text}`);
       const amount = text.replace(/[^\d.-]/g, '');
       const [whole = '0', fraction = ''] = amount.split('.');
       return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0').slice(0, 2));
@@ -526,11 +527,11 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
       const {
         financialPosition,
         bitcoinGroup,
-        texts: [receivedLiquidityText, returnText, totalFeesText, detailsText],
+        texts: [receivedLiquidityText, returnText, disbursementsText, detailsText],
       } = await readLiquidUi(liquidId, [
         'BitcoinLiquid.details.receivedLiquidity',
         'BitcoinLiquid.details.return',
-        'BitcoinLiquid.details.totalFees',
+        'BitcoinLiquid.details.disbursements',
         'BitcoinLiquidDetailOverlay',
       ]);
       const expectedReceivedCents = (financialPosition.receivedLiquidity + 5_000n) / 10_000n;
@@ -558,8 +559,12 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
           `Bitcoin Liquid ${liquidId} return ${returnText} does not match the independent history expectation (${expectedFromHistory}%)`,
         );
       }
-      if (totalFeesText === '—') {
-        throw new Error(`Bitcoin Liquid ${liquidId} rendered unavailable total fees`);
+      if (financialPosition.paidIncome === undefined) {
+        throw new Error(`Bitcoin Liquid ${liquidId} has unavailable collected earnings`);
+      }
+      const expectedDisbursementsCents = (financialPosition.paidIncome + 5_000n) / 10_000n;
+      if (parseRenderedCents(disbursementsText) !== expectedDisbursementsCents) {
+        throw new Error(`Bitcoin Liquid ${liquidId} rendered disbursements that do not match its collected earnings`);
       }
       if (isArchived && detailsText.toLowerCase().includes('unavailable')) {
         throw new Error(`Archived Bitcoin Liquid ${liquidId} rendered incomplete close history`);

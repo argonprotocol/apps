@@ -70,13 +70,16 @@ async function copyToClipboard() {
     return;
   }
   clearCopiedSecretLater(copiedValue);
+  // Completing certification can clear the active guide before the feedback timer fires.
+  const shouldCloseAfterCopy = controller?.activeGuideId === OperationalStepId.BackupMnemonic;
+  config?.setCertificationDetails({ hasSavedMnemonic: true });
+
   if (isUnmounted) return;
+  if (isCopied.value) return;
   isCopied.value = true;
-  clearTimeout(copiedResetTimer);
   copiedResetTimer = setTimeout(() => {
     isCopied.value = false;
-    config?.setCertificationDetails({ hasSavedMnemonic: true });
-    if (controller && controller.activeGuideId === OperationalStepId.BackupMnemonic) {
+    if (shouldCloseAfterCopy) {
       emit('close');
     }
   }, 2000);

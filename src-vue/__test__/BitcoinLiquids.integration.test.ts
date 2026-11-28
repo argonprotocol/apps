@@ -1,3 +1,4 @@
+import { buildPriceIndexSubmitTx } from '@argonprotocol/apps-core';
 import { getHistoricalBitcoinLockDetails } from '../lib/recovery/BitcoinLockHistory.ts';
 import { BitcoinFissionRecovery } from '../lib/recovery/BitcoinFissions.ts';
 import { getFinalizedClient } from '../stores/mainchain.ts';
@@ -20,6 +21,7 @@ import {
 } from '@argonprotocol/apps-core';
 import { Keyring, toFixedNumber } from '@argonprotocol/mainchain';
 import {
+  expectedRuntimeSpec,
   integrationAccountUri,
   type IntegrationNetwork,
 } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
@@ -60,7 +62,6 @@ import { BitcoinLockFeeCouponService } from '../../bot/src/BitcoinLockFeeCouponS
 import { DelegateSubmitLane } from '../../bot/src/DelegateSubmitLane.ts';
 
 const walletFundingMicrogons = 500_000_000n;
-const runtimeSpec = Number(process.env.ARGON_TEST_RUNTIME_SPEC ?? 161);
 
 let network: IntegrationNetwork;
 let minerAddress: string;
@@ -77,7 +78,7 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
 
     const client = await getTestMainchainClient(network.archiveUrl);
     try {
-      expect(client.runtimeVersion.specVersion.toNumber()).toBe(runtimeSpec);
+      expect(client.runtimeVersion.specVersion.toNumber()).toBe(expectedRuntimeSpec);
       await waitFor(90_000, 'shared Bitcoin pricing', async () => {
         const snapshot = await getFinalizedClient(client);
         const [price, history] = await Promise.all([
@@ -206,7 +207,7 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
       );
       const client = await harness.clients.get(false);
       const spec = client.runtimeVersion.specVersion.toNumber();
-      expect(spec).toBe(Number(process.env.ARGON_TEST_RUNTIME_SPEC ?? 161));
+      expect(spec).toBe(expectedRuntimeSpec);
 
       const routerDb = new RouterDb(':memory:');
       routerDb.migrate();
@@ -342,46 +343,7 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
         const nextId = await BitcoinFission.nextId(client, txSigner.address);
         let selectedSatoshis = before.fundedSatoshis - before.fissionedSatoshis;
 
-        if (spec === 160) {
-          await expect(
-            submitAndFinalize(
-              client,
-              BitcoinFission.createTx({
-                client,
-                fissionId: nextId,
-                liquidId: nextId + 1,
-                lockId: lock.lockId!,
-                satoshis: selectedSatoshis,
-                microgonsAtTargetPerBtc: rate,
-              }),
-              txSigner,
-              { useLatestNonce: true },
-            ),
-          ).rejects.toMatchObject({ errorCode: 'bitcoinFissions.InsufficientSecuritization' });
-          expect(await BitcoinFission.get(client, txSigner.address, sibling.fissionId)).toEqual(sibling);
-          expect(await BitcoinFission.get(client, txSigner.address, nextId)).toBeUndefined();
-          expect((await BitcoinLock.get(client, lock.lockId!))?.securityFees).toBe(before.securityFees);
-          expect(await harness.db.bitcoinFissionsTable.fetchAll(txSigner.address)).toMatchObject(recordsBefore);
-          if (change === 'coverage') {
-            // 160 cannot replace the same basis/price solely to increase coverage.
-            await expect(
-              createLiquid.submit({ allocations: [{ lock, satoshis: selectedSatoshis }], txSigner, client }),
-            ).rejects.toThrow('This Bitcoin cannot cover the existing and selected Liquids');
-            expect(await BitcoinFission.get(client, txSigner.address, nextId)).toBeUndefined();
-            expect(fissions.getAll().map(fission => fission.fissionId)).toEqual([sibling.fissionId]);
-            return;
-          }
-          await expect(
-            submitAndFinalize(
-              client,
-              BitcoinFission.createRatchetTx({ client, fissionId: sibling.fissionId, microgonsAtTargetPerBtc: rate }),
-              txSigner,
-              { useLatestNonce: true },
-            ),
-          ).rejects.toMatchObject({ errorCode: 'bitcoinFissions.NoRatchetingAvailable' });
-        }
-
-        if (spec === 161 && change === 'coverage') {
+        if (change === 'coverage') {
           const currentVault = await Vault.get(client, vault.vaultId);
           const availableCollateral = 2_000n;
           await submitAndFinalize(
@@ -531,17 +493,12 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
           ).toBe(1n);
         }
         const afterVault = await Vault.get(client, vault.vaultId);
-        if (spec === 161) {
-          const transferredCoverage =
-            before.cosignerGuarantee!.guaranteedMicrogons - after.cosignerGuarantee!.guaranteedMicrogons;
-          expect(afterVault.securitizationLocked - beforeVault.securitizationLocked).toBe(
-            native.cosignerGuarantee!.guaranteedMicrogons - transferredCoverage,
-          );
-        } else {
-          expect(afterVault.securitizationLocked - beforeVault.securitizationLocked).toBe(
-            after.securitizationCollateralMicrogons! - before.securitizationCollateralMicrogons!,
-          );
-        }
+
+        const transferredCoverage =
+          before.cosignerGuarantee!.guaranteedMicrogons - after.cosignerGuarantee!.guaranteedMicrogons;
+        expect(afterVault.securitizationLocked - beforeVault.securitizationLocked).toBe(
+          native.cosignerGuarantee!.guaranteedMicrogons - transferredCoverage,
+        );
         expect(await BitcoinFission.get(client, txSigner.address, sibling.fissionId)).toEqual(sibling);
         expect(fissions.getAll().find(fission => fission.fissionId === selectedId)).toMatchObject({
           microgonsAtTargetPerBtc: rate,
@@ -561,14 +518,13 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
         expect(historicalLock.securitizationCoverageMicrogons).toBe(after.securitizationCoverageMicrogons);
         expect(
           fissions.getRecords().find(fission => fission.fissionId === selectedId)?.ratchets[0].netSecurityFee,
-        ).toBe(spec === 161 ? preview.securityFeeMicrogons : 0n);
-        if (spec === 161) {
-          expect(selected.tx.metadataJson.resecuritizations).toEqual([]);
-          expect(native.cosignerGuarantee?.guaranteedMicrogons).toBeGreaterThanOrEqual(native.liquidityPromised);
-          expect(fissions.getAll().find(fission => fission.fissionId === selectedId)?.cosignerGuarantee).toEqual(
-            native.cosignerGuarantee,
-          );
-        } else expect(selected.tx.metadataJson.resecuritizations).toHaveLength(1);
+        ).toBe(preview.securityFeeMicrogons);
+
+        expect(selected.tx.metadataJson.resecuritizations).toEqual([]);
+        expect(native.cosignerGuarantee?.guaranteedMicrogons).toBeGreaterThanOrEqual(native.liquidityPromised);
+        expect(fissions.getAll().find(fission => fission.fissionId === selectedId)?.cosignerGuarantee).toEqual(
+          native.cosignerGuarantee,
+        );
 
         if (change === 'price') {
           const invalid = await ratchetLiquid.submit({
@@ -601,14 +557,13 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
           expect(ratchetFee).toBeGreaterThan(0n);
           expect(afterRatchet.couponFeesPaid - beforeRatchet.couponFeesPaid).toBe(200_000n);
           expect(prepared.unavailableBalance).toBe(ratchetFee - 200_000n);
-          if (spec === 161) {
-            expect(
-              fissions
-                .getRecords()
-                .find(fission => fission.fissionId === selectedId)
-                ?.ratchets.at(-1)?.netSecurityFee,
-            ).toBe(ratchetFee - 200_000n);
-          }
+
+          expect(
+            fissions
+              .getRecords()
+              .find(fission => fission.fissionId === selectedId)
+              ?.ratchets.at(-1)?.netSecurityFee,
+          ).toBe(ratchetFee - 200_000n);
           const usedRatchetGift = (await couponService.getByUserId(member.id)).find(
             gift => gift.coupon.id === ratchetGift.coupon.id,
           )!;
@@ -670,12 +625,11 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
           storedHistory.ratchets.map(ratchet => ratchet.netSecurityFee),
         );
         expect(selectedHistory.closedAtArgonBlock).toBe(storedHistory.closedAtArgonBlock);
-        expect(selectedHistory.ratchets[0].netSecurityFee).toBe(spec === 161 ? preview.securityFeeMicrogons : 0n);
+        expect(selectedHistory.ratchets[0].netSecurityFee).toBe(preview.securityFeeMicrogons);
         await replay.finishHistoryReplay();
-        if (spec === 161)
-          expect(closed.cosignerGuarantee!.guaranteedMicrogons).toBeGreaterThan(
-            beforeClose.cosignerGuarantee!.guaranteedMicrogons,
-          );
+        expect(closed.cosignerGuarantee!.guaranteedMicrogons).toBeGreaterThan(
+          beforeClose.cosignerGuarantee!.guaranteedMicrogons,
+        );
       } finally {
         await docker.unpauseOne('bitcoin-miner', composeOptions);
         await submitBitcoinPrice(harness, { btcUsdPrice: 120_000, argonUsdPrice: 1.06 });
@@ -684,218 +638,6 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
       }
     },
   );
-
-  // prettier-ignore
-  it.runIf(runtimeSpec === 160).each([false, true])('handles an expired higher Lock price with existing Liquids: %s', { tags: ['exclusive-argon-network'] }, async hasExistingLiquid => {
-    const harness = await createHarness();
-    const client = await harness.clients.get(false);
-    let restorePriceHistory: string | undefined;
-
-    try {
-      await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-      const lock = await createFundedLock(harness, harness.myVault.createdVault!.availableBitcoinSpace() / 10n);
-      const { createLiquid, fissions } = await createLiquidServices(harness);
-      const txSigner = await harness.walletKeys.getLiquidLockingSigner();
-      const coveredSatoshis = lock.securitizedSatoshis;
-
-      if (hasExistingLiquid) {
-        // Publish a fresh occurrence of the original rate after the Bitcoin funding wait.
-        await submitBitcoinPrice(harness, { btcUsdPrice: 120_001 });
-        await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-        const firstCreation = await createLiquid.submit({
-          allocations: [{ lock, satoshis: coveredSatoshis / 2n }],
-          txSigner,
-          client,
-        });
-        await firstCreation.waitForPostProcessing;
-      }
-      const existingFissions = await BitcoinFission.getAllByOwner(client, txSigner.address);
-      const fundingAddress = harness.bitcoinLocks.formatP2wshAddress(lock.scriptDetails!.p2wshScriptHashHex);
-      sendBitcoinToAddress(fundingAddress, coveredSatoshis);
-      generateBlocks(8, minerAddress);
-      const fundedLock = await waitFor(90_000, 'additional finalized Lock funding', async () => {
-        const snapshot = await getFinalizedClient(client);
-        const current = await BitcoinLock.get(snapshot, lock.lockId!);
-        return current?.fundedSatoshis === coveredSatoshis * 2n ? current : undefined;
-      });
-      await harness.bitcoinLocks.syncCurrentLocks({ requireComplete: true });
-
-      const eligibleRate = await submitBitcoinPrice(harness, { btcUsdPrice: 110_000 });
-      const history = await client.raw.query.bitcoinLocks.microgonPerBtcHistory();
-      restorePriceHistory = history.toHex();
-      const expiredHistory = history.registry.createType(
-        history.toRawType(),
-        history.filter(([, rate]) => rate.toBigInt() === eligibleRate),
-      );
-      // Advance the external price-history boundary without waiting thirty minutes.
-      await sudoSubmitAndFinalize(
-        client,
-        client.tx.system.setStorage([
-          [client.raw.query.bitcoinLocks.microgonPerBtcHistory.key(), expiredHistory.toHex()],
-        ]),
-      );
-      const snapshot = await getFinalizedClient(client);
-      expect((await snapshot.query.bitcoinLocks.microgonPerBtcHistory())?.some(([, rate]) => rate === fundedLock.microgonsAtTargetPerBtc)).toBe(false);
-
-      const retainedSatoshis = coveredSatoshis - fundedLock.fissionedSatoshis;
-      const retainedPreview = await createLiquid.preview({
-        allocations: [{ lock, satoshis: retainedSatoshis }],
-        txSigner,
-        client,
-      });
-      expect(retainedPreview.maximumSatoshisByLockId[lock.lockId!]).toBe(
-        hasExistingLiquid ? retainedSatoshis : fundedLock.fundedSatoshis,
-      );
-      expect(retainedPreview.totalSecurityFeeMicrogons).toBe(0n);
-
-      let satoshis = fundedLock.fundedSatoshis - fundedLock.fissionedSatoshis;
-      if (hasExistingLiquid) {
-        await expect(createLiquid.preview({ allocations: [{ lock, satoshis }], txSigner, client })).rejects.toThrow(
-          'Existing Liquids need a Bitcoin price that is no longer available',
-        );
-        expect(await BitcoinFission.getAllByOwner(client, txSigner.address)).toEqual(existingFissions);
-        satoshis = coveredSatoshis - fundedLock.fissionedSatoshis;
-      }
-
-      const creation = await createLiquid.submit({ allocations: [{ lock, satoshis }], txSigner, client });
-      await creation.waitForPostProcessing;
-      const currentLock = await BitcoinLock.get(client, lock.lockId!);
-      const currentFissions = await BitcoinFission.getAllByOwner(client, txSigner.address);
-      expect(currentLock?.fissionedSatoshis).toBe(hasExistingLiquid ? coveredSatoshis : coveredSatoshis * 2n);
-      expect(currentFissions).toHaveLength(hasExistingLiquid ? 2 : 1);
-      expect(currentFissions.find(fission => fission.liquidId === creation.tx.metadataJson.liquidId)?.microgonsAtTargetPerBtc).toBe(eligibleRate);
-      expect(fissions.getLiquids().some(liquid => liquid.liquidId === creation.tx.metadataJson.liquidId)).toBe(true);
-      expect(await harness.db.bitcoinFissionsTable.fetchAll(txSigner.address)).toHaveLength(currentFissions.length);
-      if (hasExistingLiquid) {
-        expect(currentFissions.find(fission => fission.fissionId === existingFissions[0].fissionId)).toEqual(existingFissions[0]);
-        expect(creation.tx.metadataJson.resecuritizations).toEqual([]);
-      } else {
-        expect(currentLock?.microgonsAtTargetPerBtc).toBe(eligibleRate);
-        expect(creation.tx.metadataJson.resecuritizations[0].bitcoin.microgonsAtTargetPerBtc).toBe(eligibleRate);
-      }
-    } finally {
-      if (restorePriceHistory) {
-        await sudoSubmitAndFinalize(client, client.tx.system.setStorage([
-          [client.raw.query.bitcoinLocks.microgonPerBtcHistory.key(), restorePriceHistory],
-        ]));
-      }
-      await cleanupBitcoinLocksHarness(harness);
-    }
-  });
-
-  // prettier-ignore
-  it.runIf(runtimeSpec === 160)('selects an eligible higher rate that preserves curve-adjusted existing Liquid coverage', { tags: ['exclusive-argon-network'] }, async () => {
-    const harness = await createHarness();
-    const client = await harness.clients.get(false);
-
-    try {
-      const currentPrice = await client.raw.query.priceIndex.current();
-      const agedPrice = currentPrice.registry.createType(currentPrice.toRawType(), {
-        ...currentPrice.toJSON() as object,
-        tick: (await client.query.ticks.currentTick()) - 60,
-      });
-      // Model an older oracle observation so the runtime permits the changed Argon spot price.
-      await sudoSubmitAndFinalize(client, client.tx.system.setStorage([
-        [client.raw.query.priceIndex.current.key(), agedPrice.toHex()],
-      ]));
-      await submitBitcoinPrice(harness, { btcUsdPrice: 120_000, argonUsdPrice: 0.795 });
-      const lock = await createFundedLock(harness, harness.myVault.createdVault!.availableBitcoinSpace() / 10n);
-      await submitBitcoinPrice(harness, { btcUsdPrice: 120_001, argonUsdPrice: 0.795 });
-      await submitBitcoinPrice(harness, { btcUsdPrice: 120_000, argonUsdPrice: 0.795 });
-      const { createLiquid, fissions } = await createLiquidServices(harness);
-      const txSigner = await harness.walletKeys.getLiquidLockingSigner();
-      const coveredSatoshis = lock.securitizedSatoshis;
-      const firstCreation = await createLiquid.submit({
-        allocations: [{ lock, satoshis: coveredSatoshis * 9n / 10n }], txSigner, client,
-      });
-      await firstCreation.waitForPostProcessing;
-      const existingFission = (await BitcoinFission.getAllByOwner(client, txSigner.address))[0];
-      sendBitcoinToAddress(harness.bitcoinLocks.formatP2wshAddress(lock.scriptDetails!.p2wshScriptHashHex), coveredSatoshis);
-      generateBlocks(8, minerAddress);
-      await waitFor(90_000, 'additional finalized Lock funding', async () => {
-        const snapshot = await getFinalizedClient(client);
-        return (await BitcoinLock.get(snapshot, lock.lockId!))?.fundedSatoshis === coveredSatoshis * 2n;
-      });
-      await harness.bitcoinLocks.syncCurrentLocks({ requireComplete: true });
-
-      const higherRate = await submitBitcoinPrice(harness, { btcUsdPrice: 132_000 });
-      const currentRate = await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-      const snapshot = await getFinalizedClient(client);
-      const priceIndex = await Currency.fetchPriceIndex(snapshot);
-      const satoshis = coveredSatoshis / 5n;
-      const requiredLiquidity = existingFission.liquidityPromised + BitcoinLock.calculateLiquidityPromised({
-        priceIndex, satoshis, microgonsAtTargetPerBtc: currentRate,
-      });
-      const securitizedSatoshis = existingFission.satoshis + satoshis;
-      expect(BitcoinLock.calculateLiquidityPromised({ priceIndex, satoshis: securitizedSatoshis, microgonsAtTargetPerBtc: currentRate })).toBeLessThan(requiredLiquidity);
-      expect(BitcoinLock.calculateLiquidityPromised({ priceIndex, satoshis: securitizedSatoshis, microgonsAtTargetPerBtc: higherRate })).toBeGreaterThanOrEqual(requiredLiquidity);
-
-      const creation = await createLiquid.submit({ allocations: [{ lock, satoshis }], txSigner, client });
-      await creation.waitForPostProcessing;
-      const currentLock = await BitcoinLock.get(client, lock.lockId!);
-      const currentFissions = await BitcoinFission.getAllByOwner(client, txSigner.address);
-      expect(currentLock?.microgonsAtTargetPerBtc).toBe(higherRate);
-      expect(currentLock?.securitizationCoverageMicrogons).toBeGreaterThanOrEqual(requiredLiquidity);
-      expect(currentFissions.find(fission => fission.fissionId === existingFission.fissionId)).toEqual(existingFission);
-      expect(currentFissions.find(fission => fission.liquidId === creation.tx.metadataJson.liquidId)?.microgonsAtTargetPerBtc).toBe(currentRate);
-      expect(fissions.getLiquids().some(liquid => liquid.liquidId === creation.tx.metadataJson.liquidId)).toBe(true);
-      expect(await harness.db.bitcoinFissionsTable.fetchAll(txSigner.address)).toHaveLength(2);
-    } finally {
-      await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-      await cleanupBitcoinLocksHarness(harness);
-    }
-  });
-
-  // prettier-ignore
-  it.runIf(runtimeSpec === 160)('uses the eligible existing Lock price when a newer higher price exceeds vault capacity', { tags: ['exclusive-argon-network'] }, async () => {
-    const harness = await createHarness();
-    const client = await harness.clients.get(false);
-
-    try {
-      const coverageRate = await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-      const lock = await createFundedLock(harness, harness.myVault.createdVault!.availableBitcoinSpace() / 2n);
-      await submitBitcoinPrice(harness, { btcUsdPrice: 120_001 });
-      await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-      const { createLiquid, fissions } = await createLiquidServices(harness);
-      const txSigner = await harness.walletKeys.getLiquidLockingSigner();
-      const coveredSatoshis = lock.securitizedSatoshis;
-      const satoshis = coveredSatoshis * 9n / 10n;
-      const firstCreation = await createLiquid.submit({ allocations: [{ lock, satoshis }], txSigner, client });
-      await firstCreation.waitForPostProcessing;
-      const existingFission = (await BitcoinFission.getAllByOwner(client, txSigner.address))[0];
-      sendBitcoinToAddress(harness.bitcoinLocks.formatP2wshAddress(lock.scriptDetails!.p2wshScriptHashHex), coveredSatoshis);
-      generateBlocks(8, minerAddress);
-      await waitFor(90_000, 'additional finalized Lock funding', async () => {
-        const snapshot = await getFinalizedClient(client);
-        return (await BitcoinLock.get(snapshot, lock.lockId!))?.fundedSatoshis === coveredSatoshis * 2n;
-      });
-      await harness.bitcoinLocks.syncCurrentLocks({ requireComplete: true });
-
-      await submitBitcoinPrice(harness, { btcUsdPrice: 180_000 });
-      await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-      const higherRate = await submitBitcoinPrice(harness, { btcUsdPrice: 180_000 });
-      const currentRate = await submitBitcoinPrice(harness, { btcUsdPrice: 110_000 });
-      const snapshot = await getFinalizedClient(client);
-      const currentLock = (await BitcoinLock.get(snapshot, lock.lockId!))!;
-      const vault = await Vault.get(snapshot, lock.vaultId, NetworkConfig.tickMillis);
-      const priceIndex = await Currency.fetchPriceIndex(snapshot);
-      const availableCoverage = currentLock.securitizationCoverageMicrogons + vault.availableBitcoinSpace(txSigner.address);
-      const securitizedSatoshis = existingFission.satoshis + satoshis;
-      expect(BitcoinLock.calculateLiquidityPromised({ priceIndex, satoshis: securitizedSatoshis, microgonsAtTargetPerBtc: coverageRate })).toBeLessThanOrEqual(availableCoverage);
-      expect(BitcoinLock.calculateLiquidityPromised({ priceIndex, satoshis: securitizedSatoshis, microgonsAtTargetPerBtc: higherRate })).toBeGreaterThan(availableCoverage);
-
-      const creation = await createLiquid.submit({ allocations: [{ lock, satoshis }], txSigner, client });
-      await creation.waitForPostProcessing;
-      expect((await BitcoinLock.get(client, lock.lockId!))?.microgonsAtTargetPerBtc).toBe(coverageRate);
-      const currentFissions = await BitcoinFission.getAllByOwner(client, txSigner.address);
-      expect(currentFissions.find(fission => fission.fissionId === existingFission.fissionId)).toEqual(existingFission);
-      expect(currentFissions.find(fission => fission.liquidId === creation.tx.metadataJson.liquidId)?.microgonsAtTargetPerBtc).toBe(currentRate);
-      expect(fissions.getLiquids().some(liquid => liquid.liquidId === creation.tx.metadataJson.liquidId)).toBe(true);
-      expect(await harness.db.bitcoinFissionsTable.fetchAll(txSigner.address)).toHaveLength(2);
-    } finally {
-      await cleanupBitcoinLocksHarness(harness);
-    }
-  });
 
   it('creates one Liquid with exact allocations from two funded Locks', async () => {
     const harness = await createHarness();
@@ -970,64 +712,7 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
         const oldHoldHeight = coveredLock.securitizationHoldExpirationBitcoinHeight;
         if (oldHoldHeight === null) throw new Error('The partially funded Lock must retain its funding hold.');
         expect(coveredLock.cosignerGuarantee!.basis.satoshis).toBeGreaterThan(fundedSatoshis);
-        if (runtimeSpec === 160) {
-          await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-          const { createLiquid, ratchetLiquid, fissions } = await createLiquidServices(harness);
-          const txSigner = await harness.walletKeys.getLiquidLockingSigner();
-          const creation = await createLiquid.submit({
-            allocations: [{ lock, satoshis: fundedSatoshis }],
-            txSigner,
-            client,
-          });
-          await creation.waitForPostProcessing;
-          const available = (await Vault.get(client, lock.vaultId)).availableBitcoinSpace(txSigner.address);
-          const parking = await harness.bitcoinLockCreate.submit({
-            vault: await Vault.get(client, lock.vaultId),
-            satoshis: await harness.bitcoinLocks.satoshisForArgonLiquidity(available - 10_000n),
-            txSigner,
-            client,
-          });
-          await parking.waitForPostProcessing;
-          const rate = await submitBitcoinPrice(harness, { btcUsdPrice: 144_000 });
-          const constrained = await getFinalizedClient(client);
-          const priceIndex = await Currency.fetchPriceIndex(constrained);
-          const requiredCoverage = BitcoinLock.calculateLiquidityPromised({
-            priceIndex,
-            satoshis: fundedSatoshis,
-            microgonsAtTargetPerBtc: rate,
-          });
-          const spare = (await Vault.get(constrained, lock.vaultId)).availableBitcoinSpace(txSigner.address);
-          expect(requiredCoverage).toBeGreaterThan(coveredLock.securitizationCoverageMicrogons + spare);
-          expect(requiredCoverage).toBeLessThan(coveredLock.cosignerGuarantee!.guaranteedMicrogons);
-          const preview = await ratchetLiquid.previewRatchet(
-            creation.tx.metadataJson.liquidId,
-            rate,
-            constrained,
-            priceIndex,
-          );
-          expect(preview.canRatchet).toBe(true);
-          const ratchet = await ratchetLiquid.submit({
-            liquidId: creation.tx.metadataJson.liquidId,
-            microgonsAtTargetPerBtc: rate,
-            txSigner,
-            client,
-          });
-          await ratchet.waitForPostProcessing;
-          const current = (await BitcoinLock.get(client, lock.lockId!))!;
-          expect(current.securityFees).toBe(coveredLock.securityFees);
-          const bitcoinHeight = (await client.query.bitcoinUtxos.confirmedBitcoinBlockTip())!.blockHeight;
-          generateBlocks(Math.max(1, oldHoldHeight - bitcoinHeight + 8), minerAddress);
-          await waitFor(90_000, 'old partial-funding hold boundary', async () => {
-            const tip = await client.query.bitcoinUtxos.confirmedBitcoinBlockTip();
-            if (tip && tip.blockHeight > oldHoldHeight) return true;
-          });
-          expect((await BitcoinFission.getAllByOwner(client, txSigner.address))[0]).toMatchObject({
-            liquidityPromised: requiredCoverage,
-            ratchetNumber: 1,
-          });
-          expect(fissions.getAll()[0].liquidityPromised).toBe(requiredCoverage);
-          return;
-        }
+
         const rate = await submitBitcoinPrice(harness, { btcUsdPrice: 120_000, argonUsdPrice: 0.795 });
         expect(rate).toBe(coveredLock.cosignerGuarantee!.basis.microgonsAtTargetPerBtc);
         const { createLiquid, fissions } = await createLiquidServices(harness);
@@ -1035,8 +720,7 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
         const allocations = [{ lock, satoshis: fundedSatoshis }];
         const preview = await createLiquid.preview({ allocations, txSigner, client });
         expect(preview.securityFeeMicrogons).toBe(0n);
-        if (runtimeSpec === 161) expect(preview.totalSecurityFeeMicrogons).toBeGreaterThan(0n);
-        else expect(preview.totalSecurityFeeMicrogons).toBe(0n);
+        expect(preview.totalSecurityFeeMicrogons).toBeGreaterThan(0n);
         const creation = await createLiquid.submit({ allocations, txSigner, client });
         await creation.waitForPostProcessing;
 
@@ -1067,309 +751,6 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
         expect((await BitcoinFission.getAllByOwner(afterHold, txSigner.address))[0].liquidityPromised).toBe(
           created[0].liquidityPromised,
         );
-        expect(fissions.getLiquids().some(liquid => liquid.liquidId === creation.tx.metadataJson.liquidId)).toBe(true);
-        expect(await harness.db.bitcoinFissionsTable.fetchAll(txSigner.address)).toHaveLength(1);
-      } finally {
-        await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-        await cleanupBitcoinLocksHarness(harness);
-      }
-    },
-  );
-
-  it.runIf(runtimeSpec === 160).each([false, true])(
-    'creates a smaller Liquid when all remaining Bitcoin exceeds coverage, with integer rounding: %s',
-    { tags: ['exclusive-argon-network'] },
-    async hasRoundingBoundary => {
-      const harness = await createHarness();
-      const client = await harness.clients.get(false);
-      let restorePriceHistory: string | undefined;
-      try {
-        const startingBitcoinPrice = hasRoundingBoundary ? 110_327.92353274 : 120_000;
-        await submitBitcoinPrice(harness, { btcUsdPrice: startingBitcoinPrice, argonUsdPrice: 0.795 });
-        if (hasRoundingBoundary) {
-          const vaultSigner = await harness.walletKeys.getVaultingSigner();
-          await submitAndFinalize(
-            client,
-            client.tx.balances.transferKeepAlive(vaultSigner.address, 100_000_000n),
-            await harness.walletKeys.getLiquidLockingSigner(),
-            { useLatestNonce: true },
-          );
-          await submitAndFinalize(
-            client,
-            harness.myVault.createdVault!.buildModifyFundingTx(client, 100_000_000n),
-            vaultSigner,
-            { useLatestNonce: true },
-          );
-        }
-        const initialSnapshot = await getFinalizedClient(client);
-        const initialPrice = await Currency.fetchPriceIndex(initialSnapshot);
-        const liquidity = hasRoundingBoundary
-          ? BitcoinLock.calculateLiquidityPromised({ priceIndex: initialPrice, satoshis: 50_008n })
-          : harness.myVault.createdVault!.availableBitcoinSpace() / 10n;
-        const lock = await createFundedLock(harness, liquidity);
-        await submitBitcoinPrice(harness, { btcUsdPrice: startingBitcoinPrice + 1, argonUsdPrice: 0.795 });
-        await submitBitcoinPrice(harness, { btcUsdPrice: startingBitcoinPrice, argonUsdPrice: 0.795 });
-        const coveredSatoshis = lock.securitizedSatoshis;
-        const { createLiquid, fissions } = await createLiquidServices(harness);
-        const txSigner = await harness.walletKeys.getLiquidLockingSigner();
-        const firstCreation = await createLiquid.submit({
-          allocations: [{ lock, satoshis: coveredSatoshis / 2n }],
-          txSigner,
-          client,
-        });
-        await firstCreation.waitForPostProcessing;
-        const existingFission = (await BitcoinFission.getAllByOwner(client, txSigner.address))[0];
-        const additionalSatoshis = hasRoundingBoundary ? 5_000n : 0n;
-        if (additionalSatoshis) {
-          expect(coveredSatoshis).toBe(50_008n);
-          sendBitcoinToAddress(
-            harness.bitcoinLocks.formatP2wshAddress(lock.scriptDetails!.p2wshScriptHashHex),
-            additionalSatoshis,
-          );
-          generateBlocks(8, minerAddress);
-          await waitFor(90_000, 'additional finalized rounding-boundary funding', async () => {
-            const snapshot = await getFinalizedClient(client);
-            return (
-              (await BitcoinLock.get(snapshot, lock.lockId!))?.fundedSatoshis === coveredSatoshis + additionalSatoshis
-            );
-          });
-          await harness.bitcoinLocks.syncCurrentLocks({ requireComplete: true });
-        }
-        const rate = await submitBitcoinPrice(harness, { btcUsdPrice: hasRoundingBoundary ? 120_000 : 121_200 });
-        const history = await client.raw.query.bitcoinLocks.microgonPerBtcHistory();
-        restorePriceHistory = history.toHex();
-        const eligible = history.registry.createType(
-          history.toRawType(),
-          history.filter(([, value]) => value.toBigInt() === rate),
-        );
-        await sudoSubmitAndFinalize(
-          client,
-          client.tx.system.setStorage([[client.raw.query.bitcoinLocks.microgonPerBtcHistory.key(), eligible.toHex()]]),
-        );
-        const snapshot = await getFinalizedClient(client);
-        const priceIndex = await Currency.fetchPriceIndex(snapshot);
-        const satoshis = hasRoundingBoundary ? 25_015n : (coveredSatoshis * 3n) / 10n;
-        const coverage = BitcoinLock.calculateLiquidityPromised({
-          priceIndex,
-          satoshis:
-            coveredSatoshis > existingFission.satoshis + satoshis
-              ? coveredSatoshis
-              : existingFission.satoshis + satoshis,
-          microgonsAtTargetPerBtc: rate,
-        });
-        const requiredLiquidity =
-          existingFission.liquidityPromised +
-          BitcoinLock.calculateLiquidityPromised({ priceIndex, satoshis, microgonsAtTargetPerBtc: rate });
-        const allRemainingLiquidity =
-          existingFission.liquidityPromised +
-          BitcoinLock.calculateLiquidityPromised({
-            priceIndex,
-            satoshis: coveredSatoshis + additionalSatoshis - existingFission.satoshis,
-            microgonsAtTargetPerBtc: rate,
-          });
-        const allRemainingCoverage = BitcoinLock.calculateLiquidityPromised({
-          priceIndex,
-          satoshis: coveredSatoshis + additionalSatoshis,
-          microgonsAtTargetPerBtc: rate,
-        });
-        expect(requiredLiquidity).toBeLessThanOrEqual(coverage);
-        expect(allRemainingLiquidity).toBeGreaterThan(allRemainingCoverage);
-        if (hasRoundingBoundary) {
-          expect(requiredLiquidity).toBe(coverage);
-          expect(allRemainingLiquidity - allRemainingCoverage).toBe(1n);
-        }
-        await expect(
-          createLiquid.preview({
-            allocations: [{ lock, satoshis: coveredSatoshis + additionalSatoshis - existingFission.satoshis }],
-            txSigner,
-            client,
-          }),
-        ).rejects.toThrow('This Bitcoin cannot cover the existing and selected Liquids at the current price.');
-        const allocations = [{ lock, satoshis }];
-        const preview = await createLiquid.preview({ allocations, txSigner, client });
-        expect(preview.maximumSatoshisByLockId[lock.lockId!]).toBeGreaterThanOrEqual(satoshis);
-        const creation = await createLiquid.submit({ allocations, txSigner, client });
-        await creation.waitForPostProcessing;
-        const finalized = await getFinalizedClient(client);
-        const current = (await BitcoinLock.get(finalized, lock.lockId!))!;
-        const currentFissions = await BitcoinFission.getAllByOwner(finalized, txSigner.address);
-        expect(current.microgonsAtTargetPerBtc).toBe(rate);
-        expect(current.securitizationCoverageMicrogons).toBe(coverage);
-        expect(current.fissionedSatoshis).toBe(existingFission.satoshis + satoshis);
-        expect(currentFissions.find(fission => fission.fissionId === existingFission.fissionId)).toEqual(
-          existingFission,
-        );
-        expect(currentFissions.reduce((total, fission) => total + fission.liquidityPromised, 0n)).toBe(
-          requiredLiquidity,
-        );
-        expect(fissions.getLiquids().some(liquid => liquid.liquidId === creation.tx.metadataJson.liquidId)).toBe(true);
-        expect(await harness.db.bitcoinFissionsTable.fetchAll(txSigner.address)).toHaveLength(2);
-      } finally {
-        if (restorePriceHistory)
-          await sudoSubmitAndFinalize(
-            client,
-            client.tx.system.setStorage([
-              [client.raw.query.bitcoinLocks.microgonPerBtcHistory.key(), restorePriceHistory],
-            ]),
-          );
-        await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-        await cleanupBitcoinLocksHarness(harness);
-      }
-    },
-  );
-
-  it.runIf(runtimeSpec === 160)(
-    'uses coverage released by an earlier Lock to create a Liquid from two Locks',
-    { tags: ['exclusive-argon-network'] },
-    async () => {
-      const harness = await createHarness();
-      const client = await harness.clients.get(false);
-      let restorePriceHistory: string | undefined;
-
-      try {
-        await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-        const first = await createFundedLock(harness, harness.myVault.createdVault!.availableBitcoinSpace() / 3n);
-        const firstSatoshis = first.securitizedSatoshis;
-        const firstCoverage = first.securitizationCoverageMicrogons!;
-        const rate = await submitBitcoinPrice(harness, { btcUsdPrice: 40_000 });
-        const second = await createFundedLock(harness, firstCoverage / 4n);
-        const secondSatoshis = second.securitizedSatoshis;
-        for (const [lock, satoshis] of [
-          [first, firstSatoshis],
-          [second, secondSatoshis],
-        ] as const) {
-          sendBitcoinToAddress(
-            harness.bitcoinLocks.formatP2wshAddress(lock.scriptDetails!.p2wshScriptHashHex),
-            satoshis,
-          );
-        }
-        generateBlocks(8, minerAddress);
-        await waitFor(90_000, 'two Locks with additional finalized funding', async () => {
-          const snapshot = await getFinalizedClient(client);
-          const locks = await BitcoinLock.getMany(snapshot, [first.lockId!, second.lockId!]);
-          return locks[0]?.fundedSatoshis === firstSatoshis * 2n && locks[1]?.fundedSatoshis === secondSatoshis * 2n;
-        });
-        await harness.bitcoinLocks.syncCurrentLocks({ requireComplete: true });
-        const history = await client.raw.query.bitcoinLocks.microgonPerBtcHistory();
-        restorePriceHistory = history.toHex();
-        const eligible = history.registry.createType(
-          history.toRawType(),
-          history.filter(([, value]) => value.toBigInt() === rate),
-        );
-        await sudoSubmitAndFinalize(
-          client,
-          client.tx.system.setStorage([[client.raw.query.bitcoinLocks.microgonPerBtcHistory.key(), eligible.toHex()]]),
-        );
-        const snapshot = await getFinalizedClient(client);
-        const vault = await Vault.get(snapshot, first.vaultId, NetworkConfig.tickMillis);
-        await submitAndFinalize(
-          client,
-          client.tx.vaults.setReservedSecuritizationSpace(vault.availableSecuritizationSpace()),
-          await harness.walletKeys.getVaultingSigner(),
-          { useLatestNonce: true },
-        );
-        const constrained = await getFinalizedClient(client);
-        expect((await Vault.get(constrained, first.vaultId, NetworkConfig.tickMillis)).availableBitcoinSpace()).toBe(
-          0n,
-        );
-        const priceIndex = await Currency.fetchPriceIndex(constrained);
-        const replacements = [firstSatoshis, secondSatoshis].map(satoshis =>
-          BitcoinLock.calculateLiquidityPromised({
-            priceIndex,
-            satoshis: satoshis * 2n,
-            microgonsAtTargetPerBtc: rate,
-          }),
-        );
-        expect(replacements[0]).toBeLessThan(firstCoverage);
-        expect(replacements[0] + replacements[1]).toBeLessThanOrEqual(
-          firstCoverage + second.securitizationCoverageMicrogons!,
-        );
-        const { createLiquid, fissions } = await createLiquidServices(harness);
-        const txSigner = await harness.walletKeys.getLiquidLockingSigner();
-        const allocations = [
-          { lock: first, satoshis: firstSatoshis * 2n },
-          { lock: second, satoshis: secondSatoshis * 2n },
-        ];
-        await submitBitcoinPrice(harness, { btcUsdPrice: 40_000 });
-        const creation = await createLiquid.submit({ allocations, txSigner, client });
-        await creation.waitForPostProcessing;
-        const finalized = await getFinalizedClient(client);
-        const current = await BitcoinLock.getMany(finalized, [first.lockId!, second.lockId!]);
-        expect(current.map(lock => lock?.fissionedSatoshis)).toEqual(
-          allocations.map(allocation => allocation.satoshis),
-        );
-        expect(current.map(lock => lock?.securitizationCoverageMicrogons)).toEqual(replacements);
-        expect(creation.tx.metadataJson.resecuritizations).toHaveLength(2);
-        const createdFissions = await BitcoinFission.getAllByOwner(finalized, txSigner.address);
-        expect(
-          allocations.map(({ lock }) => createdFissions.find(fission => fission.lockId === lock.lockId)?.satoshis),
-        ).toEqual(allocations.map(allocation => allocation.satoshis));
-        expect(
-          fissions.getLiquids().find(liquid => liquid.liquidId === creation.tx.metadataJson.liquidId)?.fissions,
-        ).toHaveLength(2);
-        expect(await harness.db.bitcoinFissionsTable.fetchAll(txSigner.address)).toHaveLength(2);
-      } finally {
-        if (restorePriceHistory)
-          await sudoSubmitAndFinalize(
-            client,
-            client.tx.system.setStorage([
-              [client.raw.query.bitcoinLocks.microgonPerBtcHistory.key(), restorePriceHistory],
-            ]),
-          );
-        await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-        await cleanupBitcoinLocksHarness(harness);
-      }
-    },
-  );
-
-  it.runIf(runtimeSpec === 160)(
-    'creates a Liquid within retained cosigner guarantee when a new purchase would exceed Vault capacity',
-    { tags: ['exclusive-argon-network'] },
-    async () => {
-      const harness = await createHarness();
-      const client = await harness.clients.get(false);
-
-      try {
-        await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-        const lock = await createFundedLock(harness, harness.myVault.createdVault!.availableBitcoinSpace() / 10n);
-        const storedCoverage = lock.securitizationCoverageMicrogons!;
-        await submitBitcoinPrice(harness, { btcUsdPrice: 120_000, argonUsdPrice: 0.795 });
-        const snapshot = await getFinalizedClient(client);
-        const vault = await Vault.get(snapshot, lock.vaultId, NetworkConfig.tickMillis);
-        await submitAndFinalize(
-          client,
-          client.tx.vaults.setReservedSecuritizationSpace(vault.availableSecuritizationSpace()),
-          await harness.walletKeys.getVaultingSigner(),
-          { useLatestNonce: true },
-        );
-        const constrained = await getFinalizedClient(client);
-        expect((await Vault.get(constrained, lock.vaultId, NetworkConfig.tickMillis)).availableBitcoinSpace()).toBe(0n);
-        const priceIndex = await Currency.fetchPriceIndex(constrained);
-        const rate = lock.microgonsAtTargetPerBtc!;
-        const satoshis = lock.securitizedSatoshis / 10n;
-        expect(
-          BitcoinLock.calculateLiquidityPromised({
-            priceIndex,
-            satoshis: lock.securitizedSatoshis,
-            microgonsAtTargetPerBtc: rate,
-          }),
-        ).toBeGreaterThan(storedCoverage);
-        expect(
-          BitcoinLock.calculateLiquidityPromised({ priceIndex, satoshis, microgonsAtTargetPerBtc: rate }),
-        ).toBeLessThan(storedCoverage);
-        const { createLiquid, fissions } = await createLiquidServices(harness);
-        const txSigner = await harness.walletKeys.getLiquidLockingSigner();
-        const allocations = [{ lock, satoshis }];
-        const preview = await createLiquid.preview({ allocations, txSigner, client });
-        expect(preview.maximumSatoshisByLockId[lock.lockId!]).toBeGreaterThanOrEqual(satoshis);
-        expect(preview.securityFeeMicrogons).toBe(0n);
-        expect(preview.totalSecurityFeeMicrogons).toBe(0n);
-        const creation = await createLiquid.submit({ allocations, txSigner, client });
-        await creation.waitForPostProcessing;
-        expect(creation.tx.metadataJson.resecuritizations).toEqual([]);
-        const finalized = await getFinalizedClient(client);
-        expect((await BitcoinLock.get(finalized, lock.lockId!))?.securitizationCoverageMicrogons).toBe(storedCoverage);
-        expect((await BitcoinFission.getAllByOwner(finalized, txSigner.address))[0].satoshis).toBe(satoshis);
         expect(fissions.getLiquids().some(liquid => liquid.liquidId === creation.tx.metadataJson.liquidId)).toBe(true);
         expect(await harness.db.bitcoinFissionsTable.fetchAll(txSigner.address)).toHaveLength(1);
       } finally {
@@ -1467,91 +848,82 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
     }
   });
 
-  // prettier-ignore
-  it('ratchets a finalized Liquid through the application operation at an eligible runtime rate', { tags: ['exclusive-argon-network'] }, async () => {
-    const harness = await createHarness();
+  it(
+    'ratchets a finalized Liquid through the application operation at an eligible runtime rate',
+    { tags: ['exclusive-argon-network'] },
+    async () => {
+      const harness = await createHarness();
 
-    try {
-      const targetLiquidity = harness.myVault.createdVault!.availableBitcoinSpace() / 5n;
-      const client = await harness.clients.get(false);
-      await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
-      await harness.currency.fetchMainchainRates(client, { ignoreCache: true });
-      const lock = await createFundedLock(harness, targetLiquidity);
-      await submitBitcoinPrice(harness, { btcUsdPrice: 121_000 });
-      const { createLiquid, ratchetLiquid, closeLiquid, fissions } = await createLiquidServices(harness);
-      const satoshis = lock.securitizedSatoshis;
-      const txSigner = await harness.walletKeys.getLiquidLockingSigner();
+      try {
+        const targetLiquidity = harness.myVault.createdVault!.availableBitcoinSpace() / 5n;
+        const client = await harness.clients.get(false);
+        await submitBitcoinPrice(harness, { btcUsdPrice: 120_000 });
+        await harness.currency.fetchMainchainRates(client, { ignoreCache: true });
+        const lock = await createFundedLock(harness, targetLiquidity);
+        await submitBitcoinPrice(harness, { btcUsdPrice: 121_000 });
+        const { createLiquid, ratchetLiquid, closeLiquid, fissions } = await createLiquidServices(harness);
+        const satoshis = lock.securitizedSatoshis;
+        const txSigner = await harness.walletKeys.getLiquidLockingSigner();
 
-      const createTxInfo = await createLiquid.submit({
-        allocations: [{ lock, satoshis: satoshis }],
-        txSigner,
-        client,
-      });
-      await createTxInfo.txResult.waitForFinalizedBlock;
-      await createTxInfo.waitForPostProcessing;
+        const createTxInfo = await createLiquid.submit({
+          allocations: [{ lock, satoshis: satoshis }],
+          txSigner,
+          client,
+        });
+        await createTxInfo.txResult.waitForFinalizedBlock;
+        await createTxInfo.waitForPostProcessing;
 
-      const initialFission = await BitcoinFission.get(client, txSigner.address, 0);
-      if (!initialFission) throw new Error('Finalized Liquid was not published by the runtime.');
+        const initialFission = await BitcoinFission.get(client, txSigner.address, 0);
+        if (!initialFission) throw new Error('Finalized Liquid was not published by the runtime.');
 
-      const unsupportedRate = await submitBitcoinPrice(harness, {
-        btcUsdPrice: 1_500_000,
-      });
-      await harness.currency.fetchMainchainRates(client, { ignoreCache: true });
-      harness.vaults.operatorNamesByVaultId[lock.vaultId] = 'Testing';
-      const unsupportedPreview = await ratchetLiquid.previewRatchet(
-        initialFission.liquidId,
-        unsupportedRate,
-        await getFinalizedClient(client),
-        harness.currency.priceIndex,
-      );
-      expect(unsupportedPreview.canRatchet).toBe(false);
-      expect(unsupportedPreview.errors).toEqual([
-        'Testing does not have enough available securitization for this ratchet.',
-      ]);
+        const unsupportedRate = await submitBitcoinPrice(harness, {
+          btcUsdPrice: 1_500_000,
+        });
+        await harness.currency.fetchMainchainRates(client, { ignoreCache: true });
+        harness.vaults.operatorNamesByVaultId[lock.vaultId] = 'Testing';
+        const unsupportedPreview = await ratchetLiquid.previewRatchet(
+          initialFission.liquidId,
+          unsupportedRate,
+          await getFinalizedClient(client),
+          harness.currency.priceIndex,
+        );
+        expect(unsupportedPreview.canRatchet).toBe(false);
+        expect(unsupportedPreview.errors).toEqual([
+          'Testing does not have enough available securitization for this ratchet.',
+        ]);
 
-      const ratchetRate = await submitBitcoinPrice(harness, {
-        btcUsdPrice: 150_000,
-      });
-      await harness.currency.fetchMainchainRates(client, { ignoreCache: true });
-      const snapshotClient = await getFinalizedClient(client);
-      const preview = await ratchetLiquid.previewRatchet(
-        initialFission.liquidId,
-        ratchetRate,
-        snapshotClient,
-        harness.currency.priceIndex,
-      );
-      expect(preview).toMatchObject({
-        liquidId: initialFission.liquidId,
-        fissionIds: [initialFission.fissionId],
-        skippedFissionIds: [],
-        sourceLiquidity: initialFission.liquidityPromised,
-        amountToBurn: 0n,
-        errors: [],
-        canRatchet: true,
-        lockChanges:
-          runtimeSpec === 161
-            ? []
-            : [
-                {
-                  lockId: lock.lockId,
-                  phase: 'before-fissions',
-                  securitizedSatoshis: satoshis,
-                  microgonsAtTargetPerBtc: ratchetRate,
-                },
-              ],
-      });
-      expect(preview.newLiquidity).toBeGreaterThan(preview.sourceLiquidity);
-      expect(preview.amountToMint).toBe(preview.newLiquidity - preview.sourceLiquidity);
+        const ratchetRate = await submitBitcoinPrice(harness, {
+          btcUsdPrice: 150_000,
+        });
+        await harness.currency.fetchMainchainRates(client, { ignoreCache: true });
+        const snapshotClient = await getFinalizedClient(client);
+        const preview = await ratchetLiquid.previewRatchet(
+          initialFission.liquidId,
+          ratchetRate,
+          snapshotClient,
+          harness.currency.priceIndex,
+        );
+        expect(preview).toMatchObject({
+          liquidId: initialFission.liquidId,
+          fissionIds: [initialFission.fissionId],
+          skippedFissionIds: [],
+          sourceLiquidity: initialFission.liquidityPromised,
+          amountToBurn: 0n,
+          errors: [],
+          canRatchet: true,
+          lockChanges: [],
+        });
+        expect(preview.newLiquidity).toBeGreaterThan(preview.sourceLiquidity);
+        expect(preview.amountToMint).toBe(preview.newLiquidity - preview.sourceLiquidity);
 
-      const ratchetInput = {
-        liquidId: initialFission.liquidId,
-        microgonsAtTargetPerBtc: ratchetRate,
-        txSigner,
-        client,
-      };
-      const preparedRatchet = await ratchetLiquid.prepare(ratchetInput);
+        const ratchetInput = {
+          liquidId: initialFission.liquidId,
+          microgonsAtTargetPerBtc: ratchetRate,
+          txSigner,
+          client,
+        };
+        const preparedRatchet = await ratchetLiquid.prepare(ratchetInput);
 
-      if (runtimeSpec === 161) {
         const closeInput = { liquidId: initialFission.liquidId, txSigner, client };
         const preparedClose = await closeLiquid.prepare(closeInput);
         fissions.data = reactive(fissions.data);
@@ -1588,9 +960,7 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
             );
             expect(blockedPreview.canRatchet).toBe(false);
             expect(blockedPreview.errors[0]).toContain('A purchase is repaying this Liquid.');
-            expect(await harness.db.transactionsTable.fetchByAccountAddress(txSigner.address)).toEqual(
-              attemptsBefore,
-            );
+            expect(await harness.db.transactionsTable.fetchByAccountAddress(txSigner.address)).toEqual(attemptsBefore);
           }
         } finally {
           await sudoSubmitAndFinalize(client, client.tx.system.killStorage([key]));
@@ -1600,51 +970,51 @@ describe.skipIf(SKIP_E2E).sequential('Bitcoin Liquids integration', { timeout: 3
         expect(repaymentPending.value).toBe(false);
         expect(fissions.data.fissionsById[initialFission.fissionId]).toBe(loadedFission);
         expect((await closeLiquid.prepare(closeInput)).canAfford).toBe(true);
-      }
 
-      const ratchetTxInfo = await ratchetLiquid.submit(ratchetInput, preparedRatchet);
-      await ratchetTxInfo.txResult.waitForFinalizedBlock;
-      await ratchetTxInfo.waitForPostProcessing;
+        const ratchetTxInfo = await ratchetLiquid.submit(ratchetInput, preparedRatchet);
+        await ratchetTxInfo.txResult.waitForFinalizedBlock;
+        await ratchetTxInfo.waitForPostProcessing;
 
-      expect(ratchetTxInfo.tx.metadataJson).toMatchObject({
-        liquidId: initialFission.liquidId,
-        fissionIds: [initialFission.fissionId],
-        resecuritizedLockIds: runtimeSpec === 161 ? [] : [lock.lockId],
-      });
-      const ratchetedFission = await BitcoinFission.get(client, txSigner.address, initialFission.fissionId);
-      expect(ratchetedFission).toMatchObject({
-        liquidId: initialFission.liquidId,
-        fissionId: initialFission.fissionId,
-        lockId: lock.lockId,
-        satoshis: satoshis,
-        microgonsAtTargetPerBtc: ratchetRate,
-        liquidityPromised: preview.newLiquidity,
-        ratchetNumber: 1,
-      });
-
-      const currentLock = await BitcoinLock.get(client, lock.lockId!);
-      expect(currentLock).toMatchObject({
-        securitizedSatoshis: runtimeSpec === 161 ? 0n : satoshis,
-        fissionedSatoshis: satoshis,
-      });
-      if (runtimeSpec === 160) expect(currentLock?.microgonsAtTargetPerBtc).toBe(ratchetRate);
-      expect(fissions.getLiquids()).toEqual([
-        expect.objectContaining({
+        expect(ratchetTxInfo.tx.metadataJson).toMatchObject({
           liquidId: initialFission.liquidId,
-          fissions: [
-            expect.objectContaining({
-              fissionId: initialFission.fissionId,
-              microgonsAtTargetPerBtc: ratchetRate,
-              liquidityPromised: preview.newLiquidity,
-              ratchetNumber: 1,
-            }),
-          ],
-        }),
-      ]);
-    } finally {
-      await cleanupBitcoinLocksHarness(harness);
-    }
-  });
+          fissionIds: [initialFission.fissionId],
+          resecuritizedLockIds: [],
+        });
+        const ratchetedFission = await BitcoinFission.get(client, txSigner.address, initialFission.fissionId);
+        expect(ratchetedFission).toMatchObject({
+          liquidId: initialFission.liquidId,
+          fissionId: initialFission.fissionId,
+          lockId: lock.lockId,
+          satoshis: satoshis,
+          microgonsAtTargetPerBtc: ratchetRate,
+          liquidityPromised: preview.newLiquidity,
+          ratchetNumber: 1,
+        });
+
+        const currentLock = await BitcoinLock.get(client, lock.lockId!);
+        expect(currentLock).toMatchObject({
+          securitizedSatoshis: 0n,
+          fissionedSatoshis: satoshis,
+        });
+
+        expect(fissions.getLiquids()).toEqual([
+          expect.objectContaining({
+            liquidId: initialFission.liquidId,
+            fissions: [
+              expect.objectContaining({
+                fissionId: initialFission.fissionId,
+                microgonsAtTargetPerBtc: ratchetRate,
+                liquidityPromised: preview.newLiquidity,
+                ratchetNumber: 1,
+              }),
+            ],
+          }),
+        ]);
+      } finally {
+        await cleanupBitcoinLocksHarness(harness);
+      }
+    },
+  );
 
   it('closes a finalized Liquid without releasing its funded Lock', async () => {
     const harness = await createHarness();
@@ -1741,7 +1111,8 @@ async function submitBitcoinPrice(
   });
   await submitAndFinalize(
     client,
-    client.tx.priceIndex.submit(
+    buildPriceIndexSubmitTx(
+      client,
       {
         btcUsdPrice: toFixedNumber(btcUsdPrice, 18),
         argonUsdPrice: toFixedNumber(argonUsdPrice, 18),

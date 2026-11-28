@@ -98,6 +98,7 @@ export default defineConfig(async ({ mode }) => {
     },
     plugins: [
       wasm(),
+      !isStorybook && reloadApplicationState(),
       !isStorybook && vitePluginTopLevelAwait(),
       vue({
         features: isStorybook ? { componentIdGenerator: 'filepath' } : undefined,
@@ -209,4 +210,26 @@ function getOutputDir(outputOptions: OutputOptions): string | undefined {
   if (!outputFile) return undefined;
 
   return dirname(outputFile);
+}
+
+/** Domain singletons and their subscriptions must restart in the same browser context. */
+export function reloadApplicationState(): Plugin {
+  return {
+    name: 'reload-application-state',
+    apply: 'serve',
+    hotUpdate({ file, modules, timestamp }) {
+      if (this.environment.name !== 'client') return;
+      const path = file.replace(/\\/g, '/');
+      const isStateModule =
+        /\/src-vue\/(?:stores|lib|emitters)\/.*\.ts$/.test(path) || /\/core\/src\/.*\.ts$/.test(path);
+      if (!isStateModule || modules.length === 0) return;
+
+      const invalidated = new Set<(typeof modules)[number]>();
+      for (const module of modules) {
+        this.environment.moduleGraph.invalidateModule(module, invalidated, timestamp, true);
+      }
+      this.environment.hot.send({ type: 'full-reload' });
+      return [];
+    },
+  };
 }

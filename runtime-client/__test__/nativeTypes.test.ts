@@ -27,6 +27,13 @@ describe('native runtime query types', () => {
     expect(`${bondLot}${bitcoinLock}`).not.toMatch(/\bCompact<|\bOption<|\bStruct\b|\bEnum\b/);
   });
 
+  it('uses metadata field names when codec declarations escape Struct methods', () => {
+    const queries = readRuntimeQueries(querySource, lookupSource, definitionSource, typeOverrides);
+    expect(queries.treasuryPositions.earningsIndexes.result).toContain('readonly values:');
+    expect(queries.treasuryPositions.earningsIndexesAtFrameStart.result).toContain('readonly values:');
+    expect(queries.treasuryPositions.earningsIndexes.result).not.toContain('values_');
+  });
+
   it('scopes fixed-point repayment prices without changing Fission monetary fields', () => {
     const queries = readRuntimeQueries(querySource, lookupSource, definitionSource, typeOverrides);
     const repayment = queries.stabilizerBuys.liquidRepaysByAccountAndGatewayNonce.result;

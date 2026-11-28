@@ -1,4 +1,11 @@
-import { NetworkConfig, StabilizerBuy } from '@argonprotocol/apps-core';
+import {
+  NetworkConfig,
+  Currency,
+  StabilizerBuy,
+  bigIntMin,
+  totalCollectArgons,
+  type AccountEarnings,
+} from '@argonprotocol/apps-core';
 import { BITCOIN_BLOCK_MILLIS, TICK_MILLIS } from '../lib/Env.ts';
 import type { IBitcoinLockRecord } from '../lib/db/BitcoinLocksTable.ts';
 import { BitcoinLockStatus } from '../lib/db/BitcoinLocksTable.ts';
@@ -6,6 +13,85 @@ import type BitcoinLocks from './BitcoinLocks.ts';
 import type { IVaultCollectNotice } from './VaultCollectBuilder.ts';
 import type { StabilizerBuys } from './StabilizerBuys.ts';
 import type { IStabilizerBuyOpportunity } from '../interfaces/IStabilizerBuyPurchase.ts';
+
+export type ICollectAlertNotice = Pick<
+  IVaultCollectNotice,
+  | 'expiringCollectAmount'
+  | 'nextCollectDueDate'
+  | 'signatureCount'
+  | 'nextCosignDueDate'
+  | 'signaturePenalty'
+  | 'earningsAmountMicrogons'
+  | 'amountAtRiskMicrogons'
+> & {
+  earningsAmountMicronots: bigint;
+  earningsValueMicrogons?: bigint;
+  hasUnsettledEarnings: boolean;
+  isCollecting: boolean;
+  isSigning: boolean;
+  hasFailedPostProcessing: boolean;
+};
+
+/** The shared collection alert excludes council approvals and crosschain authorizations. */
+export function getCollectAlertNotice({
+  vault,
+  earnings,
+  isCollecting,
+  argonotPriceMicrogons,
+  hasFailedPostProcessing = false,
+}: {
+  vault: IVaultCollectNotice | null;
+  earnings?: Pick<
+    AccountEarnings,
+    'available' | 'hasPoolPositions' | 'hasMoreIndexedEarnings' | 'canSettlePoolEarnings'
+  >;
+  isCollecting: boolean;
+  argonotPriceMicrogons?: bigint;
+  hasFailedPostProcessing?: boolean;
+}): ICollectAlertNotice | null {
+  isCollecting ||= vault?.processing?.actionType === 'collectRevenue';
+  const isSigning = (vault?.processing?.signatureCount ?? 0) > 0;
+  const signatureCount = vault?.signatureCount ?? 0;
+  let earningsAmountMicrogons = vault?.collectRevenue ?? 0n;
+  if (earnings) earningsAmountMicrogons = totalCollectArgons(earnings.available);
+  const earningsAmountMicronots = earnings?.available.miningMicronots ?? 0n;
+  let earningsValueMicrogons: bigint | undefined = earningsAmountMicrogons;
+  if (earningsAmountMicronots > 0n) {
+    if (argonotPriceMicrogons !== undefined && argonotPriceMicrogons > 0n) {
+      earningsValueMicrogons += Currency.convertMicronotToMicrogonAtPrice(
+        earningsAmountMicronots,
+        argonotPriceMicrogons,
+      );
+    } else earningsValueMicrogons = undefined;
+  }
+  const hasEarnings =
+    earningsAmountMicrogons > 0n ||
+    earningsAmountMicronots > 0n ||
+    earnings?.hasMoreIndexedEarnings ||
+    earnings?.canSettlePoolEarnings;
+  if (!hasEarnings && signatureCount === 0 && !isCollecting && !isSigning && !hasFailedPostProcessing) return null;
+
+  const expiringCollectAmount = bigIntMin(
+    vault?.expiringCollectAmount ?? 0n,
+    earnings?.available.vaultEarnings ?? vault?.collectRevenue ?? 0n,
+  );
+  const signaturePenalty = vault?.signaturePenalty ?? 0n;
+  return {
+    earningsAmountMicrogons,
+    earningsAmountMicronots,
+    earningsValueMicrogons,
+    hasUnsettledEarnings: !!(earnings?.hasPoolPositions || earnings?.hasMoreIndexedEarnings),
+    signatureCount,
+    signaturePenalty,
+    expiringCollectAmount,
+    nextCollectDueDate: vault?.nextCollectDueDate ?? 0,
+    nextCosignDueDate: vault?.nextCosignDueDate ?? 0,
+    amountAtRiskMicrogons: expiringCollectAmount + signaturePenalty,
+    isCollecting,
+    isSigning,
+    hasFailedPostProcessing,
+  };
+}
 
 export function getStabilizerBuyBidNotice(
   buys: StabilizerBuys,

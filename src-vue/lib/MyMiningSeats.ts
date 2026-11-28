@@ -53,6 +53,7 @@ export class MyMiningSeats {
   public miningCohorts: IMiningCohortFinancialRecord[];
   public financialCohortFrames: readonly ICohortFrameRecord[];
   public financialProcessedFrames: Readonly<Record<number, boolean>>;
+  public financialArgonotPrices: ReadonlyMap<number, bigint>;
   public financialRevision: number;
 
   public global: IDashboardGlobalStats;
@@ -97,6 +98,7 @@ export class MyMiningSeats {
     this.miningCohorts = [];
     this.financialCohortFrames = [];
     this.financialProcessedFrames = {};
+    this.financialArgonotPrices = new Map();
     this.financialRevision = 0;
 
     this.miningFrames = miningFrames;
@@ -363,8 +365,7 @@ export class MyMiningSeats {
       }
 
       if (miningHistory) {
-        const { cohorts, cohortFrames, processedFrames } = miningHistory;
-        if (!this.publishMiningSeats(fromFrameId, cohorts, cohortFrames, processedFrames, frameId)) {
+        if (!this.publishMiningSeats(fromFrameId, miningHistory, frameId)) {
           await this.updateMiningSeats(0, frameId);
         }
       }
@@ -407,18 +408,19 @@ export class MyMiningSeats {
 
   private async readMiningFinancialHistory(fromFrameId: number) {
     const processedFrames = { ...this.db.framesTable.state.processedFrames };
-    const [cohorts, cohortFrames] = await Promise.all([
+    const [cohorts, cohortFrames, argonotPrices] = await Promise.all([
       this.db.cohortsTable.fetchFinancialPositions(fromFrameId),
       this.db.cohortFramesTable.fetchFinancialHistory(),
+      this.db.framesTable.fetchFinancialArgonotPrices(),
     ]);
-    return { cohorts, cohortFrames, processedFrames };
+    return { cohorts, cohortFrames, processedFrames, argonotPrices };
   }
 
   private async updateMiningSeats(fromFrameId = 0, latestFrameId = this.latestFrameId): Promise<void> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const readFromFrameId = attempt === 0 ? fromFrameId : 0;
-      const { cohorts, cohortFrames, processedFrames } = await this.readMiningFinancialHistory(readFromFrameId);
-      if (this.publishMiningSeats(readFromFrameId, cohorts, cohortFrames, processedFrames, latestFrameId)) return;
+      const history = await this.readMiningFinancialHistory(readFromFrameId);
+      if (this.publishMiningSeats(readFromFrameId, history, latestFrameId)) return;
     }
     if (this.isLoaded && this.miningHistoryRetryCount < 2) {
       this.miningHistoryRetryCount += 1;
@@ -429,9 +431,12 @@ export class MyMiningSeats {
 
   private publishMiningSeats(
     fromFrameId: number,
-    cohorts: IMiningCohortFinancialRecord[],
-    cohortFrames: ICohortFrameRecord[],
-    processedFrames: Readonly<Record<number, boolean>>,
+    {
+      cohorts,
+      cohortFrames,
+      processedFrames,
+      argonotPrices,
+    }: Awaited<ReturnType<MyMiningSeats['readMiningFinancialHistory']>>,
     latestFrameId: number,
   ): boolean {
     const nextCohortsById = new Map(this.miningCohortsById);
@@ -476,6 +481,12 @@ export class MyMiningSeats {
       .sort((a, b) => a.id - b.id);
     this.financialCohortFrames = cohortFrames;
     this.financialProcessedFrames = processedFrames;
+    this.financialArgonotPrices = new Map(
+      argonotPrices.flatMap(frame => {
+        const price = frame.microgonToArgonot.at(-1);
+        return price !== undefined && price > 0n ? [[frame.id, price] as const] : [];
+      }),
+    );
     this.activeSeats = this.calculateActiveMiningSeats(this.miningCohorts, latestFrameId);
     this.miningHistoryRetryCount = 0;
     return true;

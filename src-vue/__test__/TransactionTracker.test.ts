@@ -4,6 +4,7 @@ import { ExtrinsicError, getOfflineRegistry } from '@argonprotocol/mainchain';
 import { SubmittableResult } from '@polkadot/api/submittable/Result';
 import type { ISubmittableResult } from '@polkadot/types/types';
 import { TypeRegistry } from '@polkadot/types';
+import { computed, reactive } from 'vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { numberCodec } from '../../core/__test__/helpers/codecs.ts';
 import { TxAttemptState, TransactionTracker } from '../lib/TransactionTracker.ts';
@@ -1507,11 +1508,18 @@ describe('TransactionTracker', () => {
     expect(usedNonces).toEqual([8, 9]);
   });
 
-  it('uses a provided client for transaction submission and result tracking', async () => {
-    const { tracker } = await createTracker({
-      txs: [],
-      finalizedHeight: 125,
-    });
+  it('uses the provided client and publishes watched collection finalization to reactive consumers', async () => {
+    const db = await createTestDb();
+    const blockWatch = {
+      start: vi.fn(async () => undefined),
+      finalizedBlockHeader: { blockNumber: 126, blockTime: new Date('2026-01-01T00:00:00Z').getTime() },
+      getHeader: vi.fn(async () => ({ blockNumber: 126 })),
+    } as unknown as BlockWatch;
+    const tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+    tracker.data = reactive(tracker.data) as TransactionTracker['data'];
+    vi.spyOn(tracker as any, 'watchForUpdates').mockResolvedValue(undefined);
+    vi.mocked(getMainchainClient).mockResolvedValueOnce({ registry: getOfflineRegistry() } as unknown as ArgonClient);
+    await tracker.load();
     const client = {
       tx: vi.fn((tx: unknown) => tx),
       rpc: {
@@ -1522,18 +1530,13 @@ describe('TransactionTracker', () => {
     };
     const registry = getOfflineRegistry();
     const finalizedHash = registry.createType('Hash', `0x${'12'.repeat(32)}`);
+    let publishResult!: (result: ISubmittableResult) => void;
     const signedTx = {
       hash: { toHex: () => '0xsubmitted' },
-      method: { toHuman: () => ({ section: 'proxy', method: 'addProxy' }) },
+      method: { toHuman: () => ({ section: 'treasuryPositions', method: 'collect' }) },
       nonce: numberCodec(4),
       send: vi.fn(async (callback: (result: ISubmittableResult) => void) => {
-        callback(
-          new SubmittableResult({
-            status: registry.createType('ExtrinsicStatus', { Finalized: finalizedHash }),
-            txHash: registry.createType('Hash', `0x${'34'.repeat(32)}`),
-            txIndex: 0,
-          }),
-        );
+        publishResult = callback;
       }),
     };
     const tx = {
@@ -1541,17 +1544,48 @@ describe('TransactionTracker', () => {
     };
     vi.mocked(getMainchainClient).mockClear();
 
-    const txInfo = await tracker.submitAndWatch({
-      client: client as any,
-      tx: tx as any,
-      txSigner: { address: '5Alice' } as any,
-      extrinsicType: ExtrinsicType.MiningBidProxySetup,
+    vi.spyOn(TransactionEvents, 'findByExtrinsicHashInBlock').mockResolvedValue({
+      blockNumber: 126,
+      blockHash: finalizedHash.toHex(),
+      blockTime: new Date('2026-01-01T00:00:00Z').getTime(),
+      fee: 1n,
+      tip: 0n,
+      extrinsicEvents: [],
+      extrinsicIndex: 0,
     });
 
-    expect(getMainchainClient).not.toHaveBeenCalled();
-    await expect(txInfo.txResult.waitForFinalizedBlock).resolves.toEqual(Uint8Array.from(finalizedHash));
-    expect(txInfo.txResult.blockNumber).toBe(126);
-    expect(txInfo.tx.submittedAtBlockHeight).toBe(126);
+    try {
+      const txInfo = await tracker.submitAndWatch({
+        client: client as any,
+        tx: tx as any,
+        txSigner: { address: 'synthetic-collection-account' } as any,
+        extrinsicType: ExtrinsicType.EarningsCollect,
+      });
+      const pendingCollections = computed(() => tracker.data.txInfos.filter(info => !info.tx.isFinalized));
+      expect(pendingCollections.value).toHaveLength(1);
+
+      publishResult(
+        new SubmittableResult({
+          status: registry.createType('ExtrinsicStatus', { Finalized: finalizedHash }),
+          txHash: registry.createType('Hash', `0x${'34'.repeat(32)}`),
+          txIndex: 0,
+          blockNumber: registry.createType('BlockNumber', 126),
+        }),
+      );
+
+      expect(getMainchainClient).not.toHaveBeenCalled();
+      await expect(txInfo.txResult.waitForFinalizedBlock).resolves.toEqual(Uint8Array.from(finalizedHash));
+      await vi.waitFor(() => expect(txInfo.tx.isFinalized).toBe(true));
+      expect(pendingCollections.value).toHaveLength(0);
+      expect(txInfo.txResult.blockNumber).toBe(126);
+      expect(txInfo.tx.submittedAtBlockHeight).toBe(126);
+      expect(await db.transactionsTable.fetchAll()).toMatchObject([
+        { id: txInfo.tx.id, status: TransactionStatus.Finalized, isFinalized: true },
+      ]);
+    } finally {
+      await tracker.shutdown();
+      await db.close();
+    }
   });
 
   it('submits and tracks on the preferred client when it changes after transaction construction', async () => {

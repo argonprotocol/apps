@@ -20,6 +20,7 @@ export default tseslint.config(
   {
     ignores: [
       '**/node_modules/**',
+      '**/dist/**',
       '**/lib/**/*.js',
       '**/target',
       'e2e/dev-upstream/config/**',

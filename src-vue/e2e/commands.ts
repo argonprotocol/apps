@@ -1,3 +1,4 @@
+import { getCollect } from '../stores/earnings.ts';
 import { MyVault } from '../lib/MyVault.ts';
 import { SQL_TRANSACTION_SESSION_ID } from '../lib/Db.ts';
 import { JsonExt } from '@argonprotocol/apps-core';
@@ -1249,6 +1250,7 @@ async function getAppQueryRefs(): Promise<IAppQueryRefs> {
     db: await getDbPromise(),
     bitcoinLocks,
     myVault,
+    collect: getCollect(),
     wallets,
     canSign: walletKeys.canSign,
     defaultArgonAddress: walletKeys.defaultArgonAddress,
