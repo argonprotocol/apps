@@ -417,7 +417,10 @@ export class Vaults {
             let parentApi: ArgonApi | undefined;
             latestCompletedFrameId = Math.max(latestCompletedFrameId, completedFrameId);
 
-            if ('currentFrameArgonotBondParticipants' in api.query.treasury) {
+            if (
+              'currentFrameArgonotBondParticipants' in api.query.treasury ||
+              'earningsIndexes' in (api.query.treasuryPositions ?? {})
+            ) {
               const parent = await this.miningFrames.blockWatch.getHeader(firstBlockMeta.blockNumber - 1);
               parentApi = await this.miningFrames.blockWatch.getApi(parent);
               const [participants, events] = await Promise.all([
@@ -426,6 +429,35 @@ export class Vaults {
               ]);
 
               for (const { event } of events) {
+                if (event.section === 'treasury' && event.method === 'FrameEarningsAllocated') {
+                  if (event.data.frameId !== completedFrameId) continue;
+                  const capital = await parentApi.query.treasury.currentFrameVaultCapital();
+                  if (
+                    !capital ||
+                    !('quantities' in capital) ||
+                    !capital.quantities ||
+                    capital.frameId !== completedFrameId
+                  ) {
+                    throw new Error(`Frame ${completedFrameId} is missing its indexed earning quantities.`);
+                  }
+                  const { frame, api: frameStartApi } = await this.miningFrames.getFrameStart(completedFrameId);
+                  const rates = await this.currency.fetchMainchainRatesAtBlock({
+                    api: frameStartApi,
+                    block: { blockHash: frame.firstBlockHash! },
+                  });
+                  argonotStakePayoutsByFrame.set(completedFrameId, {
+                    frameId: completedFrameId,
+                    poolDistributed: event.data.stakeEarnings,
+                    participatingBonds: Number(capital.quantities.stakes),
+                    microgonsPerArgonot: rates.ARGNOT,
+                  });
+                  argonBondPayoutsByFrame.set(completedFrameId, {
+                    frameId: completedFrameId,
+                    poolDistributed: event.data.bondEarnings,
+                    participatingBonds: capital.quantities.bonds,
+                  });
+                  continue;
+                }
                 if (event.section !== 'treasury' || event.method !== 'FrameEarningsDistributed') continue;
                 const payout = event.data;
                 if (payout.frameId !== completedFrameId) continue;

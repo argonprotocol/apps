@@ -15,6 +15,7 @@ import type {
   HistoricalQueryRecord,
   TreasuryCurrentFrameVaultCapitalResultSpec158Variant4,
 } from '@argonprotocol/runtime-client';
+import { readHistoricalIndexedEarnings } from './TreasuryPositions.ts';
 import type { IBondHistoryFact } from '../ArgonBonds.ts';
 import type { IBondLotHistoryRecord, IBondLotEarningsBackfill } from '../db/BondLotHistoryTable.ts';
 
@@ -24,7 +25,7 @@ export interface IBondFrameEarnings {
   isFlexible?: boolean;
   displacedMicrogons?: bigint;
   earningsMicrogons?: bigint;
-  earningsDestination: 'Owner' | 'Vault';
+  earningsDestination: 'Owner' | 'Vault' | 'Collect';
 }
 
 type HistoricalBondLot = NonNullable<HistoricalQueryRecord<'treasury', 'bondLotById'>>;
@@ -60,7 +61,10 @@ export class ArgonBondsRecovery {
 
     const api = await this.miningFrames.blockWatch.getApi(block);
     const distributedFrames = events.flatMap(({ event }) =>
-      event.section === 'treasury' && event.method === 'FrameEarningsDistributed' ? [event.data.frameId] : [],
+      event.section === 'treasury' &&
+      (event.method === 'FrameEarningsDistributed' || event.method === 'FrameEarningsAllocated')
+        ? [event.data.frameId]
+        : [],
     );
     for (const [index, { event, phase }] of bondEvents) {
       if (event.section !== 'treasury') continue;
@@ -252,7 +256,7 @@ export class ArgonBondsRecovery {
         events.some(
           ({ event }) =>
             event.section === 'treasury' &&
-            event.method === 'FrameEarningsDistributed' &&
+            (event.method === 'FrameEarningsDistributed' || event.method === 'FrameEarningsAllocated') &&
             event.data.frameId === earningFrame,
         )
       ) {
@@ -268,24 +272,39 @@ export class ArgonBondsRecovery {
     frameId: number,
     events: readonly RuntimeSystemEventRecord[],
   ): Promise<IBondHistoryFact[]> {
+    const isIndexed = events.some(
+      ({ event }) => event.section === 'treasury' && event.method === 'FrameEarningsAllocated',
+    );
     const paysOwners = events.some(
       ({ event }) =>
         event.section === 'treasury' &&
         event.method === 'FrameEarningsDistributed' &&
         getFrameEarningsDestination(event.data) === 'Owner',
     );
-    let participation;
-    if (paysOwners) {
+    let participation: ArgonApi;
+    let beforePayout: ArgonApi;
+    if (isIndexed) {
+      const frame = this.miningFrames.framesById[frameId];
+      if (frame?.firstBlockNumber == null) throw new Error('Indexed earning frame start is unavailable.');
+      // Genesis is the opening state of its frame; it has no preceding block.
+      const previous = await this.miningFrames.blockWatch.getHeader(Math.max(0, frame.firstBlockNumber - 1));
+      participation = await this.miningFrames.blockWatch.getApi(previous);
+      const parent = await this.miningFrames.blockWatch.getHeader(block.blockNumber - 1);
+      beforePayout = await this.miningFrames.blockWatch.getApi(parent);
+    } else if (paysOwners) {
       const parent = await this.miningFrames.blockWatch.getHeader(block.blockNumber - 1);
       participation = await this.miningFrames.blockWatch.getApi(parent);
+      beforePayout = participation;
     } else {
       participation = (await this.miningFrames.getFrameStart(frameId)).api;
+      beforePayout = participation;
     }
     const payout = await this.miningFrames.blockWatch.getApi(block);
     const earnings = await readBondFrameEarnings({
       frameId,
       accountId: this.accountId,
       participation,
+      beforePayout,
       payout,
       events,
     });
@@ -318,7 +337,12 @@ function getFrameEarningsDestination(
   return 'Vault';
 }
 
-function decodeHistoricalBondLot(id: number, lot: HistoricalBondLot, accountId: string): BondLot {
+function decodeHistoricalBondLot(
+  id: number,
+  lot: HistoricalBondLot,
+  accountId: string,
+  usesIndexedEarnings: boolean,
+): BondLot {
   const { vaultId, sharingPercent, bonusPercent, isBackfill, ...state } = lot;
   const bondLot = new BondLot(
     id,
@@ -333,25 +357,104 @@ function decodeHistoricalBondLot(id: number, lot: HistoricalBondLot, accountId: 
     },
     accountId,
   );
-  if (!('lockedFrameTerms' in lot)) bondLot.earningsDestination = 'VaultForFlexible';
+  if (usesIndexedEarnings) bondLot.earningsDestination = 'Collect';
+  else if (!('lockedFrameTerms' in lot)) bondLot.earningsDestination = 'VaultForFlexible';
   if (bondLot.programType === 'Vault' && bondLot.vaultId === undefined) {
     throw new Error(`Historical vault bond lot ${id} is missing its vault`);
   }
   return bondLot;
 }
+/** A funded source is attributed to its frozen lots in proportion to their admitted quantities. */
+async function readIndexedBondFrameEarnings({
+  frameId,
+  accountId,
+  participation,
+  beforePayout,
+  payout,
+}: {
+  frameId: number;
+  accountId: string;
+  participation: ArgonApi;
+  beforePayout: ArgonApi;
+  payout: ArgonApi;
+}): Promise<IBondFrameEarnings[]> {
+  const [lots, before, after] = await Promise.all([
+    readHistoricalBondLots(participation, accountId),
+    readHistoricalIndexedEarnings(beforePayout, accountId),
+    readHistoricalIndexedEarnings(payout, accountId),
+  ]);
+  const entries: IBondFrameEarnings[] = lots
+    .filter(lot => lot.createdFrameId < frameId && !lot.isReleasing)
+    .map(lot => ({
+      lot,
+      bonds: lot.bonds,
+      isFlexible: lot.isFlexible,
+      displacedMicrogons: 0n,
+      earningsDestination: 'Collect',
+    }));
+  for (const vaultId of new Set(entries.filter(entry => entry.isFlexible).map(entry => entry.lot.vaultId!))) {
+    const state = normalizeHistoricalVaultBondState(await participation.query.treasury.bondLotsByVault(vaultId));
+    const flexible = entries.filter(entry => entry.isFlexible && entry.lot.vaultId === vaultId);
+    const quantities = new Map(flexible.map(entry => [entry.lot.id, BigInt(entry.lot.bonds)]));
+    const total = [...quantities.values()].reduce((sum, quantity) => sum + quantity, 0n);
+    if (
+      !state ||
+      state.flexibleBonds === undefined ||
+      state.displacedFlexibleBonds === undefined ||
+      total !== BigInt(state.flexibleBonds)
+    ) {
+      for (const entry of flexible) delete entry.displacedMicrogons;
+      continue;
+    }
+    const eligible = BigInt(state.flexibleBonds - state.displacedFlexibleBonds) * 1_000_000n;
+    const allocations = TreasuryBonds.allocateIndexedEarnings(eligible, quantities);
+    for (const entry of flexible)
+      entry.displacedMicrogons = entry.lot.bondMicrogons - (allocations.get(entry.lot.id) ?? 0n);
+  }
+  if (!before || !after) return entries;
+
+  for (const [program, category, source] of [
+    ['Vault', 'bondEarnings', 'bonds'],
+    ['Argonot', 'stakeEarnings', 'stakes'],
+  ] as const) {
+    const participants = entries.filter(entry => entry.lot.programType === program);
+    const weights = new Map<number, bigint>();
+    for (const entry of participants) {
+      if (entry.bonds === undefined || entry.displacedMicrogons === undefined) continue;
+      weights.set(entry.lot.id, BigInt(entry.bonds) * 1_000_000n - entry.displacedMicrogons);
+    }
+    const quantity = before.earningPositions[source].quantity * 1_000_000n;
+    const admitted = [...weights.values()].reduce((sum, weight) => sum + weight, 0n);
+    if (weights.size !== participants.length || quantity !== admitted) continue;
+    const amount = after.amounts[category] - before.amounts[category];
+    if (amount < 0n) throw new Error('Indexed bond earnings moved backwards across a funded frame.');
+    const allocated = TreasuryBonds.allocateIndexedEarnings(amount, weights);
+    for (const entry of participants) entry.earningsMicrogons = allocated.get(entry.lot.id) ?? 0n;
+  }
+  return entries;
+}
+
 async function readBondFrameEarnings({
   frameId,
   accountId,
   participation,
+  beforePayout,
   payout,
   events,
 }: {
   frameId: number;
   accountId: string;
   participation: ArgonApi;
+  beforePayout: ArgonApi;
   payout: ArgonApi;
   events: readonly RuntimeSystemEventRecord[];
 }): Promise<IBondFrameEarnings[]> {
+  const allocation = events.find(
+    ({ event }) => event.section === 'treasury' && event.method === 'FrameEarningsAllocated',
+  );
+  if (allocation) {
+    return readIndexedBondFrameEarnings({ frameId, accountId, participation, beforePayout, payout });
+  }
   const paysOwners = events.some(
     ({ event }) =>
       event.section === 'treasury' &&
@@ -586,7 +689,10 @@ export async function readHistoricalBondLots(client: ArgonApi, accountId: string
   const keys = await client.query.treasury.bondLotIdsByAccount.keys(accountId);
   const ids = (keys ?? []).map(key => key.args[1]);
   const stored = await client.query.treasury.bondLotById.multi(ids);
-  return (stored ?? []).flatMap((lot, index) => (lot ? [decodeHistoricalBondLot(ids[index], lot, accountId)] : []));
+  const usesIndexedEarnings = 'earningsIndexes' in (client.query.treasuryPositions ?? {});
+  return (stored ?? []).flatMap((lot, index) =>
+    lot ? [decodeHistoricalBondLot(ids[index], lot, accountId, usesIndexedEarnings)] : [],
+  );
 }
 
 export async function readHistoricalBondLot(
@@ -595,7 +701,8 @@ export async function readHistoricalBondLot(
   accountId: string,
 ): Promise<BondLot | undefined> {
   const stored = await client.query.treasury.bondLotById(id);
-  if (stored) return decodeHistoricalBondLot(id, stored, accountId);
+  if (stored)
+    return decodeHistoricalBondLot(id, stored, accountId, 'earningsIndexes' in (client.query.treasuryPositions ?? {}));
 }
 
 type VaultPosition = NonNullable<TreasuryCurrentFrameVaultCapitalResultSpec158Variant4>['vaults'][string];

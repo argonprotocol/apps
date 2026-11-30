@@ -7,6 +7,7 @@ import {
   type BlockWatch,
   createDeferred,
   type Currency,
+  type MiningFrames,
   groupEventsByExtrinsic,
   type IDeferred,
   type IBitcoinPendingMint,
@@ -24,6 +25,8 @@ import { BitcoinLiquid } from './BitcoinLiquid.ts';
 import type { Db } from './Db.ts';
 import { BitcoinFissionRecovery } from './recovery/BitcoinFissions.ts';
 import type { TransactionInfo } from './TransactionInfo.ts';
+import type { IAccountCollectionRecord } from './db/AccountCollectionsTable.ts';
+import { readBitcoinEarningsBreakdown } from './recovery/BitcoinEarnings.ts';
 
 export class BitcoinFissions {
   public data: {
@@ -34,6 +37,8 @@ export class BitcoinFissions {
     readiness: 'idle' | 'loading' | 'ready' | 'error';
     loadError?: Error;
     financialRevision: number;
+    collections: IAccountCollectionRecord[];
+    disbursementError?: Error;
   };
 
   public readonly recovery: BitcoinFissionRecovery;
@@ -43,12 +48,15 @@ export class BitcoinFissions {
   private pendingRefreshClient?: ArgonCurrentQueryClient;
   private coalescedRefreshPromise?: Promise<void>;
   private isClosed = false;
+  private readonly earningsIndexesByFrame = new Map<number, bigint>();
+  private readonly disbursementQueue = new SingleFileQueue();
 
   constructor(
     private readonly dbPromise: Promise<Db>,
     public readonly ownerAccount: string,
     private readonly blockWatch?: BlockWatch,
     private readonly currency?: Pick<Currency, 'fetchMainchainRatesAtBlock'>,
+    private readonly miningFrames?: MiningFrames,
   ) {
     this.data = {
       fissionsById: {},
@@ -57,6 +65,7 @@ export class BitcoinFissions {
       minimumRatchetPercent: 0n,
       readiness: 'idle',
       financialRevision: 0,
+      collections: [],
     };
     this.recovery = new BitcoinFissionRecovery(
       dbPromise,
@@ -77,6 +86,7 @@ export class BitcoinFissions {
       this.data.readiness = 'ready';
       this.data.financialRevision += 1;
       this.waitForLoad.resolve();
+      void this.refreshDisbursements();
     } catch (error) {
       this.data.readiness = 'error';
       this.data.loadError = error instanceof Error ? error : new Error(String(error));
@@ -94,7 +104,7 @@ export class BitcoinFissions {
     this.isClosed = true;
     for (const unsubscribe of this.pendingMintSubscriptions.values()) unsubscribe();
     this.pendingMintSubscriptions.clear();
-    await this.currentStateQueue.stop(true);
+    await Promise.all([this.currentStateQueue.stop(true), this.disbursementQueue.stop(true)]);
   }
 
   public async refreshCurrent(client?: ArgonCurrentQueryClient): Promise<BitcoinFission[]> {
@@ -143,6 +153,59 @@ export class BitcoinFissions {
   public async publishRecoveredHistory(records: readonly IBitcoinFissionRecord[]): Promise<void> {
     if (!records.length) return;
     await this.updateRecoveredState(records);
+    await this.refreshDisbursements();
+  }
+
+  /** Receipts remain authoritative even when a missing history prevents their Liquid attribution. */
+  public async refreshDisbursements(): Promise<void> {
+    if (!this.blockWatch || !this.miningFrames || this.isClosed) return;
+    if (this.data.readiness !== 'ready') await this.currentLoadPromise;
+    const blockWatch = this.blockWatch;
+    const miningFrames = this.miningFrames;
+    await this.disbursementQueue
+      .add(async () => {
+        const table = (await this.dbPromise).accountCollectionsTable;
+        const collections = (await table.fetchAll()).filter(receipt => receipt.account === this.ownerAccount);
+        this.data.collections = [...collections];
+        const fissions = this.getRecords().map(
+          fission =>
+            new BitcoinFission({
+              ...fission,
+              ratchets: fission.ratchets.map(ratchet => ({ ...ratchet })),
+              repayments: fission.repayments.map(repayment => ({ ...repayment })),
+            }),
+        );
+        try {
+          if (collections.some(receipt => receipt.amounts.bitcoinEarnings > 0n && !receipt.bitcoinEarningsByLiquid)) {
+            await miningFrames.isLoadedPromise;
+          }
+          for (const [index, receipt] of collections.entries()) {
+            if (receipt.amounts.bitcoinEarnings <= 0n || receipt.bitcoinEarningsByLiquid) continue;
+            const breakdown = await readBitcoinEarningsBreakdown({
+              receipt,
+              collections,
+              fissions,
+              blockWatch,
+              miningFrames,
+              indexesByFrame: this.earningsIndexesByFrame,
+            });
+            if (!breakdown)
+              throw new Error(
+                'Bitcoin disbursements need complete Liquid history. Run Find Missing Data to restore the breakdown.',
+              );
+            await table.recordBitcoinEarnings({ ...receipt, bitcoinEarningsByLiquid: breakdown });
+            collections[index] = { ...receipt, bitcoinEarningsByLiquid: breakdown };
+          }
+          this.data.disbursementError = undefined;
+        } catch (error) {
+          this.data.disbursementError = error instanceof Error ? error : new Error(String(error));
+        }
+        this.data.collections = collections;
+        this.data.financialRevision += 1;
+      })
+      .promise.catch(error => {
+        this.data.disbursementError = error instanceof Error ? error : new Error(String(error));
+      });
   }
 
   public async recordFinalizedTransaction(txInfo: TransactionInfo): Promise<void> {
@@ -178,6 +241,7 @@ export class BitcoinFissions {
     const finalizedClient = await this.blockWatch.getApi(block);
     const { api: currentClient } = await this.blockWatch.getLatestFinalizedSnapshot();
     await this.recordFinalizedBlock(block, events, finalizedClient, currentClient);
+    await this.refreshDisbursements();
   }
 
   public async syncFinalizedBlock(
@@ -193,6 +257,7 @@ export class BitcoinFissions {
     if (this.data.readiness === 'error') await this.load();
     else if (this.data.readiness !== 'ready') await this.currentLoadPromise;
     await this.recordFinalizedBlock(block, events, finalizedClient, finalizedClient);
+    await this.refreshDisbursements();
   }
 
   private async recordFinalizedBlock(
@@ -427,12 +492,15 @@ export class BitcoinFissions {
 
   private async loadState(): Promise<void> {
     const recordsPromise = this.dbPromise.then(db => db.bitcoinFissionsTable.fetchAll(this.ownerAccount));
+    const collectionsPromise = this.dbPromise.then(db => db.accountCollectionsTable.fetchAll());
     if (this.blockWatch) await this.blockWatch.start();
     const client = this.blockWatch?.subscriptionClient ?? (await getMainchainClient(false));
-    const [records, { fissions: current, pendingRepaymentLiquidIds }] = await Promise.all([
+    const [records, { fissions: current, pendingRepaymentLiquidIds }, collections] = await Promise.all([
       recordsPromise,
       this.loadCurrentState(client),
+      collectionsPromise,
     ]);
+    this.data.collections = collections.filter(receipt => receipt.account === this.ownerAccount);
     this.data.minimumRatchetPercent = BigInt(client.consts.bitcoinFissions.minimumRatchetPercent.times(100).toNumber());
     this.restoreLoadedState(records, current);
     this.data.pendingRepaymentLiquidIds = pendingRepaymentLiquidIds;

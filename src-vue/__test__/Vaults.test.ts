@@ -96,17 +96,12 @@ class TestVaults extends Vaults {
   }
 }
 
-it.each([160, 161])('preserves visible rewards across a failed frame read and retry on runtime %s', async spec => {
-  const registry = spec === 161 ? getOfflineRegistry() : new TypeRegistry();
-  let metadata: Metadata;
-  if (spec === 161) {
-    metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
-  } else {
-    metadata = new Metadata(
-      registry,
-      Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1],
-    );
-  }
+it.each([161, 162])('preserves visible rewards across a failed frame read and retry on runtime %s', async spec => {
+  const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
+  const metadata = new Metadata(
+    registry,
+    Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1],
+  );
   registry.setMetadata(metadata);
   const constants = decorateConstants(registry, metadata.asLatest, metadata.version);
   let frameUnavailable = true;
@@ -114,7 +109,7 @@ it.each([160, 161])('preserves visible rewards across a failed frame read and re
     const treasury = {
       upstreamParticipationFactor: async () => registry.createType('Percent', 5),
       currentFrameVaultCapital: async () => {
-        if (spec === 160 && frameId === 11 && frameUnavailable) throw new Error('Frame temporarily unavailable');
+        if (frameId === 11 && frameUnavailable) throw new Error('Frame temporarily unavailable');
         return registry.createType('PalletTreasuryFrameVaultCapital', {
           frameId,
           targetSecuritization: 1_000n,
@@ -131,8 +126,10 @@ it.each([160, 161])('preserves visible rewards across a failed frame read and re
         });
       },
     };
-    if (spec === 161) {
+    if (spec === 162) {
       Object.assign(treasury, {
+        currentFrameArgonotParticipation: async () =>
+          registry.createType('Option<PalletTreasuryFrameArgonotParticipation>', { frameId, factor: 0 }),
         currentFrameVaultBitcoin: async () => {
           if (frameId === 11 && frameUnavailable) throw new Error('Bitcoin snapshot temporarily unavailable');
           if (frameId === 10) return registry.createType('Option<PalletTreasuryFrameVaultBitcoin>');
@@ -175,9 +172,9 @@ it.each([160, 161])('preserves visible rewards across a failed frame read and re
   const vaults = new Vaults('dev-docker', currency as any, { blockWatch } as any);
   vaults.currentState = shallowReactive(vaults.currentState);
   const visibleEarnings = computed(() => vaults.rewards?.vaultRevenuePotential(4)?.actualEarnings);
-  const firstEarnings = spec === 160 ? 1_000n : 5_000n;
+  const firstEarnings = 5_000n;
   // Runtime 161: (5% + 42.835% * 80% * 95%) of 110,000, with fixed-point rounding.
-  const nextEarnings = spec === 160 ? 1_100n : 41_310n;
+  const nextEarnings = spec === 161 ? 5_500n : 41_310n;
   await vaults.loadCurrentState();
   await vi.waitFor(() => expect(visibleEarnings.value).toBe(firstEarnings));
 

@@ -1,3 +1,5 @@
+import { VaultsTable } from '../lib/db/VaultsTable.ts';
+import { EarningsCollect } from '../lib/EarningsCollect.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
 import { Db } from '../lib/Db.ts';
 import { createTestDb } from './helpers/db.ts';
@@ -7,13 +9,17 @@ import { type MiningFrames, TxSigner, Vault, targetVaultDelegateBalance } from '
 import { reactive } from 'vue';
 import { VaultFinancials } from '../lib/financials/MyVault.ts';
 import { FinancialPositionBook } from '../lib/financials/index.ts';
-import type { IArgonAccountBalance } from '../lib/WalletsForArgon.ts';
+import { WalletsForArgon, type IArgonAccountBalance } from '../lib/WalletsForArgon.ts';
 import { WalletForArgon } from '../lib/WalletForArgon.ts';
 import { MyVault, type IVaultIncreaseAllocationMetadata } from '../lib/MyVault.ts';
 import { Vaults as AppVaults } from '../lib/Vaults.ts';
 import type BitcoinLocks from '../lib/BitcoinLocks.ts';
 import { TransactionInfo } from '../lib/TransactionInfo.ts';
-import { TxAttemptState, type TransactionTracker } from '../lib/TransactionTracker.ts';
+import {
+  TransactionTracker as AppsCoreTracker,
+  TxAttemptState,
+  type TransactionTracker,
+} from '../lib/TransactionTracker.ts';
 import * as mainchainStore from '../stores/mainchain.ts';
 import { ExtrinsicType, TransactionStatus, type ITransactionRecord } from '../lib/db/TransactionsTable.ts';
 import {
@@ -25,6 +31,7 @@ import { bigintCodec, numberCodec, optionCodec } from '../../core/__test__/helpe
 import {
   getOfflineRegistry,
   type ArgonPrimitivesVault,
+  type SubmittableExtrinsic,
   type ArgonPrimitivesVaultVaultTerms,
 } from '@argonprotocol/mainchain';
 import { getBundledMetadata, runtimeClient, toPlain } from '@argonprotocol/runtime-client';
@@ -406,12 +413,12 @@ describe('MyVault cosign recovery', () => {
     expect(myVault.collectBuilder.getNotice()?.signatureCount).toBe(2);
   });
 
-  it.each([160, 161])(
+  it.each([161, 162])(
     'shows full collateral released on runtime %s without freeing collateral for partial or unattached returns',
     async spec => {
       const { myVault } = createVault();
-      const registry = spec === 161 ? getOfflineRegistry() : new TypeRegistry();
-      if (spec !== 161) {
+      const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
+      if (spec !== 162) {
         registry.setMetadata(
           new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1]),
         );
@@ -471,7 +478,7 @@ describe('MyVault cosign recovery', () => {
 
       const [fullReturn, unattachedReturn] = myVault.collectBuilder.getBitcoinSigningRequests();
       expect(lock.securitizationCoverageMicrogons).toBe(1_000n);
-      expect(fullReturn.securitizationReleased).toBe(spec === 160 ? 3_001n : 2_001n);
+      expect(fullReturn.securitizationReleased).toBe(2_001n);
       expect(unattachedReturn.securitizationReleased).toBeUndefined();
 
       releaseRequest.destinationSatoshis = 2_400n;
@@ -1091,14 +1098,14 @@ describe('MyVault cosign recovery', () => {
     getMainchainClients.mockRestore();
   });
 
-  it.each([160, 161])(
+  it.each([161, 162])(
     'keeps Vault collateral attributed through Fission close and failed refresh on runtime %s',
     async spec => {
       const { myVault } = createVault();
       myVault.data.metadata = { id: 7 } as any;
       (myVault.bitcoinLocks as any).data = { locksByLockId: {} };
-      const registry = spec === 161 ? getOfflineRegistry() : new TypeRegistry();
-      if (spec !== 161) {
+      const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
+      if (spec !== 162) {
         registry.setMetadata(
           new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1]),
         );
@@ -1107,7 +1114,7 @@ describe('MyVault cosign recovery', () => {
       let closed = false;
       let failed = false;
       let unavailable = false;
-      const secondLiquidity = spec === 160 ? 60n : 80n;
+      const secondLiquidity = 80n;
       const basis = { satoshis: 10_000n, microgonsAtTargetPerBtc: 1_000_000n, tick: 12 };
       const locksById = {
         multi: async () => [
@@ -1158,7 +1165,7 @@ describe('MyVault cosign recovery', () => {
       }) as unknown as AppsCore.ArgonCurrentQueryClient;
 
       await myVault.refreshExternalLocks(client);
-      const collateral = spec === 160 ? 150n : 120n;
+      const collateral = 120n;
       expect(myVault.data.bitcoinCollateralByLockId[11]).toBe(collateral);
       expect(myVault.data.externalLocks[11].satoshis).toBe(10_000n);
       const lastLocks = myVault.data.externalLocks;
@@ -1517,11 +1524,11 @@ describe('MyVault cosign recovery', () => {
         moveTo: 'VaultingHold',
       },
     }) as TransactionInfo<any>;
-    const { myVault, submitAndWatch } = createVault({ submitAndWatch: vi.fn() });
+    const { myVault, collect, submitAndWatch } = createVault({ submitAndWatch: vi.fn() });
     myVault.data.pendingCollectTxInfo = txInfo;
     const getFinalizedClient = vi.spyOn(mainchainStore, 'getFinalizedClient').mockResolvedValue({} as any);
 
-    const result = await myVault.collect({ moveTo: 'VaultingHold' as any });
+    const result = await collect.collectVault({ moveTo: 'VaultingHold' as any });
 
     expect(result).toBe(txInfo);
     expect(submitAndWatch).not.toHaveBeenCalled();
@@ -1540,10 +1547,10 @@ describe('MyVault cosign recovery', () => {
         moveTo: 'VaultingHold',
       },
     }) as TransactionInfo<any>;
-    const { myVault, mintingAuthorities, submitAndWatch } = createVault();
+    const { myVault, collect, mintingAuthorities, submitAndWatch } = createVault();
     myVault.data.pendingCollectTxInfo = collectTxInfo;
 
-    const result = await myVault.collect({ moveTo: 'VaultingHold' as any });
+    const result = await collect.collectVault({ moveTo: 'VaultingHold' as any });
 
     expect(result).toBe(collectTxInfo);
     expect(submitAndWatch).not.toHaveBeenCalled();
@@ -1551,116 +1558,8 @@ describe('MyVault cosign recovery', () => {
     expect(mintingAuthorities.authorize).not.toHaveBeenCalled();
   });
 
-  it('clears a reactive pending collect tx after post-processing finishes', async () => {
-    const txInfo = {
-      tx: {
-        id: 91,
-        metadataJson: {
-          vaultId: 7,
-          actionType: 'cosignBitcoin',
-          expectedCollectRevenue: 0n,
-          cosignedReleases: [{ lockId: 11, releaseNumber: 1 }],
-          moveTo: 'VaultingHold',
-        },
-      },
-      txResult: {
-        waitForFinalizedBlock: Promise.resolve(new Uint8Array([1, 2, 3])),
-        waitForInFirstBlock: Promise.resolve(new Uint8Array([1, 2, 3])),
-        blockNumber: 101,
-        events: [
-          {
-            section: 'bitcoinLocks',
-            method: 'BitcoinUtxoCosigned',
-            data: { lockId: 11, releaseNumber: 1, signatures: [new Uint8Array([1])] },
-          },
-        ],
-      },
-      createPostProcessor: vi.fn(() => ({
-        resolve: vi.fn(),
-        reject: vi.fn(),
-        isSettled: false,
-      })),
-    } as unknown as TransactionInfo<any>;
-    const { myVault, globalCouncil, mintingAuthorities } = createVault();
-    myVault.data = reactive(myVault.data) as any;
-    myVault.data.pendingCollectTxInfo = txInfo;
-
-    vi.spyOn(myVault as any, 'updateRevenueStats').mockResolvedValue(undefined);
-    vi.spyOn(myVault as unknown as IMyVaultTestTarget, 'trackTxResultFee').mockResolvedValue(undefined);
-    const applyVaultCosignResult = vi.fn().mockResolvedValue(undefined);
-    Object.assign((myVault as any).bitcoinLocks, {
-      releases: { applyVaultCosignResult },
-    });
-    const getMainchainClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({} as any);
-    const getFinalizedClient = vi.spyOn(mainchainStore, 'getFinalizedClient').mockResolvedValue({
-      query: {
-        vaults: {
-          revenuePerFrameByVault: vi.fn().mockResolvedValue([]),
-        },
-      },
-    } as any);
-
-    await myVault.onVaultCollect(txInfo);
-
-    expect(globalCouncil.refresh).toHaveBeenCalledTimes(1);
-    expect(mintingAuthorities.refresh).toHaveBeenCalledTimes(1);
-    expect(applyVaultCosignResult).toHaveBeenCalledWith({
-      lockId: 11,
-      releaseNumber: 1,
-      vaultSignatures: [new Uint8Array([1])],
-      cosignBlockNumber: 101,
-    });
-    expect(myVault.data.pendingCollectTxInfo).toBeNull();
-
-    getMainchainClient.mockRestore();
-    getFinalizedClient.mockRestore();
-  });
-
-  it('submits collect work without starting collateralization work inline', async () => {
-    const collectTxInfo = createTxInfo({
-      extrinsicType: ExtrinsicType.VaultCollect,
-      metadataJson: {
-        vaultId: 7,
-        actionType: 'collectRevenue',
-        expectedCollectRevenue: 40n,
-        cosignedReleases: [],
-        moveTo: 'VaultingHold',
-      },
-    }) as TransactionInfo<any>;
-    const { myVault, mintingAuthorities, submitAndWatch } = createVault({
-      submitAndWatch: vi.fn().mockResolvedValue(collectTxInfo),
-    });
-    myVault.data.createdVault = { vaultId: 7 } as any;
-    myVault.data.metadata = { id: 7 } as any;
-    mintingAuthorities.refresh.mockResolvedValue([{ transferId: '0xaaa' }, { transferId: '0xbbb' }]);
-    const getFinalizedClient = vi.spyOn(mainchainStore, 'getFinalizedClient').mockResolvedValue({} as any);
-    const getMainchainClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({} as any);
-    vi.spyOn(myVault.collectBuilder, 'buildPendingSubmission').mockResolvedValue({
-      tx: { kind: 'collect' } as any,
-      metadata: {
-        vaultId: 7,
-        actionType: 'collectRevenue',
-        councilApprovalCount: 0,
-        expectedCollectRevenue: 40n,
-        cosignedReleases: [],
-        cosignedOrphanUtxos: [],
-        moveTo: 'VaultingHold' as any,
-      },
-    });
-    vi.spyOn(myVault as any, 'onVaultCollect').mockRejectedValue(new Error('post-processing failed'));
-
-    const result = await myVault.collect({ moveTo: 'VaultingHold' as any });
-
-    expect(result).toBe(collectTxInfo);
-    expect(submitAndWatch).toHaveBeenCalledTimes(1);
-    expect(mintingAuthorities.authorize).not.toHaveBeenCalled();
-
-    getFinalizedClient.mockRestore();
-    getMainchainClient.mockRestore();
-  });
-
   it('refreshes finalized alert state when no collect batch is available', async () => {
-    const { myVault, mintingAuthorities } = createVault();
+    const { myVault, collect, mintingAuthorities } = createVault();
     myVault.data.createdVault = { vaultId: 7 } as any;
     myVault.data.metadata = { id: 7 } as any;
     myVault.data.pendingCollectRevenue = 42n;
@@ -1678,7 +1577,7 @@ describe('MyVault cosign recovery', () => {
     const getMainchainClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({} as any);
     vi.spyOn(myVault.collectBuilder, 'buildPendingSubmission').mockResolvedValue(undefined);
 
-    await expect(myVault.collect({ moveTo: 'VaultingHold' as any })).resolves.toBeUndefined();
+    await expect(collect.collectVault({ moveTo: 'VaultingHold' as any })).resolves.toBeUndefined();
     expect(mintingAuthorities.authorize).not.toHaveBeenCalled();
     expect(myVault.data.pendingCollectRevenue).toBe(0n);
     expect(myVault.data.pendingOrphanCosignCount).toBe(0);
@@ -1723,8 +1622,7 @@ describe('MyVault cosign recovery', () => {
       ...firstOrphanMetadata,
       txid: 'b'.repeat(64),
     };
-    const buildPendingOrphanCosignTxs = vi
-      .spyOn(myVault as unknown as IMyVaultTestTarget, 'buildPendingOrphanCosignTxs')
+    vi.spyOn(myVault as unknown as IMyVaultTestTarget, 'buildPendingOrphanCosignTxs')
       .mockResolvedValueOnce([{ tx: firstOrphanTx, metadata: firstOrphanMetadata }])
       .mockResolvedValueOnce([
         { tx: firstOrphanTx, metadata: firstOrphanMetadata },
@@ -1738,7 +1636,7 @@ describe('MyVault cosign recovery', () => {
     });
 
     expect(collect).not.toHaveBeenCalled();
-    expect(partialSubmission?.tx).toBe(firstOrphanTx);
+    expect(partialSubmission?.txs).toEqual([firstOrphanTx]);
     expect(partialSubmission?.metadata.actionType).toBe('cosignBitcoin');
 
     const completeSubmission = await myVault.collectBuilder.buildPendingSubmission({
@@ -1747,12 +1645,7 @@ describe('MyVault cosign recovery', () => {
       moveTo: 'VaultingHold' as any,
     });
 
-    expect(buildPendingOrphanCosignTxs).toHaveBeenCalledWith({
-      finalizedClient,
-      submitClient: client,
-      vaultId: 7,
-    });
-    expect(batchAll).toHaveBeenCalledWith([firstOrphanTx, secondOrphanTx, collectTx]);
+    expect(completeSubmission?.txs).toEqual([firstOrphanTx, secondOrphanTx, collectTx]);
     expect(completeSubmission?.metadata).toMatchObject({
       actionType: 'collectRevenue',
       cosignedOrphanUtxos: [firstOrphanMetadata, secondOrphanMetadata],
@@ -1813,9 +1706,9 @@ describe('MyVault cosign recovery', () => {
       { approvalHash: '0x' + '22'.repeat(32) },
     ]);
     expect(collect).toHaveBeenCalledWith(7);
-    expect(batchAll).toHaveBeenCalledWith([{ kind: 'queue-approval' }, { kind: 'collect' }]);
+    expect(submission?.txs).toEqual([{ kind: 'queue-approval' }, { kind: 'collect' }]);
     expect(submission).toEqual({
-      tx: { kind: 'batch' },
+      txs: [{ kind: 'queue-approval' }, { kind: 'collect' }],
       metadata: {
         vaultId: 7,
         actionType: 'collectRevenue',
@@ -1886,7 +1779,7 @@ describe('MyVault cosign recovery', () => {
     expect(batchAll).not.toHaveBeenCalled();
     expect(collect).toHaveBeenCalledWith(7);
     expect(submission).toEqual({
-      tx: { kind: 'collect' },
+      txs: [{ kind: 'collect' }],
       metadata: {
         vaultId: 7,
         actionType: 'collectRevenue',
@@ -2805,8 +2698,336 @@ describe('MyVault cosign recovery', () => {
   });
 });
 
+it.each([40n, 0n])(
+  'resumes composite collection paying %s vault revenue without duplicate payments or lost fees',
+  async paidRevenue => {
+    const db = await createTestDb();
+    const keys = createMockWalletKeys();
+    const block = {
+      blockNumber: 100,
+      blockHash: `0x${'11'.repeat(32)}`,
+      blockTime: Date.UTC(2026, 0, 11),
+      parentHash: `0x${'22'.repeat(32)}`,
+      tick: 100,
+      author: 'synthetic-author',
+    };
+    const signed: SubmittableExtrinsic[] = [];
+    const registry = getOfflineRegistry();
+    const sign = vi.spyOn(AppsCore.TxSubmitter.prototype, 'sign').mockImplementation(async function (
+      this: AppsCore.TxSubmitter,
+      options = {},
+    ) {
+      const hash = `0x${(signed.length + 1).toString(16).padStart(64, '0')}`;
+      const tx = {
+        hash: { toHex: () => hash },
+        nonce: numberCodec(Number(options.nonce ?? 0)),
+        method: { toHuman: () => ({ section: 'treasuryPositions', method: 'collect' }) },
+        era: registry.createType('ExtrinsicEra', 0),
+        send: async () => undefined,
+      };
+      const signedTx = tx as unknown as SubmittableExtrinsic;
+      signed.push(signedTx);
+      return signedTx;
+    });
+    const affordability = vi
+      .spyOn(AppsCore.TxSubmitter.prototype, 'canAfford')
+      .mockResolvedValue({ availableBalance: 1_000n, canAfford: true, txFee: 1n });
+    let vaultRevenue = 40n;
+    let registeredSources = false;
+    const ownerQueries = runtimeClient({
+      registry,
+      query: {
+        operationalAccounts: {
+          operationalAccounts: {
+            multi: async (accounts: string[]) =>
+              accounts.map(account =>
+                registry.createType(
+                  'Option<PalletOperationalAccountsOperationalAccount>',
+                  registeredSources && account === keys.operationalAddress
+                    ? { vaultAccount: keys.defaultArgonAddress, miningAccount: keys.miningBotAddress }
+                    : null,
+                ),
+              ),
+          },
+          operationalAccountBySubAccount: {
+            multi: async (accounts: string[]) =>
+              accounts.map(account =>
+                registry.createType(
+                  'Option<AccountId32>',
+                  registeredSources && (account === keys.defaultArgonAddress || account === keys.miningBotAddress)
+                    ? keys.operationalAddress
+                    : null,
+                ),
+              ),
+          },
+        },
+      },
+    });
+    const query = {
+      operationalAccounts: ownerQueries.query.operationalAccounts,
+      vaults: {
+        pendingCosignByVaultId: async () => [],
+        orphanedUtxoAccountsByVaultId: { entries: async () => [] },
+        revenuePerFrameByVault: async () => [{ uncollectedRevenue: vaultRevenue }],
+      },
+      system: { account: async () => ({ nonce: 0 }) },
+    };
+    const client = {
+      registry,
+      query,
+      tx: Object.assign((tx: unknown) => tx, {
+        treasuryPositions: { collect: () => ({}), collectFor: () => ({}) },
+        utility: { batchAll: (calls: unknown[]) => ({ calls }) },
+      }),
+      rpc: {
+        chain: { getHeader: async () => ({ number: numberCodec(100) }) },
+        system: { accountNextIndex: async () => numberCodec(0) },
+        author: { pendingExtrinsics: async () => signed },
+      },
+    };
+    const blockWatch = {
+      start: async () => undefined,
+      bestBlockHeader: block,
+      finalizedBlockHeader: block,
+      getHeader: async () => block,
+      getApi: async () => client,
+      events: { on: () => () => undefined },
+    } as unknown as AppsCore.BlockWatch;
+    const tracker = new AppsCoreTracker(Promise.resolve(db), blockWatch);
+    tracker.data = reactive(tracker.data) as TransactionTracker['data'];
+    const getClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue(client as any);
+    const getFinalized = vi.spyOn(mainchainStore, 'getFinalizedClient').mockResolvedValue(client as any);
+    const findTransaction = vi.spyOn(AppsCore.TransactionEvents, 'findByExtrinsicHash').mockResolvedValue(undefined);
+    let restartedTracker: AppsCoreTracker | undefined;
+    const collectionEvents: AppsCore.RuntimeSystemEventRecord[] = [];
+    try {
+      const { myVault, collect } = createVault({
+        db,
+        walletKeys: keys,
+        transactionTracker: tracker,
+        blockEvents: collectionEvents,
+      });
+      myVault.data.metadata = await db.vaultsTable.insert({
+        id: 7,
+        hdPath: 'vault',
+        createdAtBlockHeight: 1,
+        isClosed: false,
+      });
+      myVault.data.createdVault = createTestVault({
+        vaultId: 7,
+        operatorAccountId: keys.defaultArgonAddress,
+        delegateAccountId: null,
+      });
+      myVault.data.pendingCollectRevenue = 40n;
+      const wallets = [
+        new WalletForArgon('argon', keys.defaultArgonAddress, Promise.resolve(db)),
+        new WalletForArgon('miningBot', keys.miningBotAddress, Promise.resolve(db)),
+        new WalletForArgon('operational', keys.operationalAddress, Promise.resolve(db)),
+      ];
+      const accounts: IArgonAccountBalance[] = wallets.map(wallet => ({
+        wallet,
+        address: wallet.address,
+        availableMicrogons: 1_000n,
+        reservedMicrogons: 0n,
+        availableMicronots: 0n,
+        reservedMicronots: 0n,
+        microgonHolds: [],
+        micronotHolds: [],
+        earnings: {
+          account: wallet.address,
+          available: {
+            ...AppsCore.emptyCollectAmounts(),
+            miningEarnings: 10n,
+            vaultEarnings: wallet.type === 'argon' ? 40n : 0n,
+          },
+          collected: AppsCore.emptyCollectAmounts(),
+          hasPoolPositions: false,
+          canSettlePoolEarnings: false,
+          earningsStartFrame: 1,
+          hasMoreIndexedEarnings: false,
+        },
+      }));
+      accounts[2].earnings!.available = AppsCore.emptyCollectAmounts();
+      await expect(collect.collect(accounts)).rejects.toThrow('Complete operational registration');
+      expect((await db.transactionsTable.fetchAll()).map(tx => tx.extrinsicType)).toEqual([ExtrinsicType.VaultCollect]);
+      registeredSources = true;
+      const first = await collect.collect(accounts);
+      expect(first[0].hasPendingPostProcessing).toBe(true);
+      expect(first.map(info => [info.tx.accountAddress, info.tx.extrinsicType])).toEqual([
+        [keys.defaultArgonAddress, ExtrinsicType.VaultCollect],
+        [keys.defaultArgonAddress, ExtrinsicType.EarningsCollect],
+      ]);
+      expect((await db.transactionsTable.fetchAll()).map(tx => tx.accountAddress)).toEqual([
+        keys.defaultArgonAddress,
+        keys.defaultArgonAddress,
+      ]);
+      expect(first[1].tx.metadataJson).toEqual({ accounts: [keys.miningBotAddress] });
+      await collect.collect(accounts);
+      expect(await db.transactionsTable.fetchAll()).toHaveLength(2);
+
+      // Newly payable sources need their own transaction while the earlier source remains pending.
+      accounts[2].earnings!.available = { ...AppsCore.emptyCollectAmounts(), miningEarnings: 10n };
+      const withOperational = await collect.collect(accounts);
+      const operationalAttempt = withOperational.find(info => !first.includes(info))!;
+      expect(operationalAttempt.tx.metadataJson).toEqual({ accounts: [keys.operationalAddress] });
+      expect(await db.transactionsTable.fetchAll()).toHaveLength(3);
+
+      // A rejected native attempt is replaced; successful payments must never be resubmitted.
+      const miningAttempt = first[1];
+      await db.transactionsTable.recordSubmissionError(miningAttempt.tx, new Error('Synthetic native rejection'));
+      miningAttempt.txResult.submissionError = new Error('Synthetic native rejection');
+      await expect(miningAttempt.waitForPostProcessing).rejects.toThrow('Synthetic native rejection');
+      const retried = await collect.collect(accounts);
+      expect(
+        retried.find(
+          info => info.tx.extrinsicType === ExtrinsicType.EarningsCollect && info.tx.id !== operationalAttempt.tx.id,
+        )?.tx.id,
+      ).not.toBe(miningAttempt.tx.id);
+      expect(
+        (await db.transactionsTable.fetchAll()).filter(tx => tx.extrinsicType === ExtrinsicType.EarningsCollect),
+      ).toHaveLength(3);
+      expect(await db.transactionsTable.fetchAll()).toHaveLength(4);
+
+      // Cross each publication boundary: first the payment receipt, then vault completion and fees.
+      const vaultAttempt = first[0];
+      const payment = {
+        section: 'treasuryPositions' as const,
+        method: 'Collected' as const,
+        data: {
+          account: keys.defaultArgonAddress,
+          recipient: keys.defaultArgonAddress,
+          amounts: { ...AppsCore.emptyCollectAmounts(), vaultEarnings: paidRevenue, miningEarnings: 10n },
+        },
+      };
+      const paidEvents: AppsCore.RuntimeEvent[] = [payment];
+      if (paidRevenue > 0n)
+        paidEvents.unshift({ section: 'vaults', method: 'VaultCollected', data: { vaultId: 7, revenue: paidRevenue } });
+      collectionEvents.push(
+        ...paidEvents.map(event => ({ event, phase: { type: 'ApplyExtrinsic' as const, value: 0 }, topics: [] })),
+      );
+      await db.transactionsTable.recordSubmissionError(vaultAttempt.tx, new Error('Synthetic subscription disconnect'));
+      await db.transactionsTable.recordInBlock(vaultAttempt.tx, {
+        blockNumber: 100,
+        blockHash: block.blockHash,
+        blockTime: new Date(block.blockTime),
+        tip: 0n,
+        feePlusTip: 1n,
+        extrinsicIndex: 0,
+        transactionEvents: paidEvents,
+      });
+      await db.transactionsTable.markFinalized(vaultAttempt.tx);
+      await db.execute(
+        "CREATE TRIGGER fail_collection BEFORE INSERT ON AccountCollections BEGIN SELECT RAISE(ABORT, 'collection publication failed'); END",
+      );
+      await vaultAttempt.txResult.setSeenInBlock(client as any, {
+        blockNumber: 100,
+        blockHash: Uint8Array.from(Buffer.from(block.blockHash.slice(2), 'hex')),
+        extrinsicIndex: 0,
+        events: paidEvents,
+      });
+      await vaultAttempt.txResult.setFinalized(client as any);
+      await expect(vaultAttempt.waitForPostProcessing).rejects.toThrow('collection publication failed');
+      expect(await db.accountCollectionsTable.fetchAll()).toEqual([]);
+      await db.execute('DROP TRIGGER fail_collection');
+      vaultRevenue = 0n;
+      accounts[0].earnings!.available = AppsCore.emptyCollectAmounts();
+      await db.execute(
+        "CREATE TRIGGER fail_completion BEFORE INSERT ON VaultCollectCompletions BEGIN SELECT RAISE(ABORT, 'vault completion failed'); END",
+      );
+      const published = await collect.collect(accounts);
+      expect(published[0].tx.id).toBe(vaultAttempt.tx.id);
+      await expect(vaultAttempt.waitForPostProcessing).rejects.toThrow('vault completion failed');
+      expect((await db.accountCollectionsTable.fetchAll())[0].amounts).toEqual(payment.data.amounts);
+      expect((await db.vaultsTable.get())?.operationalFeeMicrogons ?? 0n).toBe(0n);
+      expect(await db.vaultsTable.getCompletedCollectTransactions()).toEqual(new Set());
+      await db.execute('DROP TRIGGER fail_completion');
+      await tracker.shutdown();
+
+      // Restart after the receipt commits, then overlap completion with another real fee result.
+      restartedTracker = new AppsCoreTracker(Promise.resolve(db), blockWatch);
+      restartedTracker.data = reactive(restartedTracker.data) as TransactionTracker['data'];
+      const restarted = createVault({
+        db,
+        walletKeys: keys,
+        transactionTracker: restartedTracker,
+        blockEvents: collectionEvents,
+      });
+      restarted.myVault.data.metadata = (await db.vaultsTable.get())!;
+      restarted.myVault.data.createdVault = myVault.createdVault;
+      const feeWriteReached = createDeferred();
+      const releaseFeeWrite = createDeferred();
+      // Keep the real SQL write; pause it only to overlap the other native fee result.
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      const originalSave = VaultsTable.prototype.save;
+      const delayedSave = vi.spyOn(VaultsTable.prototype, 'save').mockImplementation(async function (
+        this: VaultsTable,
+        record,
+      ) {
+        if (record.operationalFeeMicrogons === 1n) {
+          feeWriteReached.resolve();
+          await releaseFeeWrite.promise;
+        }
+        await originalSave.call(this, record);
+      });
+      await restarted.collect.load();
+      const restored = restartedTracker.data.txInfos.find(info => info.tx.id === vaultAttempt.tx.id)!;
+      expect(restored.tx.submissionErrorJson?.message).toBe('Synthetic subscription disconnect');
+      await feeWriteReached.promise;
+      const otherResult = new AppsCore.TxResult({
+        signedHash: `0x${'77'.repeat(32)}`,
+        method: {},
+        submittedTime: new Date(block.blockTime),
+        submittedAtBlockNumber: 99,
+        accountAddress: keys.defaultArgonAddress,
+        nonce: 4,
+      });
+      await otherResult.setSeenInBlock(client as any, {
+        blockNumber: 100,
+        blockHash: Uint8Array.from(Buffer.from(block.blockHash.slice(2), 'hex')),
+        extrinsicIndex: 4,
+        events: [
+          {
+            section: 'transactionPayment',
+            method: 'TransactionFeePaid',
+            data: { who: keys.defaultArgonAddress, actualFee: 2n, tip: 0n },
+          },
+        ],
+      });
+      await otherResult.setFinalized(client as any);
+      const otherFeePublication = restarted.myVault.trackTxResultFee(otherResult);
+      releaseFeeWrite.resolve();
+      await Promise.all([restored.waitForPostProcessing, otherFeePublication]);
+      delayedSave.mockRestore();
+      expect(restored.hasFailedPostProcessing).toBe(false);
+      expect(restarted.myVault.data.pendingCollectTxInfo).toBeNull();
+      expect((await db.vaultsTable.get())?.operationalFeeMicrogons).toBe(3n);
+      expect(restarted.myVault.metadata?.operationalFeeMicrogons).toBe(3n);
+      expect(await db.vaultsTable.getCompletedCollectTransactions()).toEqual(new Set([vaultAttempt.tx.id]));
+      expect(await db.accountCollectionsTable.fetchAll()).toHaveLength(1);
+      const revenueHistory = await db.vaultRevenueEventsTable.fetchAll();
+      if (paidRevenue > 0n) expect(revenueHistory).toMatchObject([{ amount: paidRevenue, source: 'vaultCollect' }]);
+      else expect(revenueHistory).toEqual([]);
+      await restarted.collect.load();
+      await restarted.collect.collect(accounts);
+      expect((await db.vaultsTable.get())?.operationalFeeMicrogons).toBe(3n);
+      expect(restarted.myVault.metadata?.operationalFeeMicrogons).toBe(3n);
+      expect(await db.transactionsTable.fetchAll()).toHaveLength(4);
+    } finally {
+      await tracker.shutdown();
+      await restartedTracker?.shutdown();
+      await db.close();
+      sign.mockRestore();
+      affordability.mockRestore();
+      getClient.mockRestore();
+      getFinalized.mockRestore();
+      findTransaction.mockRestore();
+    }
+  },
+);
+
 function createVault(args?: {
   txInfos?: TransactionInfo[];
+  transactionTracker?: TransactionTracker;
   finalizedHeight?: number;
   headerByHeight?: Record<number, string>;
   submitAndWatch?: ReturnType<typeof vi.fn>;
@@ -2921,31 +3142,33 @@ function createVault(args?: {
 
     return TxAttemptState.Replace;
   });
-  const transactionTracker = {
-    data: {
-      txInfos,
-      txInfosByType: {},
-    },
-    submitAndWatch,
-    trackTxResult,
-    ensureStoredEvents: args?.ensureStoredEvents ?? vi.fn(async () => undefined),
-    findLatestTxInfo: vi.fn((matcher: (txInfo: TransactionInfo) => boolean) => {
-      return txInfos.find(matcher);
-    }),
-    findLatestTxAttempt: vi.fn(async (params: Parameters<TransactionTracker['findLatestTxAttempt']>[0]) => {
-      const extrinsicTypes = Array.isArray(params.extrinsicType) ? params.extrinsicType : [params.extrinsicType];
-      const txInfo = txInfos.find(candidate => {
-        return extrinsicTypes.includes(candidate.tx.extrinsicType) && (params.matches?.(candidate) ?? true);
-      });
-      if (!txInfo) return;
+  const transactionTracker =
+    args?.transactionTracker ??
+    ({
+      data: {
+        txInfos,
+        txInfosByType: {},
+      },
+      submitAndWatch,
+      trackTxResult,
+      ensureStoredEvents: args?.ensureStoredEvents ?? vi.fn(async () => undefined),
+      findLatestTxInfo: vi.fn((matcher: (txInfo: TransactionInfo) => boolean) => {
+        return txInfos.find(matcher);
+      }),
+      findLatestTxAttempt: vi.fn(async (params: Parameters<TransactionTracker['findLatestTxAttempt']>[0]) => {
+        const extrinsicTypes = Array.isArray(params.extrinsicType) ? params.extrinsicType : [params.extrinsicType];
+        const txInfo = txInfos.find(candidate => {
+          return extrinsicTypes.includes(candidate.tx.extrinsicType) && (params.matches?.(candidate) ?? true);
+        });
+        if (!txInfo) return;
 
-      return {
-        txInfo,
-        txAttemptState: await getTxAttemptState(txInfo, params.waitForConfirmations),
-      };
-    }),
-    getTxAttemptState,
-  } as unknown as TransactionTracker;
+        return {
+          txInfo,
+          txAttemptState: await getTxAttemptState(txInfo, params.waitForConfirmations),
+        };
+      }),
+      getTxAttemptState,
+    } as unknown as TransactionTracker);
   const onFrameId = vi.fn((_callback: (frameId: number) => void) => ({ unsubscribe: vi.fn() }));
   const miningFrames = {
     blockWatch,
@@ -3044,6 +3267,16 @@ function createVault(args?: {
 
   return {
     myVault,
+    collect: new EarningsCollect(
+      myVault,
+      transactionTracker,
+      new WalletsForArgon({
+        walletKeys,
+        dbPromise: Promise.resolve(args?.db as Db),
+        blockWatch: blockWatch as unknown as AppsCore.BlockWatch,
+        currency: {} as AppsCore.Currency,
+      }),
+    ),
     blockWatch,
     blockWatchEventOn,
     getBlockEvents,

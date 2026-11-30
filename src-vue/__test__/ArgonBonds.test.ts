@@ -12,7 +12,6 @@ import { describe, expect, it, vi } from 'vitest';
 import BigNumber from 'bignumber.js';
 import { ArgonBonds } from '../lib/ArgonBonds.ts';
 import { BondBuy } from '../lib/txs/Bond.buy.ts';
-import type { PreviousRuntimeSpec as RuntimeSpec159 } from '../../core/src/runtimeCompatibility.ts';
 import { ArgonBondsFinancials } from '../lib/financials/ArgonBonds.ts';
 import { calculatePositionReturn } from '../lib/financials/index.ts';
 import { createTestDb, createTestDbAtMigration } from './helpers/db.ts';
@@ -50,10 +49,6 @@ import * as indexerClient from '../lib/IndexerClient.ts';
 import { restoreFinancialHistory } from '../lib/recovery/index.ts';
 
 const registry = getOfflineRegistry();
-const deployedRegistry = new TypeRegistry();
-deployedRegistry.setMetadata(
-  new Metadata(deployedRegistry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-159'))![1]),
-);
 const accountId = encodeAddress(new Uint8Array(32).fill(0x22));
 
 describe('ArgonBonds', () => {
@@ -348,11 +343,10 @@ describe('ArgonBonds', () => {
       {} as any,
       { defaultArgonAddress: accountId } as any,
     );
-    const rawVault = deployedRegistry.createType<RuntimeSpec159.ArgonPrimitivesVault>('ArgonPrimitivesVault', {
+    const rawVault = registry.createType('ArgonPrimitivesVault', {
       operatorAccountId: accountId,
       securitization: 2_400_000_000n,
       securitizedSatoshis: 10_000_000n,
-      ratioAdjustedSatoshis: 10_000_000n,
     });
     const vault = Vault.fromRuntime(
       4,
@@ -561,7 +555,13 @@ describe('ArgonBonds', () => {
     expect((await db.bondLotHistoryTable.fetchAll(accountId))[0]?.flexibilityHistory).toHaveLength(1);
   });
 
-  it('keeps live admission and displacement current across consumer cleanup without changing frozen participation', async () => {
+  it.each([161, 162])('keeps live admission separate from frozen participation on runtime %s', async spec => {
+    const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
+    if (spec !== 162) {
+      registry.setMetadata(
+        new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1]),
+      );
+    }
     const runtimeVault = registry.createType('ArgonPrimitivesVault', {
       operatorAccountId: accountId,
       securitization: 1_000_000_000n,
@@ -589,6 +589,7 @@ describe('ArgonBonds', () => {
             owner: accountId,
             bonds: 100,
             program: { Vault: { vaultId: 4 } },
+            createdFrameId: 9,
           }),
         ),
       ],
@@ -600,6 +601,7 @@ describe('ArgonBonds', () => {
             bonds: 900,
             isFlexible: true,
             program: { Vault: { vaultId: 4 } },
+            createdFrameId: 9,
             lockedFrameTerms: { bonds: 900, isFlexible: true },
           }),
         ),
@@ -731,6 +733,7 @@ describe('ArgonBonds', () => {
           owner: accountId,
           bonds: 900,
           program: { Vault: { vaultId: 4 } },
+          createdFrameId: 10,
           lockedFrameTerms: { bonds: 0, isFlexible: false },
         }),
       ),
@@ -746,6 +749,7 @@ describe('ArgonBonds', () => {
     expect(argonBonds.getFlexibleBondDisplacementPercent(4)).toBe(100);
     expect(argonBonds.getVaultBonds(4).currentFrame.flexibleBondsEligible).toBe(900);
     expect(argonBonds.getVaultBonds(4).currentFrame.vaultBonds).toBe(1000);
+    expect(argonBonds.getVaultBonds(4).currentFrame.bondLots.map(({ lot }) => lot.id)).toEqual([1, 2]);
 
     // Closing the purchase overlays must leave the dashboard subscription alive.
     // A capital change refreshes current displacement without a new frame.
@@ -2250,20 +2254,26 @@ describe('ArgonBonds', () => {
     expect(history.flexibilityHistoryComplete).toBe(true);
   });
 
+  // Fixed metadata fixtures represent stored formats, not a growing list of runtime releases.
   it.each([
-    { specVersion: 156, changes: [] },
-    { specVersion: 157, changes: [true] },
-    { specVersion: 157, changes: [true, false, true] },
-    { specVersion: 158, changes: [] },
-    { specVersion: 158, changes: [true] },
-    { specVersion: 158, changes: [true, false] },
-    { specVersion: 159, changes: [true, false, true] },
-    { specVersion: 160, changes: [true] },
-    { specVersion: 161, changes: [true] },
-    { specVersion: 162, metadataSpecVersion: 161, changes: [true] },
+    { format: 'ordinary lots without flexibility', metadataSpec: 156, backfillSetter: false, changes: [] },
+    {
+      format: 'backfill flag and repeated setters',
+      metadataSpec: 157,
+      backfillSetter: true,
+      changes: [true, false, true],
+    },
+    { format: 'flexibility flag without setters', metadataSpec: 158, backfillSetter: false, changes: [] },
+    {
+      format: 'flexibility flag and repeated setters',
+      metadataSpec: 158,
+      backfillSetter: false,
+      changes: [true, false],
+    },
+    { format: 'frozen lot terms', metadataSpec: 160, backfillSetter: false, changes: [true] },
   ])(
-    'keeps cursor and recovered purchase history equal for spec $specVersion with changes $changes',
-    async ({ specVersion, metadataSpecVersion = specVersion, changes }) => {
+    'keeps cursor and recovered purchase history equal for $format',
+    async ({ metadataSpec, backfillSetter, changes }) => {
       const liveDb = await createTestDb();
       const recoveredDb = await createTestDb();
       const block: IBlockHeaderInfo = {
@@ -2289,19 +2299,15 @@ describe('ArgonBonds', () => {
         releaseFrameId: null,
         releaseReason: null,
       });
-      // Specs 157, 158 and 159 create ordinary lots. A setter emits only when
-      // it changes the value, so the first post-purchase event must enable it.
-      // Storage is the final state of the block, after all those events.
+      // The first setter enables flexibility; storage contains the final state of the block.
       const finalFlexibility = changes.at(-1) ?? false;
-      const source = metadataSpecVersion === 161 ? getOfflineRegistry() : new TypeRegistry();
-      if (metadataSpecVersion !== 161) {
-        source.setMetadata(
-          new Metadata(
-            source,
-            Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${metadataSpecVersion}`))![1],
-          ),
-        );
-      }
+      const source = new TypeRegistry();
+      source.setMetadata(
+        new Metadata(
+          source,
+          Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${metadataSpec}`))![1],
+        ),
+      );
       const storedLot = toPlain(
         source.createType('PalletTreasuryBondLot', {
           ...ordinaryLot,
@@ -2322,24 +2328,23 @@ describe('ArgonBonds', () => {
           phase: { type: 'ApplyExtrinsic', value: 2 },
           topics: [],
         },
-        ...changes.map(
-          (isFlexible): RuntimeSystemEventRecord => ({
-            event:
-              specVersion === 157
-                ? {
-                    section: 'treasury',
-                    method: 'BondLotBackfillChanged',
-                    data: { vaultId: 4, bondLotId: 7, isBackfill: isFlexible },
-                  }
-                : {
-                    section: 'treasury',
-                    method: 'BondLotFlexibilityChanged',
-                    data: { vaultId: 4, bondLotId: 7, isFlexible },
-                  },
-            phase: { type: 'ApplyExtrinsic', value: 2 },
-            topics: [],
-          }),
-        ),
+        ...changes.map((isFlexible): RuntimeSystemEventRecord => {
+          let event: RuntimeSystemEventRecord['event'];
+          if (backfillSetter) {
+            event = {
+              section: 'treasury',
+              method: 'BondLotBackfillChanged',
+              data: { vaultId: 4, bondLotId: 7, isBackfill: isFlexible },
+            };
+          } else {
+            event = {
+              section: 'treasury',
+              method: 'BondLotFlexibilityChanged',
+              data: { vaultId: 4, bondLotId: 7, isFlexible },
+            };
+          }
+          return { event, phase: { type: 'ApplyExtrinsic', value: 2 }, topics: [] };
+        }),
       ];
       let currentLot = toPlain(
         registry.createType('PalletTreasuryBondLot', {
@@ -2350,7 +2355,6 @@ describe('ArgonBonds', () => {
         }),
       ) as NonNullable<LiveQueryRecord<'treasury', 'bondLotById'>>;
       const api = {
-        runtimeVersion: { specVersion: registry.createType('u32', Math.max(160, specVersion)) },
         query: {
           treasury: {
             bondLotIdsByAccount: { keys: async () => [{ args: [accountId, 7] }] },
@@ -2376,7 +2380,6 @@ describe('ArgonBonds', () => {
             const lot = header.blockNumber === 100 ? purchasedLot : storedLot;
             return {
               ...api,
-              runtimeVersion: { specVersion: source.createType('u32', specVersion) },
               query: {
                 treasury: {
                   ...api.query.treasury,
@@ -2915,7 +2918,7 @@ describe('ArgonBonds', () => {
 });
 
 function createRuntimeBondLot(value: unknown): NonNullable<LiveQueryRecord<'treasury', 'bondLotById'>> {
-  return toPlain(deployedRegistry.createType('PalletTreasuryBondLot', value)) as NonNullable<
+  return toPlain(registry.createType('PalletTreasuryBondLot', value)) as NonNullable<
     LiveQueryRecord<'treasury', 'bondLotById'>
   >;
 }

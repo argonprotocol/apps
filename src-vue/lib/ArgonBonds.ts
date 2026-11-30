@@ -679,7 +679,9 @@ export class ArgonBonds {
       const earningsChanged = events.some(
         ({ event }) =>
           event.section === 'treasury' &&
-          (event.method === 'FrameEarningsDistributed' || event.method === 'EncumberedBondMicrogonsBurned'),
+          (event.method === 'FrameEarningsDistributed' ||
+            event.method === 'FrameEarningsAllocated' ||
+            event.method === 'EncumberedBondMicrogonsBurned'),
       );
       if (earningsChanged) {
         const api = await this.miningFrames.blockWatch.getApi(block);
@@ -688,7 +690,10 @@ export class ArgonBonds {
         }
       }
       for (const { event } of events) {
-        if (event.section === 'treasury' && event.method === 'FrameEarningsDistributed') {
+        if (
+          event.section === 'treasury' &&
+          (event.method === 'FrameEarningsDistributed' || event.method === 'FrameEarningsAllocated')
+        ) {
           facts.push(...(await this.historyRecovery.readFrameEarnings(block, event.data.frameId, events)));
         }
       }
@@ -698,7 +703,10 @@ export class ArgonBonds {
       await db.transaction(async transaction => {
         await this.applyHistoryFacts(transaction, facts, true);
         for (const { event } of events) {
-          if (event.section === 'treasury' && event.method === 'FrameEarningsDistributed') {
+          if (
+            event.section === 'treasury' &&
+            (event.method === 'FrameEarningsDistributed' || event.method === 'FrameEarningsAllocated')
+          ) {
             await transaction.bondLotHistoryTable.recordEarningsCoverage(
               this.walletKeys.defaultArgonAddress,
               event.data.frameId,
@@ -765,10 +773,18 @@ export class ArgonBonds {
         } else if (event.section === 'bitcoinLocks' && event.method === 'BitcoinLockTerminated') {
           // A termination can burn vault capital and reduce bond capacity.
           refreshMarket = true;
-        } else if (event.section === 'treasury' && event.method === 'FrameEarningsDistributed') {
+        } else if (
+          event.section === 'treasury' &&
+          (event.method === 'FrameEarningsDistributed' || event.method === 'FrameEarningsAllocated')
+        ) {
           refreshBonds = true;
           refreshMarket = true;
-          if (event.data.bidPoolDistributed > 0n) refreshBidPool = true;
+          if (
+            event.method === 'FrameEarningsAllocated'
+              ? event.data.bidPoolAllocated > 0n
+              : event.data.bidPoolDistributed > 0n
+          )
+            refreshBidPool = true;
         } else if (event.section === 'treasury' && event.method === 'FrameVaultCapitalLocked') {
           refreshMarket = true;
         } else if (

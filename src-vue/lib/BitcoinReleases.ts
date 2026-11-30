@@ -980,44 +980,61 @@ export default class BitcoinReleases {
   }
 
   public async syncOrphanCosignCounterSubscriptions(client: ArgonClient): Promise<void> {
-    const subscriptions = new Map<string, { vaultId: number; ownerAccount: string }>();
+    const subscriptions = new Map<
+      string,
+      { vaultId: number; ownerAccount: string; utxoRefs: { txid: string; outputIndex: number }[] }
+    >();
 
     for (const release of this.getActiveDepositReleases()) {
       if (release.kind !== BitcoinReleaseKind.Orphan) continue;
       if (release.status !== BitcoinReleaseStatus.WaitingForVaultCosign) continue;
       const lock = this.bitcoinLocks.getLockById(release.lockId);
       if (!lock?.ownerAccount) continue;
-      subscriptions.set(`${lock.vaultId}:${lock.ownerAccount}`, {
-        vaultId: lock.vaultId,
-        ownerAccount: lock.ownerAccount,
-      });
+      const key = `${lock.vaultId}:${lock.ownerAccount}`;
+      let subscription = subscriptions.get(key);
+      if (!subscription) {
+        subscription = { vaultId: lock.vaultId, ownerAccount: lock.ownerAccount, utxoRefs: [] };
+        subscriptions.set(key, subscription);
+      }
+      for (const utxo of this.getInputUtxos(release)) {
+        subscription.utxoRefs.push({ txid: utxo.txid, outputIndex: utxo.vout });
+      }
     }
 
-    for (const [key, { vaultId, ownerAccount }] of subscriptions) {
+    const activeKeys = new Set<string>();
+    for (const [ownerKey, { vaultId, ownerAccount, utxoRefs }] of subscriptions) {
+      const key = `${ownerKey}:${utxoRefs
+        .map(utxo => `${utxo.txid}:${utxo.outputIndex}`)
+        .sort()
+        .join(',')}`;
+      activeKeys.add(key);
       if (this.#orphanCosignCounterSubscriptions.has(key)) continue;
 
       let previousCount: number | undefined;
-      const unsubscribe = await client.query.vaults.orphanedUtxoAccountsByVaultId(vaultId, ownerAccount, count => {
-        const nextCount = count;
-        if (previousCount !== undefined && nextCount < previousCount) {
-          const bestBlockNumber = this.blockWatch.bestBlockHeader.blockNumber;
-          const scanThroughBlock = bestBlockNumber + 1;
-          const latestProcessedBlock = this.bitcoinLocks.data.latestArgonBlock?.blockNumber ?? bestBlockNumber - 1;
-          const scanFromBlock = Math.max(1, Math.min(latestProcessedBlock + 1, bestBlockNumber));
+      const unsubscribe = await client.query.bitcoinLocks.orphanedUtxosByAccount.multi(
+        utxoRefs.map(utxo => [ownerAccount, utxo] as const),
+        orphans => {
+          const nextCount = orphans.filter(orphan => orphan?.vaultId === vaultId && orphan.cosignRequest).length;
+          if (previousCount !== undefined && nextCount < previousCount) {
+            const bestBlockNumber = this.blockWatch.bestBlockHeader.blockNumber;
+            const scanThroughBlock = bestBlockNumber + 1;
+            const latestProcessedBlock = this.bitcoinLocks.data.latestArgonBlock?.blockNumber ?? bestBlockNumber - 1;
+            const scanFromBlock = Math.max(1, Math.min(latestProcessedBlock + 1, bestBlockNumber));
 
-          this.#orphanEventScanFromBlock = Math.min(this.#orphanEventScanFromBlock ?? scanFromBlock, scanFromBlock);
-          this.#orphanEventScanThroughBlock = Math.max(
-            this.#orphanEventScanThroughBlock ?? scanThroughBlock,
-            scanThroughBlock,
-          );
-        }
-        previousCount = nextCount;
-      });
-      this.#orphanCosignCounterSubscriptions.set(key, unsubscribe);
+            this.#orphanEventScanFromBlock = Math.min(this.#orphanEventScanFromBlock ?? scanFromBlock, scanFromBlock);
+            this.#orphanEventScanThroughBlock = Math.max(
+              this.#orphanEventScanThroughBlock ?? scanThroughBlock,
+              scanThroughBlock,
+            );
+          }
+          previousCount = nextCount;
+        },
+      );
+      if (unsubscribe) this.#orphanCosignCounterSubscriptions.set(key, unsubscribe);
     }
 
     for (const [key, unsubscribe] of this.#orphanCosignCounterSubscriptions) {
-      if (subscriptions.has(key)) continue;
+      if (activeKeys.has(key)) continue;
       unsubscribe();
       this.#orphanCosignCounterSubscriptions.delete(key);
     }

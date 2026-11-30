@@ -16,8 +16,9 @@ import { TopTab, VaultingSetupStatus, type IConfig } from '../../../src-vue/inte
 import { BitcoinLockStatus } from '../../../src-vue/interfaces/IBitcoinLockRecord.ts';
 import { Config } from '../../../src-vue/lib/Config.ts';
 import { VaultCollectBuilder } from '../../../src-vue/lib/VaultCollectBuilder.ts';
-import VaultCollectOverlay from '../../../src-vue/overlays/VaultCollectOverlay.vue';
-import VaultAlert from '../../../src-vue/alerts/VaultAlert.vue';
+import CollectOverlay from '../../../src-vue/overlays/CollectOverlay.vue';
+import CollectAlert from '../../../src-vue/alerts/CollectAlert.vue';
+import { getCollectAlertNotice } from '../../../src-vue/lib/Alerts.ts';
 import VaultSettingsPanel from '../../../src-vue/panels/VaultSettingsPanel.vue';
 import { useFinancials } from '../../../src-vue/stores/financials.ts';
 import { useWallets } from '../../../src-vue/stores/wallets.ts';
@@ -349,12 +350,14 @@ export const SmallUncollectedRevenue: Story = {
     Object.assign(myVault, { collectBuilder: new VaultCollectBuilder(myVault) });
   },
   render: () => ({
-    components: { VaultAlert, VaultCollectOverlay },
-    setup: () => ({ notice: getMyVault().collectBuilder.getNotice() }),
+    components: { CollectAlert, CollectOverlay },
+    setup: () => ({
+      notice: getCollectAlertNotice({ vault: getMyVault().collectBuilder.getNotice(), isCollecting: false }),
+    }),
     template: `
       <div class="fixed top-2 right-3 z-[10000] rounded-full border border-slate-400/40 bg-white/90 px-2.5 py-1 text-xs font-semibold text-slate-600 shadow-sm">Fixed state preview</div>
-      <VaultAlert v-if="notice" :notice="notice" variant="bar" inert />
-      <VaultCollectOverlay inert />
+      <CollectAlert v-if="notice" :notice="notice" variant="bar" inert />
+      <CollectOverlay inert />
     `,
   }),
 };

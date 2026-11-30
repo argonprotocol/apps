@@ -122,7 +122,8 @@ export interface IStabilizerBuyFrameRewards {
   updatedAt: Date;
 }
 
-export type IStabilizerBuyPayout = Omit<PayoutEvent['data'], 'account'> & IStabilizerBuyLocation;
+export type IStabilizerBuyPayout = Omit<PayoutEvent['data'], 'account'> &
+  IStabilizerBuyLocation & { rewardDelivery?: 'Accrual' | 'Collect' };
 
 export interface IStabilizerBuysRecord {
   buys: IStabilizerBuyRecord[];

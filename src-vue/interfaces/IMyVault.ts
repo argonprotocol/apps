@@ -26,7 +26,7 @@ type IMyVaultMintingAuthoritiesQueryRef = Pick<MintingAuthorities, 'refresh' | '
   data: Pick<MintingAuthorities['data'], 'authorities'>;
 };
 
-export type IMyVaultQueryRef = Pick<MyVault, 'collect' | 'load' | 'vaultId' | 'createdVault'> & {
+export type IMyVaultQueryRef = Pick<MyVault, 'load' | 'vaultId' | 'createdVault'> & {
   data: Pick<MyVault['data'], 'externalLocks' | 'isLoaded' | 'argonotCommitment'>;
   walletKeys: IMyVaultWalletKeysQueryRef;
   globalCouncil: IMyVaultGlobalCouncilQueryRef;

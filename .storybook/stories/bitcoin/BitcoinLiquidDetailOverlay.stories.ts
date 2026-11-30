@@ -1,7 +1,7 @@
 import { Keyring } from '@argonprotocol/mainchain';
 
 import type { KeyringPair } from '@argonprotocol/mainchain';
-import { BitcoinFission, TxSigner } from '@argonprotocol/apps-core';
+import { BitcoinFission, TxSigner, emptyCollectAmounts } from '@argonprotocol/apps-core';
 
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import BigNumber from 'bignumber.js';
@@ -19,7 +19,11 @@ import { BitcoinLiquidClose } from '../../../src-vue/lib/txs/BitcoinLiquid.close
 import { BitcoinLiquidRatchet } from '../../../src-vue/lib/txs/BitcoinLiquid.ratchet.ts';
 import type { IBitcoinLiquidRatchetPreview } from '../../../src-vue/lib/txs/BitcoinLiquid.ratchet.ts';
 import BitcoinLiquidDetailOverlay from '../../../src-vue/overlays/BitcoinLiquidDetailOverlay.vue';
-import { getBitcoinLocks, getBitcoinTransactionOperations } from '../../../src-vue/stores/bitcoin.ts';
+import {
+  getBitcoinFissions,
+  getBitcoinLocks,
+  getBitcoinTransactionOperations,
+} from '../../../src-vue/stores/bitcoin.ts';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
 import { useFinancials } from '../../../src-vue/stores/financials.ts';
 import { getMainchainClient } from '../../../src-vue/stores/mainchain.ts';
@@ -342,6 +346,19 @@ function setupDetails(
       flexibleSecuritizationLocked: 5_000_000n,
     });
   }
+  getBitcoinFissions().data.collections = [
+    {
+      account: 'owner-account',
+      recipient: 'owner-account',
+      blockNumber: 22_000,
+      blockHash: '0xsynthetic-collection',
+      blockTime: new Date('2026-08-20T16:00:00Z'),
+      extrinsicIndex: 1,
+      collectionIndex: 0,
+      amounts: { ...emptyCollectAmounts(), bitcoinEarnings: 225_000_000n },
+      bitcoinEarningsByLiquid: { 1: 225_000_000n },
+    },
+  ];
   const position = createFinancialPosition(
     'bitcoin-liquid',
     {
@@ -357,13 +374,13 @@ function setupDetails(
       receivedLiquidity,
       pendingLiquidity: liquid.pendingLiquidity,
       repaymentAmount: 34_000_000_000n,
-      totalReturn: 40.4,
+      performanceEndingCapital: (liquid.liquidityPromised * 1404n) / 1000n + 225_000_000n,
       startedAt: new Date('2026-04-03T15:00:00Z'),
     },
     {
       currentValue: 0n,
       investedCost: liquid.liquidityPromised,
-      paidIncome: 0n,
+      paidIncome: 225_000_000n,
       settledPrincipalValue: 0n,
     },
   );

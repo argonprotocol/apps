@@ -1,4 +1,5 @@
 import type { GenericEvent } from '@argonprotocol/mainchain';
+import type { CurrentRuntimeQueries, RuntimeQueryResult } from '@argonprotocol/runtime-client';
 import { AccountActivityKind, groupEventsByExtrinsic, isUserTransferEventSet } from '@argonprotocol/apps-core';
 import {
   AccountActivityCoverageError,
@@ -8,6 +9,10 @@ import {
 } from '@argonprotocol/runtime-client/events';
 
 export { AccountActivityKind };
+
+type PoolPosition = NonNullable<
+  RuntimeQueryResult<CurrentRuntimeQueries['stabilizerPools']['positionIdsByAccount']>
+>[number];
 
 export const accountActivityKindNames = new Map<AccountActivityKind, string>([
   [AccountActivityKind.Transfer, 'transfer'],
@@ -24,6 +29,7 @@ export const accountActivityKindNames = new Map<AccountActivityKind, string>([
   [AccountActivityKind.AccountBalance, 'account_balance'],
   [AccountActivityKind.GatewayOperations, 'gateway_operations'],
   [AccountActivityKind.StabilizerBuy, 'stabilizer_buy'],
+  [AccountActivityKind.StabilizerPool, 'stabilizer_pool'],
 ]);
 
 type IDecodedAccountActivityEvent = {
@@ -33,6 +39,8 @@ type IDecodedAccountActivityEvent = {
   bondLotIds: number[];
   bitcoinLockIds: number[];
   mintingAuthoritySigningKeys: string[];
+  poolPosition?: PoolPosition;
+  poolReplacement?: PoolPosition;
 };
 type IAccountActivityEvent = Pick<GenericEvent, 'data' | 'method' | 'section'>;
 type IAccountActivityEventGroup = Omit<ReturnType<typeof groupEventsByExtrinsic>[number], 'extrinsicEvents'> & {
@@ -45,6 +53,7 @@ type IAccountActivityResult = {
   vaults: { vaultId: number; mask: number }[];
   vaultOwners: { vaultId: number; address: string }[];
   bondLots: { bondLotId: number; mask: number }[];
+  stabilizerPoolPositions: PoolPosition[];
   bitcoinLocks: { utxoId: number; mask: number }[];
   bitcoinLockOwners: { utxoId: number; address: string }[];
   mintingAuthorities: { destinationSigningKey: string; mask: number }[];
@@ -60,6 +69,8 @@ export class AccountActivityDecoder {
     const vaultMasks = new Map<number, number>();
     const vaultOwners: { vaultId: number; address: string }[] = [];
     const bondLotMasks = new Map<number, number>();
+    const poolBeneficiaries = new Map<string, { parentCheckpointPosition: PoolPosition; address?: string }>();
+    const unresolvedPoolPositions = new Map<string, PoolPosition>();
     const bitcoinLockMasks = new Map<number, number>();
     const bitcoinLockOwners: { utxoId: number; address: string }[] = [];
     const mintingAuthorityMasks = new Map<string, number>();
@@ -80,6 +91,24 @@ export class AccountActivityDecoder {
         if (!mask) continue;
 
         const eventAccounts = decoded.accounts;
+        if (decoded.poolPosition) {
+          const position = decoded.poolPosition;
+          const key = `${position.positionManager}:${position.uniswapNftId}`;
+          let beneficiary = poolBeneficiaries.get(key) ?? { parentCheckpointPosition: position };
+          if (eventAccounts.length) beneficiary = { parentCheckpointPosition: position, address: eventAccounts[0] };
+          poolBeneficiaries.set(key, beneficiary);
+
+          if (beneficiary.address) {
+            if (!eventAccounts.includes(beneficiary.address)) eventAccounts.push(beneficiary.address);
+          } else {
+            const source = beneficiary.parentCheckpointPosition;
+            unresolvedPoolPositions.set(`${source.positionManager}:${source.uniswapNftId}`, source);
+          }
+          if (decoded.poolReplacement) {
+            const replacement = decoded.poolReplacement;
+            poolBeneficiaries.set(`${replacement.positionManager}:${replacement.uniswapNftId}`, beneficiary);
+          }
+        }
         for (const address of eventAccounts) {
           accountMasks.set(address, (accountMasks.get(address) ?? 0) | mask);
         }
@@ -135,6 +164,7 @@ export class AccountActivityDecoder {
       vaults: [...vaultMasks].map(([vaultId, mask]) => ({ vaultId, mask })),
       vaultOwners,
       bondLots: [...bondLotMasks].map(([bondLotId, mask]) => ({ bondLotId, mask })),
+      stabilizerPoolPositions: [...unresolvedPoolPositions.values()],
       bitcoinLocks: [...bitcoinLockMasks].map(([utxoId, mask]) => ({ utxoId, mask })),
       bitcoinLockOwners,
       mintingAuthorities: [...mintingAuthorityMasks].map(([destinationSigningKey, mask]) => ({
@@ -167,6 +197,17 @@ export class AccountActivityDecoder {
       );
     }
 
+    let poolPosition: PoolPosition | undefined;
+    let poolReplacement: PoolPosition | undefined;
+    if (event.section === 'stabilizerPools') {
+      if (event.method === 'PositionCheckpointed') {
+        poolPosition = { positionManager: event.data.positionManager, uniswapNftId: event.data.tokenId };
+      } else if ('position' in event.data) {
+        poolPosition = event.data.position;
+        if (event.method === 'PositionContinued') poolReplacement = event.data.replacement;
+      }
+    }
+
     return {
       mask,
       accounts: collectEventAccounts(event, specVersion, sourceAccount),
@@ -180,6 +221,8 @@ export class AccountActivityDecoder {
           : [],
       bitcoinLockIds: collectEventBitcoinLockIds(event),
       mintingAuthoritySigningKeys: collectMintingAuthoritySigningKeys(event),
+      poolPosition,
+      poolReplacement,
     };
   }
 }
@@ -238,6 +281,49 @@ function classifyEventKind(
       return AccountActivityKind.StabilizerBuy;
     if (gatewayOperationEvents.has(method)) return AccountActivityKind.GatewayOperations;
     return crosschainAccountEvents.has(method) ? AccountActivityKind.Crosschain : 0;
+  }
+
+  if (section === 'treasuryPositions') {
+    if (historicalEvent?.section !== 'treasuryPositions') return 0;
+    if (historicalEvent.method === 'CollectAccrued') {
+      switch (historicalEvent.data.source.type) {
+        case 'Bonds':
+        case 'Stakes':
+          return AccountActivityKind.BondPosition;
+        case 'BitcoinLiquidity':
+          return AccountActivityKind.BitcoinLock;
+        case 'StabilizerPools':
+          return AccountActivityKind.StabilizerPool;
+        case 'StabilizerBuys':
+        case 'LiquidRepayments':
+          return AccountActivityKind.StabilizerBuy;
+        case 'Vaults':
+          return AccountActivityKind.VaultRevenue;
+        case 'MiningEarnings':
+        case 'MiningMints':
+        case 'MiningArgonots':
+          return AccountActivityKind.MiningSeat;
+      }
+    }
+    if (historicalEvent.method === 'Collected') {
+      const amounts = historicalEvent.data.amounts;
+      let mask = AccountActivityKind.AccountBalance | AccountActivityKind.Transfer;
+      if (amounts.bondEarnings > 0n || amounts.stakeEarnings > 0n) mask |= AccountActivityKind.BondPosition;
+      if (amounts.bitcoinEarnings > 0n) mask |= AccountActivityKind.BitcoinLock;
+      if (amounts.stabilizerPoolEarnings > 0n) mask |= AccountActivityKind.StabilizerPool;
+      if (amounts.stabilizerBuyEarnings > 0n || amounts.liquidRepaymentEarnings > 0n)
+        mask |= AccountActivityKind.StabilizerBuy;
+      if (amounts.vaultEarnings > 0n) mask |= AccountActivityKind.VaultRevenue;
+      if (amounts.miningEarnings > 0n || amounts.miningMints > 0n || amounts.miningMicronots > 0n)
+        mask |= AccountActivityKind.MiningSeat;
+      return mask;
+    }
+    // Funding and index allocations are global frame facts, with no account owner.
+    return 0;
+  }
+  if (section === 'stabilizerPools') {
+    if (method === 'PoolRegistered') return 0;
+    return AccountActivityKind.StabilizerPool;
   }
 
   if (section === 'stabilizerBuys') {
@@ -506,6 +592,10 @@ function collectEventAccounts(event: HistoricalEvent, specVersion: number, sourc
   const accounts = Object.entries(event.data).flatMap(([name, value]) => {
     return accountFields.has(name) && value !== null && value !== undefined ? [String(value)] : [];
   });
+
+  if (event.section === 'stabilizerPools' && event.method === 'PositionCheckpointed') {
+    accounts.push(event.data.checkpoint.beneficiary);
+  }
 
   if (sourceAccount && isGatewayOperationSourceEvent(event)) accounts.push(sourceAccount);
 

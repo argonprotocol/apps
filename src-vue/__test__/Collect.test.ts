@@ -1,0 +1,545 @@
+import BigNumber from 'bignumber.js';
+import { runtimeClient } from '@argonprotocol/runtime-client';
+import { BitcoinFissions } from '../lib/BitcoinFissions.ts';
+import { WalletHistoryRecovery } from '../lib/recovery/WalletHistory.ts';
+import { AccountActivityKind, NetworkConfig, setFetchImplementation } from '@argonprotocol/apps-core';
+import { expect, it, vi } from 'vitest';
+import { computed, nextTick, reactive } from 'vue';
+import {
+  BitcoinFission,
+  MiningFrames,
+  createDeferred,
+  type ArgonApi,
+  type ArgonCurrentQueryClient,
+  Currency,
+  MainchainClients,
+  emptyCollectAmounts,
+  type ArgonClient,
+  type BlockWatch,
+  type IBlockHeaderInfo,
+  type RuntimeSystemEventRecord,
+} from '@argonprotocol/apps-core';
+import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { AccountCollect, type IAccountCollectMetadata } from '../lib/txs/Earnings.collect.ts';
+import type { TransactionInfo } from '../lib/TransactionInfo.ts';
+import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
+import { TransactionTracker } from '../lib/TransactionTracker.ts';
+import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
+import { createTestDb } from './helpers/db.ts';
+import { createMockWalletKeys } from './helpers/wallet.ts';
+import { getMainchainClient } from '../stores/mainchain.ts';
+import { getCollectAlertNotice } from '../lib/Alerts.ts';
+
+vi.mock('../stores/mainchain.ts', () => ({ getMainchainClient: vi.fn() }));
+
+it('retries a linked collection publication without another payment and retains the receipt after restart', async () => {
+  const db = await createTestDb();
+  const keys = createMockWalletKeys();
+  const block: IBlockHeaderInfo = {
+    blockNumber: 10,
+    blockHash: `0x${'11'.repeat(32)}`,
+    parentHash: `0x${'22'.repeat(32)}`,
+    blockTime: new Date('2026-01-11T00:00:00Z').getTime(),
+    tick: 10,
+    frameId: 3,
+    author: 'synthetic-author',
+    isFinalized: true,
+  };
+  const ambientBlock = {
+    ...block,
+    blockNumber: 11,
+    blockHash: `0x${'55'.repeat(32)}`,
+    parentHash: block.blockHash,
+    blockTime: block.blockTime + 1_000,
+  };
+  const getHeader = vi.fn(async (height: number) => (height === 10 ? block : ambientBlock));
+  let nativeEvents: readonly RuntimeSystemEventRecord[] = [];
+  const blockWatch = {
+    start: async () => undefined,
+    getHeader,
+    getEventsWithSpec: async () => ({ events: nativeEvents, api: {}, specVersion: 162 }),
+    withBackgroundArchiveRead: async <T>(read: () => Promise<T>) => read(),
+    finalizedBlockHeader: block,
+    events: { on: () => () => undefined },
+  } as unknown as BlockWatch;
+  const currency = new Currency({ events: { on: vi.fn() } } as unknown as MainchainClients);
+  const wallets = new WalletsForArgon({ walletKeys: keys, dbPromise: Promise.resolve(db), blockWatch, currency });
+  const tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+  tracker.data = reactive(tracker.data) as TransactionTracker['data'];
+  vi.mocked(getMainchainClient).mockResolvedValue({ registry: getOfflineRegistry() } as unknown as ArgonClient);
+  const amounts = { ...emptyCollectAmounts(), bondEarnings: 12n, miningMicronots: 3n };
+  const earningAccount = keys.miningBotAddress;
+  const event: RuntimeSystemEventRecord['event'] = {
+    section: 'treasuryPositions',
+    method: 'Collected',
+    data: { account: earningAccount, recipient: keys.defaultArgonAddress, amounts },
+  };
+  const unrelated: RuntimeSystemEventRecord = {
+    event: { section: 'balances', method: 'Deposit', data: { who: 'synthetic-unrelated-account', amount: 1n } },
+    phase: { type: 'ApplyExtrinsic', value: 1 },
+    topics: [],
+  };
+  const paymentRecord: RuntimeSystemEventRecord = { event, phase: { type: 'ApplyExtrinsic', value: 2 }, topics: [] };
+  nativeEvents = [unrelated, paymentRecord];
+  try {
+    const tx = await db.transactionsTable.insert({
+      extrinsicHash: `0x${'33'.repeat(32)}`,
+      extrinsicMethodJson: {},
+      metadataJson: { accounts: [earningAccount] },
+      extrinsicType: ExtrinsicType.EarningsCollect,
+      accountAddress: keys.defaultArgonAddress,
+      submittedAtBlockHeight: 9,
+      submittedAtTime: new Date('2026-01-10T00:00:00Z'),
+      txNonce: 0,
+    });
+    await db.transactionsTable.recordSubmissionError(tx, new Error('Synthetic subscription disconnect'));
+    await db.transactionsTable.recordInBlock(tx, {
+      blockNumber: block.blockNumber,
+      blockHash: block.blockHash,
+      blockTime: new Date(block.blockTime),
+      tip: 0n,
+      feePlusTip: 1n,
+      extrinsicIndex: 2,
+      transactionEvents: [event],
+    });
+    await db.transactionsTable.markFinalized(tx, { blockNumber: 10, blockTime: new Date(block.blockTime) });
+    await db.execute(
+      "CREATE TRIGGER fail_collection BEFORE INSERT ON AccountCollections BEGIN SELECT RAISE(ABORT, 'collection write failed'); END",
+    );
+    let publications = 0;
+    wallets.events.on('collections:changed', () => {
+      publications += 1;
+    });
+    const operation = new AccountCollect(tracker, wallets);
+    await operation.load();
+    const info = tracker.data.txInfos[0] as TransactionInfo<IAccountCollectMetadata>;
+    const pending = computed(() => info.hasPendingPostProcessing);
+    const alert = computed(() =>
+      getCollectAlertNotice({
+        vault: null,
+        isCollecting: pending.value,
+        hasFailedPostProcessing: info.hasFailedPostProcessing,
+      }),
+    );
+    expect(pending.value).toBe(true);
+    expect(alert.value?.isCollecting).toBe(true);
+    await expect(info.waitForPostProcessing).rejects.toThrow('collection write failed');
+    await nextTick();
+    expect(pending.value).toBe(false);
+    expect(alert.value).toMatchObject({ isCollecting: false, hasFailedPostProcessing: true });
+    expect(info.hasFailedPostProcessing).toBe(true);
+    expect(await db.accountCollectionsTable.fetchAll()).toEqual([]);
+    expect(publications).toBe(0);
+
+    await db.execute('DROP TRIGGER fail_collection');
+    operation.resume(info);
+    expect(alert.value?.isCollecting).toBe(true);
+    await info.waitForPostProcessing;
+    await nextTick();
+    expect(pending.value).toBe(false);
+    expect(alert.value).toBeNull();
+    expect(info.hasFailedPostProcessing).toBe(false);
+    expect(await wallets.readCollectionHistory()).toEqual([
+      {
+        ...event.data,
+        blockNumber: 10,
+        blockHash: block.blockHash,
+        blockTime: new Date(block.blockTime),
+        extrinsicIndex: 2,
+        collectionIndex: 0,
+        eventIndex: 1,
+        frameId: 3,
+      },
+    ]);
+    expect(publications).toBe(1);
+    expect(await db.transactionsTable.fetchAll()).toHaveLength(1);
+
+    nativeEvents = [unrelated, paymentRecord];
+    (wallets as unknown as { finalizedHistoryBlock: IBlockHeaderInfo }).finalizedHistoryBlock = {
+      ...block,
+      blockNumber: 9,
+    };
+    await (
+      wallets as unknown as { processFinalizedBlocks(blocks: IBlockHeaderInfo[]): Promise<void> }
+    ).processFinalizedBlocks([block]);
+    expect(await db.accountCollectionsTable.fetchAll()).toHaveLength(1);
+    expect(publications).toBe(1);
+
+    const ambientEvent: RuntimeSystemEventRecord['event'] = {
+      section: 'treasuryPositions',
+      method: 'Collected',
+      data: {
+        account: keys.miningBotAddress,
+        recipient: keys.defaultArgonAddress,
+        amounts: { ...emptyCollectAmounts(), miningEarnings: 4n },
+      },
+    };
+    nativeEvents = [{ event: ambientEvent, phase: { type: 'ApplyExtrinsic', value: 0 }, topics: [] }];
+    await (
+      wallets as unknown as { processFinalizedBlocks(blocks: IBlockHeaderInfo[]): Promise<void> }
+    ).processFinalizedBlocks([ambientBlock]);
+    expect(await wallets.readCollectionHistory()).toHaveLength(2);
+    expect(publications).toBe(2);
+
+    const recoveryDb = await createTestDb();
+    NetworkConfig.setNetwork('dev-docker');
+    NetworkConfig.setRuntimeOverride('dev-docker', { indexerHost: 'https://indexer.test' });
+    setFetchImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            blocks: [10, 11].map(blockNumber => ({
+              blockNumber,
+              blockHash: blockNumber === 10 ? block.blockHash : ambientBlock.blockHash,
+              specVersion: 162,
+              activityMask: AccountActivityKind.Transfer,
+            })),
+            asOfBlock: 11,
+            definitionVersion: 6,
+            coverage: { fromBlock: 0, toBlock: 11, gaps: [] },
+          }),
+        ),
+    );
+    const recoveryWatch = Object.assign(Object.create(blockWatch), {
+      getEventsWithSpec: async (header: IBlockHeaderInfo) => ({
+        api: {},
+        specVersion: 162,
+        events: [
+          ...(header.blockNumber === 10 ? [unrelated] : []),
+          {
+            event: header.blockNumber === 10 ? event : ambientEvent,
+            phase: { type: 'ApplyExtrinsic', value: header.blockNumber === 10 ? 2 : 0 },
+            topics: [],
+          },
+        ],
+      }),
+    }) as BlockWatch;
+    const recovery = new WalletHistoryRecovery({
+      dbPromise: Promise.resolve(recoveryDb),
+      blockWatch: recoveryWatch,
+      currency,
+      recoveryWallets: wallets.wallets,
+      ownedAddresses: wallets.ownedAddresses,
+    });
+    try {
+      await recovery.prepare();
+      await recovery.recoverNow(11);
+      expect(await recoveryDb.accountCollectionsTable.fetchAll()).toEqual(await wallets.readCollectionHistory());
+    } finally {
+      await recovery.close();
+      await recoveryDb.close();
+      setFetchImplementation();
+      NetworkConfig.clearRuntimeOverride('dev-docker');
+    }
+
+    const zeroPayment = await db.transactionsTable.insert({
+      extrinsicHash: `0x${'44'.repeat(32)}`,
+      extrinsicMethodJson: {},
+      metadataJson: {},
+      extrinsicType: ExtrinsicType.EarningsCollect,
+      accountAddress: keys.defaultArgonAddress,
+      submittedAtBlockHeight: 10,
+      submittedAtTime: new Date(block.blockTime),
+      txNonce: 1,
+    });
+    await db.transactionsTable.recordInBlock(zeroPayment, {
+      blockNumber: 11,
+      blockHash: `0x${'55'.repeat(32)}`,
+      blockTime: new Date(block.blockTime + 1_000),
+      tip: 0n,
+      feePlusTip: 1n,
+      extrinsicIndex: 0,
+      transactionEvents: [
+        {
+          section: 'system',
+          method: 'ExtrinsicSuccess',
+          data: {
+            dispatchInfo: {
+              weight: { refTime: 0n, proofSize: 0n },
+              class: { type: 'Normal' },
+              paysFee: { type: 'Yes' },
+            },
+          },
+        },
+      ],
+    });
+    await db.transactionsTable.markFinalized(zeroPayment);
+    const headerReads = getHeader.mock.calls.length;
+    const restartedWallets = new WalletsForArgon({
+      walletKeys: keys,
+      dbPromise: Promise.resolve(db),
+      blockWatch,
+      currency,
+    });
+    const restartedTracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+    await new AccountCollect(restartedTracker, restartedWallets).load();
+    expect(await restartedWallets.readCollectionHistory()).toEqual(await wallets.readCollectionHistory());
+    expect(restartedTracker.data.txInfos[0].hasPendingPostProcessing).toBe(false);
+    expect(getHeader.mock.calls.length).toBe(headerReads);
+    restartedWallets.configureDefaultArgonWallet('synthetic-other-default');
+    const retainedAccounts = [keys.miningBotAddress, keys.miningBotAddress];
+    expect((await restartedWallets.readCollectionHistory()).map(receipt => receipt.account)).toEqual(retainedAccounts);
+    restartedWallets.configureDefaultArgonWallet(keys.defaultArgonAddress);
+    expect(await restartedWallets.readCollectionHistory()).toHaveLength(2);
+    await db.execute('UPDATE AccountCollections SET eventIndex = NULL, frameId = NULL WHERE blockNumber = 10');
+    const revisionBeforeRepair = db.accountCollectionsTable.state.revision;
+    await wallets.recordCollections(block, [unrelated, paymentRecord]);
+    expect((await db.accountCollectionsTable.fetchAll())[0].eventIndex).toBe(1);
+    expect((await db.accountCollectionsTable.fetchAll())[0].frameId).toBe(3);
+    expect(await db.accountCollectionsTable.fetchAll()).toHaveLength(2);
+    expect(db.accountCollectionsTable.state.revision).toBe(revisionBeforeRepair + 1);
+    expect(publications).toBe(3);
+    await wallets.recordCollections(block, [unrelated, paymentRecord]);
+    expect(db.accountCollectionsTable.state.revision).toBe(revisionBeforeRepair + 1);
+    expect(publications).toBe(3);
+    await restartedTracker.shutdown();
+  } finally {
+    await tracker.shutdown();
+    await db.close();
+  }
+});
+
+it.each([
+  {
+    name: 'unequal earning periods',
+    firstQuantity: 100n,
+    secondQuantity: 200n,
+    frame2: 10n,
+    frame3: 15n,
+    finalIndex: 30n,
+    payments: [10n, 45n],
+    expected: [{ 11: 10n }, { 11: 5n, 22: 40n }],
+    firstPaid: 15n,
+  },
+  {
+    name: 'fractional earnings across closure',
+    firstQuantity: 1n,
+    secondQuantity: 1n,
+    frame2: 50n,
+    frame3: 75n,
+    finalIndex: 175n,
+    payments: [1n, 1n],
+    expected: [{ 11: 1n }, { 22: 1n }],
+    firstPaid: 1n,
+  },
+])('persists Bitcoin payout attribution for $name through failed writes, retry and restart', async scenario => {
+  const db = await createTestDb();
+  const keys = createMockWalletKeys();
+  const owner = keys.defaultArgonAddress;
+  const registry = getOfflineRegistry();
+  const precision = 1_000_000_000_000_000_000n;
+  const block = (height: number): IBlockHeaderInfo => ({
+    blockNumber: height,
+    blockHash: `0x${height.toString(16).padStart(64, '0')}`,
+    parentHash: `0x${(height - 1).toString(16).padStart(64, '0')}`,
+    blockTime: Date.UTC(2026, 0, height + 1),
+    tick: height,
+    frameId: Math.floor(height / 10),
+    author: 'synthetic-author',
+    isFinalized: true,
+  });
+  // A pre-upgrade Liquid earns immediately in frame 1; the post-upgrade Liquid starts in frame 2.
+  const indexes = new Map([
+    [20, (scenario.frame2 * precision) / 100n],
+    [30, (scenario.frame3 * precision) / 100n],
+    [40, (scenario.finalIndex * precision) / 100n],
+    [50, ((scenario.finalIndex + 100n) * precision) / 100n],
+  ]);
+  const nativeCollected = scenario.payments.reduce((sum, amount) => sum + amount, 0n);
+  let reads = 0;
+  const apiAt = (height: number) => {
+    const index = indexes.get(height) ?? 0n;
+    return runtimeClient({
+      query: {
+        treasuryPositions: {
+          earningsIndexes: async () => {
+            reads += 1;
+            if (height === 10) return undefined;
+            return registry.createType('PalletTreasuryPositionsEarningsIndexState', {
+              startFrame: 1,
+              lastProcessedFrame: Math.floor(height / 10) - 1,
+              values: { bitcoinLiquidity: index },
+            });
+          },
+          positionsByAccount: async () => {
+            reads += 1;
+            return registry.createType('Option<PalletTreasuryPositionsPosition>', {
+              collected: { bitcoinEarnings: nativeCollected + (height >= 50 ? scenario.secondQuantity : 0n) },
+              collectAccrued: { bitcoinEarnings: 0n },
+              earningPositions: { bitcoinLiquidity: { quantity: scenario.secondQuantity, checkpoint: { index } } },
+            });
+          },
+        },
+      },
+    }) as unknown as ArgonApi;
+  };
+  const chain = {
+    start: async () => undefined,
+    getHeader: async (height: number) => block(height),
+    getApi: async ({ blockNumber }: { blockNumber: number }) => apiAt(blockNumber),
+    events: { on: () => () => undefined },
+    finalizedBlockHeader: block(40),
+  } as unknown as BlockWatch;
+  NetworkConfig.setNetwork('dev-docker');
+  const frameReady = createDeferred<void>();
+  const frames = new MiningFrames({} as MainchainClients, chain);
+  Object.defineProperty(frames, 'isLoadedPromise', { value: frameReady.promise });
+  const first = BitcoinFission.createRecordFromEvent({
+    block: block(10),
+    event: {
+      section: 'bitcoinFissions',
+      method: 'FissionCreated',
+      data: {
+        accountId: owner,
+        fissionId: 1,
+        liquidId: 11,
+        lockId: 101,
+        satoshis: 100_000_000n,
+        microgonsAtTargetPerBtc: scenario.firstQuantity,
+        liquidityPromised: scenario.firstQuantity,
+      },
+    },
+  });
+  first.closedAtArgonBlock = 20;
+  first.closedAtTick = 20;
+  first.closedBlockTime = new Date(block(20).blockTime);
+  const second = BitcoinFission.createRecordFromEvent({
+    block: block(11),
+    event: {
+      section: 'bitcoinFissions',
+      method: 'FissionCreated',
+      data: {
+        accountId: owner,
+        fissionId: 2,
+        liquidId: 22,
+        lockId: 202,
+        satoshis: 100_000_000n,
+        microgonsAtTargetPerBtc: scenario.secondQuantity,
+        liquidityPromised: scenario.secondQuantity,
+      },
+    },
+  });
+  await db.bitcoinFissionsTable.replaceRecords([first, second]);
+  const domain = new BitcoinFissions(Promise.resolve(db), owner, chain, undefined, frames);
+  domain.data = reactive(domain.data);
+  domain.data.readiness = 'ready';
+  // Publish through the actual domain handoff, rather than injecting an allocation into a fixture.
+  await domain.publishRecoveredHistory([first, second]);
+  const wallets = new WalletsForArgon({
+    walletKeys: keys,
+    dbPromise: Promise.resolve(db),
+    blockWatch: chain,
+    currency: new Currency({ events: { on: vi.fn() } } as unknown as MainchainClients),
+  });
+  const receipt = (amount: bigint, extrinsic: number): RuntimeSystemEventRecord => ({
+    event: {
+      section: 'treasuryPositions',
+      method: 'Collected',
+      data: {
+        account: owner,
+        recipient: owner,
+        amounts: { ...emptyCollectAmounts(), bitcoinEarnings: amount },
+      },
+    },
+    phase: { type: 'ApplyExtrinsic', value: extrinsic },
+    topics: [],
+  });
+  const visible = computed(() =>
+    domain.data.collections.reduce((total, collection) => total + (collection.bitcoinEarningsByLiquid?.[11] ?? 0n), 0n),
+  );
+  try {
+    // Two collections in the same block can drain an older bounded settlement before the rest.
+    await wallets.recordCollections(block(40), [receipt(scenario.payments[0], 1), receipt(scenario.payments[1], 2)]);
+    await db.execute(
+      "CREATE TRIGGER fail_breakdown BEFORE UPDATE OF bitcoinEarningsByLiquid ON AccountCollections BEGIN SELECT RAISE(ABORT, 'breakdown write failed'); END",
+    );
+    const pendingAttribution = domain.refreshDisbursements();
+    await nextTick();
+    expect(reads).toBe(0);
+    expect((await db.accountCollectionsTable.fetchAll()).every(collection => !collection.bitcoinEarningsByLiquid)).toBe(
+      true,
+    );
+    for (let frame = 0; frame <= 4; frame += 1) {
+      frames.framesById[frame] = {
+        frameId: frame,
+        frameStartTick: frame * 10,
+        dateStart: new Date(block(frame * 10).blockTime),
+        firstBlockNumber: frame * 10,
+        firstBlockHash: block(frame * 10).blockHash,
+        firstBlockTick: frame * 10,
+        firstBlockSpecVersion: 162,
+      };
+    }
+    frames.currentFrameId = 4;
+    frameReady.resolve();
+    await pendingAttribution;
+    expect(domain.data.disbursementError?.message).toContain('breakdown write failed');
+    expect(await wallets.readCollectionHistory()).toHaveLength(2);
+    expect(visible.value).toBe(0n);
+    await db.execute('DROP TRIGGER fail_breakdown');
+    await domain.refreshDisbursements();
+    await nextTick();
+    expect(domain.data.disbursementError).toBeUndefined();
+    expect(visible.value).toBe(scenario.firstPaid);
+    expect(domain.data.collections.map(collection => collection.bitcoinEarningsByLiquid)).toEqual(scenario.expected);
+    // Re-observation and restart consume the persisted cash attribution without rereading history.
+    const readsAfterAllocation = reads;
+    await wallets.recordCollections(block(40), [receipt(scenario.payments[0], 1), receipt(scenario.payments[1], 2)]);
+    await domain.refreshDisbursements();
+    expect(reads).toBe(readsAfterAllocation);
+    frames.framesById[5] = {
+      ...frames.framesById[4],
+      frameId: 5,
+      frameStartTick: 50,
+      firstBlockNumber: 50,
+      firstBlockHash: block(50).blockHash,
+    };
+    frames.currentFrameId = 5;
+    await wallets.recordCollections(block(50), [receipt(scenario.secondQuantity, 1)]);
+    await db.execute(
+      "CREATE TRIGGER fail_new_breakdown BEFORE UPDATE OF bitcoinEarningsByLiquid ON AccountCollections BEGIN SELECT RAISE(ABORT, 'new breakdown write failed'); END",
+    );
+    await domain.refreshDisbursements();
+    await nextTick();
+    expect(visible.value).toBe(scenario.firstPaid);
+    expect(domain.data.disbursementError?.message).toContain('new breakdown write failed');
+    expect(domain.data.collections.slice(0, 2).map(collection => collection.bitcoinEarningsByLiquid)).toEqual(
+      scenario.expected,
+    );
+    await db.execute('DROP TRIGGER fail_new_breakdown');
+    await domain.refreshDisbursements();
+    expect(domain.data.disbursementError).toBeUndefined();
+    expect(domain.data.collections[2].bitcoinEarningsByLiquid).toEqual({ 22: scenario.secondQuantity });
+    for (const collection of domain.data.collections) {
+      expect(Object.values(collection.bitcoinEarningsByLiquid!).reduce((sum, amount) => sum + amount, 0n)).toBe(
+        collection.amounts.bitcoinEarnings,
+      );
+    }
+    const finalReads = reads;
+    await db.bitcoinFissionsTable.replaceRecords([
+      { ...second, closedAtArgonBlock: 50, closedAtTick: 50, closedBlockTime: new Date(block(50).blockTime) },
+    ]);
+    Object.assign(chain, {
+      subscriptionClient: {
+        consts: { bitcoinFissions: { minimumRatchetPercent: new BigNumber('0.05') } },
+        query: {
+          bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
+          mint: { pendingMintIndicesByLockId: async () => [], pendingBitcoinMintsByIndex: { multi: async () => [] } },
+        },
+      } as unknown as ArgonCurrentQueryClient,
+    });
+    const restored = new BitcoinFissions(Promise.resolve(db), owner, chain, undefined, frames);
+    await restored.load();
+    expect(restored.data.readiness).toBe('ready');
+    expect(restored.data.collections.map(collection => collection.bitcoinEarningsByLiquid)).toEqual([
+      ...scenario.expected,
+      { 22: scenario.secondQuantity },
+    ]);
+    expect(reads).toBe(finalReads);
+    await restored.shutdown();
+  } finally {
+    await domain.shutdown();
+    await wallets.close();
+    await db.close();
+  }
+});

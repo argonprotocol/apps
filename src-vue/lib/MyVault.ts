@@ -28,10 +28,8 @@ import {
   IDeferred,
   ITxProgressCallback,
   IVaultStats,
-  isDefaultArgonMoveTo,
   minimumVaultDelegateBalance,
   MiningFrames,
-  MoveFrom,
   MoveTo,
   NetworkConfig,
   SingleFileQueue,
@@ -64,7 +62,6 @@ import { GlobalCouncil } from './GlobalCouncil.ts';
 import { MintingAuthorities } from './MintingAuthorities.ts';
 import { Config } from './Config.ts';
 import { ICollectOrphanCosignMetadata, IVaultCollectMetadata, VaultCollectBuilder } from './VaultCollectBuilder.ts';
-import { getSpendableDefaultArgonMicrogons } from './WalletForArgon.ts';
 import bs58check from 'bs58check';
 import BigNumber from 'bignumber.js';
 import { VaultHistory } from './recovery/MyVault.ts';
@@ -232,7 +229,7 @@ export class MyVault {
   #singleRunTransactions: Map<ExtrinsicType, Promise<TransactionInfo<unknown>>> = new Map();
   #vaultQueue = new SingleFileQueue();
   // Serialize cosign submissions (collect + individual cosign) and track in-flight intent per UTXO.
-  #cosignQueue = new SingleFileQueue();
+  public readonly cosignQueue = new SingleFileQueue();
   #collectFrames: { frameId: number; uncollectedEarnings: bigint }[] = [];
   #finalizedBitcoinCosignUpdateSeq = 0;
   #pendingCosignUpdateSeq = 0;
@@ -369,13 +366,6 @@ export class MyVault {
           );
         } else if (tx.extrinsicType === ExtrinsicType.VaultCosignOrphanedUtxoRelease) {
           void this.onOrphanCosignResult(txInfo);
-        } else if (
-          tx.extrinsicType === ExtrinsicType.VaultCollect ||
-          tx.extrinsicType === ExtrinsicType.CrosschainTransferApproveCouncil
-        ) {
-          void this.onVaultCollect(txInfo).catch(error => {
-            console.warn(`[MyVault] Unable to finish vault collect transaction #${txInfo.tx.id}`, error);
-          });
         }
       }
       if (!this.#singleRunTransactions.has(ExtrinsicType.VaultInitialAllocate)) {
@@ -697,16 +687,12 @@ export class MyVault {
     throw new Error('The vault capital snapshot was repeatedly reorganized. Please retry.');
   }
 
-  private async refreshFinalizedBitcoinCosignState(client: ArgonCurrentQueryClient, vaultId: number): Promise<void> {
+  public async refreshFinalizedBitcoinCosignState(client: ArgonCurrentQueryClient, vaultId: number): Promise<void> {
     const updateSeq = ++this.#finalizedBitcoinCosignUpdateSeq;
-    const [pendingCosignUtxos, ownerEntries] = await Promise.all([
-      client.query.vaults.pendingCosignByVaultId(vaultId),
-      client.query.vaults.orphanedUtxoAccountsByVaultId.entries(vaultId),
-    ]);
+    const { lockIds, orphanCounts } = await Vault.getPendingCosigns(client, vaultId);
     const pendingOrphans: MyVault['data']['pendingOrphanCosignRequests'] = [];
-    for (const [ownerKey, count] of ownerEntries ?? []) {
+    for (const [ownerAccount, count] of orphanCounts) {
       if (!count) continue;
-      const ownerAccount = ownerKey.args[1];
       const entries = await client.query.bitcoinLocks.orphanedUtxosByAccount.entries(ownerAccount);
       for (const [key, orphan] of entries ?? []) {
         if (!orphan?.cosignRequest || orphan.vaultId !== vaultId) continue;
@@ -714,14 +700,14 @@ export class MyVault {
       }
     }
     if (updateSeq !== this.#finalizedBitcoinCosignUpdateSeq) return;
-    await this.recordPendingCosignUtxos(pendingCosignUtxos ?? [], ++this.#pendingCosignUpdateSeq, client);
+    await this.recordPendingCosignUtxos(lockIds, ++this.#pendingCosignUpdateSeq, client);
     if (updateSeq !== this.#finalizedBitcoinCosignUpdateSeq) return;
     this.data.pendingOrphanCosignRequests = pendingOrphans;
-    this.data.pendingOrphanCosignCount = (ownerEntries ?? []).reduce((total, [, count]) => total + count, 0);
+    this.data.pendingOrphanCosignCount = [...orphanCounts.values()].reduce((total, count) => total + count, 0);
     this.data.bitcoinCosignRefreshError = '';
   }
 
-  private async refreshFinalizedRevenueState(client: ArgonQueryClient, vaultId: number): Promise<void> {
+  public async refreshFinalizedRevenueState(client: ArgonQueryClient, vaultId: number): Promise<void> {
     await this.updateRevenueStats((await client.query.vaults.revenuePerFrameByVault(vaultId)) ?? []);
     this.updateCollectDeadlines();
   }
@@ -811,7 +797,7 @@ export class MyVault {
     return this.bitcoinLocks.cooperativeReleases.sign({
       request,
       vaultId: this.createdVault.vaultId,
-      cosignQueue: this.#cosignQueue,
+      cosignQueue: this.cosignQueue,
       sign: async (terms, lock) => {
         const result = await this.buildDepositSignature({
           ...terms,
@@ -1144,7 +1130,7 @@ export class MyVault {
     if (release.releaseNumber === undefined) return;
 
     const releaseNumber = release.releaseNumber;
-    await this.#cosignQueue.add(async () => {
+    await this.cosignQueue.add(async () => {
       const existing = await this.bitcoinLockCosign.findLatestAttempt(lockId, releaseNumber);
       if (
         existing?.txAttemptState === TxAttemptState.Pending ||
@@ -1197,90 +1183,6 @@ export class MyVault {
     return this.#bitcoinCosignRefresh;
   }
 
-  public async collect(afterCollect: { moveTo: MoveTo }): Promise<TransactionInfo | undefined> {
-    const argonCollect = this.#cosignQueue.add(async () => {
-      if (this.data.pendingCollectTxInfo) {
-        if (!this.data.pendingCollectTxInfo.isPostProcessed) {
-          return this.data.pendingCollectTxInfo;
-        }
-        this.data.pendingCollectTxInfo = null;
-      }
-      if (!this.createdVault) {
-        throw new Error('No vault created to collect revenue');
-      }
-      if (!this.metadata) {
-        throw new Error('No metadata available to collect revenue');
-      }
-      const finalizedClient = await getFinalizedClient();
-      const client = await getMainchainClient(false);
-      const submission = await this.collectBuilder.buildPendingSubmission({
-        client,
-        finalizedClient,
-        moveTo: afterCollect.moveTo,
-      });
-
-      if (!submission) {
-        const vaultId = this.createdVault.vaultId;
-        const [bitcoinCosignResult, revenueResult] = await Promise.allSettled([
-          this.refreshFinalizedBitcoinCosignState(finalizedClient, vaultId),
-          this.refreshFinalizedRevenueState(finalizedClient, vaultId),
-        ]);
-
-        if (bitcoinCosignResult.status === 'rejected') {
-          console.warn(
-            '[MyVault] Unable to refresh finalized Bitcoin cosign state after no-op collect',
-            bitcoinCosignResult.reason,
-          );
-        }
-
-        if (revenueResult.status === 'rejected') {
-          console.warn('[MyVault] Unable to refresh finalized revenue state after no-op collect', revenueResult.reason);
-        }
-        return;
-      }
-
-      const txSigner = await this.walletKeys.getVaultingSigner();
-      const txInfo = await this.#transactionTracker.submitAndWatch({
-        tx: submission.tx,
-        txSigner,
-        extrinsicType:
-          submission.metadata.actionType === 'approveCouncil'
-            ? ExtrinsicType.CrosschainTransferApproveCouncil
-            : ExtrinsicType.VaultCollect,
-        metadata: submission.metadata,
-        useLatestNonce: true,
-      });
-
-      void this.onVaultCollect(txInfo).catch(() => undefined);
-
-      return txInfo;
-    }).promise;
-
-    const returns = this.bitcoinLocks.cooperativeReleases;
-    const [argonResult] = await Promise.allSettled([
-      argonCollect,
-      returns.signAndDeliver({
-        approved: returns.data.requests.filter(record => !record.verificationError),
-        vaultId: this.vaultId!,
-        server: this.getOperatorServer(),
-        cosignQueue: this.#cosignQueue,
-        sign: async (request, lock) => {
-          const { vaultSignatureHex } = await this.buildDepositSignature({
-            lock,
-            txid: request.utxoRef.txid,
-            vout: request.utxoRef.outputIndex,
-            ...request,
-          });
-          return vaultSignatureHex;
-        },
-      }),
-    ]);
-    void this.refreshBitcoinCosigns();
-    void returns.refresh({ vaultId: this.vaultId!, server: this.getOperatorServer() });
-    if (argonResult.status === 'rejected') throw argonResult.reason;
-    return argonResult.value;
-  }
-
   public async findLatestOrphanCosignTxAttempt(args: {
     ownerAccount: string;
     txid: string;
@@ -1323,20 +1225,20 @@ export class MyVault {
   }
 
   public async buildPendingOrphanCosignTxs(args: {
-    finalizedClient: ArgonQueryClient;
+    finalizedClient: ArgonCurrentQueryClient;
     submitClient: ArgonClient;
     vaultId: number;
+    orphanCounts: ReadonlyMap<string, number>;
   }): Promise<{ tx: SubmittableExtrinsic; metadata: ICollectOrphanCosignMetadata }[]> {
-    const { finalizedClient, submitClient, vaultId } = args;
-    const ownerEntries = (await finalizedClient.query.vaults.orphanedUtxoAccountsByVaultId.entries(vaultId)) ?? [];
+    const { finalizedClient, submitClient, vaultId, orphanCounts } = args;
+    if (!orphanCounts.size) return [];
     const vaultSigner = await this.getVaultBitcoinSigner();
     const bitcoinNetwork = await this.getBitcoinNetwork();
     const queued = new Set<string>();
     const txs: { tx: SubmittableExtrinsic; metadata: ICollectOrphanCosignMetadata }[] = [];
 
-    for (const [ownerKey, pendingCountRaw] of ownerEntries) {
+    for (const [ownerAccount, pendingCountRaw] of orphanCounts) {
       if (pendingCountRaw <= 0) continue;
-      const ownerAccount = ownerKey.args[1];
       const orphanEntries =
         (await finalizedClient.query.bitcoinLocks.orphanedUtxosByAccount.entries(ownerAccount)) ?? [];
 
@@ -1403,7 +1305,7 @@ export class MyVault {
     return txs;
   }
 
-  private async buildDepositSignature(args: {
+  public async buildDepositSignature(args: {
     lock: ICosignScriptLock;
     txid: string;
     vout: number;
@@ -1496,127 +1398,57 @@ export class MyVault {
     await this.refreshCurrentCapital(vaultId);
   }
 
-  public async onVaultCollect(txInfo: TransactionInfo<IVaultCollectMetadata>): Promise<void> {
-    this.data.pendingCollectTxInfo = txInfo;
-    const postProcessor = txInfo.createPostProcessor();
-    const { vaultId } = txInfo.tx.metadataJson;
-
-    try {
-      const { txResult } = txInfo;
-      const client = await getMainchainClient(false);
-      const finalizedBlockHash = await txResult.waitForFinalizedBlock;
-      await this.trackTxResultFee(txResult);
-      await this.#transactionTracker.ensureStoredEvents(txInfo);
-      await this.recordCollectedBitcoinCosigns(txInfo);
-      const collectedEvent = txResult.events.find(event => {
-        return event.section === 'vaults' && event.method === 'VaultCollected' && event.data.vaultId === vaultId;
-      });
-      const revenue =
-        collectedEvent?.section === 'vaults' && collectedEvent.method === 'VaultCollected'
-          ? collectedEvent.data.revenue
-          : undefined;
-
-      if (isDefaultArgonMoveTo(txInfo.tx.metadataJson.moveTo) && revenue && revenue > 0n) {
-        const txSigner = await this.walletKeys.getVaultingSigner();
-        const followOnTx = this.#transactionTracker.createIntentForFollowOnTx(txInfo);
-        try {
-          const blockHash = txInfo.tx.blockHash ?? (await txInfo.txResult.waitForInFirstBlock);
-          const clientAt = await client.at(blockHash);
-          const balanceAtBlock = await clientAt.query.system
-            .account(this.walletKeys.vaultingAddress)
-            .then(x => x.data.free);
-
-          // Make sure the collect amount doesn't drain the account below operational reserves
-          const maxAmountToMove = getSpendableDefaultArgonMicrogons(balanceAtBlock);
-          if (maxAmountToMove < 50_000n) {
-            throw new Error('The amount requested to move is too low after accounting for operational reserves.');
-          }
-          let amountToMove = revenue;
-          if (amountToMove > maxAmountToMove) {
-            amountToMove = maxAmountToMove;
-          }
-
-          const transferTxInfo = await this.#transactionTracker.submitAndWatch({
-            tx: client.tx.balances.transferKeepAlive(this.walletKeys.defaultArgonAddress, amountToMove),
-            txSigner,
-            extrinsicType: ExtrinsicType.Transfer,
-            metadata: {
-              moveFrom: MoveFrom.DefaultArgon,
-              moveTo: txInfo.tx.metadataJson.moveTo,
-              amount: amountToMove,
-            },
-            useLatestNonce: true,
+  public async applyCollectResult({
+    vaultId,
+    revenue,
+    block,
+    extrinsicIndex,
+    transaction,
+  }: {
+    vaultId: number;
+    revenue?: bigint;
+    block: IBlockHeaderInfo;
+    extrinsicIndex: number;
+    transaction: TransactionInfo['tx'];
+  }): Promise<void> {
+    this.revenuePublication = this.revenuePublication
+      .catch(() => undefined)
+      .then(async () => {
+        if (revenue !== undefined) {
+          const db = await this.dbPromise;
+          await db.vaultRevenueEventsTable.insert({
+            amount: revenue,
+            source: 'vaultCollect',
+            blockNumber: block.blockNumber,
+            blockHash: block.blockHash,
+            blockTime: new Date(block.blockTime),
+            extrinsicIndex,
           });
-          followOnTx.resolve(transferTxInfo);
-        } catch (error) {
-          followOnTx.reject(error);
-          throw error;
         }
-      }
-
-      this.revenuePublication = this.revenuePublication
-        .catch(() => undefined)
-        .then(async () => {
-          if (revenue !== undefined) {
-            const blockNumber = txResult.blockNumber ?? txInfo.tx.blockHeight;
-            if (blockNumber === undefined) throw new Error('Finalized vault collect is missing its block number');
-
-            const [db, block] = await Promise.all([
-              this.dbPromise,
-              this.miningFrames.blockWatch.getHeader(blockNumber),
-            ]);
-            await db.vaultRevenueEventsTable.insert({
-              amount: revenue,
-              source: 'vaultCollect',
-              blockNumber,
-              blockHash: u8aToHex(finalizedBlockHash),
-              blockTime: new Date(block.blockTime),
-              extrinsicIndex: txInfo.tx.blockExtrinsicIndex ?? txResult.extrinsicIndex,
-            });
-          }
-
-          const finalizedClient = await getFinalizedClient();
-          const frameRevenues = (await finalizedClient.query.vaults.revenuePerFrameByVault(vaultId)) ?? [];
-          await this.updateRevenueStats(frameRevenues);
+        const client = await getFinalizedClient();
+        await this.updateRevenueStats((await client.query.vaults.revenuePerFrameByVault(vaultId)) ?? []);
+        await Promise.all([this.globalCouncil.refresh(client), this.mintingAuthorities.refresh(client)]);
+        const db = await this.dbPromise;
+        const metadata = await db.transaction(async tx => {
+          const record = await tx.vaultsTable.get();
+          if (!record || record.id !== vaultId)
+            throw new Error('The vault record is unavailable; retry updating collection results.');
+          const inserted = await tx.vaultsTable.recordCollectCompletion(transaction.id, vaultId);
+          if (!inserted) return record;
+          if (transaction.txFeePlusTip === undefined)
+            throw new Error('The finalized collection fee is not recorded yet; retry reconciliation.');
+          record.operationalFeeMicrogons = (record.operationalFeeMicrogons ?? 0n) + transaction.txFeePlusTip;
+          await tx.vaultsTable.save(record);
+          return record;
         });
-      await this.revenuePublication;
-      const finalizedClient = await getFinalizedClient();
-      await Promise.all([
-        this.globalCouncil.refresh(finalizedClient),
-        this.mintingAuthorities.refresh(finalizedClient),
-      ]);
-
-      postProcessor.resolve();
-    } catch (error) {
-      postProcessor.reject(error as Error);
-      throw error;
-    } finally {
-      if (this.data.pendingCollectTxInfo?.tx.id === txInfo.tx.id) {
-        this.data.pendingCollectTxInfo = null;
-      }
-    }
+        if (this.metadata?.id === vaultId) this.metadata.operationalFeeMicrogons = metadata.operationalFeeMicrogons;
+      });
+    await this.revenuePublication;
   }
 
-  private async recordCollectedBitcoinCosigns(txInfo: TransactionInfo<IVaultCollectMetadata>): Promise<void> {
-    const requested = new Set(
-      txInfo.tx.metadataJson.cosignedReleases.map(({ lockId, releaseNumber }) => `${lockId}:${releaseNumber}`),
-    );
-    for (const event of txInfo.txResult.events) {
-      if (event.section !== 'bitcoinLocks' || event.method !== 'BitcoinUtxoCosigned') continue;
-
-      const { lockId, releaseNumber, signatures } = event.data;
-      if (lockId === undefined || releaseNumber === undefined || !requested.has(`${lockId}:${releaseNumber}`)) continue;
-      if (!signatures?.length) continue;
-
-      const cosignBlockNumber = txInfo.txResult.blockNumber;
-      if (cosignBlockNumber === undefined) throw new Error('Finalized Vault collect has no block number');
-      await this.bitcoinLocks.releases.applyVaultCosignResult({
-        lockId,
-        releaseNumber,
-        vaultSignatures: [...signatures],
-        cosignBlockNumber,
-      });
-    }
+  public async getCompletedCollectTransactions(): Promise<Set<number>> {
+    const db = await this.dbPromise;
+    return db.vaultsTable.getCompletedCollectTransactions();
   }
 
   public static getFundingState(
@@ -2215,21 +2047,22 @@ export class MyVault {
   }
 
   public async trackTxResultFee(txResult: TxResult): Promise<void> {
+    let failure: Error | undefined;
     try {
       await txResult.waitForFinalizedBlock;
-      txResult.txProgressCallback = undefined;
-      this.recordFee(txResult);
-      await this.saveMetadata();
     } catch (error) {
-      this.recordFee(txResult);
-      await this.saveMetadata();
-      throw error;
+      failure = error as Error;
     }
-  }
-
-  private async saveMetadata() {
-    const table = await this.getTable();
-    await table.save(this.metadata!);
+    txResult.txProgressCallback = undefined;
+    this.revenuePublication = this.revenuePublication
+      .catch(() => undefined)
+      .then(async () => {
+        this.recordFee(txResult);
+        const table = await this.getTable();
+        await table.save(this.metadata!);
+      });
+    await this.revenuePublication;
+    if (failure) throw failure;
   }
 
   private recordFee(txResult: TxResult) {

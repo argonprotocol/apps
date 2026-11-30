@@ -41,7 +41,7 @@ describe('Stabilizer buy auction position', () => {
       purchaseTick: 100,
       microgonsAtTargetPerBtc: BigNumber(68_000_000_000),
       purchaseRValue: BigNumber(0.5),
-      priceWindow: { nextFrame: 12n, nextTick: 100n, rValueHighWater: BigNumber(0) },
+      priceWindow: { nextFrame: 12, nextTick: 100n, rValueHighWater: BigNumber(0) },
     };
     const frameHighs = vi.fn(async (keys: readonly string[]) =>
       keys.map(key => {
@@ -84,8 +84,8 @@ describe('Stabilizer buy auction position', () => {
     // Earlier R=0.95 and maturity-frame R=0.95 are excluded. Keep the in-window
     // R=0.96 quote even after R=1.00, whose repayment quote is more expensive.
     expect(pending.observedRValueHighWater?.eq(0.96)).toBe(true);
-    expect(pending.priceWindow).toEqual({ nextFrame: 12n, nextTick: 100n, rValueHighWater: BigNumber(0) });
-    expect(repayment.priceWindow).toEqual({ nextFrame: 12n, nextTick: 100n, rValueHighWater: BigNumber(0) });
+    expect(pending.priceWindow).toEqual({ nextFrame: 12, nextTick: 100n, rValueHighWater: BigNumber(0) });
+    expect(repayment.priceWindow).toEqual({ nextFrame: 12, nextTick: 100n, rValueHighWater: BigNumber(0) });
     expect(result.positions[0].heldPrincipal).toBe(1_100_000_000n);
 
     frameHighs.mockRejectedValueOnce(new Error('synthetic price history unavailable'));

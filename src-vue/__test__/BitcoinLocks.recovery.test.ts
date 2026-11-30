@@ -522,6 +522,7 @@ describe('BitcoinLocks recovery', () => {
       .mockImplementation(lock => (lock === record ? recoverySummary : regularSummary));
     const fissions = {
       ownerAccount: record.ownerAccount,
+      data: { collections: [] },
       getAll: () => [],
       getRecords: () => [],
     };

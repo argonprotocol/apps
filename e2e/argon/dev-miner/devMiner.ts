@@ -10,6 +10,8 @@ import { Mining } from '../../../core/src/Mining.js';
 import { MiningFrames } from '../../../core/src/MiningFrames.js';
 import { NetworkConfig } from '../../../core/src/NetworkConfig.js';
 import { TxSigner } from '../../../core/src/TxSigner.js';
+import { TxSubmitter } from '../../../core/src/TxSubmitter.js';
+import { TreasuryPositions, totalCollectArgons } from '../../../core/src/TreasuryPositions.js';
 
 try {
   await main();
@@ -87,13 +89,21 @@ async function bidContinuously(accountset: Accountset, miningFrames: MiningFrame
   process.once('SIGTERM', stop);
 
   const bidders = new Map<number, Promise<CohortBidderBase>>();
+  const treasuryPositions = new TreasuryPositions();
+  let collection: Promise<void> | undefined;
   let unsubscribe: (() => void) | undefined;
   try {
     ({ unsubscribe } = await mining.onCohortChange({
       onBiddingStart(frameId) {
         if (shutdown.signal.aborted || bidders.has(frameId)) return Promise.resolve();
 
-        const pending = mining.fetchNextCohortSize().then(async seats => {
+        const pending = (async () => {
+          try {
+            await collectEarnings();
+          } catch (error) {
+            console.warn('Development earnings collection will retry next frame:', error);
+          }
+          const seats = await mining.fetchNextCohortSize();
           const subaccounts = await accountset.getAvailableMinerAccounts(seats);
           const bidder = await CohortBidder.create(accountset, miningFrames, frameId, subaccounts, {
             minBid: 0n,
@@ -103,7 +113,7 @@ async function bidContinuously(accountset: Accountset, miningFrames: MiningFrame
           });
           if (!shutdown.signal.aborted) await bidder.start();
           return bidder;
-        });
+        })();
         bidders.set(frameId, pending);
         return pending.then(() => undefined).catch(error => stopped.reject(error));
       },
@@ -133,5 +143,30 @@ async function bidContinuously(accountset: Accountset, miningFrames: MiningFrame
     );
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
+  }
+
+  function collectEarnings(): Promise<void> {
+    if (collection) return collection;
+    collection = (async () => {
+      const earnings = (await treasuryPositions.readAccounts(accountset.client, [accountset.fundingAccountId]))?.[0];
+      if (!earnings) return;
+      if (
+        totalCollectArgons(earnings.available) === 0n &&
+        earnings.available.miningMicronots === 0n &&
+        !earnings.hasMoreIndexedEarnings
+      )
+        return;
+
+      const result = await new TxSubmitter(
+        accountset.client,
+        TreasuryPositions.buildCollectTx(accountset.client),
+        accountset.txSigner,
+      ).submit({ useLatestNonce: true });
+      await result.waitForFinalizedBlock;
+      console.log('Development mining earnings collected');
+    })().finally(() => {
+      collection = undefined;
+    });
+    return collection;
   }
 }

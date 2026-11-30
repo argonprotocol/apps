@@ -286,7 +286,7 @@ function setupPurchaseRecords(settled: boolean, biddingClosed = false) {
           microgonsAtTargetPerBtc: BigNumber(68_000_000_000),
           purchaseRValue: BigNumber(0.5),
           observedRValueHighWater: BigNumber(0.6),
-          priceWindow: { nextFrame: 49n, nextTick: 1100n, rValueHighWater: BigNumber(0) },
+          priceWindow: { nextFrame: 49, nextTick: 1100n, rValueHighWater: BigNumber(0) },
         },
       ],
     ),

@@ -16,13 +16,15 @@ export function getBondEarnings(
   const participatedFrames = lot?.participatedFrames ?? history?.participatedFrames;
   let observedEarnings = 0n;
   let observedVaultEarnings = 0n;
+  let indexedEarnings = 0n;
   let hasMissingPayout = false;
   for (const record of records) {
     if (record.earningsMicrogons == null) {
       hasMissingPayout = true;
       continue;
     }
-    observedEarnings += record.earningsMicrogons;
+    if (record.earningsDestination === 'Collect') indexedEarnings += record.earningsMicrogons;
+    else observedEarnings += record.earningsMicrogons;
     if (record.earningsDestination === 'Vault') observedVaultEarnings += record.earningsMicrogons;
   }
 
@@ -30,6 +32,8 @@ export function getBondEarnings(
   // Both totals describe the same earnings, even before the backfill event is finalized locally.
   let lifetimeEarnings = chainEarnings;
   if (chainEarnings !== undefined) lifetimeEarnings = bigIntMax(chainEarnings, observedEarnings);
+  if (lifetimeEarnings !== undefined) lifetimeEarnings += indexedEarnings;
+  observedEarnings += indexedEarnings;
   const earningThroughFrame = history?.releaseFrame === undefined ? completedFrame : history.releaseFrame - 1;
   const createdFrame = lot?.createdFrameId ?? history?.createdFrame;
   const historyThroughFrame = history?.earningsHistoryThroughFrame ?? (createdFrame ?? 0) - 1;
@@ -40,6 +44,8 @@ export function getBondEarnings(
   if (!hasDailyCoverage && !isNewUnparticipated) {
     if (
       lot?.isFlexible ||
+      lot?.earningsDestination === 'Collect' ||
+      history?.earningsDestination === 'Collect' ||
       history?.earningsBackfills.length ||
       history?.flexibilityHistory.some(transition => transition.isFlexible)
     ) {

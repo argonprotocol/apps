@@ -130,6 +130,7 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     expect(await db.cohortsTable.fetchCohortIdsSince(12, 3)).toEqual([12]);
     expect((await db.cohortsTable.fetchFinancialPositions(12))[0].argonotPriceAtBid).toBe(2_000_000n);
     expect(db.framesTable.state.processedFrames[13]).toBeUndefined();
+    expect(seats.financialArgonotPrices.has(13)).toBe(false);
     expect(db.cohortsTable.state.storedCohorts[13]).toBeUndefined();
     expect(config.latestFrameIdProcessed).toBe(999);
     expect(seats.selectedFrameId).toBe(14);
@@ -149,6 +150,7 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     expect(aggregateReads).toHaveBeenCalledOnce();
     expect(seats.global.microgonsMintedTotal).toBe(30n);
     expect(seats.financialProcessedFrames[13]).toBe(true);
+    expect(seats.financialArgonotPrices.get(13)).toBe(2_000_000n);
     const cohort12 = seats.miningCohorts.find(cohort => cohort.id === 12);
     const publishedMined = seats.financialCohortFrames
       .filter(frame => frame.cohortId === 12)

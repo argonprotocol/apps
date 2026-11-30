@@ -300,7 +300,11 @@ export class StabilizerBuys {
           hasAccountActivity ||= collected.buys.length > 0;
           for (const { event } of events) {
             if (event.section === 'priceIndex' && event.method === 'NewIndex') hasNewPrice = true;
-            if (event.section !== 'stabilizerBuys') continue;
+            if (
+              event.section !== 'stabilizerBuys' &&
+              !(event.section === 'treasuryPositions' && event.method === 'Collected')
+            )
+              continue;
             if (!('account' in event.data)) continue;
             if (event.data.account !== this.accountAddress) continue;
             hasAccountActivity = true;
@@ -604,7 +608,10 @@ export class StabilizerBuys {
           const events = await this.blockWatch.getEvents(header);
           hasAccountActivity = events.some(
             ({ event }) =>
-              event.section === 'stabilizerBuys' && 'account' in event.data && event.data.account === address,
+              (event.section === 'stabilizerBuys' ||
+                (event.section === 'treasuryPositions' && event.method === 'Collected')) &&
+              'account' in event.data &&
+              event.data.account === address,
           );
           if (hasAccountActivity) break;
         }
@@ -617,7 +624,7 @@ export class StabilizerBuys {
     const liquidRepayments = snapshot.positions.flatMap(position => position.liquidRepayments);
     try {
       const [payout, purchases, repayments] = await Promise.all([
-        client.query.stabilizerBuys.payoutStateByAccount(address),
+        StabilizerBuy.getPayoutState(client, address),
         client.query.stabilizerBuys.buysByAccountAndFrame.multi(
           snapshot.positions.map(position => [address, toHex(BigInt(position.admissionFrame), { size: 8 })]),
         ),
@@ -1014,9 +1021,9 @@ export class StabilizerBuys {
         for (const buy of unpaid) released.set(buy, buy.principal ?? 0n);
       }
 
-      let paidReward = payout.reward;
+      let paidReward = payout.rewardDelivery === 'Accrual' ? 0n : payout.reward;
       for (const rewards of record.frameRewards) {
-        for (const reward of rewards.repaymentRewards ?? []) {
+        for (const reward of payout.rewardDelivery ? [] : (rewards.repaymentRewards ?? [])) {
           if (
             reward.blockHash !== payout.blockHash ||
             reward.eventIndex <= previousIndex ||
@@ -1027,6 +1034,7 @@ export class StabilizerBuys {
         }
       }
       const rewarded = record.frameRewards.filter(rewards => {
+        if (payout.rewardDelivery === 'Accrual') return false;
         if (!rewards.rewardAward || compareLocations(rewards.rewardAward, payout) >= 0) return false;
         return !rewards.payout || compareLocations(rewards.payout, payout) === 0;
       });
@@ -1035,7 +1043,7 @@ export class StabilizerBuys {
       // Ordinary rewards are credited together or retired when the aggregate is below the account minimum.
       if (remainingPrincipal !== 0n || (paidReward !== 0n && paidReward !== awardedReward)) return payout.blockNumber;
 
-      const { principal: _principal, reward: _reward, ...location } = payout;
+      const { principal: _principal, reward: _reward, rewardDelivery: _rewardDelivery, ...location } = payout;
       for (const [buy, principal] of released) {
         buy.releasedPrincipal = principal;
         buy.purchaseArgonReleaseBlockNumber = payout.blockNumber;

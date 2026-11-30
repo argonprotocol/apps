@@ -14,7 +14,7 @@ export function createNativeTypeTranslator(
   definitionSource?: string,
 ): NativeTypeTranslator {
   const sourceFile = ts.createSourceFile('types-lookup.ts', lookupSource, ts.ScriptTarget.Latest, true);
-  const declarations = readTypeDeclarations(sourceFile);
+  const declarations = readTypeDeclarations(sourceFile, definitionSource);
   const enumVariants = definitionSource ? readEnumVariants(definitionSource) : new Map<string, Map<string, string>>();
 
   return {
@@ -251,14 +251,60 @@ export function nativeTypeForOverride(override?: RuntimeTypeOverride): string | 
   return undefined;
 }
 
-function readTypeDeclarations(sourceFile: ts.SourceFile): Map<string, TypeDeclaration> {
+function readTypeDeclarations(sourceFile: ts.SourceFile, definitionSource?: string): Map<string, TypeDeclaration> {
+  const structFields = new Map<string, Set<string>>();
+  if (definitionSource) {
+    const definitionsFile = ts.createSourceFile('lookup.ts', definitionSource, ts.ScriptTarget.Latest, true);
+    const definitions = definitionsFile.statements.find(ts.isExportAssignment)?.expression;
+    if (definitions && ts.isObjectLiteralExpression(definitions)) {
+      for (const definition of definitions.properties) {
+        if (!ts.isPropertyAssignment(definition) || !ts.isObjectLiteralExpression(definition.initializer)) continue;
+        const name = propertyName(definition.name);
+        if (name)
+          structFields.set(
+            name,
+            new Set(
+              definition.initializer.properties.flatMap(field => {
+                const fieldName = propertyName(field.name);
+                return fieldName ? [fieldName] : [];
+              }),
+            ),
+          );
+      }
+    }
+  }
   const declarations = new Map<string, TypeDeclaration>();
   visit(sourceFile);
   return declarations;
 
   function visit(node: ts.Node): void {
     if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
-      declarations.set(node.name.text, node);
+      let declaration = node;
+      if (ts.isInterfaceDeclaration(node)) {
+        const names = structFields.get(node.name.text);
+        const members = node.members.map(member => {
+          if (!ts.isPropertySignature(member)) return member;
+          const name = propertyName(member.name);
+          if (!name?.endsWith('_') || names?.has(name) || !names?.has(name.slice(0, -1))) return member;
+          // Codec declarations escape Struct method names; native objects use the metadata field.
+          return ts.factory.updatePropertySignature(
+            member,
+            member.modifiers,
+            ts.factory.createIdentifier(name.slice(0, -1)),
+            member.questionToken,
+            member.type,
+          );
+        });
+        declaration = ts.factory.updateInterfaceDeclaration(
+          node,
+          node.modifiers,
+          node.name,
+          node.typeParameters,
+          node.heritageClauses,
+          members,
+        );
+      }
+      declarations.set(node.name.text, declaration);
     }
     ts.forEachChild(node, visit);
   }

@@ -7,6 +7,10 @@ import {
   Currency as CurrencyBase,
   IBlockHeaderInfo,
   SingleFileQueue,
+  TreasuryPositions,
+  runtimeClient,
+  type AccountEarnings,
+  type RuntimeSystemEventRecord,
 } from '@argonprotocol/apps-core';
 import { WalletKeys } from './WalletKeys.ts';
 import { IArgonWalletType, IBalanceChange, type IWalletBalanceTransfer, WalletForArgon } from './WalletForArgon.ts';
@@ -14,6 +18,7 @@ import { Db } from './Db.ts';
 import { SyncStateKeys } from './db/SyncStateTable.ts';
 import { type IFinancialObservation } from '../interfaces/IFinancialPosition.ts';
 import type { HistoricalQueryResultVariants } from '@argonprotocol/runtime-client';
+import type { IAccountCollectionRecord } from './db/AccountCollectionsTable.ts';
 
 export type IWalletHistoryRevisions = {
   transfers: number;
@@ -27,11 +32,14 @@ export interface IWalletEvents {
   'history:gap': (gap: { afterBlock: number; toBlock: number }) => void;
   'history:recovered': (revisions: IWalletHistoryRevisions) => void;
   'sync:finalized': (block: IBlockHeaderInfo) => void;
+  'collections:changed': () => void;
+  'earnings:changed': (block: IBlockHeaderInfo) => void;
 }
 
 export type IArgonAccountBalance = Awaited<ReturnType<typeof readArgonWalletBalanceValues>>[number] & {
   address: string;
   wallet: WalletForArgon;
+  earnings?: AccountEarnings;
   microgonHolds: RuntimeHold<'balances'>[];
   micronotHolds: RuntimeHold<'ownership'>[];
 };
@@ -42,6 +50,7 @@ type RuntimeHold<Section extends 'balances' | 'ownership'> =
 export interface IArgonAccountSnapshot {
   accounts: IArgonAccountBalance[];
   observation: IFinancialObservation;
+  collections?: readonly IAccountCollectionRecord[];
 }
 
 type IWalletEventKeys = keyof IWalletEvents;
@@ -67,11 +76,13 @@ export class WalletsForArgon {
     'history:gap': [],
     'history:recovered': [],
     'sync:finalized': [],
+    'collections:changed': [],
+    'earnings:changed': [],
   };
   private isClosed = false;
   private blockQueue = new SingleFileQueue();
   private finalizedBlockQueue = new SingleFileQueue();
-  private blockWatch: BlockWatch;
+  public readonly blockWatch: BlockWatch;
   private readonly currency: CurrencyBase;
   private finalizedHistoryBlock?: IBlockHeaderInfo;
   private cachedAccountSnapshot?: {
@@ -79,7 +90,10 @@ export class WalletsForArgon {
     includeHolds: boolean;
     value: IArgonAccountSnapshot;
   };
+  private cachedEarnings?: { header: IBlockHeaderInfo; value: AccountEarnings[] | undefined };
+  private treasuryPositions = new TreasuryPositions();
   private unsubscribes: VoidFunction[] = [];
+  private collections?: { revision: number; records: IAccountCollectionRecord[] };
   public readonly legacyMiningHoldAddress: string;
 
   public get wallets(): WalletForArgon[] {
@@ -128,6 +142,9 @@ export class WalletsForArgon {
     if (this.defaultArgonWallet.address !== address) {
       this.bestBlock = undefined;
       this.cachedAccountSnapshot = undefined;
+      this.cachedEarnings = undefined;
+      this.collections = undefined;
+      this.treasuryPositions = new TreasuryPositions();
     }
     this.defaultArgonWallet.data.address = address;
   }
@@ -148,7 +165,7 @@ export class WalletsForArgon {
     const cached = this.cachedAccountSnapshot;
     let accounts: IArgonAccountSnapshot['accounts'];
     let hasHolds = includeHolds;
-    if (cached && (!includeHolds || cached.includeHolds) && !(await this.hasBalanceUpdates(cached.header, header))) {
+    if (cached && (!includeHolds || cached.includeHolds) && !(await this.hasAccountUpdates(cached.header, header))) {
       accounts = cached.value.accounts;
       hasHolds = cached.includeHolds;
     } else {
@@ -167,8 +184,28 @@ export class WalletsForArgon {
       }));
     }
 
+    let earnings = this.cachedEarnings?.value;
+    if (!this.cachedEarnings || (await this.hasAccountUpdates(this.cachedEarnings.header, header, 'earnings'))) {
+      const refreshPools =
+        !this.cachedEarnings || (await this.hasAccountUpdates(this.cachedEarnings.header, header, 'poolSettlement'));
+      earnings = await this.treasuryPositions.readAccounts(runtimeClient(api), addresses, {
+        frameId: header.frameId,
+        refreshPools,
+      });
+      if (!this.cachedEarnings || header.blockNumber >= this.cachedEarnings.header.blockNumber) {
+        this.cachedEarnings = { header, value: earnings };
+      }
+    } else if (header.blockNumber >= this.cachedEarnings.header.blockNumber) {
+      this.cachedEarnings = { header, value: earnings };
+    }
+    accounts = accounts.map(({ earnings: previousEarnings, ...account }, index) => ({
+      ...account,
+      ...(earnings ? { earnings: earnings[index] } : {}),
+    }));
+
     const snapshot = {
       accounts,
+      collections: await this.readCollectionHistory(),
       observation: {
         observedAt: new Date(header.blockTime),
         blockNumber: header.blockNumber,
@@ -179,6 +216,33 @@ export class WalletsForArgon {
       this.cachedAccountSnapshot = { header, includeHolds: hasHolds, value: snapshot };
     }
     return snapshot;
+  }
+
+  public async recordCollections(block: IBlockHeaderInfo, events: readonly RuntimeSystemEventRecord[]): Promise<void> {
+    const records = readCollectionReceipts(block, events, this.ownedAddresses);
+    if (!records.length) return;
+
+    const db = await this.dbPromise;
+    const previousRevision = db.accountCollectionsTable.state.revision;
+    await db.transaction(async transaction => {
+      for (const record of records) await transaction.accountCollectionsTable.insert(record);
+    });
+    if (db.accountCollectionsTable.state.revision !== previousRevision) {
+      await this.readCollectionHistory();
+      this.events.emit('collections:changed');
+    }
+  }
+
+  public async readCollectionHistory(): Promise<IAccountCollectionRecord[]> {
+    const table = (await this.dbPromise).accountCollectionsTable;
+    const revision = table.state.revision;
+    if (this.collections?.revision === revision) return this.collections.records;
+
+    const records = (await table.fetchAll()).filter(
+      record => this.ownedAddresses.includes(record.account) || this.ownedAddresses.includes(record.recipient),
+    );
+    this.collections = { revision, records };
+    return records;
   }
 
   public getLoadEvents<KEY extends IWalletEventKeys>(key: KEY): IWalletFlatList<KEY>[] {
@@ -269,9 +333,11 @@ export class WalletsForArgon {
         return;
       }
 
-      if (!(await this.hasBalanceUpdates(this.bestBlock, currentHeader))) {
+      const earningsChanged = await this.hasAccountUpdates(this.bestBlock, currentHeader, 'earnings');
+      if (!(await this.hasAccountUpdates(this.bestBlock, currentHeader))) {
         if (this.isClosed) return;
         this.bestBlock = currentHeader;
+        if (earningsChanged) this.events.emit('earnings:changed', currentHeader);
         return;
       }
 
@@ -300,6 +366,7 @@ export class WalletsForArgon {
       }
 
       this.bestBlock = currentHeader;
+      if (earningsChanged) this.events.emit('earnings:changed', currentHeader);
     }).promise;
   }
 
@@ -333,7 +400,11 @@ export class WalletsForArgon {
   }
 
   /** Quiet canonical blocks preserve balances and holds; frame turns also reconcile silent changes. */
-  private async hasBalanceUpdates(previous: IBlockHeaderInfo | undefined, current: IBlockHeaderInfo): Promise<boolean> {
+  private async hasAccountUpdates(
+    previous: IBlockHeaderInfo | undefined,
+    current: IBlockHeaderInfo,
+    kind: 'balances' | 'earnings' | 'poolSettlement' = 'balances',
+  ): Promise<boolean> {
     if (!previous) return true;
     if (previous.blockHash === current.blockHash) return false;
     if (previous.frameId !== current.frameId) return true;
@@ -347,6 +418,9 @@ export class WalletsForArgon {
     for (const header of headers) {
       const events = await this.blockWatch.getEvents(header);
       const hasBalanceEvent = events.some(({ event }) => {
+        if (event.section === 'system' && event.method === 'CodeUpdated') return true;
+        if (kind !== 'balances' && this.treasuryPositions.isAccountEvent(event, addresses, kind === 'poolSettlement'))
+          return true;
         if (event.section !== 'balances' && event.section !== 'ownership') return false;
         return Object.values(event.data).some(value => typeof value === 'string' && addresses.includes(value));
       });
@@ -371,6 +445,7 @@ export class WalletsForArgon {
     const wallets = this.wallets;
     const addresses = this.addresses;
     const { events, api } = await this.blockWatch.getEventsWithSpec(block);
+    await this.recordCollections(block, events);
     const transfersByWallet: IWalletBalanceTransfer[][] = [];
     for (let index = 0; index < wallets.length; index += 1) {
       const filter = new AccountEventsFilter(wallets[index].address, this.ownedAddresses);
@@ -457,4 +532,35 @@ export async function readArgonWalletBalances(
     extrinsicEvents: [],
     transfers: [],
   }));
+}
+
+/** Native payment facts shared by command finalization, ambient observation, and detached backfill. */
+export function readCollectionReceipts(
+  block: IBlockHeaderInfo,
+  events: readonly RuntimeSystemEventRecord[],
+  ownedAddresses: readonly string[],
+): IAccountCollectionRecord[] {
+  const records: IAccountCollectionRecord[] = [];
+  const indexes = new Map<number, number>();
+  for (const [eventIndex, { event, phase }] of events.entries()) {
+    if (event.section !== 'treasuryPositions' || event.method !== 'Collected') continue;
+    const extrinsicIndex = phase.type === 'ApplyExtrinsic' ? phase.value : -1;
+    const collectionIndex = indexes.get(extrinsicIndex) ?? 0;
+    indexes.set(extrinsicIndex, collectionIndex + 1);
+    const { account, recipient, amounts } = event.data;
+    if (!ownedAddresses.includes(account) && !ownedAddresses.includes(recipient)) continue;
+    records.push({
+      account,
+      recipient,
+      amounts,
+      blockNumber: block.blockNumber,
+      blockHash: block.blockHash,
+      blockTime: new Date(block.blockTime),
+      extrinsicIndex,
+      collectionIndex,
+      eventIndex,
+      frameId: block.frameId,
+    });
+  }
+  return records;
 }

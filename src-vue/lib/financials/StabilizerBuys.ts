@@ -17,6 +17,7 @@ import {
   createFinancialPosition,
   type IFinancialGroupSummary,
   type IStabilizerBuyFinancialPosition,
+  type IFinancialCollectionReturn,
 } from '../../interfaces/IFinancialPosition.ts';
 import { calculatePositionReturn } from './index.ts';
 import type { StabilizerBuys } from '../StabilizerBuys.ts';
@@ -26,23 +27,29 @@ import {
   type IStabilizerBuyEstimate,
   type IStabilizerBuyRecord,
 } from '../../interfaces/IStabilizerBuyPurchase.ts';
+import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
+import { collectionCutoffs, isBeforeCollection } from './collections.ts';
 
 /** Current storage owns claims; the domain records principal releases and reward payments. */
 export function createStabilizerBuyFinancialPositions(
   snapshot: StabilizerBuys['snapshot'],
+  collection?: IAccountCollectionRecord,
 ): IStabilizerBuyFinancialPosition[] {
-  const {
-    accountAddress,
-    buys,
-    frameRewards,
-    positions: livePositions,
-    payableReward,
-    hasPendingHistoryGap,
-  } = snapshot;
+  const { accountAddress, frameRewards, payableReward, hasPendingHistoryGap } = snapshot;
+  const buys = snapshot.buys.filter(buy => {
+    if (!collection) return true;
+    if (buy.purchaseArgonRecognitionBlockNumber !== undefined)
+      return isBeforeCollection(
+        { blockNumber: buy.purchaseArgonRecognitionBlockNumber, eventIndex: buy.purchaseArgonRecognitionEventIndex },
+        collection,
+      );
+    return buy.status === StabilizerBuyStatus.Failed && buy.updatedAt <= collection.blockTime;
+  });
+  const livePositions = collection ? [] : snapshot.positions;
   const rewardsByFrame = new Map(frameRewards.map(rewards => [rewards.admissionFrame, rewards]));
   const liveByFrame = new Map(livePositions.map(position => [position.admissionFrame, position]));
 
-  const frameIds = new Set([...rewardsByFrame.keys(), ...liveByFrame.keys()]);
+  const frameIds = new Set(collection ? [] : [...rewardsByFrame.keys(), ...liveByFrame.keys()]);
   for (const buy of buys) {
     if (buy.admissionFrame !== undefined) frameIds.add(buy.admissionFrame);
   }
@@ -68,7 +75,7 @@ export function createStabilizerBuyFinancialPositions(
     (sum, rewards) => sum + (rewards.payout ? 0n : (rewards.awardedReward ?? 0n)),
     0n,
   );
-  const rewardsMatch = recordedReward === payableReward;
+  const rewardsMatch = collection !== undefined || recordedReward === payableReward;
   const positions: IStabilizerBuyFinancialPosition[] = [];
 
   for (const [id, purchases] of groups) {
@@ -82,9 +89,9 @@ export function createStabilizerBuyFinancialPositions(
     }
 
     const isUnframed = admissionFrame === undefined;
-    const unpaidReward = rewards?.payout ? 0n : (rewards?.awardedReward ?? 0n);
-    let currentValue = currentPrincipal;
-    if (rewardsMatch) currentValue += unpaidReward;
+    const payout = rewards?.payout;
+    const hasPaidReward = !!payout && (!collection || isBeforeCollection(payout, collection));
+    const unpaidReward = collection || hasPaidReward ? 0n : (rewards?.awardedReward ?? 0n);
 
     let returnIsComplete = purchases.length > 0;
     if (!isUnframed && (!rewardsMatch || hasPendingHistoryGap)) returnIsComplete = false;
@@ -94,10 +101,17 @@ export function createStabilizerBuyFinancialPositions(
     let settledCapitalValue = 0n;
     let disposedPrincipal = 0n;
     let startedAt: number | undefined;
-    let endedAt = rewards?.payout?.blockTime;
+    let endedAt = hasPaidReward ? payout?.blockTime : undefined;
 
     for (const buy of purchases) {
       principal += buy.principal ?? 0n;
+      const hasReleasedPrincipal =
+        buy.purchaseArgonReleaseBlockNumber !== undefined &&
+        (!collection ||
+          isBeforeCollection(
+            { blockNumber: buy.purchaseArgonReleaseBlockNumber, eventIndex: buy.purchaseArgonReleaseEventIndex },
+            collection,
+          ));
 
       const occurredAt =
         buy.purchasedAt?.getTime() ??
@@ -114,15 +128,21 @@ export function createStabilizerBuyFinancialPositions(
         if (buy.ineligibleReason === undefined && !buy.purchaseAdmissionFailure) returnIsComplete = false;
       } else if (isUnframed) {
         endedAt = buy.updatedAt.getTime();
-      } else if (buy.liquidRepaymentEvent) {
+      } else if (
+        buy.liquidRepaymentEvent &&
+        (!collection || isBeforeCollection(buy.liquidRepaymentEvent, collection))
+      ) {
         const repayment = buy.liquidRepaymentEvent;
         // A repayment transfers capital to the Liquid; it is not a wallet credit or reward.
-        settledCapitalValue += repayment.microgonsBurned + (buy.releasedPrincipal ?? 0n);
+        settledCapitalValue += repayment.microgonsBurned + (hasReleasedPrincipal ? (buy.releasedPrincipal ?? 0n) : 0n);
         disposedPrincipal += buy.principal ?? 0n;
-        endedAt = Math.max(endedAt ?? 0, repayment.blockTime, buy.purchaseArgonReleaseBlockTime?.getTime() ?? 0);
-        if (repayment.microgonsBurned !== buy.principal && buy.purchaseArgonReleaseBlockNumber === undefined)
-          returnIsComplete = false;
-      } else if (buy.purchaseArgonReleaseBlockNumber !== undefined) {
+        endedAt = Math.max(
+          endedAt ?? 0,
+          repayment.blockTime,
+          hasReleasedPrincipal ? (buy.purchaseArgonReleaseBlockTime?.getTime() ?? 0) : 0,
+        );
+        if (repayment.microgonsBurned !== buy.principal && !hasReleasedPrincipal) returnIsComplete = false;
+      } else if (hasReleasedPrincipal) {
         settledCapitalValue += buy.releasedPrincipal ?? buy.principal ?? 0n;
         disposedPrincipal += buy.principal ?? 0n;
         endedAt = Math.max(endedAt ?? 0, buy.purchaseArgonReleaseBlockTime!.getTime());
@@ -147,9 +167,11 @@ export function createStabilizerBuyFinancialPositions(
       }
     }
 
-    if (principal - disposedPrincipal !== currentPrincipal) returnIsComplete = false;
+    if (collection) currentPrincipal = principal - disposedPrincipal;
+    else if (principal - disposedPrincipal !== currentPrincipal) returnIsComplete = false;
 
     for (const fee of [...purchases.flatMap(buy => buy.argonFees), ...(rewards?.bidFees ?? [])]) {
+      if (collection && !isBeforeCollection(fee, collection)) continue;
       if (fee.isAmbiguous) {
         returnIsComplete = false;
         continue;
@@ -160,9 +182,15 @@ export function createStabilizerBuyFinancialPositions(
 
     let investedCost: bigint | undefined;
     if (returnIsComplete) investedCost = capitalFlows.reduce((sum, flow) => sum + flow.amount, 0n);
+    let currentValue = currentPrincipal;
+    if (rewardsMatch) currentValue += unpaidReward;
 
+    const rewardIsSettled = hasPaidReward || rewards?.awardedReward === 0n;
     const isCompleted =
-      isUnframed || (currentPrincipal === 0n && unpaidReward === 0n && rewards?.awardedReward !== undefined);
+      isUnframed ||
+      (currentPrincipal === 0n &&
+        unpaidReward === 0n &&
+        (collection ? rewardIsSettled : rewards?.awardedReward !== undefined));
     let positionId = `stabilizer:${accountAddress}:${id}`;
     if (!isUnframed) positionId = `stabilizer:${accountAddress}:frame:${id}`;
 
@@ -172,6 +200,7 @@ export function createStabilizerBuyFinancialPositions(
         id: positionId,
         label: 'Stabilizer Buy',
         admissionFrame,
+        rewardPayout: payout,
         lifecycle: isCompleted ? 'completed' : 'held',
         startedAt,
         endedAt: isCompleted ? endedAt : undefined,
@@ -182,8 +211,10 @@ export function createStabilizerBuyFinancialPositions(
         currentValue,
         investedCost,
         paidIncome:
-          (rewards?.paidReward ?? 0n) +
-          (rewards?.repaymentRewards ?? []).reduce((sum, reward) => sum + reward.amount, 0n),
+          (hasPaidReward ? (rewards?.paidReward ?? 0n) : 0n) +
+          (rewards?.repaymentRewards ?? [])
+            .filter(reward => !collection || isBeforeCollection(reward, collection))
+            .reduce((sum, reward) => sum + reward.amount, 0n),
         settledPrincipalValue: settledCapitalValue,
       },
     );
@@ -211,6 +242,42 @@ export function createStabilizerBuyFinancialPositions(
   }
 
   return positions;
+}
+
+export function createStabilizerCollectionReturns(
+  snapshot: StabilizerBuys['snapshot'],
+  collections: readonly IAccountCollectionRecord[],
+): IFinancialCollectionReturn[] {
+  const categories = ['stabilizerBuyEarnings', 'liquidRepaymentEarnings'] as const;
+  return collectionCutoffs(collections, snapshot.accountAddress, categories).map(collection => {
+    const result: IFinancialCollectionReturn = { categories, collection };
+    const paidAtReceipt = snapshot.frameRewards
+      .filter(
+        rewards =>
+          rewards.payout?.blockHash === collection.blockHash && rewards.payout?.eventIndex === collection.eventIndex,
+      )
+      .reduce((sum, rewards) => sum + rewards.paidReward, 0n);
+    if (paidAtReceipt !== collection.amounts.stabilizerBuyEarnings) return result;
+    const positions = createStabilizerBuyFinancialPositions(snapshot, collection);
+    if (!positions.length) return result;
+    if (
+      positions.some(
+        position => position.returnIsComplete === false || !position.investedCost || position.startedAt === undefined,
+      )
+    )
+      return result;
+    result.investments = positions.map(position => ({
+      positionId: position.id,
+      startingDate: position.startedAt!,
+      endingDate: position.endedAt === undefined ? collection.blockTime : new Date(position.endedAt),
+      startingCapital: position.investedCost!,
+      endingCapital:
+        (position.currentValue ?? 0n) + (position.settledPrincipalValue ?? 0n) + (position.paidIncome ?? 0n),
+      capitalFlows: position.capitalFlows,
+      termDays: position.termDays,
+    }));
+    return result;
+  });
 }
 
 /** A buy's APY annualizes its net proceeds over the agreed term, including while it awaits payout. */

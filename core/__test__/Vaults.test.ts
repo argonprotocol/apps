@@ -32,10 +32,7 @@ const currentVault = {
   committedMicrogons: 0n,
   securitizedSatoshis: 0n,
   totalSatoshis: 0n,
-  ratioAdjustedSatoshis: 0n,
-  flexibleRatioAdjustedSatoshis: 0n,
   securitizationReleaseSchedule: {},
-  securitizationRatio: new BigNumber(1),
   isClosed: false,
   terms: { bitcoinAnnualPercentRate: new BigNumber(0), bitcoinBaseFee: 0n },
   pendingTerms: null,
@@ -416,7 +413,10 @@ describe('Vault revenue sync', () => {
   });
 
   it('uses completed-frame capital and opening prices, preserving returns when a payout snapshot needs retry', async () => {
-    const registry = getOfflineRegistry();
+    const registry = new TypeRegistry();
+    registry.setMetadata(
+      new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-161'))![1]),
+    );
     const events: RuntimeSystemEventRecord[] = [
       {
         phase: { type: 'Initialization' },

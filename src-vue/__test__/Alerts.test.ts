@@ -1,12 +1,114 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MoveTo, MoveToken, NetworkConfig } from '@argonprotocol/apps-core';
-import { getBitcoinAlertNotices } from '../lib/Alerts.ts';
+import { MoveTo, MoveToken, NetworkConfig, emptyCollectAmounts } from '@argonprotocol/apps-core';
+import { computed, ref, shallowReactive } from 'vue';
+import { getBitcoinAlertNotices, getCollectAlertNotice } from '../lib/Alerts.ts';
 import BitcoinLocks from '../lib/BitcoinLocks.ts';
 import { BITCOIN_BLOCK_MILLIS, TICK_MILLIS } from '../lib/Env.ts';
 import type { IMintingAuthorityAuthorization, IMintingAuthorityAuthorizeMetadata } from '../lib/MintingAuthorities.ts';
 import { type IVaultCollectMetadata, VaultCollectBuilder } from '../lib/VaultCollectBuilder.ts';
 import { BitcoinLockStatus, type IBitcoinLockRecord } from '../lib/db/BitcoinLocksTable.ts';
 import { AppVaultOperator } from '../../e2e/actors/AppVaultOperator.ts';
+
+describe('shared collection alert', () => {
+  it('values Treasury and vault earnings once, converting ARGNOT at the supplied completed-frame price', () => {
+    const vault = createCollectBuilder(
+      vaultSource({ pendingCollectRevenue: 3n, expiringCollectAmount: 2n }),
+    ).getNotice();
+    const earnings = {
+      available: { ...emptyCollectAmounts(), bondEarnings: 5n, vaultEarnings: 3n, miningMicronots: 10n },
+      hasPoolPositions: false,
+      canSettlePoolEarnings: false,
+      earningsStartFrame: 1,
+      hasMoreIndexedEarnings: false,
+    };
+    expect(getCollectAlertNotice({ vault, earnings, isCollecting: false })).toMatchObject({
+      earningsAmountMicrogons: 8n,
+      earningsAmountMicronots: 10n,
+      earningsValueMicrogons: undefined,
+      expiringCollectAmount: 2n,
+      amountAtRiskMicrogons: 2n,
+    });
+    expect(getCollectAlertNotice({ vault: null, earnings, isCollecting: false })?.earningsAmountMicrogons).toBe(8n);
+    expect(
+      getCollectAlertNotice({ vault, earnings, argonotPriceMicrogons: 2_000_000n, isCollecting: false }),
+    ).toMatchObject({
+      earningsAmountMicrogons: 8n,
+      earningsAmountMicronots: 10n,
+      earningsValueMicrogons: 28n,
+    });
+  });
+
+  it('does not turn crosschain approvals or authorization tips into a Collect alert', () => {
+    const source = vaultSource({
+      globalCouncilPendingApprovals: 2,
+      pendingMintingAuthorizations: [
+        {
+          moveToken: MoveToken.ARGN,
+          mintingAuthorityTip: 25n,
+          mintingAuthorityTipShare: 25n,
+          mintingAuthorityTipValueMicrogons: 25n,
+        },
+      ],
+      pendingCollectTxInfo: {
+        tx: {
+          metadataJson: {
+            vaultId: 1,
+            actionType: 'approveCouncil',
+            expectedCollectRevenue: 0n,
+            cosignedReleases: [],
+            moveTo: MoveTo.DefaultArgon,
+          },
+        },
+      },
+    });
+    const vault = createCollectBuilder(source).getNotice();
+    expect(vault?.isProcessing).toBe(true);
+    expect(getCollectAlertNotice({ vault, isCollecting: false })).toBeNull();
+  });
+
+  it('keeps a live alert pending through collection and clears it after completion, including accounts with a pool position', () => {
+    const earnings = shallowReactive({
+      available: { ...emptyCollectAmounts(), bondEarnings: 5n },
+      hasPoolPositions: true,
+      canSettlePoolEarnings: false,
+      earningsStartFrame: 1,
+      hasMoreIndexedEarnings: false,
+    });
+    const isCollecting = ref(false);
+    const notice = computed(() => getCollectAlertNotice({ vault: null, earnings, isCollecting: isCollecting.value }));
+    expect(notice.value?.earningsAmountMicrogons).toBe(5n);
+    isCollecting.value = true;
+    earnings.available = emptyCollectAmounts();
+    expect(notice.value?.isCollecting).toBe(true);
+    isCollecting.value = false;
+    expect(notice.value).toBeNull();
+
+    // A zero-payment Collect can still be needed to advance a bounded quantity queue.
+    earnings.hasMoreIndexedEarnings = true;
+    expect(notice.value?.hasUnsettledEarnings).toBe(true);
+    earnings.hasMoreIndexedEarnings = false;
+    expect(notice.value).toBeNull();
+  });
+
+  it('preserves deployed-runtime vault collection and Bitcoin signing deadlines', () => {
+    const vault = createCollectBuilder(
+      vaultSource({
+        pendingCollectRevenue: 42n,
+        expiringCollectAmount: 7n,
+        nextCollectDueDate: 1234,
+        nextCosignDueDate: 5678,
+        pendingCosignLocksById: new Map([[11, { targetValue: 50n }]]),
+      }),
+    ).getNotice();
+    expect(getCollectAlertNotice({ vault, isCollecting: false })).toMatchObject({
+      earningsAmountMicrogons: 42n,
+      signatureCount: 1,
+      nextCollectDueDate: 1234,
+      nextCosignDueDate: 5678,
+      amountAtRiskMicrogons: 57n,
+    });
+  });
+});
 
 describe('VaultCollectBuilder.getNotice', () => {
   it('keeps the collect plan visible while a collect step is in flight', () => {
@@ -214,7 +316,8 @@ describe('AppVaultOperator vault alert poller', () => {
         return { waitForPostProcessing: Promise.resolve() };
       });
     const actor = Object.assign(Object.create(AppVaultOperator.prototype), {
-      myVault: { subscribe, collectBuilder, collect },
+      myVault: { subscribe, collectBuilder },
+      collect: { collectVault: collect },
     }) as AppVaultOperator;
 
     const abortController = new AbortController();

@@ -5,50 +5,46 @@
     :showCloseIcon="true"
     :title="overlayTitle"
     @close="closeOverlay"
-    class="">
+    class="w-9/12 text-[#505050]">
+    <template #title>
+      <span class="grow px-5 pt-1 text-[#505050]">{{ overlayTitle }}</span>
+    </template>
     <template #default="{ floatingZIndex }">
-      <div box class="flex flex-col gap-y-6 px-5 py-3">
+      <div box class="flex flex-col gap-y-6 px-8 py-5 text-base">
       <div
         v-if="!showCollectSection && !showMintingAuthorizeSection"
-        class="rounded-md border border-slate-200 bg-slate-50 px-4 py-5 text-sm text-slate-600">
+        class="rounded-md border border-slate-200 bg-slate-50 px-4 py-5 text-slate-600">
         No vault actions are currently available.
       </div>
 
       <section v-if="showCollectSection" class="flex flex-col gap-y-3">
-        <p v-if="myVault.data.bitcoinCosignRefreshError" class="text-argon-error text-sm">{{ myVault.data.bitcoinCosignRefreshError }} Last displayed requests are preserved.</p>
-        <p v-if="cooperativeReleases.data.refreshError" class="text-argon-error text-sm">{{ cooperativeReleases.data.refreshError }}</p>
-        <div v-if="collectRevenue">
-          <p>
-            Your vault has
-            <strong>{{ microgonToMoneyNm(collectRevenue).formatCurrency(currency.symbol) }}</strong>
-            in uncollected revenue.
-            <CountdownClock :time="nextCollectDueDate" v-slot="{ hours, minutes, days, seconds }">
-              <template v-if="hours || minutes || days || seconds">
-                You must collect this within
-                <span>
-                  <span v-if="days > 0">{{ days }} day{{ days === 1 ? '' : 's' }}</span>
-                  <span v-else-if="hours || minutes > 0">
-                    <span class="mr-2" v-if="hours">{{ hours }} hour{{ hours === 1 ? '' : 's' }}</span>
-                    <span v-if="minutes">{{ minutes }} minute{{ minutes === 1 ? '' : 's' }}</span>
-                  </span>
-                  <span v-else-if="seconds">{{ seconds }} second{{ seconds === 1 ? '' : 's' }}</span>
-                </span>;
-                if not,
-                <strong>{{ microgonToMoneyNm(myVault.data.expiringCollectAmount).formatCurrency(currency.symbol) }}</strong>
-                will be lost forever.
-              </template>
-            </CountdownClock>
-            Collected revenue will be deposited into your Internal App Wallet.
-          </p>
-        </div>
+        <p v-if="myVault.data.bitcoinCosignRefreshError" class="text-argon-error">{{ myVault.data.bitcoinCosignRefreshError }} Last displayed requests are preserved.</p>
+        <p v-if="cooperativeReleases.data.refreshError" class="text-argon-error">{{ cooperativeReleases.data.refreshError }}</p>
+        <CountdownClock v-if="showExpiryWarning" :time="nextCollectDueDate" v-slot="{ hours, minutes, days, seconds }">
+          <div v-if="hours || minutes || days || seconds" role="alert" class="flex items-center rounded border border-yellow-400/70 bg-yellow-100 px-3 py-3 text-yellow-900">
+            <AlertIcon class="mr-2 h-4 shrink-0 text-yellow-700" aria-hidden="true" />
+            <p>
+              {{ currency.symbol }}{{ microgonToMoneyNm(myVault.data.expiringCollectAmount).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00') }}
+              in potential vault revenue expires in
+              <span>
+                <span v-if="days > 0">{{ days }} day{{ days === 1 ? '' : 's' }}</span>
+                <span v-else-if="hours || minutes > 0">
+                  <span class="mr-2" v-if="hours">{{ hours }} hour{{ hours === 1 ? '' : 's' }}</span>
+                  <span v-if="minutes">{{ minutes }} minute{{ minutes === 1 ? '' : 's' }}</span>
+                </span>
+                <span v-else-if="seconds">{{ seconds }} second{{ seconds === 1 ? '' : 's' }}</span>
+              </span>.
+            </p>
+          </div>
+        </CountdownClock>
 
-        <p v-if="manualPendingCosignCount">
+        <p v-if="(collectNotice?.signatureCount ?? 0)">
           <strong>
-            {{ manualPendingCosignCount }} transaction{{ manualPendingCosignCount === 1 ? '' : 's' }}
+            {{ (collectNotice?.signatureCount ?? 0) }} transaction{{ (collectNotice?.signatureCount ?? 0) === 1 ? '' : 's' }}
           </strong>{{ ' ' }}
-          <template v-if="collectRevenue > 0n">will be cosigned when you collect.</template>
+          <template v-if="(collectNotice?.collectRevenue ?? 0n) > 0n">will be cosigned when you collect.</template>
           <template v-else>will be cosigned.</template>
-          <template v-if="manualPendingCosignSum > 0n">
+          <template v-if="(collectNotice?.signaturePenalty ?? 0n) > 0n">
             Failure to do so within
             <CountdownClock :time="nextCosignDueDate" v-slot="{ hours, minutes, days }">
               <span v-if="days > 0">{{ days }} day{{ days === 1 ? '' : 's' }}</span>
@@ -60,16 +56,26 @@
             will result in your vault forfeiting
             <strong>
               {{ currency.symbol
-              }}{{ microgonToMoneyNm(manualPendingCosignSum).format('0,0.00') }}
+              }}{{ microgonToMoneyNm((collectNotice?.signaturePenalty ?? 0n)).format('0,0.00') }}
             </strong>
             in securitization.
           </template>
         </p>
 
+        <CollectEarnings
+          v-if="earnings.isSupported"
+          :amounts="collectedAmounts ?? submittedAmounts ?? earnings.available"
+          :collected="!!collectedAmounts"
+          :payments="collectionView.payments"
+          :groups="collectionView.groups"
+          :accountSnapshot="collectionView.accountSnapshot"
+          :hasPoolPositions="earnings.hasPoolPositions"
+          :argonotPriceMicrogons="collectionView.argonotPriceMicrogons"
+        />
+
         <details
           v-if="bitcoinSigningRequests.length"
-          :open="bitcoinSigningRequests.some(request => request.mailbox?.verificationError)"
-          class="text-sm">
+          :open="bitcoinSigningRequests.some(request => request.mailbox?.verificationError)">
           <summary class="cursor-pointer underline decoration-dotted underline-offset-2">View cosigning requests</summary>
           <div class="mt-3 flex max-h-96 flex-col gap-3 overflow-y-auto">
             <div
@@ -96,18 +102,18 @@
           type="button"
           :disabled="cooperativeReleases.data.isRefreshing || isCollectBusy"
           @click="cooperativeReleases.refresh({ vaultId: myVault.vaultId!, server: getServerApiClient() })"
-          class="text-argon-600 self-start cursor-pointer text-sm underline disabled:cursor-default disabled:opacity-40">
+          class="text-argon-600 self-start cursor-pointer underline disabled:cursor-default disabled:opacity-40">
           <template v-if="cooperativeReleases.data.isRefreshing">Checking Bitcoin returns...</template>
           <template v-else>Retry verification</template>
         </button>
 
-        <p v-if="cooperativeReleases.data.deliveryMessage" class="text-sm text-slate-600">{{ cooperativeReleases.data.deliveryMessage }}</p>
+        <p v-if="cooperativeReleases.data.deliveryMessage" class="text-slate-600">{{ cooperativeReleases.data.deliveryMessage }}</p>
 
         <div
-          v-if="councilApprovalCount"
-          class="rounded-md bg-slate-50 px-4 py-3 text-sm text-slate-700">
+          v-if="(collectNotice?.councilApprovalCount ?? 0)"
+          class="rounded-md bg-slate-50 px-4 py-3 text-slate-700">
           <p>
-            <template v-if="collectRevenue || manualPendingCosignCount">This transaction will also record </template>
+            <template v-if="(collectNotice?.collectRevenue ?? 0n) || (collectNotice?.signatureCount ?? 0)">This transaction will also record </template>
             <template v-else>The next transaction will record </template>
             <PopoverRoot v-if="myVault.globalCouncil.data.pendingApprovals.length" as="span">
               <PopoverTrigger as-child>
@@ -115,7 +121,7 @@
                   type="button"
                   class="focus-visible:ring-argon-500 inline cursor-pointer appearance-none rounded-sm bg-transparent p-0 text-left text-inherit underline decoration-dotted underline-offset-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-1">
                   <strong>
-                    {{ councilApprovalCount }} council approval{{ councilApprovalCount === 1 ? '' : 's' }}
+                    {{ (collectNotice?.councilApprovalCount ?? 0) }} council approval{{ (collectNotice?.councilApprovalCount ?? 0) === 1 ? '' : 's' }}
                   </strong>
                 </button>
               </PopoverTrigger>
@@ -127,10 +133,10 @@
                   :collisionPadding="24"
                   :avoidCollisions="true"
                   :style="{ zIndex: floatingZIndex }"
-                  class="relative w-[min(520px,calc(100vw-2rem))] rounded-lg border border-gray-300 bg-white text-left text-sm text-slate-700 shadow-lg">
+                  class="relative w-[min(520px,calc(100vw-2rem))] rounded-lg border border-gray-300 bg-white text-left text-base text-slate-700 shadow-lg">
                   <PopoverPanelArrow />
                   <div class="max-h-[min(420px,calc(100vh-3rem))] overflow-y-auto px-5 py-4">
-                    <h2 class="mb-3 text-lg font-bold text-slate-800">Pending Ethereum Gateway Updates</h2>
+                    <h2 class="mb-3 text-base font-bold text-slate-800">Pending Ethereum Gateway Updates</h2>
                     <div class="flex flex-col gap-3">
                       <div
                         v-for="approval in myVault.globalCouncil.data.pendingApprovals"
@@ -163,25 +169,26 @@
               </PopoverPortal>
             </PopoverRoot>
             <strong v-else>
-              {{ councilApprovalCount }} council approval{{ councilApprovalCount === 1 ? '' : 's' }}
+              {{ (collectNotice?.councilApprovalCount ?? 0) }} council approval{{ (collectNotice?.councilApprovalCount ?? 0) === 1 ? '' : 's' }}
             </strong>
             for pending Ethereum gateway updates.
           </p>
         </div>
 
-        <div v-if="collectError" class="border-argon-error/30 bg-argon-error/5 text-argon-error rounded-md border px-4 py-3 text-sm">
+        <div v-if="collectError" class="border-argon-error/30 bg-argon-error/5 text-argon-error rounded-md border px-4 py-3">
           {{ collectError }}
         </div>
 
-        <button
-          @click="submitCollect"
-          :disabled="isCollectBusy || !hasCollectWork || myVault.data.isRefreshingBitcoinCosigns"
-          class="bg-argon-600 hover:bg-argon-700 mt-2 mb-1 cursor-pointer rounded-md px-6 py-2 text-lg font-bold text-white disabled:cursor-default disabled:opacity-40">
-          {{ collectButtonLabel }}
-        </button>
+        <div v-if="!isCollectBusy" class="sticky bottom-0 z-10 flex items-center justify-end gap-x-3 bg-white py-3">
+          <button type="button" @click="closeOverlay" class="cursor-pointer rounded-md border border-[#999] px-10 py-3 hover:bg-[#f5f5f5]">{{ collectedAmounts ? 'Close' : 'Cancel' }}</button>
+          <button v-if="!collectedAmounts || hasCollectWork || collectError" @click="submitCollect" :disabled="!hasCollectWork || myVault.data.isRefreshingBitcoinCosigns" class="min-w-64 cursor-pointer rounded-md bg-[#af17c8] px-10 py-3 text-base font-bold text-white hover:brightness-95 disabled:cursor-default disabled:opacity-40">
+            <template v-if="collectButtonLabel === 'Collect'">Collect Into <span class="font-light">Internal App Wallet</span></template>
+            <template v-else>{{ collectButtonLabel }}</template>
+          </button>
+        </div>
 
         <div v-if="showCollectProgress" class="rounded-md border border-slate-200 bg-slate-50 px-4 py-4">
-          <div class="mb-3 text-sm font-semibold text-slate-700">
+          <div class="mb-3 font-semibold text-slate-700">
             {{
               activeCollectTransactionCount <= 1
                 ? 'Submitting 1 transaction...'
@@ -191,33 +198,36 @@
 
           <ProgressBar :progress="collectProgressPct" :showLabel="false" class="h-4" />
 
-          <div class="mt-3 text-sm text-slate-500">
+          <div class="mt-3 text-slate-500">
             {{ collectProgressLabel || 'Preparing transaction...' }}
           </div>
+          <p v-if="isCollectBusy" class="mt-1 text-slate-400">
+            You can close this window without stopping the transaction.
+          </p>
         </div>
       </section>
 
       <section v-if="showMintingAuthorizeSection" class="flex flex-col gap-y-3 border-t border-slate-200 pt-6">
         <div>
-          <div class="text-lg font-semibold text-slate-800">Authorize Crosschain Transfers</div>
-          <p v-if="isMintingAuthorizeBusy && pendingAuthorizedTransferCount > 0" class="mt-2 text-sm text-slate-600">
+          <div class="text-base font-semibold text-slate-800">Authorize Crosschain Transfers</div>
+          <p v-if="isMintingAuthorizeBusy && (collectNotice?.pendingAuthorizedTransferCount ?? 0) > 0" class="mt-2 text-slate-600">
             Authorizing
             <strong>
-              {{ pendingAuthorizedTransferCount }} crosschain transfer{{
-                pendingAuthorizedTransferCount === 1 ? '' : 's'
+              {{ (collectNotice?.pendingAuthorizedTransferCount ?? 0) }} crosschain transfer{{
+                (collectNotice?.pendingAuthorizedTransferCount ?? 0) === 1 ? '' : 's'
               }}
             </strong>
-            <template v-if="pendingAuthorizedTransferRewardAmount > 0n">
+            <template v-if="(collectNotice?.pendingAuthorizedTransferRewardAmount ?? 0n) > 0n">
               for
               <strong>
                 {{ currency.symbol
-                }}{{ microgonToMoneyNm(pendingAuthorizedTransferRewardAmount).format('0,0.00') }}
+                }}{{ microgonToMoneyNm((collectNotice?.pendingAuthorizedTransferRewardAmount ?? 0n)).format('0,0.00') }}
               </strong>.
             </template>
             <span v-else>.</span>
           </p>
 
-          <p v-else-if="mintingAuthorizeOpportunityCount > 0" class="mt-2 text-sm text-slate-600">
+          <p v-else-if="mintingAuthorizeOpportunityCount > 0" class="mt-2 text-slate-600">
             You have
             <PopoverRoot v-if="myVault.mintingAuthorities.data.pendingMintingAuthorizations.length" as="span">
               <PopoverTrigger as-child>
@@ -239,11 +249,11 @@
                   :collisionPadding="24"
                   :avoidCollisions="true"
                   :style="{ zIndex: floatingZIndex }"
-                  class="relative w-2xl max-w-[calc(100vw-2rem)] rounded-lg border border-gray-300 bg-white text-left text-sm text-slate-700 shadow-lg">
+                  class="relative w-2xl max-w-[calc(100vw-2rem)] rounded-lg border border-gray-300 bg-white text-left text-base text-slate-700 shadow-lg">
                   <PopoverPanelArrow />
                   <div class="max-h-[min(480px,calc(100vh-3rem))] overflow-y-auto px-5 py-4">
                     <div class="mb-3">
-                      <h2 class="text-lg font-bold text-slate-800">Crosschain Authorizations</h2>
+                      <h2 class="text-base font-bold text-slate-800">Crosschain Authorizations</h2>
                       <p class="text-slate-500">Click a transfer for details.</p>
                     </div>
                     <div class="overflow-hidden rounded-md border border-slate-200">
@@ -263,13 +273,13 @@
                                 compact
                               />
                             </div>
-                            <div class="mt-0.5 text-sm text-slate-500">Waiting for your minting-authority signature</div>
+                            <div class="mt-0.5 text-slate-500">Waiting for your minting-authority signature</div>
                           </div>
                           <div class="shrink-0 text-right">
                             <div class="font-mono font-semibold text-slate-700">
                               {{ formatTokenAmount(authorization.finalizeRequest.amount, authorization.moveToken) }}
                             </div>
-                            <div class="mt-0.5 text-xs text-slate-500">
+                            <div class="mt-0.5 text-slate-500">
                               {{ formatTokenAmount(authorization.mintingAuthorityTipShare, authorization.moveToken) }} tip
                             </div>
                           </div>
@@ -312,30 +322,30 @@
 
           <p
             v-if="!isMintingAuthorizeBusy && mintingAuthorizeOpportunityCount === 0"
-            class="mt-2 text-sm text-slate-600">
+            class="mt-2 text-slate-600">
             No crosschain authorizations are currently available.
           </p>
         </div>
 
         <div
           v-if="mintingAuthorizeUpdateMessage"
-          class="border-argon-100 bg-argon-20 text-argon-800 rounded-md border px-4 py-3 text-sm">
+          class="border-argon-100 bg-argon-20 text-argon-800 rounded-md border px-4 py-3">
           {{ mintingAuthorizeUpdateMessage }}
         </div>
 
-        <div v-if="mintingAuthorizeError" class="border-argon-error/30 bg-argon-error/5 text-argon-error rounded-md border px-4 py-3 text-sm">
+        <div v-if="mintingAuthorizeError" class="border-argon-error/30 bg-argon-error/5 text-argon-error rounded-md border px-4 py-3">
           {{ mintingAuthorizeError }}
         </div>
 
         <button
           @click="submitMintingAuthorize"
-          :disabled="isMintingAuthorizeBusy || authorizedTransferCount === 0"
-          class="bg-argon-600 hover:bg-argon-700 mt-2 mb-1 cursor-pointer rounded-md px-6 py-2 text-lg font-bold text-white disabled:cursor-default disabled:opacity-40">
+          :disabled="isMintingAuthorizeBusy || (collectNotice?.authorizedTransferCount ?? 0) === 0"
+          class="bg-argon-600 hover:bg-argon-700 mt-2 mb-1 cursor-pointer rounded-md px-6 py-2 text-base font-bold text-white disabled:cursor-default disabled:opacity-40">
           {{ mintingAuthorizeButtonLabel }}
         </button>
 
         <div v-if="showMintingAuthorizeProgress" class="rounded-md border border-slate-200 bg-slate-50 px-4 py-4">
-          <div class="mb-3 text-sm font-semibold text-slate-700">
+          <div class="mb-3 font-semibold text-slate-700">
             {{
               activeMintingAuthorizeTransactionCount === 1
                 ? 'Submitting crosschain authorization on Argon...'
@@ -345,7 +355,7 @@
 
           <ProgressBar :progress="mintingAuthorizeProgressPct" :showLabel="false" class="h-4" />
 
-          <div class="mt-3 text-sm text-slate-500">
+          <div class="mt-3 text-slate-500">
             {{ mintingAuthorizeProgressLabel || 'Preparing transaction...' }}
           </div>
         </div>
@@ -360,7 +370,13 @@ import { getServerApiClient } from '../stores/server.ts';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
-import { MICROGONS_PER_ARGON, MICRONOTS_PER_ARGONOT, MoveTo, MoveToken } from '@argonprotocol/apps-core';
+import {
+  MICROGONS_PER_ARGON,
+  MICRONOTS_PER_ARGONOT,
+  MoveToken,
+  collectCategories,
+  emptyCollectAmounts,
+} from '@argonprotocol/apps-core';
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
 import CountdownClock from '../components/CountdownClock.vue';
 import CrosschainActivityDetails from '../components/CrosschainActivityDetails.vue';
@@ -375,9 +391,20 @@ import ProgressBar from '../components/ProgressBar.vue';
 import OverlayBase from './OverlayBase.vue';
 import { useCertificationController } from '../stores/certificationController.ts';
 import { getActiveTransactionInfos, trackTransactionProgress } from '../lib/TransactionProgress.ts';
-import type { TransactionInfo } from '../lib/TransactionInfo.ts';
+import { getTransactionFailureMessage, type TransactionInfo } from '../lib/TransactionInfo.ts';
 import type { IMintingAuthorityAuthorizeMetadata } from '../lib/MintingAuthorities.ts';
 import type { IVaultCollectMetadata } from '../lib/VaultCollectBuilder.ts';
+import CollectEarnings from '../components/CollectEarnings.vue';
+import AlertIcon from '../assets/alert.svg?component';
+import { getCollect, useEarnings } from '../stores/earnings.ts';
+import { getTransactionTracker } from '../stores/transactions.ts';
+import { sumCollectedEarnings } from '@argonprotocol/apps-core';
+import { getMiningFrames } from '../stores/mainchain.ts';
+import { compareReturnLocations } from '../lib/financials/collections.ts';
+import type { ICollectPayment } from '../lib/financials/CollectionEarnings.ts';
+import type { IFinancialGroupSummary } from '../interfaces/IFinancialPosition.ts';
+import type { IArgonAccountSnapshot } from '../lib/WalletsForArgon.ts';
+import { useFinancials } from '../stores/financials.ts';
 
 dayjs.extend(utc);
 
@@ -386,6 +413,90 @@ const emit = defineEmits<{
 }>();
 
 const myVault = getMyVault();
+const earnings = useEarnings();
+const financials = useFinancials();
+const transactionTracker = getTransactionTracker();
+const submitted = Vue.shallowRef<{
+  payments: ICollectPayment[];
+  groups: readonly IFinancialGroupSummary[];
+  accountSnapshot?: IArgonAccountSnapshot;
+  argonotPriceMicrogons?: bigint;
+}>();
+const previewPayments = Vue.computed<ICollectPayment[]>(() => {
+  if (!earnings.observation) return [];
+  const { observedAt: blockTime, blockNumber } = earnings.observation;
+  let frameId: number | undefined;
+  if (blockNumber !== undefined) {
+    frameId = getMiningFrames().frames.findLast(
+      frame => frame.firstBlockNumber !== null && frame.firstBlockNumber <= blockNumber,
+    )?.frameId;
+  }
+  return earnings.accounts.map(({ address, earnings: accountEarnings }) => ({
+    account: address,
+    amounts: { ...accountEarnings!.available },
+    blockTime,
+    frameId,
+    hasMoreIndexedEarnings: accountEarnings!.hasMoreIndexedEarnings,
+  }));
+});
+const submittedAmounts = Vue.computed(() => {
+  if (!submitted.value) return;
+  const amounts = { ...emptyCollectAmounts() };
+  for (const payment of submitted.value.payments) {
+    for (const category of collectCategories) amounts[category] += payment.amounts[category];
+  }
+  return amounts;
+});
+const collectionIds = Vue.ref<number[]>([]);
+const collectedAmounts = Vue.computed(() => {
+  const infos = transactionTracker.data.txInfos.filter(info => collectionIds.value.includes(info.tx.id));
+  if (!infos.length || infos.some(info => !info.tx.isFinalized && !getTransactionFailureMessage(info))) return;
+  const finalized = infos.filter(info => info.tx.isFinalized);
+  if (!finalized.length) return;
+  const amounts = sumCollectedEarnings(finalized.flatMap(info => info.txResult.events));
+  return amounts;
+});
+
+const collectionReceipts = Vue.computed(() => {
+  const transactions = transactionTracker.data.txInfos.filter(info => collectionIds.value.includes(info.tx.id));
+  return earnings.collectionHistory.filter(receipt =>
+    transactions.some(
+      info => info.tx.blockHeight === receipt.blockNumber && info.tx.blockExtrinsicIndex === receipt.extrinsicIndex,
+    ),
+  );
+});
+const collectionView = Vue.computed(() => {
+  const preview = submitted.value ?? {
+    payments: previewPayments.value,
+    groups: financials.financialPositionAggregate.groups,
+    accountSnapshot: financials.accountSnapshot,
+    argonotPriceMicrogons: earnings.argonotPriceMicrogons,
+  };
+  if (!collectedAmounts.value) return preview;
+  const receipts = collectionReceipts.value.toSorted(compareReturnLocations);
+  const amounts = { ...emptyCollectAmounts() };
+  const byAccount = new Map<string, ICollectPayment>();
+  for (const receipt of receipts) {
+    const previous = byAccount.get(receipt.account);
+    const accountAmounts = { ...(previous?.amounts ?? emptyCollectAmounts()) };
+    for (const category of collectCategories) {
+      accountAmounts[category] += receipt.amounts[category];
+      amounts[category] += receipt.amounts[category];
+    }
+    byAccount.set(receipt.account, {
+      ...receipt,
+      amounts: accountAmounts,
+      receipts: [...(previous?.receipts ?? []), receipt],
+    });
+  }
+  if (collectCategories.some(category => amounts[category] !== collectedAmounts.value![category])) return preview;
+  return {
+    ...preview,
+    payments: [...byAccount.values()],
+    groups: financials.financialPositionAggregate.groups,
+    accountSnapshot: financials.accountSnapshot,
+  };
+});
 const cooperativeReleases = myVault.bitcoinLocks.cooperativeReleases;
 const crosschainHistory = getCrosschainHistory();
 const currency = getCurrency();
@@ -415,17 +526,9 @@ Vue.onMounted(() => {
   if (myVault.vaultId) void cooperativeReleases.refresh({ vaultId: myVault.vaultId, server: getServerApiClient() });
 });
 
-const collectRevenue = Vue.ref(0n);
-const councilApprovalCount = Vue.ref(0);
-const authorizedTransferCount = Vue.ref(0);
-const authorizedTransferRewardAmount = Vue.ref(0n);
-const pendingAuthorizedTransferCount = Vue.ref(0);
-const pendingAuthorizedTransferRewardAmount = Vue.ref(0n);
-const manualPendingCosignCount = Vue.ref(0);
-const manualPendingCosignSum = Vue.ref(0n);
-const nextCollectDueDate = Vue.ref(dayjs.utc(0));
-const nextCosignDueDate = Vue.ref(dayjs.utc(0));
-const registeredMintingAuthorityCount = Vue.ref(0);
+const collectNotice = Vue.computed(() => myVault.collectBuilder.getNotice());
+const nextCollectDueDate = Vue.computed(() => dayjs.utc(collectNotice.value?.nextCollectDueDate ?? 0));
+const nextCosignDueDate = Vue.computed(() => dayjs.utc(collectNotice.value?.nextCosignDueDate ?? 0));
 
 const isSubmittingCollect = Vue.ref(false);
 const collectProgressPct = Vue.ref(0);
@@ -445,7 +548,7 @@ const latestMyPendingBitcoinCosignTxInfo = Vue.computed(() => {
 });
 
 const activeCollectTxInfos = Vue.computed(() => {
-  const txInfos: TransactionInfo[] = [];
+  const txInfos: TransactionInfo[] = [...earnings.pendingCollections];
   const pendingCollectTxInfo = myVault.data.pendingCollectTxInfo;
   if (pendingCollectTxInfo && !pendingCollectTxInfo.isPostProcessed) {
     txInfos.push(pendingCollectTxInfo);
@@ -478,11 +581,24 @@ const activeCollectActionType = Vue.computed<IVaultCollectMetadata['actionType']
 });
 
 const hasCollectWork = Vue.computed(() => {
-  return collectRevenue.value > 0n || manualPendingCosignCount.value > 0 || councilApprovalCount.value > 0;
+  return (
+    earnings.hasEarnings ||
+    earnings.failedCollections.length > 0 ||
+    (collectNotice.value?.collectRevenue ?? 0n) > 0n ||
+    (collectNotice.value?.signatureCount ?? 0) > 0 ||
+    (collectNotice.value?.councilApprovalCount ?? 0) > 0
+  );
 });
 
 const isCollectBusy = Vue.computed(() => {
   return isSubmittingCollect.value || activeCollectTxInfos.value.length > 0 || cooperativeReleases.data.isSigning;
+});
+
+const showExpiryWarning = Vue.computed(() => {
+  if ((collectNotice.value?.collectRevenue ?? 0n) <= 0n || myVault.data.expiringCollectAmount <= 0n) return false;
+  if (!submitted.value) return true;
+  if (isCollectBusy.value || collectedAmounts.value?.vaultEarnings) return false;
+  return !!collectError.value;
 });
 
 const isMintingAuthorizeBusy = Vue.computed(() => {
@@ -490,7 +606,7 @@ const isMintingAuthorizeBusy = Vue.computed(() => {
 });
 
 const showCollectSection = Vue.computed(() => {
-  if (hasCollectWork.value || isCollectBusy.value) return true;
+  if (earnings.isSupported || hasCollectWork.value || isCollectBusy.value) return true;
 
   if (myVault.data.isRefreshingBitcoinCosigns || cooperativeReleases.data.isRefreshing) return true;
 
@@ -503,8 +619,8 @@ const showCollectSection = Vue.computed(() => {
 
 const showMintingAuthorizeSection = Vue.computed(() => {
   return (
-    registeredMintingAuthorityCount.value > 0 &&
-    (authorizedTransferCount.value > 0 ||
+    myVault.mintingAuthorities.data.authorities.length > 0 &&
+    ((collectNotice.value?.authorizedTransferCount ?? 0) > 0 ||
       isMintingAuthorizeBusy.value ||
       !!mintingAuthorizeError.value ||
       !!mintingAuthorizeUpdateMessage.value)
@@ -512,7 +628,7 @@ const showMintingAuthorizeSection = Vue.computed(() => {
 });
 
 const showCollectProgress = Vue.computed(() => {
-  return activeCollectTxInfos.value.length > 0 || collectProgressPct.value > 0;
+  return isCollectBusy.value || collectProgressPct.value > 0;
 });
 
 const showMintingAuthorizeProgress = Vue.computed(() => {
@@ -520,37 +636,49 @@ const showMintingAuthorizeProgress = Vue.computed(() => {
 });
 
 const mintingAuthorizeOpportunityCount = Vue.computed(() => {
-  return authorizedTransferCount.value;
+  return collectNotice.value?.authorizedTransferCount ?? 0;
 });
 
 const mintingAuthorizeRewardAmount = Vue.computed(() => {
-  return authorizedTransferRewardAmount.value;
+  return collectNotice.value?.authorizedTransferRewardAmount ?? 0n;
 });
 
 const overlayTitle = Vue.computed(() => {
+  if (earnings.isSupported) return 'Collect Your Earnings';
   if (isCollectBusy.value) {
     return getCollectActionTitle(activeCollectActionType.value);
   }
-  if (collectRevenue.value > 0n && manualPendingCosignCount.value > 0) {
+  if ((collectNotice.value?.collectRevenue ?? 0n) > 0n && (collectNotice.value?.signatureCount ?? 0) > 0) {
     return 'Collect Revenue and Cosign';
   }
-  if (collectRevenue.value > 0n) {
-    return 'Collect Revenue';
+  if ((collectNotice.value?.collectRevenue ?? 0n) > 0n) {
+    return 'Collect';
   }
   return 'Vault Approvals';
 });
 
 const collectButtonLabel = Vue.computed(() => {
-  if (isCollectBusy.value) {
-    return getCollectBusyLabel(activeCollectActionType.value);
+  if (earnings.failedCollections.length) return 'Retry Updating Results';
+  if (earnings.isSupported) return 'Collect';
+  if (
+    (collectNotice.value?.collectRevenue ?? 0n) > 0n &&
+    (collectNotice.value?.signatureCount ?? 0) === 0 &&
+    (collectNotice.value?.councilApprovalCount ?? 0) === 0
+  ) {
+    return 'Collect';
   }
-  if (collectRevenue.value > 0n && manualPendingCosignCount.value === 0 && councilApprovalCount.value === 0) {
-    return 'Collect Revenue';
-  }
-  if (collectRevenue.value === 0n && manualPendingCosignCount.value > 0 && councilApprovalCount.value === 0) {
+  if (
+    (collectNotice.value?.collectRevenue ?? 0n) === 0n &&
+    (collectNotice.value?.signatureCount ?? 0) > 0 &&
+    (collectNotice.value?.councilApprovalCount ?? 0) === 0
+  ) {
     return 'Cosign Bitcoin Transactions';
   }
-  if (collectRevenue.value === 0n && manualPendingCosignCount.value === 0 && councilApprovalCount.value > 0) {
+  if (
+    (collectNotice.value?.collectRevenue ?? 0n) === 0n &&
+    (collectNotice.value?.signatureCount ?? 0) === 0 &&
+    (collectNotice.value?.councilApprovalCount ?? 0) > 0
+  ) {
     return 'Approve Council Updates';
   }
   return 'Submit Vault Actions';
@@ -596,56 +724,28 @@ function formatTokenAmount(amount: bigint, moveToken: MoveToken.ARGN | MoveToken
   return `${value} ARGN`;
 }
 
-function syncNoticeState() {
-  const notice = myVault.collectBuilder.getNotice();
-  collectRevenue.value = notice?.collectRevenue ?? 0n;
-  councilApprovalCount.value = notice?.councilApprovalCount ?? 0;
-  authorizedTransferCount.value = notice?.authorizedTransferCount ?? 0;
-  authorizedTransferRewardAmount.value = notice?.authorizedTransferRewardAmount ?? 0n;
-  pendingAuthorizedTransferCount.value = notice?.pendingAuthorizedTransferCount ?? 0;
-  pendingAuthorizedTransferRewardAmount.value = notice?.pendingAuthorizedTransferRewardAmount ?? 0n;
-  manualPendingCosignCount.value = notice?.signatureCount ?? 0;
-  manualPendingCosignSum.value = notice?.signaturePenalty ?? 0n;
-  nextCollectDueDate.value = dayjs.utc(notice?.nextCollectDueDate ?? 0);
-  nextCosignDueDate.value = dayjs.utc(notice?.nextCosignDueDate ?? 0);
-  registeredMintingAuthorityCount.value = myVault.mintingAuthorities.data.authorities.length;
-}
-
-Vue.watch(
-  () => [
-    myVault.data.pendingCollectRevenue,
-    myVault.data.nextCollectDueDate,
-    myVault.data.nextCosignDueDate,
-    myVault.data.expiringCollectAmount,
-    myVault.globalCouncil.data.pendingApprovals.length,
-    myVault.mintingAuthorities.data.authorities.length,
-    myVault.mintingAuthorities.data.pendingMintingAuthorizations.length,
-    myVault.mintingAuthorities.data.pendingMintingAuthorizeTxInfosByTransferId.size,
-    myVault.data.pendingCosignLocksById.size,
-    myVault.data.pendingOrphanCosignCount,
-    myVault.data.pendingCosignLocksById,
-    myVault.data.pendingOrphanCosignRequests,
-    bitcoinSigningRequests.value,
-    myVault.data.myPendingBitcoinCosignTxInfosByLockId.size,
-  ],
-  () => {
-    syncNoticeState();
-  },
-  { immediate: true },
-);
-
 async function submitCollect() {
   if (isCollectBusy.value || !hasCollectWork.value) {
     return;
   }
 
   isSubmittingCollect.value = true;
-  autoCloseRequested.value = true;
+  autoCloseRequested.value = !earnings.isSupported;
+  if (!earnings.failedCollections.length || !submitted.value) {
+    submitted.value = {
+      payments: previewPayments.value,
+      groups: financials.financialPositionAggregate.groups,
+      accountSnapshot: financials.accountSnapshot,
+      argonotPriceMicrogons: earnings.argonotPriceMicrogons,
+    };
+  }
+  collectionIds.value = [];
   collectError.value = '';
   collectProgressLabel.value = 'Preparing transaction...';
 
   try {
-    await myVault.collect({ moveTo: MoveTo.DefaultArgon });
+    const transactions = await getCollect().collect(earnings.accounts);
+    collectionIds.value.push(...transactions.map(info => info.tx.id));
   } catch (error) {
     collectError.value = error instanceof Error ? error.message : `${error}`;
   } finally {
@@ -659,7 +759,7 @@ async function submitCollect() {
 }
 
 async function submitMintingAuthorize() {
-  if (isMintingAuthorizeBusy.value || authorizedTransferCount.value === 0) {
+  if (isMintingAuthorizeBusy.value || (collectNotice.value?.authorizedTransferCount ?? 0) === 0) {
     return;
   }
 
@@ -684,8 +784,12 @@ async function submitMintingAuthorize() {
 
 Vue.watch(
   activeCollectTxInfos,
-  (txInfos, _, onCleanup) => {
-    if (txInfos.length) autoCloseRequested.value = true;
+  (txInfos, previousTxInfos, onCleanup) => {
+    if (txInfos.length && !earnings.isSupported) autoCloseRequested.value = true;
+    const failure =
+      previousTxInfos
+        ?.map(info => getTransactionFailureMessage(info) ?? info.postProcessingError?.message)
+        .find(Boolean) ?? collectError.value;
 
     trackTransactionProgress({
       txInfos,
@@ -696,6 +800,7 @@ Vue.watch(
       error: collectError,
       onCleanup,
     });
+    if (failure) collectError.value = failure;
   },
   { immediate: true },
 );
@@ -732,8 +837,42 @@ Vue.watchEffect(() => {
   maybeCloseOverlay();
 });
 
+Vue.watch(
+  () => ({
+    transactions: [...activeCollectTxInfos.value, ...earnings.failedCollections],
+    observation: earnings.observation,
+    isSupported: earnings.isSupported,
+  }),
+  ({ transactions: tracked, observation, isSupported }) => {
+    if (!isSupported || !tracked.length) return;
+    for (const info of tracked) {
+      if (!collectionIds.value.includes(info.tx.id)) collectionIds.value.push(info.tx.id);
+    }
+    if (submitted.value || !observation) return;
+    const payments = previewPayments.value.map(payment => ({ ...payment, amounts: { ...payment.amounts } }));
+    for (const info of tracked) {
+      // A pre-inclusion snapshot still contains the claim; adding the receipt would count it twice.
+      if (info.tx.blockHeight === undefined || (earnings.observation?.blockNumber ?? -1) < info.tx.blockHeight)
+        continue;
+      for (const payment of payments) {
+        const included = sumCollectedEarnings(
+          info.txResult.events.filter(
+            event =>
+              event.section === 'treasuryPositions' &&
+              event.method === 'Collected' &&
+              event.data.account === payment.account,
+          ),
+        );
+        for (const category of collectCategories) payment.amounts[category] += included[category];
+      }
+    }
+    submitted.value ??= { ...collectionView.value, payments };
+  },
+  { immediate: true },
+);
+
 function maybeCloseOverlay() {
-  syncNoticeState();
+  if (earnings.isSupported) return;
 
   // Keep the overlay open until submitted transactions and Bitcoin signing finish.
   if (isCollectBusy.value || isMintingAuthorizeBusy.value) return;
@@ -743,10 +882,10 @@ function maybeCloseOverlay() {
 
   // Keep the overlay open while revenue, approvals, or signing requests remain.
   if (
-    collectRevenue.value !== 0n ||
-    manualPendingCosignCount.value !== 0 ||
-    councilApprovalCount.value !== 0 ||
-    authorizedTransferCount.value !== 0
+    (collectNotice.value?.collectRevenue ?? 0n) !== 0n ||
+    (collectNotice.value?.signatureCount ?? 0) !== 0 ||
+    (collectNotice.value?.councilApprovalCount ?? 0) !== 0 ||
+    (collectNotice.value?.authorizedTransferCount ?? 0) !== 0
   ) {
     return;
   }
@@ -770,25 +909,12 @@ function maybeCloseOverlay() {
 
 function getCollectActionTitle(actionType?: IVaultCollectMetadata['actionType']) {
   if (actionType === 'collectRevenue') {
-    return 'Collect Revenue';
+    return 'Collect';
   }
   if (actionType === 'cosignBitcoin') {
     return 'Cosign Bitcoin Transactions';
   }
   return 'Vault Approvals';
-}
-
-function getCollectBusyLabel(actionType?: IVaultCollectMetadata['actionType']) {
-  if (actionType === 'collectRevenue') {
-    return 'Collecting Revenue...';
-  }
-  if (actionType === 'cosignBitcoin') {
-    return 'Cosigning Bitcoin Transactions...';
-  }
-  if (actionType === 'approveCouncil') {
-    return 'Approving Council Updates...';
-  }
-  return 'Submitting...';
 }
 
 function getMintingAuthorizeCompletionMessage(txInfos: TransactionInfo[]) {

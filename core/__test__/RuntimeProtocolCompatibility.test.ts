@@ -1,16 +1,17 @@
 import { PriceIndex, getOfflineRegistry } from '@argonprotocol/mainchain';
 import BigNumber from 'bignumber.js';
 import { Metadata, TypeRegistry } from '@polkadot/types';
-import { decorateConstants, decorateStorage } from '@polkadot/types/metadata/decorate';
+import { decorateConstants, decorateExtrinsics, decorateStorage } from '@polkadot/types/metadata/decorate';
 import { StabilizerBuy, StabilizerBuysUnavailableError } from '../src/StabilizerBuy.ts';
 import { getBundledMetadata, runtimeClient } from '@argonprotocol/runtime-client';
 import { describe, expect, it } from 'vitest';
 import { BitcoinLock } from '../src/BitcoinLock.ts';
 import { BitcoinFission } from '../src/BitcoinFission.ts';
 import { Vault } from '../src/Vault.ts';
-import type { ArgonCurrentQueryClient } from '../src/MainchainClients.ts';
+import { TreasuryPositions } from '../src/TreasuryPositions.ts';
+import type { ArgonClient, ArgonCurrentQueryClient } from '../src/MainchainClients.ts';
 
-it('requires an upgrade before starting Stabilizer Buys on the deployed runtime', async () => {
+it('requires an upgrade before starting Stabilizer Buys on a runtime without the pallet', async () => {
   const registry = new TypeRegistry();
   const metadata = new Metadata(
     registry,
@@ -29,10 +30,10 @@ it('requires an upgrade before starting Stabilizer Buys on the deployed runtime'
 });
 
 // Only storage transport is replaced; both codecs and native decoding use shipped runtime metadata.
-describe.each([160, 161])('runtime %s protocol normalization', spec => {
-  const registry = spec === 161 ? getOfflineRegistry() : new TypeRegistry();
+describe.each([161, 162])('runtime %s protocol normalization', spec => {
+  const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
   let metadata: Metadata;
-  if (spec === 161) {
+  if (spec === 162) {
     metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
   } else {
     metadata = new Metadata(
@@ -48,7 +49,29 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
     fundHoldExtensions: { 144: 1n },
   };
 
-  it('preserves Lock coverage and quotes a Lock change only for selected Fissions on 160', async () => {
+  it('encodes linked collections without replacing the deployed vault call', async () => {
+    const client = runtimeClient({
+      registry,
+      query: decorateStorage(registry, metadata.asLatest, metadata.version),
+      tx: decorateExtrinsics(registry, metadata.asLatest, metadata.version),
+    }) as unknown as ArgonClient;
+    const account = registry.createType('AccountId32', ownerAccount).toString();
+    const collection = registry.createType('Call', TreasuryPositions.buildCollectTx(client, { vaultId: 7 }));
+    expect(collection.section).toBe(spec === 161 ? 'vaults' : 'treasuryPositions');
+    expect(collection.method).toBe('collect');
+    if (spec === 161) {
+      expect(collection.args[0].toString()).toBe('7');
+      expect(() => TreasuryPositions.buildCollectTx(client, { account })).toThrow('runtime upgrade');
+      await expect(new TreasuryPositions().readAccounts(client, [account])).resolves.toBeUndefined();
+      return;
+    }
+    const linkedCollection = registry.createType('Call', TreasuryPositions.buildCollectTx(client, { account }));
+    expect(linkedCollection.section).toBe('treasuryPositions');
+    expect(linkedCollection.method).toBe('collectFor');
+    expect(linkedCollection.args[0].toString()).toBe(account);
+  });
+
+  it('keeps Lock coverage separate from each Fission guarantee', async () => {
     const record = registry.createType('Option<PalletBitcoinLocksLockedBitcoin>', {
       vaultId: 7,
       ownerAccount,
@@ -56,12 +79,7 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
       fissionedSatoshis: 1n,
       fundingUtxos: new Map([[{ txid: `0x${'22'.repeat(32)}`, outputIndex: 0 }, 3n]]),
       cosignerGuarantee: guarantee,
-      securitizationBasis: guarantee.basis,
-      securitizationCoverageMicrogons: 31n,
-      securitizationRatio: 1_500_000_000_000_000_000n,
-      securitizationTick: 12,
-      fundHoldExtensions: guarantee.fundHoldExtensions,
-      securitizationHoldExpirationBitcoinHeight: spec === 160 ? 144 : null,
+      securitizationHoldExpirationBitcoinHeight: null,
     });
     const client = runtimeClient({
       registry,
@@ -69,12 +87,12 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
     }) as unknown as ArgonCurrentQueryClient;
     const lock = await BitcoinLock.get(client, 4);
 
-    expect(lock?.securitizedSatoshis).toBe(spec === 160 ? 3n : 2n);
-    expect(lock?.securitizationCoverageMicrogons).toBe(spec === 160 ? 31n : 20n);
-    expect(lock?.securitizationCollateralMicrogons).toBe(spec === 160 ? 46n : 31n);
+    expect(lock?.securitizedSatoshis).toBe(2n);
+    expect(lock?.securitizationCoverageMicrogons).toBe(20n);
+    expect(lock?.securitizationCollateralMicrogons).toBe(31n);
     expect(lock?.securitizationTick).toBe(12);
-    expect(lock?.securitizationHoldExpirationBitcoinHeight).toBe(spec === 160 ? 144 : null);
-    if (spec === 161) expect(lock?.cosignerGuarantee).toEqual(guarantee);
+    expect(lock?.securitizationHoldExpirationBitcoinHeight).toBeNull();
+    expect(lock?.cosignerGuarantee).toEqual(guarantee);
 
     const priceIndex = new PriceIndex();
     priceIndex.argonUsdPrice = new BigNumber(1);
@@ -90,17 +108,6 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
       liquidityPromised: 10n,
       ratchetNumber: 0,
     });
-    expect(
-      BitcoinLock.calculateResecuritizationForRatchet({
-        lockId: 4,
-        lock: (await client.query.bitcoinLocks.locksById(4))!,
-        lockFissions: [fission],
-        selectedFissionIds: new Set([99]),
-        microgonsAtTargetPerBtc: 2_000_000_000n,
-        priceIndex,
-      }),
-    ).toBeUndefined();
-
     const lockChange = BitcoinLock.calculateResecuritizationForRatchet({
       lockId: 4,
       lock: (await client.query.bitcoinLocks.locksById(4))!,
@@ -109,11 +116,7 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
       microgonsAtTargetPerBtc: 2_000_000_000n,
       priceIndex,
     });
-    if (spec === 160) {
-      expect(lockChange).toEqual({ satoshis: 1n, microgonsAtTargetPerBtc: 2_000_000_000n, increasesGuarantee: true });
-    } else {
-      expect(lockChange).toBeUndefined();
-    }
+    expect(lockChange).toBeUndefined();
   });
 
   it('retains full collateral while pending Bitcoin becomes partially funded', async () => {
@@ -121,10 +124,6 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
     const storage = {
       vaultId: 3,
       ownerAccount,
-      securitizationBasis: basis,
-      securitizationTick: 100,
-      securitizationCoverageMicrogons: 1_000_001n,
-      securitizationRatio: 1_000_000_000_000_000_000n,
       cosignerGuarantee: { basis, guaranteedMicrogons: 1_000_001n, fundHoldExtensions: {} },
     };
     let record = registry.createType('Option<PalletBitcoinLocksLockedBitcoin>', storage);
@@ -158,13 +157,8 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
       ownerAccount,
       fundedSatoshis: 100n,
       isFlexible: true,
-      securitizationBasis: basis,
-      securitizationTick: 12,
-      securitizationCoverageMicrogons: 100n,
-      securitizationRatio: 1_500_000_000_000_000_000n,
       cosignerGuarantee: { basis, guaranteedMicrogons: 100n, fundHoldExtensions: {} },
     });
-    const collateral = spec === 160 ? 150n : 100n;
     const client = runtimeClient({
       registry,
       consts: decorateConstants(registry, metadata.asLatest, metadata.version),
@@ -176,8 +170,8 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
               operatorAccountId: ownerAccount,
               securitization: 200n,
               securitizationTarget: 200n,
-              securitizationLocked: collateral,
-              flexibleSecuritizationLocked: collateral,
+              securitizationLocked: 100n,
+              flexibleSecuritizationLocked: 100n,
             }),
         },
       },
@@ -200,7 +194,7 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
     };
     const quote = BitcoinLock.quoteFissionCreation(quoteArgs);
     expect(quote).not.toHaveProperty('error');
-    expect(quote.maximumSatoshis).toBe(spec === 160 ? 0n : 100n);
+    expect(quote.maximumSatoshis).toBe(100n);
 
     const replacement = BitcoinLock.calculateResecuritizationCapacity({
       lockId: 4,
@@ -209,32 +203,30 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
       securitizedSatoshis: 100n,
       replacementCoverageMicrogons: 200n,
     });
-    expect(replacement.canAfford).toBe(spec === 161);
-    expect(replacement.projectedVault.securitizationLocked).toBe(spec === 160 ? 300n : 200n);
-    expect(replacement.projectedVault.flexibleSecuritizationLocked).toBe(spec === 160 ? 300n : 200n);
+    expect(replacement.canAfford).toBe(true);
+    expect(replacement.projectedVault.securitizationLocked).toBe(200n);
+    expect(replacement.projectedVault.flexibleSecuritizationLocked).toBe(200n);
 
-    if (spec === 161) {
-      vault.securitization = 175n;
-      expect(BitcoinLock.quoteFissionCreation(quoteArgs)).toMatchObject({
-        fission: { satoshis: 75n },
-        maximumSatoshis: 75n,
-        projectedVault: { securitizationLocked: 175n, flexibleSecuritizationLocked: 175n },
-      });
+    vault.securitization = 175n;
+    expect(BitcoinLock.quoteFissionCreation(quoteArgs)).toMatchObject({
+      fission: { satoshis: 75n },
+      maximumSatoshis: 75n,
+      projectedVault: { securitizationLocked: 175n, flexibleSecuritizationLocked: 175n },
+    });
 
-      vault.securitization = 100n;
-      expect(BitcoinLock.quoteFissionCreation(quoteArgs)).toMatchObject({
-        fission: { satoshis: 0n },
-        maximumSatoshis: 0n,
-      });
-    }
+    vault.securitization = 100n;
+    expect(BitcoinLock.quoteFissionCreation(quoteArgs)).toMatchObject({
+      fission: { satoshis: 0n },
+      maximumSatoshis: 0n,
+    });
 
     vault.securitization = 300n;
     vault.securitizationTarget = 300n;
     expect(BitcoinLock.quoteFissionCreation(quoteArgs)).toMatchObject({
       fission: { satoshis: 100n },
       projectedVault: {
-        securitizationLocked: spec === 160 ? 300n : 200n,
-        flexibleSecuritizationLocked: spec === 160 ? 300n : 200n,
+        securitizationLocked: 200n,
+        flexibleSecuritizationLocked: 200n,
       },
     });
     const affordable = BitcoinLock.calculateResecuritizationCapacity({
@@ -247,7 +239,7 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
     expect(affordable.canAfford).toBe(true);
   });
 
-  it.skipIf(spec !== 161)('checks selected amounts independently of an affordable Max', async () => {
+  it('checks selected amounts independently of an affordable Max', async () => {
     const storage = {
       vaultId: 7,
       ownerAccount,
@@ -325,14 +317,13 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
     });
   });
 
-  it('retains a Fission-owned guarantee only when the runtime assigns one', async () => {
+  it('retains the Fission-owned guarantee and ratchet price tick', async () => {
     const record = registry.createType('Option<PalletBitcoinFissionsFission>', {
       liquidId: 2,
       lockId: 4,
       satoshis: 30n,
       microgonsAtTargetPerBtc: 1_000_000_000n,
       liquidityPromised: 300n,
-      lastRatchetTick: 17,
       lastRatchetPriceTick: 17,
       cosignerGuarantee: { ...guarantee, basis: { ...guarantee.basis, satoshis: 30n }, guaranteedMicrogons: 300n },
     });
@@ -344,11 +335,10 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
 
     expect(fission?.liquidityPromised).toBe(300n);
     expect(fission?.lastRatchetTick).toBe(17);
-    if (spec === 160) expect(fission?.cosignerGuarantee).toBeUndefined();
-    else expect(fission?.cosignerGuarantee?.guaranteedMicrogons).toBe(300n);
+    expect(fission?.cosignerGuarantee?.guaranteedMicrogons).toBe(300n);
   });
 
-  it('uses the deployed ratio only where it exists when calculating operator capacity', async () => {
+  it('calculates operator capacity directly from securitization', async () => {
     const record = registry.createType('Option<ArgonPrimitivesVault>', {
       operatorAccountId: ownerAccount,
       securitization: 1_000n,
@@ -356,7 +346,6 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
       securitizationLocked: 400n,
       flexibleSecuritizationLocked: 100n,
       reservedSecuritizationSpace: 50n,
-      securitizationRatio: 1_500_000_000_000_000_000n,
     });
     const client = runtimeClient({
       registry,
@@ -365,14 +354,14 @@ describe.each([160, 161])('runtime %s protocol normalization', spec => {
     }) as unknown as ArgonCurrentQueryClient;
     const vault = await Vault.get(client, 7, 1_000);
 
-    expect(vault.bitcoinCapacityMicrogons()).toBe(spec === 160 ? 666n : 1_000n);
-    expect(vault.bitcoinCapacityMicrogons(900n)).toBe(spec === 160 ? 600n : 900n);
+    expect(vault.bitcoinCapacityMicrogons()).toBe(1_000n);
+    expect(vault.bitcoinCapacityMicrogons(900n)).toBe(900n);
     expect(vault.availableSecuritizationSpace(vault.operatorAccountId)).toBe(600n);
-    expect(vault.availableBitcoinSpace(vault.operatorAccountId)).toBe(spec === 160 ? 400n : 600n);
-    if (spec === 161) expect(vault.securitizationRatio).toBeUndefined();
+    expect(vault.availableBitcoinSpace(vault.operatorAccountId)).toBe(600n);
+    expect(vault.securitizationRatio).toBeUndefined();
 
     vault.reservedSecuritizationSpace = 200n;
-    expect(vault.availableBitcoinSpace(vault.operatorAccountId)).toBe(spec === 160 ? 333n : 500n);
-    expect(vault.availableBitcoinSpace(vault.operatorAccountId, true)).toBe(spec === 160 ? 400n : 600n);
+    expect(vault.availableBitcoinSpace(vault.operatorAccountId)).toBe(500n);
+    expect(vault.availableBitcoinSpace(vault.operatorAccountId, true)).toBe(600n);
   });
 });

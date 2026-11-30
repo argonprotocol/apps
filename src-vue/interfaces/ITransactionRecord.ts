@@ -4,6 +4,7 @@ export enum ExtrinsicType {
   VaultInitialAllocate = 'VaultInitialAllocate',
   VaultIncreaseAllocation = 'VaultIncreaseAllocation',
   VaultCollect = 'VaultCollect',
+  EarningsCollect = 'EarningsCollect',
   VaultSetCommittedArgonots = 'VaultSetCommittedArgonots',
   VaultSetBitcoinLockDelegate = 'VaultSetBitcoinLockDelegate',
   VaultTopUpBitcoinLockDelegate = 'VaultTopUpBitcoinLockDelegate',

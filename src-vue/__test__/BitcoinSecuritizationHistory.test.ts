@@ -146,7 +146,7 @@ describe('Bitcoin securitization history', () => {
     },
   );
 
-  it('records only Lock-directed fees when a batch also buys a Fission guarantee', async () => {
+  it.each([161, 162])('records only Lock-directed fees beside a Fission guarantee on runtime %s', async spec => {
     const db = await createTestDb();
     const lock = createCurrentLock({ ownerAccount, securityFees: 99n, securitizedSatoshis: 50n });
     const table = db.bitcoinSecuritizationHistoryTable;
@@ -156,26 +156,31 @@ describe('Bitcoin securitization history', () => {
       lock: { ...lock, securityFees: 10n },
       origin: 'created',
     });
+    const payment = (amount: bigint) => {
+      if (spec === 161) {
+        return historyEvent(spec, 'balances', 'TransferAndHold', {
+          source: ownerAccount,
+          dest: `0x${'22'.repeat(32)}`,
+          transferred: amount,
+          reason: { Vaults: 'PendingCollect' },
+        });
+      }
+      return historyEvent(spec, 'treasuryPositions', 'CollectAccrued', {
+        account: `0x${'22'.repeat(32)}`,
+        source: 'Vaults',
+        amount,
+      });
+    };
     const events = [
-      historyEvent(161, 'balances', 'TransferAndHold', {
-        source: ownerAccount,
-        dest: `0x${'22'.repeat(32)}`,
-        transferred: 5n,
-        reason: { Vaults: 'PendingCollect' },
-      }),
-      historyEvent(161, 'bitcoinLocks', 'BitcoinLockGuaranteeSet', {
+      payment(5n),
+      historyEvent(spec, 'bitcoinLocks', 'BitcoinLockGuaranteeSet', {
         accountId: ownerAccount,
         lockId: lock.lockId,
         vaultId: lock.vaultId,
         securitizationBasis: { satoshis: 150n, microgonsAtTargetPerBtc: 1_000n, tick: 200 },
       }),
-      historyEvent(161, 'balances', 'TransferAndHold', {
-        source: ownerAccount,
-        dest: `0x${'22'.repeat(32)}`,
-        transferred: 17n,
-        reason: { Vaults: 'PendingCollect' },
-      }),
-      historyEvent(161, 'bitcoinFissions', 'FissionCreated', {
+      payment(17n),
+      historyEvent(spec, 'bitcoinFissions', 'FissionCreated', {
         accountId: ownerAccount,
         fissionId: 21,
         liquidId: 12,
@@ -184,13 +189,8 @@ describe('Bitcoin securitization history', () => {
         microgonsAtTargetPerBtc: 1_000n,
         liquidityPromised: 1_000n,
       }),
-      historyEvent(161, 'balances', 'TransferAndHold', {
-        source: ownerAccount,
-        dest: `0x${'22'.repeat(32)}`,
-        transferred: 3n,
-        reason: { Vaults: 'PendingCollect' },
-      }),
-      historyEvent(161, 'bitcoinLocks', 'BitcoinLockGuaranteeSet', {
+      payment(3n),
+      historyEvent(spec, 'bitcoinLocks', 'BitcoinLockGuaranteeSet', {
         accountId: ownerAccount,
         lockId: lock.lockId,
         vaultId: lock.vaultId,
@@ -305,13 +305,8 @@ describe('Bitcoin securitization history', () => {
     expect(ordered.map(term => term.endBlockNumber)).toEqual([150, 200, undefined]);
 
     const earlierEvents = [
-      historyEvent(161, 'balances', 'TransferAndHold', {
-        source: ownerAccount,
-        dest: `0x${'22'.repeat(32)}`,
-        transferred: 3n,
-        reason: { Vaults: 'PendingCollect' },
-      }),
-      historyEvent(161, 'bitcoinLocks', 'BitcoinLockGuaranteeSet', {
+      payment(3n),
+      historyEvent(spec, 'bitcoinLocks', 'BitcoinLockGuaranteeSet', {
         accountId: ownerAccount,
         lockId: lock.lockId,
         vaultId: lock.vaultId,

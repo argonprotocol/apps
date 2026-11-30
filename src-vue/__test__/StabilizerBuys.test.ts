@@ -1,15 +1,21 @@
 import { maxUint128, toHex } from 'viem';
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { getBundledMetadata } from '@argonprotocol/runtime-client';
 import { createTypedEventEmitter, type BlockWatch, type IBlockHeaderInfo } from '@argonprotocol/apps-core';
 import { decorateStorage, decorateExtrinsics } from '@polkadot/types/metadata/decorate';
-import { Metadata } from '@polkadot/types';
+import { Metadata, TypeRegistry } from '@polkadot/types';
 import { computed, reactive } from 'vue';
 import { expect, it, vi } from 'vitest';
 import { StabilizerBuys } from '../lib/StabilizerBuys.ts';
 import { createTestDb } from './helpers/db.ts';
 
-it('preserves the published purchase snapshot through a failed refresh and updates mounted consumers on retry', async () => {
-  const registry = getOfflineRegistry();
+it.each([161, 162])('preserves the purchase snapshot through failed refresh and restart on runtime %s', async spec => {
+  const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
+  if (spec !== 162) {
+    registry.setMetadata(
+      new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1]),
+    );
+  }
   const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
   const storage = decorateStorage(registry, metadata.asLatest, metadata.version);
   const calls = decorateExtrinsics(registry, metadata.asLatest, metadata.version);
@@ -34,7 +40,21 @@ it('preserves the published purchase snapshot through a failed refresh and updat
     registry,
     query: {
       miningSlot: { nextFrameId: async () => registry.createType('u64', nextFrameId) },
+      treasuryPositions: {
+        positionsByAccount: async () =>
+          registry.createType('PalletTreasuryPositionsPosition', {
+            collectAccrued: { stabilizerBuyEarnings: payableReward },
+          }),
+      },
       stabilizerBuys: {
+        payoutStateByAccount: async () => {
+          if (spec !== 161) return;
+          return registry.createType('PalletStabilizerBuysAccountPayoutState', {
+            payableReward,
+            nextPayoutFrame: null,
+          });
+        },
+        liquidRepaysByAccountAndGatewayNonce: Object.assign(() => undefined, { entries: async () => [] }),
         bidsByAuction: Object.assign(() => undefined, {
           entries: async () => {
             if (bidsUnavailable) throw new Error('Bid RPC unavailable');
@@ -79,11 +99,7 @@ it('preserves the published purchase snapshot through a failed refresh and updat
             maturesAtFrame,
           });
         },
-        payoutStateByAccount: async () =>
-          registry.createType('PalletStabilizerBuysAccountPayoutState', {
-            payableReward,
-            nextPayoutFrame: null,
-          }),
+        nextSettlementFrameByAccount: async () => registry.createType('Option<u64>'),
       },
     },
   };
@@ -215,9 +231,13 @@ it('shows an upgrade requirement for an absent pallet and becomes available afte
         registry,
         query: {
           miningSlot,
+          treasuryPositions: {
+            positionsByAccount: async () => registry.createType('PalletTreasuryPositionsPosition'),
+          },
           stabilizerBuys: {
             buysByAccountAndFrame: Object.assign(() => undefined, { entries: async () => [] }),
-            payoutStateByAccount: async () => registry.createType('PalletStabilizerBuysAccountPayoutState'),
+            liquidRepaysByAccountAndGatewayNonce: Object.assign(() => undefined, { entries: async () => [] }),
+            nextSettlementFrameByAccount: async () => registry.createType('Option<u64>'),
           },
         },
       };

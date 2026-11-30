@@ -27,9 +27,11 @@ export enum AccountActivityKind {
   GatewayOperations = 1 << 13,
   /** Stabilizer purchase admission, reward bids, awards, and principal/reward payouts. */
   StabilizerBuy = 1 << 14,
+  /** Enrollment, continuation and earnings for stabilizer pool liquidity. */
+  StabilizerPool = 1 << 15,
 }
 
-export const ACCOUNT_ACTIVITY_DEFINITION_VERSION = 5;
+export const ACCOUNT_ACTIVITY_DEFINITION_VERSION = 6;
 
 export interface IAccountActivityQuery {
   afterBlock?: number;

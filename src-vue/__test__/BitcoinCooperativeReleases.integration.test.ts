@@ -1,3 +1,4 @@
+import { buildPriceIndexSubmitTx } from '@argonprotocol/apps-core';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import Path from 'node:path';
@@ -345,7 +346,8 @@ describe.skipIf(skipE2E).sequential('Bitcoin cooperative releases on real chains
       });
       const observation = await submitAndFinalize(
         client,
-        client.tx.priceIndex.submit(
+        buildPriceIndexSubmitTx(
+          client,
           {
             btcUsdPrice: toFixedNumber(prices.btcUsdPrice, 18),
             argonUsdPrice: toFixedNumber(prices.argonUsdPrice, 18),

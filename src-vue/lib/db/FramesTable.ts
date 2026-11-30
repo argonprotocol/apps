@@ -4,6 +4,7 @@ import { Currency, getPercent, MiningFrames, NetworkConfig } from '@argonprotoco
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { IDashboardFrameStats } from '../../interfaces/IMiningSeatStats.ts';
+import type { IFrameRecord } from '../../interfaces/db/IFrameRecord.ts';
 
 dayjs.extend(utc);
 
@@ -189,6 +190,13 @@ export class FramesTable extends BaseTable {
       WHERE id BETWEEN ? AND ?
       ORDER BY id ASC`,
       [frameId - range, frameId + range],
+    );
+    return convertFromSqliteFields(records, this.fieldTypes);
+  }
+
+  public async fetchFinancialArgonotPrices(): Promise<Pick<IFrameRecord, 'id' | 'microgonToArgonot'>[]> {
+    const records = await this.db.select<Pick<IFrameRecord, 'id' | 'microgonToArgonot'>[]>(
+      'SELECT id, microgonToArgonot FROM Frames WHERE isProcessed = 1 ORDER BY id',
     );
     return convertFromSqliteFields(records, this.fieldTypes);
   }

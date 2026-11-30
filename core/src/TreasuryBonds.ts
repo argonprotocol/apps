@@ -26,6 +26,27 @@ export interface IFrameBondLot {
 export type VaultBondState = NonNullable<RuntimeQueryResult<CurrentRuntimeQueries['treasury']['bondLotsByVault']>>;
 
 export class TreasuryBonds {
+  public static allocateIndexedEarnings(amount: bigint, quantities: ReadonlyMap<number, bigint>): Map<number, bigint> {
+    const total = [...quantities.values()].reduce((sum, quantity) => sum + quantity, 0n);
+    if (total === 0n) return new Map();
+    const shares = [...quantities].map(([id, quantity]) => ({
+      id,
+      amount: (amount * quantity) / total,
+      remainder: (amount * quantity) % total,
+    }));
+    shares.sort((left, right) => {
+      if (left.remainder !== right.remainder) return left.remainder > right.remainder ? -1 : 1;
+      return left.id - right.id;
+    });
+    let dust = amount - shares.reduce((sum, share) => sum + share.amount, 0n);
+    for (const share of shares) {
+      if (dust === 0n) break;
+      share.amount += 1n;
+      dust -= 1n;
+    }
+    return new Map(shares.map(share => [share.id, share.amount]));
+  }
+
   /** Allocate gross flexible yield, then retain each lot's archived bond-holder share. */
   public static allocateFlexibleEarnings(
     earnings: bigint,
@@ -90,8 +111,7 @@ export class TreasuryBonds {
 
   public static async getActiveArgonotBonds(client: ArgonCurrentQueryClient): Promise<bigint> {
     const totals = await client.query.treasuryPositions.networkTotals();
-    if ('accountQuantities' in totals) return totals.accountQuantities.stakes;
-    return totals.stakes;
+    return totals.accountQuantities.stakes;
   }
 
   public static getArgonotBondPurchaseCapacity(args: {
@@ -213,7 +233,12 @@ export class TreasuryBonds {
       configuredMinimumMicrounits: constants.minimumArgonsPerContributor,
       replacementBonds,
     });
-    const isAtBondLotLimit = ((await client.query.treasury.totalArgonBondLots()) ?? 0) >= constants.maxArgonBondLots;
+    let isAtBondLotLimit = false;
+    const maxArgonBondLots =
+      'maxArgonBondLots' in client.consts.treasury ? client.consts.treasury.maxArgonBondLots : undefined;
+    if (maxArgonBondLots !== undefined) {
+      isAtBondLotLimit = ((await client.query.treasury.totalArgonBondLots()) ?? 0) >= maxArgonBondLots;
+    }
 
     return { ...state, bondLots, replacementBonds, minimumPurchaseBonds, isAtBondLotLimit };
   }
@@ -303,6 +328,8 @@ export class TreasuryBonds {
     let totalActiveBonds = 0;
     let flexibleBondsEligible = 0;
     for (const lot of lots) {
+      // Purchases change earning quantities starting with the next frame.
+      if (lot.createdFrameId >= frameCapitalRaw.frameId) continue;
       const terms = lot.lockedFrameTerms ?? (lot.releaseReason ? undefined : lot);
       if (!terms?.bonds) continue;
       const principal = BondLot.bondsToMicrogons(terms.bonds);

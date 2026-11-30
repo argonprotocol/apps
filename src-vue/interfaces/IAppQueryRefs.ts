@@ -1,3 +1,4 @@
+import type { EarningsCollect } from '../lib/EarningsCollect.ts';
 import type { ArgonClient } from '@argonprotocol/apps-core';
 import type { Db } from '../lib/Db.ts';
 import type { IConfigQueryRef } from './IConfigQueryRef.ts';
@@ -21,6 +22,7 @@ export interface IAppQueryRefs {
   db: Db;
   bitcoinLocks: BitcoinLocks;
   myVault: IMyVaultQueryRef;
+  collect: Pick<EarningsCollect, 'collectVault'>;
   wallets: IWalletsQueryRef;
   canSign: boolean;
   defaultArgonAddress: string;

@@ -129,6 +129,7 @@ export function setupVaultingPortfolioScenario() {
   const frameCapital = {
     frameId: currentFrameId,
     totalActiveBonds: 8_400n,
+    quantities: { bonds: 8_400n, stakes: 0n, fissionLiquidity: 0n },
     totalSecuritization: 8_400n * microgonsPerArgon,
     targetSecuritization: 10_000n * microgonsPerArgon,
     vaultSecuritizationPositions: {

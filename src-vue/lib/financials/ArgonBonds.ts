@@ -1,14 +1,23 @@
-import { BondLot, calculatePrincipalPositionValue, type IAggregateReturnInput } from '@argonprotocol/apps-core';
+import {
+  BondLot,
+  calculatePrincipalPositionValue,
+  Currency,
+  type IAggregateReturnInput,
+} from '@argonprotocol/apps-core';
 import {
   createFinancialPosition,
   type IBondFinancialPosition,
   type IFinancialPositionSource,
+  type IFinancialCollectionReturn,
 } from '../../interfaces/IFinancialPosition.ts';
 import { getBondEarnings } from '../BondEarnings.ts';
 import type { IBondEarningsRecord } from '../db/BondEarningsTable.ts';
 import type { IBondLotHistoryRecord } from '../db/BondLotHistoryTable.ts';
 import type { ArgonBonds } from '../ArgonBonds.ts';
 import type { IArgonAccountBalance } from '../WalletsForArgon.ts';
+import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
+import type { MyVault } from '../MyVault.ts';
+import { collectionCutoffs, collectionFrame, isBeforeCollection } from './collections.ts';
 
 type ArgonBondFinancialPositionArgs = {
   account: IArgonAccountBalance;
@@ -116,13 +125,17 @@ export class ArgonBondsFinancials
         entryArgonotPrice: entryArgonotRateMicrogons,
         currentArgonotPrice: canValueArgonot ? currentArgonotRateMicrogons : undefined,
       });
-      const { dailyReturns, dailyReturnPeriodDays } = this.getBondReturnHistory({
+      const { earnings, dailyReturns, dailyReturnPeriodDays } = this.getBondReturnHistory({
         bond: bondLot,
         history,
         dailyEarnings,
         investedCost: value.investedCost,
         completedFrame,
       });
+      value.paidIncome = earnings.lifetimeEarnings ?? value.paidIncome;
+      let returnIsComplete = history?.earningsComplete !== false;
+      if (history && history.nativePrincipal !== nativePrincipal) returnIsComplete = false;
+      if (bondLot.earningsDestination === 'Collect' && !earnings.attributionIsComplete) returnIsComplete = false;
       positions.push(
         createFinancialPosition(
           'bond',
@@ -134,8 +147,7 @@ export class ArgonBondsFinancials
             bondLot,
             nativeAsset: 'ARGNOT',
             nativePrincipal,
-            returnIsComplete:
-              history?.earningsComplete !== false && (!history || history.nativePrincipal === nativePrincipal),
+            returnIsComplete,
             dailyReturns,
             dailyReturnPeriodDays,
             entryArgonotRateMicrogons,
@@ -163,13 +175,14 @@ export class ArgonBondsFinancials
         entryArgonotPrice: record.entryArgonotRateMicrogons,
         closingArgonotPrice: record.closingArgonotRateMicrogons,
       });
-      const { dailyReturns, dailyReturnPeriodDays } = this.getBondReturnHistory({
+      const { earnings, dailyReturns, dailyReturnPeriodDays } = this.getBondReturnHistory({
         bond: record,
         history: record,
         dailyEarnings,
         investedCost: value.investedCost,
         completedFrame,
       });
+      value.paidIncome = earnings.lifetimeEarnings ?? value.paidIncome;
       positions.push(
         createFinancialPosition(
           'bond',
@@ -182,7 +195,9 @@ export class ArgonBondsFinancials
             history: record,
             nativeAsset: record.nativeAsset,
             nativePrincipal: record.nativePrincipal,
-            returnIsComplete: record.earningsComplete !== false,
+            returnIsComplete:
+              record.earningsComplete !== false &&
+              (record.earningsDestination !== 'Collect' || earnings.attributionIsComplete),
             dailyReturns,
             dailyReturnPeriodDays,
             entryArgonotRateMicrogons: record.entryArgonotRateMicrogons,
@@ -194,6 +209,158 @@ export class ArgonBondsFinancials
     }
 
     return positions;
+  }
+
+  public getCollectionReturns(
+    collections: readonly IAccountCollectionRecord[],
+    vault: Awaited<ReturnType<MyVault['loadPublishedFinancialHistory']>>,
+  ): IFinancialCollectionReturn[] {
+    const snapshots: IFinancialCollectionReturn[] = [];
+    const { bondHistory, bondLots } = this.bonds.data;
+    const accounts = new Set(bondHistory.map(bond => bond.accountId));
+    for (const lot of bondLots) accounts.add(lot.owner);
+    for (const collection of collections) {
+      if (collection.amounts.bondEarnings > 0n || collection.amounts.stakeEarnings > 0n)
+        accounts.add(collection.account);
+    }
+
+    for (const account of accounts) {
+      for (const category of ['bondEarnings', 'stakeEarnings'] as const) {
+        for (const collection of collectionCutoffs(collections, account, [category])) {
+          const investments = this.getCollectedInvestments({ collection, category, collections, vault });
+          const snapshot: IFinancialCollectionReturn = { categories: [category], collection };
+          if (investments !== undefined) snapshot.investments = investments;
+          snapshots.push(snapshot);
+        }
+      }
+    }
+    return snapshots;
+  }
+
+  private getCollectedInvestments({
+    collection,
+    category,
+    collections,
+    vault,
+  }: {
+    collection: IAccountCollectionRecord;
+    category: 'bondEarnings' | 'stakeEarnings';
+    collections: readonly IAccountCollectionRecord[];
+    vault: Awaited<ReturnType<MyVault['loadPublishedFinancialHistory']>>;
+  }): IFinancialCollectionReturn['investments'] {
+    const frame = collectionFrame(collection, this.bonds.miningFrames.frames);
+    if (frame === undefined) return;
+
+    const account = collection.account;
+    const programType = category === 'bondEarnings' ? 'Vault' : 'Argonot';
+    const { bondHistory, bondLots, dailyEarnings } = this.bonds.data;
+    const history = bondHistory.filter(bond => bond.accountId === account && bond.programType === programType);
+    const records = dailyEarnings.filter(
+      record =>
+        record.accountId === account &&
+        record.programType === programType &&
+        record.payoutBlockNumber <= collection.blockNumber,
+    );
+
+    // A bounded Collect can leave indexed income unpaid; do not guess which lots were paid.
+    const funded = records.filter(record => record.earningsDestination === 'Collect');
+    if (funded.some(record => record.earningsMicrogons == null)) return;
+    const fundedIncome = funded.reduce((sum, record) => sum + record.earningsMicrogons!, 0n);
+    const collectedIncome = collections
+      .filter(receipt => receipt.account === account && isBeforeCollection(receipt, collection))
+      .reduce((sum, receipt) => sum + receipt.amounts[category], 0n);
+    if (fundedIncome !== collectedIncome) return;
+
+    const missingLotHistory = bondLots.some(
+      lot =>
+        lot.owner === account &&
+        lot.programType === programType &&
+        lot.createdFrameId < frame &&
+        !history.some(bond => bond.bondLotId === lot.id),
+    );
+    if (missingLotHistory) return;
+
+    const investments: NonNullable<IFinancialCollectionReturn['investments']>[number][] = [];
+    for (const bond of history) {
+      if (bond.createdFrame >= frame) continue;
+      if (
+        bond.purchaseBlockNumber !== undefined &&
+        !isBeforeCollection(
+          { blockNumber: bond.purchaseBlockNumber, extrinsicIndex: bond.purchaseExtrinsicIndex },
+          collection,
+        )
+      )
+        continue;
+
+      const investment = this.createCollectedBondInvestment({ bond, collection, frame, records, vault });
+      if (!investment) return;
+      investments.push(investment);
+    }
+    return investments;
+  }
+
+  private createCollectedBondInvestment({
+    bond,
+    collection,
+    frame,
+    records,
+    vault,
+  }: {
+    bond: IBondLotHistoryRecord;
+    collection: IAccountCollectionRecord;
+    frame: number;
+    records: readonly IBondEarningsRecord[];
+    vault: Awaited<ReturnType<MyVault['loadPublishedFinancialHistory']>>;
+  }): NonNullable<IFinancialCollectionReturn['investments']>[number] | undefined {
+    const released =
+      bond.releaseBlockNumber !== undefined &&
+      isBeforeCollection(
+        { blockNumber: bond.releaseBlockNumber, extrinsicIndex: bond.releaseExtrinsicIndex },
+        collection,
+      );
+    let throughFrame = frame - 1;
+    if (released) throughFrame = Math.min(throughFrame, bond.releaseFrame! - 1);
+
+    let basis = bond.nativePrincipal;
+    if (bond.nativeAsset === 'ARGNOT') {
+      basis = Currency.convertMicronotToMicrogonAtPrice(bond.nativePrincipal, bond.entryArgonotRateMicrogons ?? 0n);
+    }
+    if (basis <= 0n) return;
+    if ((bond.earningsHistoryThroughFrame ?? -1) < throughFrame) return;
+    if (bond.programType === 'Vault' && !bond.flexibilityHistoryComplete) return;
+
+    const daily = records.filter(record => record.bondLotId === bond.bondLotId && record.frameId <= throughFrame);
+    if (daily.some(record => record.earningsMicrogons == null)) return;
+
+    const dailyReturns: IAggregateReturnInput[] = [];
+    for (const record of daily) {
+      let income = record.earningsMicrogons!;
+      if (record.earningsDestination === 'Vault') {
+        if (bond.vaultId !== vault.capital[0]?.vaultId) return;
+        if (!vault.revenueCoverage) return;
+        if (vault.revenueCoverage.fromBlock > record.payoutBlockNumber) return;
+        if (vault.revenueCoverage.throughBlock < collection.blockNumber) return;
+
+        const settlement = vault.revenue.find(
+          event =>
+            event.blockNumber >= record.payoutBlockNumber &&
+            (event.source === 'vaultCollect' || event.frameId === record.frameId),
+        );
+        if (!settlement || settlement.source !== 'vaultCollect' || !isBeforeCollection(settlement, collection))
+          income = 0n;
+      }
+      dailyReturns.push({ startingCapital: basis, endingCapital: basis + income });
+    }
+    const totalIncome = dailyReturns.reduce((sum, day) => sum + day.endingCapital - day.startingCapital, 0n);
+    return {
+      positionId: this.bondPositionId(bond),
+      startingDate: bond.purchaseBlockTime ?? this.bonds.miningFrames.getFrameDate(bond.createdFrame),
+      endingDate: released ? bond.releaseBlockTime! : collection.blockTime,
+      startingCapital: basis,
+      endingCapital: basis + totalIncome,
+      dailyReturns,
+      dailyReturnPeriodDays: Math.max(0, throughFrame - bond.createdFrame),
+    };
   }
 
   private createVaultBondPosition(

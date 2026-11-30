@@ -1,8 +1,10 @@
 import type {
   BondLot,
+  CollectCategory,
   IAggregateReturnInput,
   ICapitalFlow,
   IInvestmentPositionValue,
+  IPerformanceReturnInput,
   Vault,
 } from '@argonprotocol/apps-core';
 
@@ -14,6 +16,8 @@ import type { IMiningCohortFinancialRecord } from './db/ICohortFrameRecord.ts';
 import type { IFrameBidRecord } from './db/IFrameBidRecord.ts';
 import type { IVaultCapitalHistoryRecord } from '../lib/db/VaultCapitalHistoryTable.ts';
 import type { IVaultRevenueEventsRecord } from '../lib/db/VaultRevenueEventsTable.ts';
+import type { IStabilizerBuyFrameRewards } from './IStabilizerBuyPurchase.ts';
+import type { IAccountCollectionRecord } from '../lib/db/AccountCollectionsTable.ts';
 
 export const financialGroups = [
   'liquid',
@@ -55,6 +59,8 @@ interface IFinancialPositionBase {
   label: string;
   lifecycle: FinancialPositionLifecycle;
   currentValue?: bigint;
+  /** A known subtotal can remain visible while another owned asset has no valuation. */
+  currentValueIsComplete?: boolean;
 }
 
 interface IFinancialInvestmentPositionBase
@@ -76,6 +82,14 @@ export interface IWalletBalanceFinancialPosition extends IFinancialPositionBase 
   asset: string;
   accountId?: string;
   nativeAmount?: bigint;
+}
+
+export interface ICollectibleEarningsFinancialPosition extends IFinancialPositionBase {
+  kind: 'collectible-earnings';
+  group: 'liquid';
+  accountId: string;
+  category: CollectCategory;
+  nativeAmount: bigint;
 }
 
 export interface IWalletHoldingFinancialPosition extends IFinancialInvestmentPositionBase {
@@ -194,6 +208,7 @@ export interface IBitcoinLiquidFinancialPosition extends IFinancialInvestmentPos
   transactionFees?: bigint;
   totalFees?: bigint;
   receivedLiquidity: bigint;
+  disbursementsAreComplete?: boolean;
   pendingLiquidity: bigint;
   repaymentAmount: bigint;
   totalReturn?: number;
@@ -210,6 +225,7 @@ export interface IStabilizerBuyFinancialPosition extends IFinancialInvestmentPos
   kind: 'stabilizer-buy';
   group: 'stabilizer';
   admissionFrame?: number;
+  rewardPayout?: IStabilizerBuyFrameRewards['payout'];
   returnIsComplete: boolean;
 }
 
@@ -224,6 +240,7 @@ export type IFinancialInvestmentPosition =
   | IStabilizerBuyFinancialPosition;
 
 export type IFinancialPosition =
+  | ICollectibleEarningsFinancialPosition
   | IWalletBalanceFinancialPosition
   | IEthereumWalletFinancialPosition
   | IBaseWalletFinancialPosition
@@ -245,6 +262,7 @@ type FinancialPositionKind = keyof IFinancialPositionByKind;
 
 const financialGroupByPositionKind = {
   'wallet-balance': 'liquid',
+  'collectible-earnings': 'liquid',
   'wallet-holding': 'liquid',
   'ethereum-wallet-balance': 'ethereum',
   'base-wallet-balance': 'base',
@@ -309,7 +327,24 @@ interface IFinancialGroupSnapshotBase {
   positions: readonly IFinancialPosition[];
   message?: string;
   retainedReturns?: readonly IFinancialReturnSnapshot[];
+  returnCheckpoints?: readonly IFinancialReturnCheckpoint[];
 }
+
+export interface IFinancialCollectionReturn {
+  categories: readonly CollectCategory[];
+  collection: IAccountCollectionRecord;
+  positionId?: string;
+  updatesApy?: boolean;
+  investments?: readonly (IPerformanceReturnInput & { positionId: string; endingDate: Date })[];
+}
+
+export interface IFinancialActionReturn extends Omit<IFinancialCollectionReturn, 'collection'> {
+  positionId: string;
+  action: Pick<IAccountCollectionRecord, 'account' | 'blockNumber'> &
+    Partial<Pick<IAccountCollectionRecord, 'blockHash' | 'blockTime' | 'extrinsicIndex'>>;
+}
+
+export type IFinancialReturnCheckpoint = IFinancialCollectionReturn | IFinancialActionReturn;
 
 export interface IFinancialReturnSnapshot {
   position: IFinancialInvestmentPosition;
@@ -357,6 +392,7 @@ export interface IFinancialGroupSummary {
   message?: string;
   returnSummary: IFinancialReturnSummary;
   retainedReturns?: readonly IFinancialReturnSnapshot[];
+  returnCheckpoints?: readonly IFinancialReturnCheckpoint[];
 }
 
 export type IFinancialAccountReturnSummary = Pick<

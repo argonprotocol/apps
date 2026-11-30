@@ -1,4 +1,9 @@
-import { calculatePerformanceReturn, NetworkConfig, type IPerformanceReturnInput } from '@argonprotocol/apps-core';
+import {
+  calculatePerformanceReturn,
+  NetworkConfig,
+  type CollectCategory,
+  type IPerformanceReturnInput,
+} from '@argonprotocol/apps-core';
 import {
   financialGroups,
   type FinancialGroup,
@@ -13,7 +18,21 @@ import {
   type IFinancialReturnSummary,
   type IFinancialReturnSnapshot,
   type IFinancialScope,
+  type IFinancialReturnCheckpoint,
 } from '../../interfaces/IFinancialPosition.ts';
+import {
+  calculateRecognizedPerformance,
+  hasReturnRecognition,
+  returnCheckpointKey,
+  returnCheckpointGroupKey,
+  compareReturnCheckpoints,
+  hasCompleteReturnApy,
+} from './collections.ts';
+
+type FinancialReturnContext = Pick<
+  IFinancialGroupSnapshot,
+  'positions' | 'observation' | 'retainedReturns' | 'returnCheckpoints'
+>;
 
 export class FinancialPositionBook {
   public revision = 0;
@@ -72,6 +91,7 @@ export class FinancialPositionBook {
       positions: readonly IFinancialPosition[];
       observation: IFinancialObservation;
       requiredObservation?: IFinancialObservation;
+      returnCheckpoints?: readonly IFinancialReturnCheckpoint[];
     }[],
   ): boolean {
     if (updates.length === 0 || updates.some(({ refresh }) => !this.isCurrent(refresh))) return false;
@@ -90,7 +110,7 @@ export class FinancialPositionBook {
     }
 
     const nextSnapshots = new Map(this.groupSnapshots);
-    for (const { refresh, positions, observation } of updates) {
+    for (const { refresh, positions, observation, returnCheckpoints } of updates) {
       const nextSnapshot: IFinancialObservedGroupSnapshot = {
         group: refresh.group,
         state: 'ready',
@@ -98,6 +118,9 @@ export class FinancialPositionBook {
         observation,
       };
       const previous = this.groupSnapshots.get(refresh.group);
+      if (returnCheckpoints !== undefined) {
+        nextSnapshot.returnCheckpoints = preserveReturnCheckpoints(returnCheckpoints, previous?.returnCheckpoints);
+      }
       if (previous?.state === 'ready' || previous?.state === 'stale') {
         const previousReturns = new Map(
           previous.positions
@@ -176,6 +199,36 @@ export class FinancialPositionBook {
   }
 }
 
+/** Preserve complete inputs at the same checkpoint, or the last complete cutoff while a newer one is incomplete. */
+function preserveReturnCheckpoints(
+  current: readonly IFinancialReturnCheckpoint[],
+  previous: readonly IFinancialReturnCheckpoint[] = [],
+): readonly IFinancialReturnCheckpoint[] {
+  const priorByCheckpoint = new Map(previous.map(snapshot => [returnCheckpointKey(snapshot), snapshot]));
+  const next = current.map(snapshot => {
+    if (hasCompleteReturnApy(snapshot)) return snapshot;
+    const prior = priorByCheckpoint.get(returnCheckpointKey(snapshot));
+    if (prior && hasCompleteReturnApy(prior)) return { ...snapshot, investments: prior.investments };
+    return snapshot;
+  });
+
+  const presentGroups = new Set(next.map(returnCheckpointGroupKey));
+  for (const group of presentGroups) {
+    const prior = previous
+      .filter(snapshot => returnCheckpointGroupKey(snapshot) === group && hasCompleteReturnApy(snapshot))
+      .sort(compareReturnCheckpoints)
+      .at(-1);
+    if (!prior) continue;
+    const complete = next
+      .filter(snapshot => returnCheckpointGroupKey(snapshot) === group && hasCompleteReturnApy(snapshot))
+      .sort(compareReturnCheckpoints)
+      .at(-1);
+    if (complete && compareReturnCheckpoints(complete, prior) >= 0) continue;
+    next.push(prior);
+  }
+  return Object.freeze(next);
+}
+
 function validatePositionOwnership(snapshots: Iterable<IFinancialGroupSnapshot>): void {
   const positionIds = new Map<string, FinancialGroup>();
   for (const snapshot of snapshots) {
@@ -213,6 +266,7 @@ export function reduceFinancialPositions(snapshots: readonly IFinancialGroupSnap
     if (isUsable) {
       usableGroupCount += 1;
       for (const position of groupPositions) {
+        if (position.currentValueIsComplete === false) hasUnavailableValue = true;
         if (position.currentValue === undefined) {
           hasUnavailableValue = true;
           continue;
@@ -258,6 +312,7 @@ export function reduceFinancialPositions(snapshots: readonly IFinancialGroupSnap
           : undefined),
       returnSummary,
       retainedReturns,
+      returnCheckpoints: snapshot.returnCheckpoints,
     });
   }
 
@@ -274,10 +329,21 @@ export function reduceFinancialPositions(snapshots: readonly IFinancialGroupSnap
     readiness = hasUnavailableGroup || hasUnavailableValue ? 'partial' : 'ready';
   }
 
-  const accountReturn = calculatePositionReturn(accountPositions);
+  const accountReturnContext: FinancialReturnContext = { positions: accountPositions };
+  if (snapshots.some(snapshot => snapshot.returnCheckpoints !== undefined)) {
+    accountReturnContext.returnCheckpoints = snapshots.flatMap(snapshot => snapshot.returnCheckpoints ?? []);
+  }
+  const accountReturn = calculatePositionReturn(accountPositions, accountReturnContext);
   const hasStaleReturn = groups.some(group => group.returnSummary.isStale);
+  const hasIncompleteCollectionReturn = groups.some(
+    group =>
+      group.returnCheckpoints !== undefined &&
+      group.returnSummary.investmentPositionCount > 0 &&
+      group.returnSummary.apy === undefined,
+  );
   const accountReturnAvailability =
-    (readiness === 'partial' || hasStaleReturn) && accountReturn.availability === 'available'
+    (readiness === 'partial' || hasStaleReturn || hasIncompleteCollectionReturn) &&
+    accountReturn.availability === 'available'
       ? 'partial'
       : accountReturn.availability;
   const groupSummaries = Object.fromEntries(groups.map(summary => [summary.group, summary])) as Record<
@@ -320,22 +386,12 @@ function doesObservationCover(observation: IFinancialObservation, required: IFin
 
 export function calculatePositionReturn(
   positions: readonly IFinancialPosition[],
-  group?: IFinancialGroupSnapshot | IFinancialGroupSummary,
+  group?: FinancialReturnContext,
 ): IFinancialReturnSummary {
   const investments = selectReturnPositions(positions, group);
-  if (investments.length === 0) {
-    return {
-      availability: 'not-applicable',
-      investedCost: 0n,
-      paidIncome: 0n,
-      settledPrincipalValue: 0n,
-      eligiblePositionCount: 0,
-      investmentPositionCount: 0,
-    };
-  }
 
-  const eligibleInvestments: IPerformanceReturnInput[] = [];
-  const verifiedDailyInvestments: IPerformanceReturnInput[] = [];
+  const eligibleInvestments = new Map<string, IPerformanceReturnInput>();
+  const verifiedDailyInvestments = new Map<string, IPerformanceReturnInput>();
   let paidIncome = 0n;
   let hasUnknownIncome = false;
   let settledPrincipalValue = 0n;
@@ -359,7 +415,7 @@ export function calculatePositionReturn(
         position.investedCost !== undefined &&
         position.investedCost > 0n
       ) {
-        verifiedDailyInvestments.push({
+        verifiedDailyInvestments.set(position.id, {
           startingDate: position.startedAt,
           startingCapital: position.investedCost,
           endingDate: position.endedAt,
@@ -380,7 +436,7 @@ export function calculatePositionReturn(
     if (investedCost === undefined || investedCost <= 0n) continue;
 
     if (position.kind === 'bond') {
-      eligibleInvestments.push({
+      eligibleInvestments.set(position.id, {
         startingDate: position.startedAt,
         startingCapital: investedCost,
         endingDate: position.endedAt,
@@ -406,7 +462,7 @@ export function calculatePositionReturn(
       endingCapital = position.performanceEndingCapital;
     }
 
-    eligibleInvestments.push({
+    eligibleInvestments.set(position.id, {
       startingDate: position.startedAt,
       startingCapital: investedCost,
       endingDate: position.endedAt,
@@ -418,17 +474,53 @@ export function calculatePositionReturn(
     });
   }
 
-  const isStale = investments.some(position => retainedIds.has(position.id)) || verifiedDailyInvestments.length > 0;
+  let isStale = investments.some(position => retainedIds.has(position.id)) || verifiedDailyInvestments.size > 0;
   const returnOptions = { dayMillis: NetworkConfig.rewardTicksPerFrame * NetworkConfig.tickMillis };
-  let verifiedApy: number | undefined;
-  if (verifiedDailyInvestments.length) {
-    verifiedApy = calculatePerformanceReturn([...eligibleInvestments, ...verifiedDailyInvestments], returnOptions).apy;
+  const performance = calculatePerformanceReturn([...eligibleInvestments.values()], returnOptions);
+  let apy = performance.apy;
+  if (verifiedDailyInvestments.size) {
+    apy = calculatePerformanceReturn(
+      [...eligibleInvestments.values(), ...verifiedDailyInvestments.values()],
+      returnOptions,
+    ).apy;
   }
-  if (eligibleInvestments.length === 0) {
+  let recognizedPerformance: ReturnType<typeof calculateRecognizedPerformance>;
+  if (group?.returnCheckpoints !== undefined) {
+    let snapshots = group.returnCheckpoints;
+    if (investments.length > 0 && investments.every(position => position.kind === 'bond')) {
+      const categories = new Set<CollectCategory>(
+        investments.map(position => (position.nativeAsset === 'ARGN' ? 'bondEarnings' : 'stakeEarnings')),
+      );
+      snapshots = snapshots.filter(snapshot => snapshot.categories.some(category => categories.has(category)));
+    }
+    const positionIds = new Set(investments.map(position => position.id));
+    const includesWholeGroup = group.positions.filter(isReturnPosition).every(position => positionIds.has(position.id));
+    const uncollectedInvestments: IPerformanceReturnInput[] = [];
+    for (const position of investments) {
+      if (hasReturnRecognition(position, snapshots)) continue;
+
+      const input = eligibleInvestments.get(position.id) ?? verifiedDailyInvestments.get(position.id);
+      if (input) uncollectedInvestments.push(input);
+    }
+    recognizedPerformance = calculateRecognizedPerformance(
+      snapshots,
+      includesWholeGroup ? undefined : positionIds,
+      uncollectedInvestments,
+    );
+    apy = recognizedPerformance?.apy;
+    isStale ||= recognizedPerformance?.isStale ?? false;
+  }
+  if (eligibleInvestments.size === 0) {
+    let availability: IFinancialReturnSummary['availability'] = 'unavailable';
+    if (apy !== undefined) {
+      availability = investments.length === 0 && !recognizedPerformance?.isPartial ? 'available' : 'partial';
+    } else if (investments.length === 0) {
+      availability = 'not-applicable';
+    }
     return {
-      availability: verifiedApy !== undefined ? 'partial' : 'unavailable',
+      availability,
       ...(isStale ? { isStale: true } : {}),
-      ...(verifiedApy !== undefined ? { apy: verifiedApy } : {}),
+      ...(apy !== undefined ? { apy } : {}),
       investedCost: 0n,
       paidIncome: hasUnknownIncome ? undefined : paidIncome,
       settledPrincipalValue,
@@ -437,8 +529,8 @@ export function calculatePositionReturn(
     };
   }
 
-  const performance = calculatePerformanceReturn(eligibleInvestments, returnOptions);
-  const availability = eligibleInvestments.length === investments.length ? 'available' : 'partial';
+  const availability =
+    eligibleInvestments.size === investments.length && !recognizedPerformance?.isPartial ? 'available' : 'partial';
 
   return {
     availability,
@@ -450,8 +542,8 @@ export function calculatePositionReturn(
     basisPoints: performance.basisPoints,
     percent: performance.percent,
     apr: performance.apr,
-    apy: verifiedDailyInvestments.length ? verifiedApy : performance.apy,
-    eligiblePositionCount: eligibleInvestments.length,
+    apy,
+    eligiblePositionCount: eligibleInvestments.size,
     investmentPositionCount: investments.length,
   };
 }
@@ -459,7 +551,7 @@ export function calculatePositionReturn(
 /** Select coherent return facts and freeze each active calculation at its own observation. */
 function selectReturnPositions(
   positions: readonly IFinancialPosition[],
-  group?: IFinancialGroupSnapshot | IFinancialGroupSummary,
+  group?: FinancialReturnContext,
 ): IFinancialInvestmentPosition[] {
   const retainedById = new Map(group?.retainedReturns?.map(retained => [retained.position.id, retained]));
   return positions.filter(isReturnPosition).map(position => {

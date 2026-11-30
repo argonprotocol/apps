@@ -1,3 +1,4 @@
+import { TreasuryPositions, totalCollectArgons, buildPriceIndexSubmitTx } from '@argonprotocol/apps-core';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import BigNumber from 'bignumber.js';
 import { Keyring, toFixedNumber } from '@argonprotocol/mainchain';
@@ -10,7 +11,7 @@ import {
 } from '@argonprotocol/bitcoin';
 import { runtimeClient } from '@argonprotocol/runtime-client';
 import { integrationNetwork } from './integration.setup.ts';
-import { integrationAccountUri } from './integrationNetwork.ts';
+import { expectedRuntimeSpec, integrationAccountUri } from './integrationNetwork.ts';
 import { getTestMainchainClient, submitAndFinalize } from './helpers/mainchain.ts';
 import { createBitcoinAddress, generateBlocks, sendBitcoinToAddress } from './helpers/bitcoinCli.ts';
 import { waitFor } from './helpers/waitFor.ts';
@@ -31,7 +32,7 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
 
   it('preserves vault funding and funded Lock/Fission outcomes with the next client', async () => {
     const spec = client.runtimeVersion.specVersion.toNumber();
-    expect(spec).toBe(Number(process.env.ARGON_TEST_RUNTIME_SPEC ?? 161));
+    expect(spec).toBe(expectedRuntimeSpec);
     const signer = new Keyring({ type: 'sr25519' }).addFromUri(
       integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'funded'),
     );
@@ -195,18 +196,80 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
     const payout = (await payoutApi.query.system.events()).find(
       ({ event }) =>
         event.section === 'treasury' &&
-        event.method === 'FrameEarningsDistributed' &&
+        (event.method === 'FrameEarningsDistributed' || event.method === 'FrameEarningsAllocated') &&
         event.data.frameId === rewards.capital.frameId,
     )?.event;
-    if (!payout || payout.section !== 'treasury' || payout.method !== 'FrameEarningsDistributed') {
+    if (
+      !payout ||
+      payout.section !== 'treasury' ||
+      (payout.method !== 'FrameEarningsDistributed' && payout.method !== 'FrameEarningsAllocated')
+    ) {
       throw new Error('Frame payout event is missing');
     }
-    const fullBidPool = payout.data.bidPoolDistributed + payout.data.treasuryReserves + (payout.data.burned ?? 0n);
+    let fullBidPool: bigint;
+    if (payout.method === 'FrameEarningsAllocated')
+      fullBidPool = payout.data.bidPoolAllocated + payout.data.reservedFromCirculation;
+    else
+      fullBidPool =
+        payout.data.bidPoolDistributed +
+        (payout.data.treasuryReserves ?? payout.data.reservedFromCirculation ?? 0n) +
+        (payout.data.burned ?? 0n);
     const expectedEarnings = rewards.vaultRevenuePotential(vaultId, fullBidPool)!.actualEarnings;
     const revenues = await payoutApi.query.vaults.revenuePerFrameByVault(vaultId);
     expect(expectedEarnings).toBeGreaterThan(0n);
     expect(revenues?.find(revenue => revenue.frameId === rewards.capital.frameId)).toMatchObject({
       treasuryVaultEarnings: expectedEarnings,
+    });
+
+    const balanceBeforeCollect = await client.query.system.account(signer.address);
+    const ownershipBeforeCollect = await client.query.ownership.account(signer.address);
+    const collection = await submitAndFinalize(client, TreasuryPositions.buildCollectTx(client, { vaultId }), signer);
+    if (collection.extrinsicError) throw collection.extrinsicError;
+    const vaultCollection = collection.events.find(
+      event => event.section === 'vaults' && event.method === 'VaultCollected',
+    );
+    expect(vaultCollection?.data).toMatchObject({ vaultId });
+    const collected = collection.events.find(
+      event => event.section === 'treasuryPositions' && event.method === 'Collected',
+    );
+    const collectedApi = await client.at(collection.blockHash!);
+    const remaining = await collectedApi.query.vaults.revenuePerFrameByVault(vaultId);
+    expect(remaining?.reduce((sum, revenue) => sum + revenue.uncollectedRevenue, 0n) ?? 0n).toBe(0n);
+    if ('collect' in (client.tx.treasuryPositions ?? {})) expect(collected).toBeDefined();
+    else expect(collected).toBeUndefined();
+    if (collected?.section === 'treasuryPositions' && collected.method === 'Collected') {
+      expect(collected.data.account).toBe(signer.address);
+      expect(collected.data.recipient).toBe(signer.address);
+      expect(collected.data.amounts.vaultEarnings).toBeGreaterThan(0n);
+      expect(collected.data.amounts.bitcoinEarnings).toBeGreaterThan(0n);
+      const balance = await collectedApi.query.system.account(signer.address);
+      const ownership = await collectedApi.query.ownership.account(signer.address);
+      expect(balance.data.free - balanceBeforeCollect.data.free).toBe(
+        totalCollectArgons(collected.data.amounts) - collection.finalFee!,
+      );
+      expect(ownership.free - ownershipBeforeCollect.free).toBe(collected.data.amounts.miningMicronots);
+      const afterCollection = await new TreasuryPositions().readAccounts(runtimeClient(collectedApi), [signer.address]);
+      expect(afterCollection?.[0].available.vaultEarnings).toBe(0n);
+      expect(afterCollection?.[0].collected.bitcoinEarnings).toBeGreaterThan(0n);
+    }
+
+    expect((await Vault.getPendingCosigns(client, vaultId)).lockIds).toEqual([]);
+    const release = await submitAndFinalize(
+      client,
+      BitcoinLock.createReleaseTx({
+        client,
+        lockId: lock.lockId,
+        toScriptPubkey: `0x0014${'11'.repeat(20)}`,
+        destinationSatoshis: satoshis / 4n,
+        bitcoinNetworkFee: 100n,
+      }),
+      signer,
+    );
+    if (release.extrinsicError) throw release.extrinsicError;
+    const releaseSnapshot = runtimeClient(await client.at(release.blockHash!));
+    expect(await Vault.getPendingCosigns(releaseSnapshot, vaultId)).toEqual({
+      lockIds: [lock.lockId],
+      orphanCounts: new Map(),
     });
   }, 300_000);
 });
@@ -220,7 +283,8 @@ async function publishBitcoinPrice(client: ArgonClient, btcUsdPrice: number): Pr
   const oracle = new Keyring({ type: 'sr25519' }).addFromUri('//Eve//oracle');
   const result = await submitAndFinalize(
     client,
-    client.tx.priceIndex.submit(
+    buildPriceIndexSubmitTx(
+      client,
       {
         btcUsdPrice: toFixedNumber(btcUsdPrice, 18),
         argonUsdPrice: toFixedNumber(1.06, 18),

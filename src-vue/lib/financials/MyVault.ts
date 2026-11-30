@@ -12,6 +12,7 @@ import {
   type IFinancialPositionSource,
   type IVaultBalanceFinancialPosition,
   type IVaultFinancialPosition,
+  type IFinancialCollectionReturn,
 } from '../../interfaces/IFinancialPosition.ts';
 import type { IArgonAccountBalance } from '../WalletsForArgon.ts';
 import type { IVaultCapitalHistoryRecord } from '../db/VaultCapitalHistoryTable.ts';
@@ -19,6 +20,8 @@ import type { IVaultRevenueEventsRecord } from '../db/VaultRevenueEventsTable.ts
 import type { MyVault } from '../MyVault.ts';
 import type { ArgonBonds } from '../ArgonBonds.ts';
 import { getVaultBondEarnings } from '../BondEarnings.ts';
+import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
+import { collectionCutoffs, collectionFrame, isBeforeCollection } from './collections.ts';
 
 type VaultFinancialPositionArgs = {
   account: IArgonAccountBalance;
@@ -63,7 +66,7 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
         if (remaining === undefined) continue;
         const earning = earningsByFrame.get(frame.frameId);
         if (earning) {
-          if (earning.earningsDestination === 'Owner') continue;
+          if (earning.earningsDestination !== 'Vault') continue;
           const amount = earning.earningsMicrogons;
           if (amount == null || amount > remaining) vaultEarnings.set(frame.frameId, undefined);
           else vaultEarnings.set(frame.frameId, remaining - amount);
@@ -121,6 +124,7 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
       uncollectedRevenue = args.account.microgonHolds
         .filter(hold => hold.id.type === 'Vaults' && hold.id.value.type === 'PendingCollect')
         .reduce((sum, hold) => sum + hold.amount, 0n);
+      if (args.account.earnings) uncollectedRevenue = args.account.earnings.available.vaultEarnings;
       committedMicronots = args.account.micronotHolds
         .filter(
           hold =>
@@ -235,10 +239,94 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
     return positions;
   }
 
+  public async loadCollectionReturns(
+    collections: readonly IAccountCollectionRecord[],
+    account: string,
+  ): Promise<IFinancialCollectionReturn[]> {
+    const history = await this.vault.loadPublishedFinancialHistory();
+    return collectionCutoffs(collections, account, ['vaultEarnings']).map(collection => {
+      const snapshot: IFinancialCollectionReturn = { categories: ['vaultEarnings'], collection };
+      const frame = collectionFrame(collection, this.vault.vaults.miningFrames.frames);
+      if (frame === undefined) return snapshot;
+      const capital = history.capital.filter(event => isBeforeCollection(event, collection));
+      const created = capital[0];
+      if (created?.eventType !== 'created' || !created.blockTime) return snapshot;
+      const coverage = history.revenueCoverage;
+      if (!coverage || coverage.fromBlock > created.blockNumber || coverage.throughBlock < collection.blockNumber)
+        return snapshot;
+      const revenue = history.revenue.filter(event => isBeforeCollection(event, collection));
+      const vaultBondIds = new Set([
+        ...this.bonds.data.bondLots.filter(bond => bond.vaultId === created.vaultId).map(bond => bond.id),
+        ...this.bonds.data.bondHistory.filter(bond => bond.vaultId === created.vaultId).map(bond => bond.bondLotId),
+      ]);
+      const expiredIncome = new Map<number, bigint>();
+      for (const event of revenue) {
+        if (event.source !== 'vaultBurn' || event.frameId === undefined) continue;
+        let bondShare = 0n;
+        for (const earning of this.bonds.data.dailyEarnings) {
+          if (earning.frameId !== event.frameId || earning.earningsDestination !== 'Vault') continue;
+          if (earning.programType !== 'Vault' || !vaultBondIds.has(earning.bondLotId)) continue;
+          const settlement = revenue.find(
+            item =>
+              item.blockNumber >= earning.payoutBlockNumber &&
+              (item.source === 'vaultCollect' || item.frameId === earning.frameId),
+          );
+          if (settlement?.id !== event.id) continue;
+          if (earning.earningsMicrogons == null) return snapshot;
+          bondShare += earning.earningsMicrogons;
+        }
+        if (bondShare > event.amount) return snapshot;
+        expiredIncome.set(event.frameId, (expiredIncome.get(event.frameId) ?? 0n) + event.amount - bondShare);
+      }
+
+      const closed = capital.find(event => event.eventType === 'closed');
+      let throughFrame = frame - 1;
+      if (closed) {
+        const closingFrame = collectionFrame(
+          { blockNumber: closed.blockNumber },
+          this.vault.vaults.miningFrames.frames,
+        );
+        if (closingFrame === undefined) return snapshot;
+        throughFrame = Math.min(throughFrame, closingFrame);
+      }
+      const daily = this.getVaultDailyReturns(created.vaultId, this.vault.createdVault ?? undefined, capital, {
+        throughFrame,
+        expiredIncome,
+      });
+      const vaultStats = this.vault.vaults.stats?.vaultsById[created.vaultId] ?? this.vault.data.stats;
+      if (!vaultStats) return snapshot;
+      const openingFrame = this.vault.vaults.miningFrames.getForTick(vaultStats.openedTick);
+      if (!daily || openingFrame === undefined || daily.periodDays !== Math.max(0, throughFrame - openingFrame))
+        return snapshot;
+      const value = calculateVaultPositionValue({
+        uncollectedRevenue: 0n,
+        capitalHistory: capital,
+        collectedRevenue: [],
+      });
+      if (value.investedCost === undefined || value.investedCost <= 0n) return snapshot;
+      if (capital.some(event => !event.blockTime)) return snapshot;
+      snapshot.investments = [
+        {
+          positionId: `vault:${created.vaultId}`,
+          startingDate: created.blockTime,
+          endingDate: value.remainingPrincipal === 0n ? capital.at(-1)!.blockTime! : collection.blockTime,
+          startingCapital: value.investedCost,
+          endingCapital:
+            value.investedCost + daily.returns.reduce((sum, day) => sum + day.endingCapital - day.startingCapital, 0n),
+          capitalFlows: value.capitalDeltas.map((amount, index) => ({ amount, occurredAt: capital[index].blockTime! })),
+          dailyReturns: daily.returns,
+          dailyReturnPeriodDays: daily.periodDays,
+        },
+      ];
+      return snapshot;
+    });
+  }
+
   private getVaultDailyReturns(
     vaultId: number,
     liveVault: Vault | undefined,
     capitalHistory: readonly IVaultCapitalHistoryRecord[],
+    cutoff?: { throughFrame: number; expiredIncome: ReadonlyMap<number, bigint> },
   ): { returns: IAggregateReturnInput[]; periodDays?: number } | null {
     if (capitalHistory.some(record => record.eventType === 'capitalLost')) return null;
 
@@ -251,7 +339,9 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
     if (openedFrame === undefined) return null;
 
     let throughFrame = Math.min(stats.synchedToFrame, this.bonds.lastFinalizedCompletedFrameId);
-    if (!liveVault || liveVault.isClosed) {
+    if (cutoff) {
+      throughFrame = Math.min(throughFrame, cutoff.throughFrame);
+    } else if (!liveVault || liveVault.isClosed) {
       throughFrame = Math.min(throughFrame, vaultStats.changesByFrame[0]?.frameId ?? openedFrame);
     }
     const backfill = stats.revenueBackfill;
@@ -277,7 +367,8 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
         verifiedThroughFrame = frame.frameId - 1;
         break;
       }
-      returns.push({ startingCapital: frame.securitization, endingCapital: frame.securitization + income });
+      const paidIncome = income - (cutoff?.expiredIncome.get(frame.frameId) ?? 0n);
+      returns.push({ startingCapital: frame.securitization, endingCapital: frame.securitization + paidIncome });
     }
     if (verifiedThroughFrame <= openedFrame) return null;
     return {

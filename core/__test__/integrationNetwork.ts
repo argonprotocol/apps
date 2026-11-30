@@ -14,10 +14,12 @@ import {
 import packageJson from '../../package.json' with { type: 'json' };
 import { acquireIntegrationLock } from './helpers/locks.ts';
 import { getClient } from '@argonprotocol/mainchain';
+import { supportedRuntimeSpecs } from '@argonprotocol/runtime-client';
 
 const repoRoot = Path.resolve(import.meta.dirname, '../..');
 export const integrationNetworkManifestPath = Path.join(repoRoot, 'e2e/artifacts/integration-network.json');
 export const integrationComposeProjectName = `argon-integration-${createHash('sha256').update(repoRoot).digest('hex').slice(0, 12)}`;
+export const expectedRuntimeSpec = Number(process.env.ARGON_TEST_RUNTIME_SPEC ?? Math.max(...supportedRuntimeSpecs));
 
 export type IntegrationNetwork = Pick<StartedArgonTestNetwork, 'archiveUrl' | 'notaryUrl' | 'networkConfigOverride'> & {
   composeProjectName: string;

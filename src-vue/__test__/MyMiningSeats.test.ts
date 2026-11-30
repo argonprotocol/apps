@@ -119,7 +119,7 @@ describe('MyMiningSeats', () => {
     myMiningSeats.db = {
       cohortsTable: { fetchFinancialPositions },
       cohortFramesTable: { fetchFinancialHistory: vi.fn().mockResolvedValue([]) },
-      framesTable: { state: { processedFrames: {} } },
+      framesTable: { state: { processedFrames: {} }, fetchFinancialArgonotPrices: vi.fn(async () => []) },
       frameBidsTable: { fetchForFrameId: vi.fn().mockResolvedValue([]) },
     } as any;
 
@@ -151,7 +151,7 @@ describe('MyMiningSeats', () => {
     myMiningSeats.db = {
       cohortsTable: { fetchFinancialPositions },
       cohortFramesTable: { fetchFinancialHistory: vi.fn().mockResolvedValue([]) },
-      framesTable: { state: { processedFrames: {} } },
+      framesTable: { state: { processedFrames: {} }, fetchFinancialArgonotPrices: vi.fn(async () => []) },
       frameBidsTable: { fetchForFrameId },
     } as any;
 
@@ -184,7 +184,7 @@ describe('MyMiningSeats', () => {
     myMiningSeats.db = {
       cohortsTable: { fetchFinancialPositions },
       cohortFramesTable: { fetchFinancialHistory },
-      framesTable: { state: { processedFrames: {} } },
+      framesTable: { state: { processedFrames: {} }, fetchFinancialArgonotPrices: vi.fn(async () => []) },
       frameBidsTable: { fetchForFrameId: vi.fn().mockResolvedValue([]) },
     } as any;
 

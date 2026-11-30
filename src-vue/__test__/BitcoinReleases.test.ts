@@ -77,19 +77,21 @@ describe('Bitcoin lock release', () => {
     [161, false],
     [159, true],
   ] as const)(
-    'persists, broadcasts, and atomically settles a partial multi-input Lock release (runtime=%s, expires=%s)',
+    'persists, broadcasts, and atomically settles a partial multi-input Lock release (historical runtime=%s, expires=%s)',
     async (specVersion, expires) => {
-      const registry = specVersion === 161 ? getOfflineRegistry() : new TypeRegistry();
-      if (specVersion !== 161) {
-        registry.setMetadata(
-          new Metadata(
-            registry,
-            Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${specVersion}`))![1],
-          ),
-        );
-      }
+      const registry = new TypeRegistry();
+      registry.setMetadata(
+        new Metadata(
+          registry,
+          Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${specVersion}`))![1],
+        ),
+      );
+      const currentRegistry = getOfflineRegistry();
       const ownerAccount = registry.createType('AccountId32', new Uint8Array(32).fill(17)).toString();
       const expectedSecuritizedSatoshis = specVersion === 161 ? 100n : 400n;
+      let expectedCurrentSecuritizedSatoshis = expectedSecuritizedSatoshis;
+      // The latest Lock has 600 satoshis, of which 300 remain allocated to a Fission.
+      if (!expires && expectedCurrentSecuritizedSatoshis > 300n) expectedCurrentSecuritizedSatoshis = 300n;
       const db = await createTestDb();
       const pendingLock = await db.bitcoinLocksTable.insertPending({
         uuid: 'release-lock',
@@ -339,11 +341,11 @@ describe('Bitcoin lock release', () => {
       });
 
       const currentApi = runtimeClient({
-        registry,
+        registry: currentRegistry,
         query: {
           bitcoinLocks: {
             locksById: async () =>
-              registry.createType('Option<PalletBitcoinLocksLockedBitcoin>', {
+              currentRegistry.createType('Option<PalletBitcoinLocksLockedBitcoin>', {
                 vaultId: 3,
                 ownerAccount,
                 fundedSatoshis: 1_000n,
@@ -428,7 +430,7 @@ describe('Bitcoin lock release', () => {
         'Option<PalletBitcoinLocksLockedBitcoin>',
         expires ? null : retainedLockData,
       );
-      const latestLock = registry.createType(
+      const latestLock = currentRegistry.createType(
         'Option<PalletBitcoinLocksLockedBitcoin>',
         expires
           ? null
@@ -441,7 +443,10 @@ describe('Bitcoin lock release', () => {
               ]),
             },
       );
-      const latestApi = runtimeClient({ registry, query: { bitcoinLocks: { locksById: async () => latestLock } } });
+      const latestApi = runtimeClient({
+        registry: currentRegistry,
+        query: { bitcoinLocks: { locksById: async () => latestLock } },
+      });
       restarted = await loadReleaseState(db, {
         blockWatch: { getFinalizedApi: async () => latestApi } as unknown as BlockWatch,
       });
@@ -450,7 +455,7 @@ describe('Bitcoin lock release', () => {
         query: { bitcoinLocks: { locksById: async () => retainedLock } },
       }) as unknown as ArgonApi;
       const settlementBlock = historyBlock(130);
-      const settlementEvent = historyEvent(159, 'bitcoinLocks', 'BitcoinSpentAfterRelease', {
+      const settlementEvent = historyEvent(specVersion, 'bitcoinLocks', 'BitcoinSpentAfterRelease', {
         lockId: 7,
         vaultId: 3,
         releaseNumber: 1,
@@ -460,7 +465,7 @@ describe('Bitcoin lock release', () => {
         settlementEvent,
         ...(expires
           ? [
-              historyEvent(159, 'bitcoinLocks', 'BitcoinLockTerminated', {
+              historyEvent(specVersion, 'bitcoinLocks', 'BitcoinLockTerminated', {
                 lockId: 7,
                 vaultId: 3,
                 wasUtxoSpent: false,
@@ -525,13 +530,13 @@ describe('Bitcoin lock release', () => {
         getHeaderByBlockNumber,
         getEventsWithSpec: vi.fn(async (block: ReturnType<typeof historyBlock>) => ({
           api: settlementApi,
-          specVersion: 159,
+          specVersion,
           events:
             block.blockNumber === settlementBlock.blockNumber
               ? settlementEvents
               : block.blockNumber === settlementBlock.blockNumber - 1
                 ? [
-                    historyEvent(159, 'bitcoinLocks', 'BitcoinSpentAfterRelease', {
+                    historyEvent(specVersion, 'bitcoinLocks', 'BitcoinSpentAfterRelease', {
                       lockId: 7,
                       vaultId: 3,
                       releaseNumber: 2,
@@ -566,7 +571,7 @@ describe('Bitcoin lock release', () => {
         status: expires ? BitcoinLockStatus.Releasing : BitcoinLockStatus.LockFunded,
         activeReleaseId: undefined,
         fundedSatoshis: expires ? 400n : 600n,
-        securitizedSatoshis: expectedSecuritizedSatoshis,
+        securitizedSatoshis: expectedCurrentSecuritizedSatoshis,
       });
       expect(restarted.tracking.getUtxosForLock(7)).toEqual(
         expect.arrayContaining([

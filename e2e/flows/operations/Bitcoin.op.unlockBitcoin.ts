@@ -56,11 +56,14 @@ export default new Operation<IBitcoinFlowContext, IUnlockBitcoinState>(import.me
 
     const error = await flow.getText('WalletTransferForm.error', { timeoutMs: 300 }).catch(() => '');
     if (error.trim()) throw new Error(`${flowName}: Bitcoin return request failed: ${error.trim()}`);
-    await flow.poll<IUnlockBitcoinState>(latest => latest.chainState.isReleaseStatus, {
-      pollMs: 1_000,
-      timeoutMs: 60_000,
-      timeoutMessage: `${flowName}: Bitcoin return request was not accepted.`,
-    });
+    await flow.poll<IUnlockBitcoinState>(
+      latest => latest.chainState.isReleaseStatus && !latest.chainState.isArgonSubmitting,
+      {
+        pollMs: 1_000,
+        timeoutMs: 60_000,
+        timeoutMessage: `${flowName}: Bitcoin return request was not accepted.`,
+      },
+    );
 
     let releaseTxid: string | undefined;
     await flow.poll<IUnlockBitcoinState>(

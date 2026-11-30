@@ -443,6 +443,7 @@ export function setupBitcoinPortfolioScenario(
     minimumRatchetPercent: 5n,
     readiness: 'ready' as const,
     financialRevision: 1,
+    collections: [],
   });
   const bitcoinFissions = Object.assign(getBitcoinFissions(), {
     data: fissionState,
@@ -680,8 +681,7 @@ export function setupBitcoinPortfolioScenario(
         summaries.filter(summary => summary.record.status === BitcoinLockStatus.LockFunded),
       ),
       bitcoinLiquidPendingMintMicrogons,
-      liquidPerformanceReturns: { percent: 15.82 },
-      liquidHodlingReturns: { percent: ((currentBitcoinPriceUsd - 68_000) / 68_000) * 100 },
+      liquidDistributedEarnings: 225_000_000n,
       financialPositionAggregate: Vue.shallowRef(
         reduceFinancialPositions([
           {
@@ -718,7 +718,7 @@ export function setupBitcoinPortfolioScenario(
                     {
                       currentValue: 0n,
                       investedCost: 48_000_000_000n,
-                      paidIncome: 0n,
+                      paidIncome: 125_000_000n,
                       settledPrincipalValue: 0n,
                     },
                   ),
@@ -744,7 +744,7 @@ export function setupBitcoinPortfolioScenario(
                     {
                       currentValue: 0n,
                       investedCost: 38_080_000_000n,
-                      paidIncome: 0n,
+                      paidIncome: 100_000_000n,
                       settledPrincipalValue: 0n,
                     },
                   ),
@@ -773,7 +773,7 @@ export function setupBitcoinPortfolioScenario(
                           {
                             currentValue: 0n,
                             investedCost: 17_000_000_000n,
-                            paidIncome: 16_990_750_000n,
+                            paidIncome: 95_000_000n,
                             settledPrincipalValue: 0n,
                           },
                         ),

@@ -45,9 +45,9 @@
     :open="isExpanded"
     @update:open="isExpanded = $event">
     <div v-if="realAlertCount">
-      <VaultAlert
-        v-if="realAlertCount === 1 && vaultAlert"
-        :notice="vaultAlert"
+      <CollectAlert
+        v-if="realAlertCount === 1 && collectAlert"
+        :notice="collectAlert"
         variant="bar"
         @open="openVaultCollect()" />
 
@@ -97,9 +97,9 @@
               {{
                 buildAlertSummary({
                   count: realAlertCount,
-                  formattedEarnings: formatAlertMoney(vaultAlert?.earningsAmountMicrogons ?? 0n),
+                  formattedEarnings: formatAlertMoney(collectAlert?.earningsValueMicrogons ?? 0n),
                   formattedAtRisk: formatAlertMoney(
-                    (vaultAlert?.amountAtRiskMicrogons ?? 0n) + sumBitcoinAlertAmount(bitcoinAlerts),
+                    (collectAlert?.amountAtRiskMicrogons ?? 0n) + sumBitcoinAlertAmount(bitcoinAlerts),
                   ),
                 })
               }}
@@ -129,9 +129,9 @@
               <div class="alerts-popover-panel">
                 <div class="alerts-popover-body max-h-[min(62vh,560px)] overflow-y-auto px-3 py-3">
                   <div>
-                    <VaultAlert
-                      v-if="vaultAlert"
-                      :notice="vaultAlert"
+                    <CollectAlert
+                      v-if="collectAlert"
+                      :notice="collectAlert"
                       :isLast="displayBitcoinAlerts.length === 0 && !pendingOperationsUpgrade"
                       @open="openVaultCollect()" />
 
@@ -167,9 +167,9 @@
       </template>
     </div>
 
-    <VaultCollectOverlay
-      v-if="showVaultCollectOverlay"
-      @close="showVaultCollectOverlay = false" />
+    <CollectOverlay
+      v-if="showCollectOverlay"
+      @close="showCollectOverlay = false" />
 
     <BitcoinUnlockingOverlay
       v-if="showBitcoinUnlockingOverlay && selectedUnlockLock"
@@ -259,15 +259,21 @@ import { useCertificationController } from '../stores/certificationController.ts
 import { TopTab } from '../interfaces/IConfig.ts';
 import AlertIcon from '../assets/alert.svg?component';
 import BitcoinIcon from '../assets/wallets/bitcoin.svg?component';
-import VaultCollectOverlay from '../overlays/VaultCollectOverlay.vue';
+import CollectOverlay from '../overlays/CollectOverlay.vue';
 import BitcoinUnlockingOverlay from '../overlays/BitcoinUnlockingOverlay.vue';
 import AlertBarRow from '../alerts/AlertBarRow.vue';
 import AlertDetailRow from '../alerts/AlertDetailRow.vue';
 import BitcoinAlert from '../alerts/BitcoinAlert.vue';
-import VaultAlert from '../alerts/VaultAlert.vue';
-import { buildAlertSummary, getBitcoinAlertNotices, sumBitcoinAlertAmount } from '../lib/Alerts.ts';
+import CollectAlert from '../alerts/CollectAlert.vue';
+import {
+  buildAlertSummary,
+  getBitcoinAlertNotices,
+  getCollectAlertNotice,
+  sumBitcoinAlertAmount,
+} from '../lib/Alerts.ts';
 import { useFloatingZIndex } from '../overlays/helpers/OverlayZIndex.ts';
 import { useWallets } from '../stores/wallets.ts';
+import { useEarnings } from '../stores/earnings.ts';
 
 const config = getConfig();
 const wallets = useWallets();
@@ -280,19 +286,28 @@ const bitcoinLocks = getBitcoinLocks();
 const currency = getCurrency();
 const argonBonds = getArgonBonds();
 const controller = useCertificationController();
+const earnings = useEarnings();
 const { microgonToMoneyNm } = createNumeralHelpers(currency);
 const floatingZIndex = useFloatingZIndex();
 
 const isRestarting = Vue.ref(false);
 const isApiClientDegraded = Vue.ref(!clients.hasConnectedClient());
 const isExpanded = Vue.ref(false);
-const showVaultCollectOverlay = Vue.ref(false);
+const showCollectOverlay = Vue.ref(false);
 const showBitcoinUnlockingOverlay = Vue.ref(false);
 const selectedUnlockLock = Vue.ref<IBitcoinLockRecord | undefined>(undefined);
 let unsubscribeArgonBondVault: VoidFunction | undefined;
 let operationalInviteRefreshInterval: ReturnType<typeof setInterval> | undefined;
 
-const vaultAlert = Vue.computed(() => myVault.collectBuilder.getNotice());
+const collectAlert = Vue.computed(() =>
+  getCollectAlertNotice({
+    vault: myVault.collectBuilder.getNotice(),
+    earnings: earnings.isSupported ? earnings : undefined,
+    argonotPriceMicrogons: earnings.argonotPriceMicrogons,
+    isCollecting: earnings.pendingCollections.length > 0,
+    hasFailedPostProcessing: earnings.failedCollections.length > 0,
+  }),
+);
 const bitcoinAlerts = Vue.computed(() => getBitcoinAlertNotices(bitcoinLocks));
 const pendingOperationsUpgradeRequests = Vue.computed(() => {
   return controller.operationalInvites.filter(invite => {
@@ -302,7 +317,7 @@ const pendingOperationsUpgradeRequests = Vue.computed(() => {
 const pendingOperationsUpgrade = Vue.computed(() => pendingOperationsUpgradeRequests.value.length > 0);
 
 const realAlertCount = Vue.computed(() => {
-  return (vaultAlert.value ? 1 : 0) + bitcoinAlerts.value.length + (pendingOperationsUpgrade.value ? 1 : 0);
+  return (collectAlert.value ? 1 : 0) + bitcoinAlerts.value.length + (pendingOperationsUpgrade.value ? 1 : 0);
 });
 
 const displayBitcoinAlerts = Vue.computed(() => {
@@ -321,7 +336,7 @@ const displayBitcoinAlerts = Vue.computed(() => {
 });
 
 const singleBitcoinAlert = Vue.computed(() => {
-  if (vaultAlert.value || bitcoinAlerts.value.length !== 1) return null;
+  if (collectAlert.value || bitcoinAlerts.value.length !== 1) return null;
   return bitcoinAlerts.value[0];
 });
 
@@ -346,7 +361,7 @@ async function restartBot() {
 }
 
 function closeSharedOverlays() {
-  showVaultCollectOverlay.value = false;
+  showCollectOverlay.value = false;
   showBitcoinUnlockingOverlay.value = false;
   selectedUnlockLock.value = undefined;
 }
@@ -354,7 +369,7 @@ function closeSharedOverlays() {
 function openVaultCollect() {
   isExpanded.value = false;
   closeSharedOverlays();
-  showVaultCollectOverlay.value = true;
+  showCollectOverlay.value = true;
 }
 
 function openBitcoinChannel(lock: IBitcoinLockRecord) {

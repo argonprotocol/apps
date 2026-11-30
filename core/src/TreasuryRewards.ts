@@ -1,9 +1,4 @@
-import type {
-  CurrentRuntimeConstants,
-  CurrentRuntimeQueries,
-  LiveQueryRecord,
-  RuntimeQueryResult,
-} from '@argonprotocol/runtime-client';
+import type { CurrentRuntimeConstants, LiveQueryRecord } from '@argonprotocol/runtime-client';
 import { stringToU8a, u8aConcat, u8aToU8a } from '@polkadot/util';
 import BigNumber from 'bignumber.js';
 import type { ArgonCurrentQueryClient, ArgonQueryClient } from './MainchainClients.js';
@@ -11,7 +6,7 @@ import type { Vault } from './Vault.js';
 import { bigIntMax, bigIntMin, bigNumberToBigInt } from './utils.js';
 import { FIXED_U128_ONE, U128_MAX, fixedU128Divide, fixedU128Multiply, fixedU128Rational } from './FixedU128.js';
 
-type FrameCapital = NonNullable<RuntimeQueryResult<CurrentRuntimeQueries['treasury']['currentFrameVaultCapital']>>;
+type FrameCapital = NonNullable<LiveQueryRecord<'treasury', 'currentFrameVaultCapital'>>;
 type FrameBitcoin = NonNullable<LiveQueryRecord<'treasury', 'currentFrameVaultBitcoin'>>;
 type VaultPosition = FrameCapital['vaultSecuritizationPositions'][string];
 type RewardConstants = Pick<
@@ -19,6 +14,8 @@ type RewardConstants = Pick<
   'argonotSecuritizationMultiplier' | 'minimumVaultProfitPercent' | 'percentForVaultPool'
 > &
   Partial<Pick<CurrentRuntimeConstants['treasury'], 'vaultBitcoinRewardPercent'>>;
+type FrameParticipation = NonNullable<LiveQueryRecord<'treasury', 'currentFrameArgonotParticipation'>>;
+type FramePolicy = NonNullable<LiveQueryRecord<'treasury', 'currentFrameRewardTaperingPolicy'>>;
 type ArgonotSecuritization = NonNullable<LiveQueryRecord<'vaults', 'argonotSecuritizationByVaultId'>>;
 
 /** Reward projections from one runtime's frozen frame capital and reward constants. */
@@ -28,6 +25,9 @@ export class TreasuryRewards {
   public constants: RewardConstants;
   public fullBidPool: bigint;
   public averageMicrogonsPerArgonot?: bigint;
+  public argonotParticipation?: FrameParticipation;
+  public taperingPolicy?: FramePolicy;
+  public argonPriceRatio?: BigNumber;
 
   constructor({
     capital,
@@ -35,18 +35,27 @@ export class TreasuryRewards {
     constants,
     fullBidPool,
     averageMicrogonsPerArgonot,
+    argonotParticipation,
+    taperingPolicy,
+    argonPriceRatio,
   }: {
     capital: FrameCapital;
     bitcoin?: FrameBitcoin;
     constants: RewardConstants;
     fullBidPool: bigint;
     averageMicrogonsPerArgonot?: bigint;
+    argonotParticipation?: FrameParticipation;
+    taperingPolicy?: FramePolicy;
+    argonPriceRatio?: BigNumber;
   }) {
     this.capital = capital;
     this.bitcoin = bitcoin;
     this.constants = constants;
     this.fullBidPool = fullBidPool;
     this.averageMicrogonsPerArgonot = averageMicrogonsPerArgonot;
+    this.argonotParticipation = argonotParticipation;
+    this.taperingPolicy = taperingPolicy;
+    this.argonPriceRatio = argonPriceRatio;
   }
 
   public static async read(client: ArgonCurrentQueryClient): Promise<TreasuryRewards | undefined> {
@@ -56,10 +65,15 @@ export class TreasuryRewards {
     const capital = await client.query.treasury.currentFrameVaultCapital();
     if (!capital || !('vaultSecuritizationPositions' in capital)) return;
 
-    const [bitcoin, prices, account] = await Promise.all([
+    let currentPrice: Promise<LiveQueryRecord<'priceIndex', 'current'>> = Promise.resolve(null);
+    if ('currentFrameRewardTaperingPolicy' in client.query.treasury) currentPrice = client.query.priceIndex.current();
+    const [bitcoin, prices, account, argonotParticipation, taperingPolicy, price] = await Promise.all([
       client.query.treasury.currentFrameVaultBitcoin?.(),
       client.query.priceIndex.historicArgonotAverageByFrame(),
       client.query.system.account(this.getBidPoolAccountId(client)),
+      client.query.treasury.currentFrameArgonotParticipation(),
+      client.query.treasury.currentFrameRewardTaperingPolicy(),
+      currentPrice,
     ]);
     return new TreasuryRewards({
       capital,
@@ -67,6 +81,10 @@ export class TreasuryRewards {
       constants,
       fullBidPool: account.data.free,
       averageMicrogonsPerArgonot: prices?.[Math.max(0, capital.frameId - 1)],
+      argonotParticipation: argonotParticipation?.frameId === capital.frameId ? argonotParticipation : undefined,
+      taperingPolicy: taperingPolicy?.frameId === capital.frameId ? taperingPolicy : undefined,
+      argonPriceRatio:
+        price && price.argonUsdTargetPrice.gt(0) ? price.argonUsdPrice.div(price.argonUsdTargetPrice) : undefined,
     });
   }
 
@@ -117,6 +135,8 @@ export class TreasuryRewards {
     const maximumRate = this.vaultEarningsRate(vaultId, maximumPosition, maximumBitcoin, maximumActiveBonds);
     const maximumArgonotRate = this.vaultEarningsRate(vaultId, maximumArgonotPosition);
 
+    const actualEarnings = this.calculateVaultEarnings(actualRate, position, fullBidPool);
+    const maximumEarnings = this.calculateVaultEarnings(maximumRate, maximumPosition, fullBidPool);
     let capturedPercent: number | undefined;
     let capturedWithMaximumArgonotsPercent: number | undefined;
     if (maximumRate > 0n) {
@@ -125,8 +145,8 @@ export class TreasuryRewards {
     }
 
     return {
-      actualEarnings: fixedU128Multiply(actualRate, fullBidPool),
-      maximumEarnings: fixedU128Multiply(maximumRate, fullBidPool),
+      actualEarnings,
+      maximumEarnings,
       upstreamParticipationPercent: position.upstreamParticipation.times(100).toNumber(),
       capturedPercent,
       capturedWithMaximumArgonotsPercent,
@@ -135,6 +155,7 @@ export class TreasuryRewards {
 
   public argonotSecuritizationTarget(securitizationMicrogons: bigint): bigint | undefined {
     const multiplier = this.constants.argonotSecuritizationMultiplier;
+    if (this.argonotParticipation?.factor.isZero()) return 0n;
     if (multiplier === 0 || securitizationMicrogons <= 0n) return 0n;
 
     const price = this.averageMicrogonsPerArgonot;
@@ -169,6 +190,39 @@ export class TreasuryRewards {
       additionalMicronots: bigIntMax(totalMicronots - heldMicronots, 0n),
       withdrawalCancellationMicronots: bigIntMax(bigIntMin(totalMicronots, heldMicronots) - requestedMicronots, 0n),
     };
+  }
+
+  private calculateVaultEarnings(rate: bigint, position: VaultPosition, fullBidPool: bigint): bigint {
+    const proposed = fixedU128Multiply(rate, fullBidPool);
+    const policy = this.taperingPolicy?.policy.vaultRevenue;
+    if (!policy) return proposed;
+
+    let dailyReturn = policy.targetDailyReturn;
+    const lowPrice = policy.targetDailyReturnWithPriceBelowTarget;
+    if (lowPrice && this.argonPriceRatio) {
+      const shortfall = BigNumber.maximum(0, BigNumber(1).minus(this.argonPriceRatio));
+      const drop = lowPrice.argonPriceDropForTarget;
+      if (drop.gt(0) && shortfall.gt(0)) {
+        if (shortfall.gte(drop)) dailyReturn = lowPrice.targetDailyReturn;
+        else {
+          const fraction = bigNumberToBigInt(drop.minus(shortfall).div(drop).times(FIXED_U128_ONE));
+          dailyReturn =
+            lowPrice.targetDailyReturn +
+            fixedU128Multiply(bigIntMax(0n, policy.targetDailyReturn - lowPrice.targetDailyReturn), fraction);
+        }
+      }
+    }
+    let argonotValue = 0n;
+    if (!this.argonotParticipation?.factor.isZero()) {
+      const capacity = bigIntMin(
+        U128_MAX,
+        position.securitization * BigInt(this.constants.argonotSecuritizationMultiplier),
+      );
+      argonotValue = bigIntMin(position.argonotSecuritizationInMicrogons, capacity);
+    }
+    const threshold = fixedU128Multiply(dailyReturn, bigIntMin(U128_MAX, position.securitization + argonotValue));
+    const excess = bigIntMax(0n, proposed - threshold);
+    return proposed - excess + bigNumberToBigInt(policy.excessRewardPayoutPercent.times(excess));
   }
 
   private vaultEarningsRate(
@@ -211,6 +265,23 @@ export class TreasuryRewards {
     const multiplier = BigInt(this.constants.argonotSecuritizationMultiplier);
     const argonotCapacity = bigIntMin(U128_MAX, position.securitization * multiplier);
     const argonotValue = bigIntMin(position.argonotSecuritizationInMicrogons, argonotCapacity);
+    if (this.argonotParticipation) {
+      let utilization = FIXED_U128_ONE;
+      if (argonotCapacity > 0n) utilization = fixedU128Rational(argonotValue, argonotCapacity);
+      const weight = bigNumberToBigInt(this.argonotParticipation.factor.times(FIXED_U128_ONE));
+      const argonotParticipation = FIXED_U128_ONE - weight + fixedU128Multiply(weight, utilization);
+      const excess = bigIntMax(0n, position.bitcoinLockedMicrogons - position.securitization);
+      const excessRatio = fixedU128Rational(bigIntMin(excess, position.securitization), position.securitization);
+      const bitcoinFactor = FIXED_U128_ONE - fixedU128Multiply(excessRatio, FIXED_U128_ONE / 5n);
+      const bitcoinEarnings = fixedU128Multiply(fixedU128Multiply(bitcoinShare, bitcoinRate), bitcoinFactor);
+      const bondEarnings = fixedU128Multiply(bondShare, bondRate);
+      const upstream = bigNumberToBigInt(position.upstreamParticipation.times(FIXED_U128_ONE));
+      const variableEarnings = fixedU128Multiply(
+        fixedU128Multiply(bitcoinEarnings + bondEarnings, argonotParticipation),
+        upstream,
+      );
+      return fixedU128Multiply(coverage, minimumRate) + variableEarnings;
+    }
     let argonotBonusRate = 0n;
     let argonotUtilization = 0n;
     if (multiplier > 0n) argonotBonusRate = (29n * FIXED_U128_ONE) / 100n;

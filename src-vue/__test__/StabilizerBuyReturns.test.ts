@@ -183,7 +183,7 @@ it('keeps pending Bitcoin fixed as recovery improves and shares its capacity wit
     purchaseTick: 100,
     microgonsAtTargetPerBtc: BigNumber(100_000_000_000),
     purchaseRValue: BigNumber(0.5),
-    priceWindow: { nextFrame: 12n, nextTick: 100n, rValueHighWater: BigNumber(0) },
+    priceWindow: { nextFrame: 12, nextTick: 100n, rValueHighWater: BigNumber(0) },
     observedRValueHighWater: BigNumber(0.5),
   };
   const lockExpirations = new Map([[1, 1_000]]);

@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia';
-import { markRaw, nextTick, reactive, shallowReactive } from 'vue';
+import { computed, markRaw, nextTick, reactive, shallowReactive } from 'vue';
 import {
   BitcoinFission,
+  MiningFrames,
+  NetworkConfig,
+  emptyCollectAmounts,
   type ArgonQueryClient,
+  type BlockWatch,
   BondLot,
   type IBlockHeaderInfo,
   type IAllVaultStats,
@@ -20,11 +24,19 @@ import {
   type PalletTreasuryBondLot,
 } from '@argonprotocol/mainchain';
 import BigNumber from 'bignumber.js';
-import { toPlain, type TreasuryBondLotByIdResultSpec160Variant6 } from '@argonprotocol/runtime-client';
-import type { IFinancialPosition } from '../interfaces/IFinancialPosition.ts';
+import {
+  getBundledMetadata,
+  toPlain,
+  type TreasuryBondLotByIdResultSpec160Variant6,
+} from '@argonprotocol/runtime-client';
+import { Metadata, TypeRegistry } from '@polkadot/types';
+import { createFinancialPosition, type IFinancialPosition } from '../interfaces/IFinancialPosition.ts';
+import { reduceFinancialPositions } from '../lib/financials/index.ts';
+import { calculateCollectionEarnings } from '../lib/financials/CollectionEarnings.ts';
 import type { IBitcoinFissionRecord } from '../interfaces/IBitcoinFissionRecord.ts';
 import type { IBitcoinReleaseRecord } from '../interfaces/IBitcoinReleaseRecord.ts';
-import type { IArgonAccountBalance, IArgonAccountSnapshot } from '../lib/WalletsForArgon.ts';
+import type { IAccountCollectionRecord } from '../lib/db/AccountCollectionsTable.ts';
+import type { IWalletEvents, IArgonAccountBalance, IArgonAccountSnapshot } from '../lib/WalletsForArgon.ts';
 import type { WalletForArgon } from '../lib/WalletForArgon.ts';
 import type { IMiningCohortFinancialRecord } from '../interfaces/db/ICohortFrameRecord.ts';
 import type { IVaultCapitalHistoryRecord } from '../lib/db/VaultCapitalHistoryTable.ts';
@@ -102,6 +114,7 @@ const mocks = vi.hoisted(() => {
     bitcoinFissions: {
       data: {
         fissionsById: {} as Record<number, BitcoinFission>,
+        collections: [] as IAccountCollectionRecord[],
         readiness: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
         financialRevision: 0,
       },
@@ -407,6 +420,7 @@ describe('financials store lifecycle', () => {
     mocks.bitcoinFissions.getRecords.mockClear();
     mocks.bitcoinFissions.data = {
       fissionsById: {},
+      collections: [],
       readiness: 'ready',
       financialRevision: 1,
     };
@@ -690,11 +704,12 @@ describe('financials store lifecycle', () => {
       blockTime: new Date(nextBest.blockTime),
     });
     mocks.myVault.data.financialRevision += 1;
+    const capitalDays = 50 * 5 + 100 * 11;
     await vi.waitFor(() => {
       const group = financials.financialPositionAggregate.groupSummaries.vaulting;
       expect(group.returnSummary.availability).toBe('available');
       expect(group.returnSummary.isStale).toBeFalsy();
-      expect(group.returnSummary.percent).toBe(11.85);
+      expect(group.returnSummary.percent).toBeCloseTo((10 * 16 * 100) / capitalDays, 10);
       expect(group.positions.find(position => position.kind === 'vault')?.investedCost).toBe(120n);
     });
 
@@ -821,6 +836,7 @@ describe('financials store lifecycle', () => {
     mocks.config.hasExtensionTreasury = true;
     mocks.bitcoinFissions.data = reactive({
       fissionsById: {},
+      collections: [],
       readiness: 'loading',
       financialRevision: 0,
     });
@@ -908,6 +924,7 @@ describe('financials store lifecycle', () => {
     mocks.bitcoinLocks.createLockSummary.mockReturnValue(summary);
     mocks.bitcoinFissions.data = reactive({
       fissionsById: {},
+      collections: [],
       readiness: 'ready',
       financialRevision: 0,
     });
@@ -979,6 +996,108 @@ describe('financials store lifecycle', () => {
     await nextTick();
 
     expect(financials.bitcoinWalletTotalSatoshis).toBe(0n);
+  });
+
+  it('repairs collection returns from older recovered history without waiting for another live update', async () => {
+    const header = { ...mocks.blockWatch.bestBlockHeader, blockNumber: 20, blockHash: '0x20' };
+    mocks.blockWatch.bestBlockHeader = header;
+    mocks.blockWatch.finalizedBlockHeader = header;
+    mocks.blockWatch.latestHeaders = [header];
+    const snapshot = createAccountSnapshot(header);
+    snapshot.collections = [];
+    snapshot.accounts[0].earnings = {
+      account: snapshot.accounts[0].address,
+      available: { ...emptyCollectAmounts(), vaultEarnings: 10n },
+      collected: { ...emptyCollectAmounts(), bitcoinEarnings: 55n, vaultEarnings: 100n },
+      earningsStartFrame: 1,
+      hasMoreIndexedEarnings: false,
+      hasPoolPositions: false,
+      canSettlePoolEarnings: false,
+    };
+    mocks.walletsForArgon.readAccountSnapshot.mockResolvedValue(snapshot);
+    const financials = useFinancials();
+    await vi.waitFor(() => expect(financials.savingsIsLoaded).toBe(true));
+    expect(financials.liquidDistributedEarnings).toBe(55n);
+
+    const dayMillis = NetworkConfig.rewardTicksPerFrame * NetworkConfig.tickMillis;
+    const frames = new MiningFrames({} as MainchainClients, mocks.blockWatch as unknown as BlockWatch);
+    const observedAt = snapshot.observation.observedAt;
+    const openedAt = new Date(observedAt.getTime() - 10 * dayMillis);
+    frames.framesById = Object.fromEntries(
+      [1, 6, 11].map(frameId => [
+        frameId,
+        {
+          frameId,
+          dateStart: new Date(openedAt.getTime() + (frameId - 1) * dayMillis),
+          frameStartTick: (openedAt.getTime() + (frameId - 1) * dayMillis) / NetworkConfig.tickMillis,
+          firstBlockNumber: null,
+          firstBlockHash: null,
+          firstBlockTick: null,
+          firstBlockSpecVersion: null,
+        },
+      ]),
+    );
+    frames.currentFrameId = 11;
+    const vault = createFinancialPosition(
+      'vault',
+      {
+        id: 'recovered-vault',
+        label: 'Vault',
+        lifecycle: 'active',
+        vaultId: 7,
+        startedAt: openedAt,
+        securitization: 1_000n,
+        uncollectedRevenue: 10n,
+        capitalFlows: [{ amount: 1_000n, occurredAt: openedAt }],
+        capitalHistory: [],
+        revenueHistory: [],
+      },
+      { investedCost: 1_000n, currentValue: 1_000n, paidIncome: 0n, settledPrincipalValue: 0n },
+    );
+    const groups = reduceFinancialPositions([
+      { group: 'vaulting', state: 'ready', positions: [vault], observation: { observedAt } },
+    ]).groups;
+    const returns = computed(() =>
+      calculateCollectionEarnings({
+        payments: [
+          {
+            account: '5default',
+            amounts: snapshot.accounts[0].earnings!.available,
+            frameId: 11,
+            blockTime: observedAt,
+          },
+        ],
+        groups,
+        collections: financials.accountSnapshot?.collections ?? [],
+        miningFrames: frames,
+        accountEarnings: financials.accountSnapshot?.accounts.flatMap(account =>
+          account.earnings ? [account.earnings] : [],
+        ),
+      }).rows.get('vaultEarnings'),
+    );
+    expect(returns.value).toMatchObject({ isPartial: true, totalProfits: 10n, percent: 1 });
+    expect(returns.value?.apy).toBeCloseTo((1.01 ** (365 / 10) - 1) * 100);
+
+    const receipt: IAccountCollectionRecord = {
+      account: '5default',
+      recipient: '5default',
+      blockNumber: 10,
+      blockHash: '0x10',
+      frameId: 6,
+      blockTime: frames.getFrameDate(6),
+      extrinsicIndex: 0,
+      collectionIndex: 0,
+      amounts: { ...emptyCollectAmounts(), vaultEarnings: 100n },
+    };
+    // The domain publishes coherent backfill while current balances and native earnings stay unchanged.
+    mocks.walletsForArgon.readAccountSnapshot.mockResolvedValue({ ...snapshot, collections: [receipt] });
+    const recovered = mocks.walletsForArgon.events.on.mock.calls.find(
+      ([event]) => event === 'history:recovered',
+    )![1] as IWalletEvents['history:recovered'];
+    recovered({ transfers: 1, argonotCustody: 0, asOfBlock: 19 });
+    await vi.waitFor(() => expect(returns.value).toMatchObject({ isPartial: false, totalProfits: 10n, percent: 1 }));
+    expect(returns.value?.apy).toBeCloseTo((1.01 ** (365 / 5) - 1) * 100);
+    expect(financials.liquidDistributedEarnings).toBe(55n);
   });
 
   it('excludes Treasury-held ARGN from the Internal App Wallet total', async () => {
@@ -1095,7 +1214,10 @@ describe('financials store lifecycle', () => {
   });
 
   it('keeps a basic wallet and its Stabilizer claims coherent through a payout', async () => {
-    const registry = getOfflineRegistry();
+    const registry = new TypeRegistry();
+    registry.setMetadata(
+      new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-161'))![1]),
+    );
     const buys = getStabilizerBuys();
     const position = markRaw(
       new StabilizerBuy(
@@ -1188,7 +1310,10 @@ describe('financials store lifecycle', () => {
   });
 
   it('keeps bonds and pending mint correctly classified through a best-block handoff', async () => {
-    const registry = getOfflineRegistry();
+    const registry = new TypeRegistry();
+    registry.setMetadata(
+      new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-161'))![1]),
+    );
     const finalized = mocks.blockWatch.finalizedBlockHeader;
     const best1 = {
       blockNumber: 2,

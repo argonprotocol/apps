@@ -6,7 +6,6 @@ import type { IBlockHeaderInfo } from './BlockWatch.js';
 import type { ArgonClient, ArgonCurrentQueryClient, ArgonQueryClient } from './MainchainClients.js';
 import { bigIntAbs, bigIntMin } from './utils.js';
 import type { BitcoinLockFeeCoupon } from './interfaces/IBitcoinLockCoupon.js';
-import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 
 type BitcoinMintFissionHistoryEvent = Extract<HistoricalEvent, { section: 'mint'; method: 'BitcoinMint' }> & {
   data: { fissionId: number };
@@ -518,14 +517,6 @@ export class BitcoinFission implements IBitcoinFission {
     feeCoupon?: BitcoinLockFeeCoupon;
   }) {
     const { client, fissionId, liquidId, lockId, satoshis, microgonsAtTargetPerBtc, feeCoupon } = args;
-    const create = client.tx.bitcoinFissions.create as
-      | typeof client.tx.bitcoinFissions.create
-      | PreviousRuntimeSpec.Transactions<'promise'>['bitcoinFissions']['create'];
-    if (create.meta.args.length === 5) {
-      if (feeCoupon) throw new Error('Fission guarantee coupons require a runtime upgrade.');
-      const previousCreate = create as PreviousRuntimeSpec.Transactions<'promise'>['bitcoinFissions']['create'];
-      return previousCreate(fissionId, liquidId, lockId, satoshis, microgonsAtTargetPerBtc);
-    }
     return client.tx.bitcoinFissions.create(
       fissionId,
       liquidId,
@@ -543,14 +534,6 @@ export class BitcoinFission implements IBitcoinFission {
     feeCoupon?: BitcoinLockFeeCoupon;
   }) {
     const { client, fissionId, microgonsAtTargetPerBtc, feeCoupon } = args;
-    const ratchet = client.tx.bitcoinFissions.ratchet as
-      | typeof client.tx.bitcoinFissions.ratchet
-      | PreviousRuntimeSpec.Transactions<'promise'>['bitcoinFissions']['ratchet'];
-    if (ratchet.meta.args.length === 2) {
-      if (feeCoupon) throw new Error('Fission guarantee coupons require a runtime upgrade.');
-      const previousRatchet = ratchet as PreviousRuntimeSpec.Transactions<'promise'>['bitcoinFissions']['ratchet'];
-      return previousRatchet(fissionId, microgonsAtTargetPerBtc);
-    }
     return client.tx.bitcoinFissions.ratchet(fissionId, microgonsAtTargetPerBtc, feeCoupon ?? null);
   }
 
@@ -628,7 +611,7 @@ export class BitcoinFission implements IBitcoinFission {
   ): BitcoinFission {
     return new BitcoinFission({
       ...fission,
-      lastRatchetTick: 'lastRatchetPriceTick' in fission ? fission.lastRatchetPriceTick : fission.lastRatchetTick,
+      lastRatchetTick: fission.lastRatchetPriceTick,
       ownerAccount,
       fissionId,
     });

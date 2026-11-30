@@ -308,14 +308,14 @@ it('waits three blocks from canonical commitment inclusion, including a reorg du
 
   try {
     blockWatch.latestHeaders.push(blockHeader(103));
-    const original = (await client.query.miningSlot.pendingBids.multi([bidder.subaccounts[0].address]))!.filter(
+    const original = (await client.query.miningSlot.pendingBids.multi([bidder.subaccounts[0].address])).filter(
       bid => bid !== null,
     );
     // @ts-expect-error exercise the reveal decision with signing and chain RPC as external boundaries
     await bidder.revealMaxima(original, blockWatch.bestBlockHeader);
     expect(submittedAt).toEqual([]);
 
-    const moved = (await client.query.miningSlot.pendingBids.multi([bidder.subaccounts[0].address]))!.filter(
+    const moved = (await client.query.miningSlot.pendingBids.multi([bidder.subaccounts[0].address])).filter(
       bid => bid !== null,
     );
     // @ts-expect-error the replacement inclusion is only two blocks old

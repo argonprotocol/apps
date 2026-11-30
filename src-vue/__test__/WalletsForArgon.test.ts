@@ -1,3 +1,4 @@
+import { createTestDb } from './helpers/db.ts';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AccountEventsFilter,
@@ -9,8 +10,405 @@ import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
 import { WalletForArgon } from '../lib/WalletForArgon.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
 import { WalletFinancials } from '../lib/financials/WalletBalances.ts';
+import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { toHistoricalEvent } from '@argonprotocol/runtime-client/events';
+import { computed, shallowRef } from 'vue';
+import { getCollectAlertNotice } from '../lib/Alerts.ts';
+import { createMockWalletKeys } from './helpers/wallet.ts';
+import { createHistoricalEventData } from '../../indexer/__test__/helpers/historicalEvents.ts';
 
 describe('WalletsForArgon live balance tracking', () => {
+  it('publishes an ID-only pool report that races the first membership snapshot', async () => {
+    const db = await createTestDb();
+    const keys = createMockWalletKeys();
+    const registry = getOfflineRegistry();
+    const position = { positionManager: `0x${'33'.repeat(20)}`, uniswapNftId: 1n };
+    const headers = [0, 1].map(index => ({
+      ...blockHeader(index, String(index)),
+      parentHash: `0x${index - 1}`,
+      frameId: 8,
+      blockTime: 8_000 + index * 500,
+    }));
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    const initialApi = {
+      registry,
+      consts: {
+        treasuryPositions: { maxEarningChangesPerCall: registry.createType('u32', 32) },
+        stabilizerPools: { claimWindowFrames: registry.createType('u32', 10) },
+      },
+      query: {
+        ...balanceApi(100n).query,
+        treasuryPositions: {
+          earningsIndexes: async () => registry.createType('PalletTreasuryPositionsEarningsIndexState', {}),
+          miningMintIndex: async () => registry.createType('PalletTreasuryPositionsMiningMintIndexState', {}),
+          positionsByAccount: {
+            multi: async (addresses: string[]) => {
+              started.resolve();
+              await release.promise;
+              return addresses.map(address =>
+                registry.createType(
+                  'Option<PalletTreasuryPositionsPosition>',
+                  address === keys.defaultArgonAddress ? {} : null,
+                ),
+              );
+            },
+          },
+        },
+        stabilizerPools: {
+          positionIdsByAccount: {
+            multi: async (addresses: string[]) =>
+              addresses.map(address =>
+                registry.createType(
+                  'Vec<PalletStabilizerPoolsStabilizerPoolPositionId>',
+                  address === keys.defaultArgonAddress ? [position] : [],
+                ),
+              ),
+          },
+          stabilizerPoolRegistrations: {
+            multi: async () => [
+              registry.createType('Option<PalletStabilizerPoolsStabilizerPoolRegistration>', {
+                Enrolled: { firstEligibleFrameId: 6, nextClaimFrameId: 6 },
+              }),
+            ],
+          },
+          positionCheckpoints: {
+            multi: async () => [
+              registry.createType('Option<PalletStabilizerPoolsPositionCheckpoint>', {
+                beneficiary: keys.defaultArgonAddress,
+                maintainedSinceBlock: { timestampMillis: 5_000 },
+                provenThroughBlock: { timestampMillis: 8_000 },
+              }),
+            ],
+          },
+          positionContinuations: {
+            multi: async () => [registry.createType('PalletStabilizerPoolsPositionContinuation', {})],
+          },
+          stabilizerPoolFrameStartMillis: async () =>
+            registry.createType('BTreeMap<u64, u64>', { 6: 6_000, 7: 7_000, 8: 8_000 }),
+        },
+        treasury: {
+          stabilizerPoolRewardFrames: {
+            multi: async () => [
+              registry.createType('Option<PalletTreasuryStabilizerPoolRewardFrame>', { Finalized: { rewardRate: 0 } }),
+            ],
+          },
+        },
+      },
+    };
+    const currentApi = {
+      ...initialApi,
+      query: {
+        ...initialApi.query,
+        stabilizerPools: {
+          ...initialApi.query.stabilizerPools,
+          stabilizerPoolRegistrations: {
+            multi: async () => [
+              registry.createType('Option<PalletStabilizerPoolsStabilizerPoolRegistration>', {
+                Removed: { reportedAtBlock: { number: 1, timestampMillis: 8_500 } },
+              }),
+            ],
+          },
+          positionContinuations: {
+            multi: async () => [
+              registry.createType('PalletStabilizerPoolsPositionContinuation', {
+                reportedEnrollment: {
+                  enrollment: { firstEligibleFrameId: 6, nextClaimFrameId: 7 },
+                  reportedFrameId: 8,
+                  recoveryDeadlineFrameId: 10,
+                },
+              }),
+            ],
+          },
+        },
+      },
+    };
+    const report = toHistoricalEvent({
+      section: 'stabilizerPools',
+      method: 'PositionChangeReported',
+      data: createHistoricalEventData(162, 'stabilizerPools', 'PositionChangeReported', {
+        position,
+        observedAt: { number: 1, timestampMillis: 8_500 },
+      }),
+    })!;
+    const blockWatch = {
+      bestBlockHeader: headers[0],
+      latestHeaders: headers,
+      getApi: async () => currentApi,
+      getEvents: async (header: IBlockHeaderInfo): Promise<RuntimeSystemEventRecord[]> => {
+        if (header.blockNumber === 0) return [];
+        return [{ event: report, phase: { type: 'ApplyExtrinsic', value: 0 }, topics: [] }];
+      },
+    };
+    const wallets = new WalletsForArgon({
+      walletKeys: keys,
+      dbPromise: Promise.resolve(db),
+      blockWatch: blockWatch as unknown as import('@argonprotocol/apps-core').BlockWatch,
+      currency: {} as import('@argonprotocol/apps-core').Currency,
+    });
+    wallets.deferredLoading.resolve();
+    try {
+      await wallets.loadBalancesAt(headers[0]);
+      const initial = wallets.readAccountSnapshot({
+        api: initialApi as unknown as import('@argonprotocol/apps-core').ArgonQueryClient,
+        header: headers[0],
+        includeHolds: false,
+      });
+      await started.promise;
+      const notifications: IBlockHeaderInfo[] = [];
+      wallets.events.on('earnings:changed', header => notifications.push(header));
+      blockWatch.bestBlockHeader = headers[1];
+      await wallets.loadBalancesAt(headers[1]);
+      release.resolve();
+      expect((await initial).accounts[0].earnings?.canSettlePoolEarnings).toBe(true);
+      expect(notifications).toEqual([headers[1]]);
+
+      const current = await wallets.readAccountSnapshot({
+        api: currentApi as unknown as import('@argonprotocol/apps-core').ArgonQueryClient,
+        header: notifications[0],
+        includeHolds: false,
+      });
+      expect(current.accounts[0].earnings?.canSettlePoolEarnings).toBe(false);
+      expect(current.observation.blockNumber).toBe(1);
+      expect(wallets.defaultArgonWallet.availableMicrogons).toBe(100n);
+    } finally {
+      release.resolve();
+      await wallets.close();
+      await db.close();
+    }
+  });
+
+  it('publishes pool settlement readiness and accrual to an active alert without waiting for wallet income', async () => {
+    const db = await createTestDb();
+    const keys = createMockWalletKeys();
+    const registry = getOfflineRegistry();
+    const frames = [5, 5, 8, 8, 9, 9];
+    const headers = frames.map((frameId, index) => ({
+      ...blockHeader(index, String(index)),
+      parentHash: `0x${index - 1}`,
+      frameId,
+      blockTime: frameId * 1_000 + index,
+    }));
+    const position = { positionManager: `0x${'33'.repeat(20)}`, uniswapNftId: 1n };
+    let enrolled = false;
+    let nextClaim = 6;
+    let provenThrough = 5_000;
+    let available = 0n;
+    let balance = 100n;
+    const firstPositionRead = createDeferred<void>();
+    const releaseFirstRead = createDeferred<void>();
+    let isInitialRead = true;
+    const positionReads = vi.fn(async (addresses: string[]) => {
+      const positions = addresses.map(address =>
+        registry.createType(
+          'Option<PalletTreasuryPositionsPosition>',
+          address === keys.defaultArgonAddress ? { collectAccrued: { miningEarnings: available } } : null,
+        ),
+      );
+      if (isInitialRead) {
+        isInitialRead = false;
+        firstPositionRead.resolve();
+        await releaseFirstRead.promise;
+      }
+      return positions;
+    });
+    const balanceQueries = balanceApi(balance).query;
+    const api = {
+      registry,
+      consts: {
+        treasuryPositions: { maxEarningChangesPerCall: registry.createType('u32', 32) },
+        stabilizerPools: { claimWindowFrames: registry.createType('u32', 10) },
+      },
+      query: {
+        ...balanceQueries,
+        system: {
+          account: { multi: async (addresses: string[]) => balanceApi(balance).query.system.account.multi(addresses) },
+        },
+        treasuryPositions: {
+          earningsIndexes: async () => registry.createType('PalletTreasuryPositionsEarningsIndexState', {}),
+          positionsByAccount: { multi: positionReads },
+          miningMintIndex: async () => registry.createType('PalletTreasuryPositionsMiningMintIndexState', {}),
+        },
+        stabilizerPools: {
+          positionIdsByAccount: {
+            multi: async (addresses: string[]) =>
+              addresses.map(address =>
+                registry.createType(
+                  'Vec<PalletStabilizerPoolsStabilizerPoolPositionId>',
+                  enrolled && address === keys.defaultArgonAddress ? [position] : [],
+                ),
+              ),
+          },
+          stabilizerPoolRegistrations: {
+            multi: async () => [
+              registry.createType('Option<PalletStabilizerPoolsStabilizerPoolRegistration>', {
+                Enrolled: { firstEligibleFrameId: 6, nextClaimFrameId: nextClaim },
+              }),
+            ],
+          },
+          positionCheckpoints: {
+            multi: async () => [
+              registry.createType('Option<PalletStabilizerPoolsPositionCheckpoint>', {
+                beneficiary: keys.defaultArgonAddress,
+                maintainedSinceBlock: { timestampMillis: 5_000 },
+                provenThroughBlock: { timestampMillis: provenThrough },
+              }),
+            ],
+          },
+          positionContinuations: {
+            multi: async () => [registry.createType('PalletStabilizerPoolsPositionContinuation', {})],
+          },
+          stabilizerPoolFrameStartMillis: async () =>
+            registry.createType('BTreeMap<u64, u64>', { 6: 6_000, 7: 7_000, 8: 8_000 }),
+        },
+        treasury: {
+          stabilizerPoolRewardFrames: {
+            multi: async () => [
+              registry.createType('Option<PalletTreasuryStabilizerPoolRewardFrame>', { Finalized: { rewardRate: 1 } }),
+            ],
+          },
+        },
+      },
+    };
+    const checkpoint = toHistoricalEvent({
+      section: 'stabilizerPools',
+      method: 'PositionCheckpointed',
+      data: createHistoricalEventData(162, 'stabilizerPools', 'PositionCheckpointed', {
+        positionManager: position.positionManager,
+        tokenId: position.uniswapNftId,
+        checkpoint: {
+          beneficiary: keys.defaultArgonAddress,
+          maintainedSinceBlock: { timestampMillis: 5_000 },
+          provenThroughBlock: { timestampMillis: 5_000 },
+        },
+        outcome: 'Registered',
+      }),
+    })!;
+    const events: RuntimeSystemEventRecord[][] = headers.map(() => []);
+    events[1] = [{ event: checkpoint, phase: { type: 'ApplyExtrinsic', value: 0 }, topics: [] }];
+    events[2] = [
+      {
+        event: toHistoricalEvent({
+          section: 'stabilizerPools',
+          method: 'PositionCheckpointed',
+          data: createHistoricalEventData(162, 'stabilizerPools', 'PositionCheckpointed', {
+            positionManager: position.positionManager,
+            tokenId: position.uniswapNftId,
+            checkpoint: {
+              beneficiary: keys.defaultArgonAddress,
+              maintainedSinceBlock: { timestampMillis: 5_000 },
+              provenThroughBlock: { timestampMillis: 8_000 },
+            },
+            outcome: { Maintained: { from: { timestampMillis: 5_000 } } },
+          }),
+        })!,
+        phase: { type: 'ApplyExtrinsic', value: 0 },
+        topics: [],
+      },
+    ];
+    events[3] = [
+      {
+        event: { section: 'balances', method: 'Withdraw', data: { who: keys.defaultArgonAddress, amount: 1n } },
+        phase: { type: 'ApplyExtrinsic', value: 0 },
+        topics: [],
+      },
+    ];
+    events[5] = [
+      {
+        event: {
+          section: 'treasuryPositions',
+          method: 'CollectAccrued',
+          data: { account: keys.defaultArgonAddress, source: { type: 'MiningEarnings' }, amount: 9n },
+        },
+        phase: { type: 'ApplyExtrinsic', value: 0 },
+        topics: [],
+      },
+    ];
+    const blockWatch = {
+      bestBlockHeader: headers[0],
+      latestHeaders: headers,
+      getApi: async () => api,
+      getEvents: async (header: IBlockHeaderInfo) => events[header.blockNumber],
+    };
+    const wallets = new WalletsForArgon({
+      walletKeys: keys,
+      dbPromise: Promise.resolve(db),
+      blockWatch: blockWatch as unknown as import('@argonprotocol/apps-core').BlockWatch,
+      currency: {} as import('@argonprotocol/apps-core').Currency,
+    });
+    wallets.deferredLoading.resolve();
+    await wallets.loadBalancesAt(headers[0]);
+    const initialRead = wallets.readAccountSnapshot({
+      api: api as unknown as import('@argonprotocol/apps-core').ArgonQueryClient,
+      header: headers[0],
+      includeHolds: false,
+    });
+    await firstPositionRead.promise;
+    const notifications: IBlockHeaderInfo[] = [];
+    wallets.events.on('earnings:changed', header => notifications.push(header));
+    enrolled = true;
+    blockWatch.bestBlockHeader = headers[1];
+    await wallets.loadBalancesAt(headers[1]);
+    releaseFirstRead.resolve();
+    expect((await initialRead).accounts[0].earnings?.hasPoolPositions).toBe(false);
+    expect(notifications.map(header => header.blockHash)).toEqual([headers[1].blockHash]);
+    const snapshot = shallowRef(
+      await wallets.readAccountSnapshot({
+        api: api as unknown as import('@argonprotocol/apps-core').ArgonQueryClient,
+        header: notifications[0],
+        includeHolds: false,
+      }),
+    );
+    const alert = computed(() =>
+      getCollectAlertNotice({ vault: null, earnings: snapshot.value.accounts[0].earnings, isCollecting: false }),
+    );
+    let refresh = Promise.resolve();
+    wallets.events.on('earnings:changed', header => {
+      refresh = wallets
+        .readAccountSnapshot({
+          api: api as unknown as import('@argonprotocol/apps-core').ArgonQueryClient,
+          header,
+          includeHolds: false,
+        })
+        .then(value => {
+          snapshot.value = value;
+        });
+    });
+    try {
+      expect(alert.value).toBeNull();
+      expect(snapshot.value.accounts[0].earnings?.hasPoolPositions).toBe(true);
+      expect(alert.value).toBeNull();
+
+      provenThrough = 8_000;
+      blockWatch.bestBlockHeader = headers[2];
+      await wallets.loadBalancesAt(headers[2]);
+      await refresh;
+      expect(alert.value?.hasUnsettledEarnings).toBe(true);
+
+      // Zero-payment settlement advances the queue and charges a fee without emitting Collected.
+      nextClaim = 7;
+      balance = 99n;
+      blockWatch.bestBlockHeader = headers[3];
+      await wallets.loadBalancesAt(headers[3]);
+      await refresh;
+      expect(alert.value).toBeNull();
+      blockWatch.bestBlockHeader = headers[4];
+      await wallets.loadBalancesAt(headers[4]);
+      await refresh;
+      expect(alert.value?.hasUnsettledEarnings).toBe(true);
+
+      available = 9n;
+      blockWatch.bestBlockHeader = headers[5];
+      await wallets.loadBalancesAt(headers[5]);
+      await refresh;
+      expect(alert.value?.earningsAmountMicrogons).toBe(9n);
+      expect(wallets.defaultArgonWallet.availableMicrogons).toBe(99n);
+    } finally {
+      await wallets.close();
+      await db.close();
+    }
+  });
+
   it('loads only the default wallet when operational wallet metadata is unavailable', async () => {
     const wallets = new WalletsForArgon({
       walletKeys: {
@@ -97,7 +495,8 @@ describe('WalletsForArgon live balance tracking', () => {
         return balanceApi(BigInt(header.blockNumber));
       }),
     };
-    const wallets = createWallets({}, blockWatch);
+    const db = await createTestDb();
+    const wallets = createWallets(db, blockWatch);
     for (const wallet of wallets.wallets) wallet.balanceHistory = [walletBalance(finalized, 0n)];
     const balanceHashes: string[] = [];
     wallets.events.on('balance-change', balance => balanceHashes.push(balance.block.blockHash));
@@ -179,7 +578,8 @@ describe('WalletsForArgon live balance tracking', () => {
         return api;
       }),
     };
-    const wallets = createWallets({}, blockWatch);
+    const db = await createTestDb();
+    const wallets = createWallets(db, blockWatch);
     wallets.deferredLoading.resolve();
     const changes: string[] = [];
     wallets.events.on('balance-change', (balance, type) => changes.push(`${type}:${balance.block.blockHash}`));
@@ -223,7 +623,8 @@ describe('WalletsForArgon live balance tracking', () => {
       getEvents: vi.fn(async (): Promise<RuntimeSystemEventRecord[]> => []),
       getApi: vi.fn(async (header: IBlockHeaderInfo) => balanceApi(BigInt(header.blockNumber))),
     };
-    const wallets = createWallets({}, blockWatch);
+    const db = await createTestDb();
+    const wallets = createWallets(db, blockWatch);
     wallets.deferredLoading.resolve();
     await wallets.loadBalancesAt(headers[0]);
 
@@ -286,7 +687,8 @@ describe('WalletsForArgon live balance tracking', () => {
         ];
       }),
     };
-    const wallets = createWallets({}, blockWatch);
+    const db = await createTestDb();
+    const wallets = createWallets(db, blockWatch);
     const stabilizerHold = {
       id: { type: 'StabilizerBuys', value: { type: 'PurchasePrincipal' } },
       amount: 25n,

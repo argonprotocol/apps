@@ -17,7 +17,13 @@ import { MICRONOTS_PER_ARGONOT } from '../src/Currency.ts';
 import { TreasuryBonds } from '../src/TreasuryBonds.ts';
 import { Vault } from '../src/Vault.ts';
 
-const registry = getOfflineRegistry();
+const registry = new TypeRegistry();
+registry.setMetadata(
+  new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-161'))![1]),
+  undefined,
+  undefined,
+  true,
+);
 const operatorAddress = encodeAddress(new Uint8Array(32).fill(0x11));
 const buyerAddress = encodeAddress(new Uint8Array(32).fill(0x22));
 
@@ -117,10 +123,10 @@ describe('TreasuryBonds', () => {
     expect(vault.getRelockCapacity()).toBe(10n);
   });
 
-  it.each([160, 161])('limits Argonot purchases using active network stakes on runtime %s', async spec => {
+  it.each([161, 162])('limits Argonot purchases using active network stakes on runtime %s', async spec => {
     const oneArgonot = BigInt(MICRONOTS_PER_ARGONOT);
-    const runtimeRegistry = spec === 161 ? getOfflineRegistry() : new TypeRegistry();
-    if (spec !== 161) {
+    const runtimeRegistry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
+    if (spec !== 162) {
       const metadata = Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1];
       runtimeRegistry.setMetadata(new Metadata(runtimeRegistry, metadata));
     }

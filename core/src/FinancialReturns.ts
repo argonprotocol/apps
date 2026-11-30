@@ -161,10 +161,14 @@ export function calculatePerformanceReturn(
   }
 
   const basisPoints = divideAndRound(weightedProfitMs * BASIS_POINTS_PER_100_PERCENT, weightedCapitalMs);
+  let percent = 0;
+  if (weightedCapitalMs > 0n) {
+    percent = BigNumber(weightedProfitMs).times(100).dividedBy(weightedCapitalMs).toNumber();
+  }
 
   return {
     basisPoints,
-    percent: Number(basisPoints) / 100,
+    percent,
     eligibleCapitalInvested,
     totalProfits,
     apr: weightedCapitalMs > 0n && !hasUnknownTerm ? weightedApr.dividedBy(weightedCapitalMs).toNumber() : undefined,

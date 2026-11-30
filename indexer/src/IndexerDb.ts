@@ -286,14 +286,15 @@ export class IndexerDb {
     let firstAffectedSpec: number;
     if (sync.definitionVersion === 3) {
       firstAffectedSpec = 158;
-    } else if (sync.definitionVersion === 4) {
+    } else if (sync.definitionVersion === 4 || sync.definitionVersion === 5) {
       firstAffectedSpec = 161;
     } else {
       return;
     }
 
     // Definition 4 adds bond flexibility history in spec 158. Definition 5
-    // adds stabilizer purchases and rewards in spec 161. Replay only the
+    // adds stabilizer purchases and rewards, and definition 6 adds pool activity,
+    // both introduced in spec 161. Replay only the
     // interval whose account classification could have been incomplete.
     const firstAffectedBlock = this.database
       .prepare(`SELECT MIN(blockNumber) AS blockNumber FROM Blocks WHERE specVersion >= ?`)
