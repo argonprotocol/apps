@@ -17,7 +17,7 @@ import type { ArgonBonds } from '../ArgonBonds.ts';
 import type { IArgonAccountBalance } from '../WalletsForArgon.ts';
 import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
 import type { MyVault } from '../MyVault.ts';
-import { collectionCutoffs, collectionFrame, isBeforeCollection } from './collections.ts';
+import { collectionCutoffs, collectionFrame, isBeforeCollection, recentReturnCheckpoints } from './collections.ts';
 
 type ArgonBondFinancialPositionArgs = {
   account: IArgonAccountBalance;
@@ -219,21 +219,27 @@ export class ArgonBondsFinancials
     const { bondHistory, bondLots } = this.bonds.data;
     const accounts = new Set(bondHistory.map(bond => bond.accountId));
     for (const lot of bondLots) accounts.add(lot.owner);
+
     for (const collection of collections) {
-      if (collection.amounts.bondEarnings > 0n || collection.amounts.stakeEarnings > 0n)
+      if (collection.amounts.bondEarnings > 0n || collection.amounts.stakeEarnings > 0n) {
         accounts.add(collection.account);
+      }
     }
 
     for (const account of accounts) {
       for (const category of ['bondEarnings', 'stakeEarnings'] as const) {
-        for (const collection of collectionCutoffs(collections, account, [category])) {
+        const cutoffs = collectionCutoffs(collections, account, [category]);
+        const returns = recentReturnCheckpoints(cutoffs, collection => {
           const investments = this.getCollectedInvestments({ collection, category, collections, vault });
           const snapshot: IFinancialCollectionReturn = { categories: [category], collection };
           if (investments !== undefined) snapshot.investments = investments;
-          snapshots.push(snapshot);
-        }
+          return snapshot;
+        });
+
+        snapshots.push(...returns);
       }
     }
+
     return snapshots;
   }
 

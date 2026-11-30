@@ -32,8 +32,9 @@ import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts'
 import {
   collectionCutoffs,
   collectionKey,
-  compareReturnLocations,
+  compareReturnCheckpoints,
   isBeforeCollection,
+  recentReturnCheckpoints,
   returnCheckpointLocation,
 } from './collections.ts';
 
@@ -167,67 +168,85 @@ export function createBitcoinReturnCheckpoints({
   account: string;
 }): IFinancialReturnCheckpoint[] {
   const checkpoints: IFinancialReturnCheckpoint[] = [];
+  const positionsByCutoff = new Map<string, IBitcoinLiquidFinancialPosition[] | undefined>();
+
   const liquidIds = new Set(
     fissions.filter(fission => fission.ownerAccount === account).map(fission => fission.liquidId),
   );
+
   for (const liquidId of liquidIds) {
     const positionId = `bitcoin-liquid:${liquidId}`;
     const liquidFissions = fissions.filter(
       fission => fission.ownerAccount === account && fission.liquidId === liquidId,
     );
     const openings = liquidFissions.flatMap(fission => fission.ratchets.slice(0, 1));
+
     const collectionsSinceOpening = collections.filter(receipt =>
       openings.some(opening => isBeforeCollection(opening, receipt)),
     );
     const accountCollections = collectionCutoffs(collectionsSinceOpening, account, ['bitcoinEarnings']);
-    const paid = collectionsSinceOpening.filter(
-      receipt => receipt.bitcoinEarningsByLiquid == null || (receipt.bitcoinEarningsByLiquid[liquidId] ?? 0n) > 0n,
-    );
-    const liquidCollections = collectionCutoffs(paid, account, ['bitcoinEarnings']);
-    const collectionCheckpoints = new Set([...accountCollections, ...liquidCollections]);
-    for (const collection of collectionCheckpoints) {
-      const updatesApy =
-        collection.bitcoinEarningsByLiquid == null || (collection.bitcoinEarningsByLiquid[liquidId] ?? 0n) > 0n;
-      checkpoints.push({ categories: ['bitcoinEarnings'], positionId, collection, updatesApy });
+    const collectionCheckpoints: IFinancialReturnCheckpoint[] = [];
+    for (const collection of accountCollections) {
+      const earningsByLiquid = collection.bitcoinEarningsByLiquid;
+      if (earningsByLiquid && !earningsByLiquid[liquidId]) continue;
+
+      collectionCheckpoints.push({ categories: ['bitcoinEarnings'], positionId, collection });
     }
 
     const actions: IFinancialActionReturn['action'][] = [];
     for (const fission of liquidFissions) {
       for (const action of [...fission.ratchets.slice(1), ...fission.repayments]) {
+        let blockTime = action.blockTime;
+        if (blockTime == null && action.tick !== undefined) {
+          blockTime = new Date(action.tick * NetworkConfig.tickMillis);
+        }
+
         actions.push({
           account,
           blockNumber: action.blockNumber,
           extrinsicIndex: 'extrinsicIndex' in action ? action.extrinsicIndex : undefined,
-          blockTime:
-            action.blockTime ??
-            (action.tick === undefined ? undefined : new Date(action.tick * NetworkConfig.tickMillis)),
+          blockTime,
         });
       }
+
       if (fission.closedAtArgonBlock !== undefined) {
+        let blockTime = fission.closedBlockTime;
+        if (blockTime == null && fission.closedAtTick !== undefined) {
+          blockTime = new Date(fission.closedAtTick * NetworkConfig.tickMillis);
+        }
+
         actions.push({
           account,
           blockNumber: fission.closedAtArgonBlock,
           extrinsicIndex: fission.closedExtrinsicIndex,
-          blockTime:
-            fission.closedBlockTime ??
-            (fission.closedAtTick === undefined
-              ? undefined
-              : new Date(fission.closedAtTick * NetworkConfig.tickMillis)),
+          blockTime,
         });
       }
     }
+
     // Fission fragments changed by one transaction form one Liquid checkpoint.
     const uniqueActions = new Map(
       actions.map(action => [`${action.blockNumber}:${action.extrinsicIndex ?? 'end'}`, action]),
     );
-    const latestActions = [...uniqueActions.values()].sort(compareReturnLocations).slice(-2);
-    for (const action of latestActions) checkpoints.push({ categories: ['bitcoinEarnings'], positionId, action });
+    const actionCheckpoints: IFinancialReturnCheckpoint[] = [...uniqueActions.values()].map(action => ({
+      categories: ['bitcoinEarnings'],
+      positionId,
+      action,
+    }));
+    actionCheckpoints.sort(compareReturnCheckpoints);
+
+    checkpoints.push(
+      ...recentReturnCheckpoints(collectionCheckpoints, reconstructCheckpoint),
+      ...recentReturnCheckpoints(actionCheckpoints, reconstructCheckpoint),
+    );
   }
 
-  const positionsByCutoff = new Map<string, IBitcoinLiquidFinancialPosition[] | undefined>();
-  for (const checkpoint of checkpoints) {
+  return checkpoints;
+
+  function reconstructCheckpoint(checkpoint: IFinancialReturnCheckpoint): IFinancialReturnCheckpoint {
     const location = returnCheckpointLocation(checkpoint);
-    if (!location.blockTime) continue;
+    if (!location.blockTime) return checkpoint;
+
     const key =
       'collection' in checkpoint
         ? collectionKey(checkpoint.collection)
@@ -238,10 +257,13 @@ export function createBitcoinReturnCheckpoints({
         createBitcoinPositionsAtCheckpoint({ checkpoint, collections, account, fissions, terms, summaries }),
       );
     }
+
     const positions = positionsByCutoff.get(key);
     const position = positions?.find(position => position.id === checkpoint.positionId);
-    if (position?.investedCost === undefined || position.performanceEndingCapital === undefined || !position.startedAt)
-      continue;
+    if (!position) return checkpoint;
+    if (position.investedCost === undefined || position.performanceEndingCapital === undefined) return checkpoint;
+    if (!position.startedAt) return checkpoint;
+
     checkpoint.investments = [
       {
         positionId: position.id,
@@ -252,8 +274,8 @@ export function createBitcoinReturnCheckpoints({
         capitalFlows: position.capitalFlows,
       },
     ];
+    return checkpoint;
   }
-  return checkpoints;
 }
 
 export function createBitcoinLiquidPositions(

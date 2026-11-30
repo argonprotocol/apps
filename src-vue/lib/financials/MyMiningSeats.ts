@@ -25,7 +25,7 @@ import { takeFifoLots } from '../Utils.ts';
 import type { IArgonAccountBalance } from '../WalletsForArgon.ts';
 import type { MyMiningSeats } from '../MyMiningSeats.ts';
 import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
-import { collectionCutoffs, collectionFrame } from './collections.ts';
+import { collectionCutoffs, collectionFrame, recentReturnCheckpoints } from './collections.ts';
 
 export type MiningFinancialPosition = Extract<IFinancialPosition, { group: 'mining' }>;
 type MiningArgonotPosition = IMiningArgonotFinancialPosition | IMiningBalanceFinancialPosition;
@@ -286,7 +286,9 @@ export function createMiningCollectionReturns(
   account: string,
 ): IFinancialCollectionReturn[] {
   const categories = ['miningEarnings', 'miningMints', 'miningMicronots'] as const;
-  return collectionCutoffs(collections, account, categories).map(collection => {
+  const cutoffs = collectionCutoffs(collections, account, categories);
+
+  return recentReturnCheckpoints(cutoffs, collection => {
     const snapshot: IFinancialCollectionReturn = { categories, collection };
     const frameId = collectionFrame(collection, seats.miningFrames.frames);
     if (frameId === undefined) return snapshot;
@@ -294,8 +296,10 @@ export function createMiningCollectionReturns(
     const investments: NonNullable<IFinancialCollectionReturn['investments']>[number][] = [];
     for (const cohort of seats.miningCohorts) {
       if (cohort.id >= frameId) continue;
+
       const startingCapital = cohort.microgonsBidPerSeat * BigInt(cohort.seatCountWon) + cohort.transactionFeesTotal;
       if (startingCapital <= 0n) continue;
+
       const daily = getCohortDailyReturns({
         cohort,
         frames: seats.financialCohortFrames.filter(frame => frame.cohortId === cohort.id),
@@ -303,13 +307,17 @@ export function createMiningCollectionReturns(
         argonotPrices: seats.financialArgonotPrices,
         latestFrameId: frameId,
       });
+      if (!daily) return snapshot;
+
       const completedDays = Math.min(NetworkConfig.framesPerCohort, frameId - cohort.id);
-      if (!daily || daily.periodDays !== completedDays) return snapshot;
+      if (daily.periodDays !== completedDays) return snapshot;
+
       const startedAt = seats.miningFrames.getFrameDate(cohort.id);
       let endedAt = collection.blockTime;
       if (cohort.id + NetworkConfig.framesPerCohort <= frameId) {
         endedAt = seats.miningFrames.getFrameDate(cohort.id + NetworkConfig.framesPerCohort);
       }
+
       investments.push({
         positionId: `mining-cohort:${cohort.id}`,
         startingDate: startedAt,
@@ -321,6 +329,7 @@ export function createMiningCollectionReturns(
         dailyReturnPeriodDays: daily.periodDays,
       });
     }
+
     if (investments.length) snapshot.investments = investments;
     return snapshot;
   });

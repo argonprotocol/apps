@@ -20,10 +20,7 @@ export class SSH {
   public static setConfig(config: Config, walletKeys: WalletKeys): void {
     this.config = config;
     this.walletKeys = walletKeys;
-    if (
-      this.connection &&
-      this.connection.address !== `${this.config.serverDetails.ipAddress}:${this.config.serverDetails.sshPort ?? 22}`
-    ) {
+    if (this.connection && !this.connection.matchesServer(config.serverDetails)) {
       void this.closeConnection();
     }
   }
@@ -36,11 +33,23 @@ export class SSH {
   public static async getOrCreateConnection(retries = 3): Promise<SSHConnection> {
     if (!this.walletKeys.canAccessServer) throw new Error('Server access is unavailable');
     await this.config.isLoadedPromise;
+
+    // A failed enrollment can leave a connection to the candidate server cached.
+    if (this.connection && !this.connection.matchesServer(this.config.serverDetails)) {
+      await this.closeConnection();
+    }
+
     this.connection ??= new SSHConnection({ ...this.config.serverDetails }, this.walletKeys);
     const connection = this.connection;
+
     try {
       await connection.connect(retries);
       if (connection.isDestroyed) throw new Error('SSH connection was closed');
+
+      if (!connection.matchesServer(this.config.serverDetails)) {
+        throw new Error('Configured SSH server changed while connecting');
+      }
+
       if (connection.serverHostKey && this.config.serverDetails.sshHostKey !== connection.serverHostKey) {
         await this.config.saveServerHostKey(connection.serverHostKey);
       }

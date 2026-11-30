@@ -437,6 +437,7 @@ const previewPayments = Vue.computed<ICollectPayment[]>(() => {
     blockTime,
     frameId,
     hasMoreIndexedEarnings: accountEarnings!.hasMoreIndexedEarnings,
+    canSettlePoolEarnings: accountEarnings!.canSettlePoolEarnings,
   }));
 });
 const submittedAmounts = Vue.computed(() => {

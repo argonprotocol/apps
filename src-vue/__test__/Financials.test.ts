@@ -1271,6 +1271,11 @@ describe('financial position accounting', () => {
       isStale: true,
     });
 
+    // A freshly opened portfolio has no in-memory APY. Frame 12 is still fully priced.
+    const restored = calculateRecognizedPerformance(createMiningCollectionReturns(history, collections, '5miner'));
+    expect(restored?.isStale).toBe(true);
+    expect(Math.log1p(restored!.apy! / 100)).toBeCloseTo(Math.log(1.15) * 365);
+
     history.financialArgonotPrices.set(13, 4_000_000n);
     book.commit([
       {
@@ -2082,6 +2087,21 @@ describe('financial position accounting', () => {
     const vaultApy = (1.01 ** (365 / 10) - 1) * 100;
     expect(preview.rows.get('vaultEarnings')?.apy).toBeCloseTo(vaultApy, 8);
     expect(preview.total?.apy).toBeCloseTo((firstApy * 15 + secondApy * 2 + vaultApy * 30) / 47, 8);
+    const withPool = calculateCollectionEarnings({
+      payments: [{ ...payments[0], amounts: { ...payments[0].amounts, stabilizerPoolEarnings: 100n } }, payments[1]],
+      groups,
+      collections: previous,
+      miningFrames: frames,
+    });
+    expect(withPool.total).toMatchObject({ apy: preview.total!.apy, isPartial: true });
+    expect(withPool.rows.has('stabilizerPoolEarnings')).toBe(false);
+    const pendingPool = calculateCollectionEarnings({
+      payments: [{ ...payments[0], canSettlePoolEarnings: true }, payments[1]],
+      groups,
+      collections: previous,
+      miningFrames: frames,
+    });
+    expect(pendingPool.total).toMatchObject({ apy: preview.total!.apy, isPartial: true });
 
     const receipts: IAccountCollectionRecord[] = payments.map((payment, index) => ({
       ...payment,
@@ -2332,6 +2352,12 @@ describe('financial position accounting', () => {
     ]);
     group = reduceFinancialPositions(book.snapshots).groupSummaries.bitcoin;
     expect(calculatePositionReturn([livePositions[0]], group)).toMatchObject({ apy: ratchetApy, isStale: true });
+    const restored = calculateRecognizedPerformance(
+      createBitcoinReturnCheckpoints(args),
+      new Set([livePositions[0].id]),
+    );
+    expect(restored?.apy).toBeCloseTo(ratchetApy);
+    expect(restored?.isStale).toBe(true);
     fissions[0].ratchets[2].txFee = 0n;
     fissions[0].ratchets[3].txFee = 0n;
     fissions[0].feeHistoryCompleteThroughBlock = 122;
