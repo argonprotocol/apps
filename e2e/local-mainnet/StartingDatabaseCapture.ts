@@ -277,7 +277,7 @@ export class StartingDatabaseCapture {
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.registry.failures.push({ label, error: message });
-          console.error(`[local-mainnet] ${label}: ${message}`);
+          console.error(`[local-mainnet] ${label}:`, error);
         }
         this.updateCoverage();
         this.writeRegistry();
@@ -519,7 +519,7 @@ writeReadonlyWallet(instanceDirectory, identity);`,
 
 if (process.argv[1] && Path.resolve(process.argv[1]) === Path.resolve(import.meta.filename)) {
   void StartingDatabaseCapture.runFromCommandLine().catch(error => {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(error);
     process.exitCode = 1;
   });
 }

@@ -1,4 +1,5 @@
 name: Release qualification
+run-name: ${{ inputs.verify_failure_evidence && 'Qualification diagnostic probe' || 'Release qualification' }}
 
 on:
   push:
@@ -7,13 +8,18 @@ on:
   schedule:
     - cron: '0 13 * * 1'
   workflow_dispatch:
+    inputs:
+      verify_failure_evidence:
+        description: 'Deliberately fail with synthetic review evidence before building apps'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   packages: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ inputs.verify_failure_evidence && '-diagnostic-probe' || '' }}
   cancel-in-progress: true
 
 env:
@@ -53,6 +59,14 @@ jobs:
         run: |
           yarn local-mainnet:qualification-inputs --output "$RUNNER_TEMP/release-qualification-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           echo "BASELINE_CACHE_DIRECTORY=$RUNNER_TEMP/qualification-baseline-v1" >> "$GITHUB_ENV"
+
+      - name: Verify failure evidence with a synthetic review
+        if: ${{ inputs.verify_failure_evidence }}
+        run: |
+          mkdir -p "$QUALIFICATION_DIRECTORY"
+          bash e2e/local-mainnet/runQualificationPhase.sh review \
+            node --import tsx e2e/__test__/fixtures/qualificationFailure.ts \
+            "$QUALIFICATION_DIRECTORY" > "$QUALIFICATION_DIRECTORY/review.log" 2>&1
 
       - name: Restore immutable baseline
         id: baseline
@@ -215,6 +229,8 @@ jobs:
             ${{ env.BASELINE_DIRECTORY }}/manifest.json
             ${{ env.QUALIFICATION_DIRECTORY }}/candidate/attestation.json
             ${{ env.QUALIFICATION_DIRECTORY }}/qualification-report.json
+            ${{ env.QUALIFICATION_DIRECTORY }}/capture.log
+            ${{ env.QUALIFICATION_DIRECTORY }}/review.log
             ${{ env.CI_TEMP_DIR }}/phase-timings.tsv
             ${{ env.CI_TEMP_DIR }}/qualification-startup-*.log
           if-no-files-found: ignore
