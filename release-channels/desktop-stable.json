@@ -1,51 +1,51 @@
 {
-  "version": "2.6.1",
-  "notes": "- Allow mining bids to use available funds when they can win seats",
-  "pub_date": "2026-11-22T00:41:29.853Z",
+  "version": "2.7.0",
+  "notes": "- Add support for collecting Treasury, mining, and vault earnings into the Internal App Wallet\n- Show Bitcoin Liquids’ share of mining revenue and disbursement history\n- Resume Bitcoin returns after connection failures and keep pending mints visible during releases\n- Apply SSH security patches and warn when a saved server’s identity changes\n- Show available app updates when wallets fail to load",
+  "pub_date": "2026-12-01T02:02:52.895Z",
   "platforms": {
     "linux-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0dIazQrc1ZUd0JBK243M3poSVlNMmdZMmxMZmx1dVhUNjJJN3IrTEU5eUsvRVgvOGhIVU5SdTdVRmMxSXk5bXF4bk9oVFZwSFM5ZGU4QzRNQjlrZVFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA3ODc3CWZpbGU6QXJnb24gRGVza3RvcF8yLjYuMV9hbWQ2NC5BcHBJbWFnZQpnUmpuRGZoOFpQTVdDL2QxK2tUclpZNHJJRkwyRjVPbVIrazZkRmxpTmRaUEJIdmJ1ZnZNaEhodmZ1MThES2djYnhkWUduOGhUdzZXR0dsS1hrWktDdz09Cg==",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_2.6.1_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0FmRFQ3MkxNZ0ZiRzgvcm5zV2pLTTdqSWt2a2E4L3AzYURMUnJ1ZXlMSkZIRGlNbnVCeVQyNjhLdkU5U3I0OExmR3FqQ2VnUWJsc0FSemxDZGliZGcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwMTQ2CWZpbGU6QXJnb24gRGVza3RvcF8yLjcuMF9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjIuNy4wCmxSMURFdDFzZmZ2Umk0U0tQUDRKOHRrUXBUOU5DSEdXOC9PNXo4MEZIU0FHZWMrZkdFUWRRVm83eTBKUkZzblR0QkhnMmJ3dDMrcTZ2OVFSUFM1N0JBPT0K",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_2.7.0_amd64.AppImage"
     },
     "linux-x86_64-appimage": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0dIazQrc1ZUd0JBK243M3poSVlNMmdZMmxMZmx1dVhUNjJJN3IrTEU5eUsvRVgvOGhIVU5SdTdVRmMxSXk5bXF4bk9oVFZwSFM5ZGU4QzRNQjlrZVFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA3ODc3CWZpbGU6QXJnb24gRGVza3RvcF8yLjYuMV9hbWQ2NC5BcHBJbWFnZQpnUmpuRGZoOFpQTVdDL2QxK2tUclpZNHJJRkwyRjVPbVIrazZkRmxpTmRaUEJIdmJ1ZnZNaEhodmZ1MThES2djYnhkWUduOGhUdzZXR0dsS1hrWktDdz09Cg==",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_2.6.1_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0FmRFQ3MkxNZ0ZiRzgvcm5zV2pLTTdqSWt2a2E4L3AzYURMUnJ1ZXlMSkZIRGlNbnVCeVQyNjhLdkU5U3I0OExmR3FqQ2VnUWJsc0FSemxDZGliZGcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwMTQ2CWZpbGU6QXJnb24gRGVza3RvcF8yLjcuMF9hbWQ2NC5BcHBJbWFnZQl2ZXJzaW9uOjIuNy4wCmxSMURFdDFzZmZ2Umk0U0tQUDRKOHRrUXBUOU5DSEdXOC9PNXo4MEZIU0FHZWMrZkdFUWRRVm83eTBKUkZzblR0QkhnMmJ3dDMrcTZ2OVFSUFM1N0JBPT0K",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_2.7.0_amd64.AppImage"
     },
     "linux-x86_64-deb": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM05uVGZEMUxMNUM4SzlobWZHbFRXR0t1N2tXS2VQZzY1ajFRMENFT21vYzRiNzhReHRjL21QdGIwc2ZjclBLSUdralUrZXJESElrUjVTV05VWE1KTmc0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA3ODc3CWZpbGU6QXJnb24gRGVza3RvcF8yLjYuMV9hbWQ2NC5kZWIKVm5XQnlzQ0pLVEhUTFVXQ2FhUzVJUDdrZU5paTkxZmVzOEZOWHpNMVpvcDlkTk9MMm9USEFQbGRzdHl5b2lsQUpuZHZXVk1tODNTR3lRTDdNR3RqQkE9PQo=",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_2.6.1_amd64.deb"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0w5ZE5ZaUsyMUswLzFxUUVBR1BadHZMZDdjK2cvbGdWaTFSdERydjltRG1RSU54TTRXZWx0dk9tRGUxb0E4dmZNYkl0aWtTWDBnakphd0tEdENxQXcwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwMTQ2CWZpbGU6QXJnb24gRGVza3RvcF8yLjcuMF9hbWQ2NC5kZWIJdmVyc2lvbjoyLjcuMApUbVV6VXBoM2JNdUUyWS90cE55WWtiZ1kwMUc0UzJWMUMvSzVrRU45aFBWcUFUZERuNzVOL05xZmFIejl1T0NxUG1rT0NJeWZjVzRLTUsxaVYyRjdCUT09Cg==",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_2.7.0_amd64.deb"
     },
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0ZJbk1mQjhLZllDQlVHWDk5TnpHSW5McXpLbkdiTUJIcjdyaWNJNTl0aFBjbmx5NHZpdnhqN01QRXBpWW1mcTZzWjRkMUxSL2xUWG0yTU9ZMHFTaVFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA4MDAwCWZpbGU6QXJnb24gRGVza3RvcF8yLjYuMV94NjQtc2V0dXAuZXhlCkpzbmZJNTF5c2c4dGs3MWU2Ti91b2FTbXJWalNMSGZYM0JFRUFLeU5SU1ZWRndMM3MzZVk3di9IWmpkOHhhLy8xNUJMZkRpZ0lQeXJjV3NTRXAzRUJ3PT0K",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_2.6.1_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM1BYTWYvN3VDVzhia0dQV0kvZ3RlbiswM1M4Njl2SG11dzl4eU8xTU9hc3BzcU9Qelh6TFd2ZnpnRTlXMTkxYUt5cmtGRlgxV0VIU1VMZTBhak5Jc2drPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwMTM5CWZpbGU6QXJnb24gRGVza3RvcF8yLjcuMF94NjQtc2V0dXAuZXhlCXZlcnNpb246Mi43LjAKVzVMS0Z3ZFh0VFMrUkg2NTFyZlgxRXFuRS9IZ2MwcHlPM2F1cHB1cFhaRGdnWW00ZkJEVEgvQzFaUndpbGFkN011TEsya3dQVTl2aG9nMFZCNi9JRFE9PQo=",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_2.7.0_x64-setup.exe"
     },
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0ZJbk1mQjhLZllDQlVHWDk5TnpHSW5McXpLbkdiTUJIcjdyaWNJNTl0aFBjbmx5NHZpdnhqN01QRXBpWW1mcTZzWjRkMUxSL2xUWG0yTU9ZMHFTaVFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA4MDAwCWZpbGU6QXJnb24gRGVza3RvcF8yLjYuMV94NjQtc2V0dXAuZXhlCkpzbmZJNTF5c2c4dGs3MWU2Ti91b2FTbXJWalNMSGZYM0JFRUFLeU5SU1ZWRndMM3MzZVk3di9IWmpkOHhhLy8xNUJMZkRpZ0lQeXJjV3NTRXAzRUJ3PT0K",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_2.6.1_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM1BYTWYvN3VDVzhia0dQV0kvZ3RlbiswM1M4Njl2SG11dzl4eU8xTU9hc3BzcU9Qelh6TFd2ZnpnRTlXMTkxYUt5cmtGRlgxV0VIU1VMZTBhak5Jc2drPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwMTM5CWZpbGU6QXJnb24gRGVza3RvcF8yLjcuMF94NjQtc2V0dXAuZXhlCXZlcnNpb246Mi43LjAKVzVMS0Z3ZFh0VFMrUkg2NTFyZlgxRXFuRS9IZ2MwcHlPM2F1cHB1cFhaRGdnWW00ZkJEVEgvQzFaUndpbGFkN011TEsya3dQVTl2aG9nMFZCNi9JRFE9PQo=",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_2.7.0_x64-setup.exe"
     },
     "darwin-universal": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0JHcitJM3hsYUtzeUdiM0VSRVZ3SWR1R3ZoNnllZWltVkNHeW1QNjFUa0dyVDBEeDZudFNEc1ZjMG14MmVsV0ExeGhCZFkvMGsxUkd1YjV4Ry91Ync4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA3OTgxCWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CmRKLzg2NmJnMnVPSlc3bURBL3B5UzZkd2tObWFKY2QrWm5yU293N2doZ1N4dXQrVzlITjhMekxFbjNMV2pWbDJRaHhKVXV6aXdKRDlzdElheHRYdERnPT0K",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0lkVXFpVXNtdmM4OUFVNUtNaFByeFcwS0xuci9MODBmbDdPZ2NOdlNpMkxzT3RpY1dCQ2s3WXdkM1Z0NjNSMitsTkFSNTk5U3h3ekJ3RHJIQXRlVnd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwNTA2CWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CXZlcnNpb246Mi43LjAKR2tMUW5GdkdnSWdMaW9PT2FOZHROL3V2WVZUSW81cGs4WVl6WE9VbzZEUGZrQkRuY1NBNVNENkF2NENhUEF0Um85NW1kNDhia21ieVNWU0MybTluQmc9PQo=",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_universal.app.tar.gz"
     },
     "darwin-universal-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0JHcitJM3hsYUtzeUdiM0VSRVZ3SWR1R3ZoNnllZWltVkNHeW1QNjFUa0dyVDBEeDZudFNEc1ZjMG14MmVsV0ExeGhCZFkvMGsxUkd1YjV4Ry91Ync4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA3OTgxCWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CmRKLzg2NmJnMnVPSlc3bURBL3B5UzZkd2tObWFKY2QrWm5yU293N2doZ1N4dXQrVzlITjhMekxFbjNMV2pWbDJRaHhKVXV6aXdKRDlzdElheHRYdERnPT0K",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0lkVXFpVXNtdmM4OUFVNUtNaFByeFcwS0xuci9MODBmbDdPZ2NOdlNpMkxzT3RpY1dCQ2s3WXdkM1Z0NjNSMitsTkFSNTk5U3h3ekJ3RHJIQXRlVnd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwNTA2CWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CXZlcnNpb246Mi43LjAKR2tMUW5GdkdnSWdMaW9PT2FOZHROL3V2WVZUSW81cGs4WVl6WE9VbzZEUGZrQkRuY1NBNVNENkF2NENhUEF0Um85NW1kNDhia21ieVNWU0MybTluQmc9PQo=",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_universal.app.tar.gz"
     },
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0JHcitJM3hsYUtzeUdiM0VSRVZ3SWR1R3ZoNnllZWltVkNHeW1QNjFUa0dyVDBEeDZudFNEc1ZjMG14MmVsV0ExeGhCZFkvMGsxUkd1YjV4Ry91Ync4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA3OTgxCWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CmRKLzg2NmJnMnVPSlc3bURBL3B5UzZkd2tObWFKY2QrWm5yU293N2doZ1N4dXQrVzlITjhMekxFbjNMV2pWbDJRaHhKVXV6aXdKRDlzdElheHRYdERnPT0K",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0lkVXFpVXNtdmM4OUFVNUtNaFByeFcwS0xuci9MODBmbDdPZ2NOdlNpMkxzT3RpY1dCQ2s3WXdkM1Z0NjNSMitsTkFSNTk5U3h3ekJ3RHJIQXRlVnd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwNTA2CWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CXZlcnNpb246Mi43LjAKR2tMUW5GdkdnSWdMaW9PT2FOZHROL3V2WVZUSW81cGs4WVl6WE9VbzZEUGZrQkRuY1NBNVNENkF2NENhUEF0Um85NW1kNDhia21ieVNWU0MybTluQmc9PQo=",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_universal.app.tar.gz"
     },
     "darwin-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0JHcitJM3hsYUtzeUdiM0VSRVZ3SWR1R3ZoNnllZWltVkNHeW1QNjFUa0dyVDBEeDZudFNEc1ZjMG14MmVsV0ExeGhCZFkvMGsxUkd1YjV4Ry91Ync4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA3OTgxCWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CmRKLzg2NmJnMnVPSlc3bURBL3B5UzZkd2tObWFKY2QrWm5yU293N2doZ1N4dXQrVzlITjhMekxFbjNMV2pWbDJRaHhKVXV6aXdKRDlzdElheHRYdERnPT0K",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0lkVXFpVXNtdmM4OUFVNUtNaFByeFcwS0xuci9MODBmbDdPZ2NOdlNpMkxzT3RpY1dCQ2s3WXdkM1Z0NjNSMitsTkFSNTk5U3h3ekJ3RHJIQXRlVnd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwNTA2CWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CXZlcnNpb246Mi43LjAKR2tMUW5GdkdnSWdMaW9PT2FOZHROL3V2WVZUSW81cGs4WVl6WE9VbzZEUGZrQkRuY1NBNVNENkF2NENhUEF0Um85NW1kNDhia21ieVNWU0MybTluQmc9PQo=",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_universal.app.tar.gz"
     },
     "darwin-aarch64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0JHcitJM3hsYUtzeUdiM0VSRVZ3SWR1R3ZoNnllZWltVkNHeW1QNjFUa0dyVDBEeDZudFNEc1ZjMG14MmVsV0ExeGhCZFkvMGsxUkd1YjV4Ry91Ync4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA3OTgxCWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CmRKLzg2NmJnMnVPSlc3bURBL3B5UzZkd2tObWFKY2QrWm5yU293N2doZ1N4dXQrVzlITjhMekxFbjNMV2pWbDJRaHhKVXV6aXdKRDlzdElheHRYdERnPT0K",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0lkVXFpVXNtdmM4OUFVNUtNaFByeFcwS0xuci9MODBmbDdPZ2NOdlNpMkxzT3RpY1dCQ2s3WXdkM1Z0NjNSMitsTkFSNTk5U3h3ekJ3RHJIQXRlVnd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwNTA2CWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CXZlcnNpb246Mi43LjAKR2tMUW5GdkdnSWdMaW9PT2FOZHROL3V2WVZUSW81cGs4WVl6WE9VbzZEUGZrQkRuY1NBNVNENkF2NENhUEF0Um85NW1kNDhia21ieVNWU0MybTluQmc9PQo=",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_universal.app.tar.gz"
     },
     "darwin-x86_64-app": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0JHcitJM3hsYUtzeUdiM0VSRVZ3SWR1R3ZoNnllZWltVkNHeW1QNjFUa0dyVDBEeDZudFNEc1ZjMG14MmVsV0ExeGhCZFkvMGsxUkd1YjV4Ry91Ync4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzA3OTgxCWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CmRKLzg2NmJnMnVPSlc3bURBL3B5UzZkd2tObWFKY2QrWm5yU293N2doZ1N4dXQrVzlITjhMekxFbjNMV2pWbDJRaHhKVXV6aXdKRDlzdElheHRYdERnPT0K",
-      "url": "https://github.com/argonprotocol/apps/releases/download/v2.6.1/Argon.Desktop_universal.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSTVBvRU9wVFZvM0lkVXFpVXNtdmM4OUFVNUtNaFByeFcwS0xuci9MODBmbDdPZ2NOdlNpMkxzT3RpY1dCQ2s3WXdkM1Z0NjNSMitsTkFSNTk5U3h3ekJ3RHJIQXRlVnd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDkwNTA2CWZpbGU6QXJnb24gRGVza3RvcC5hcHAudGFyLmd6CXZlcnNpb246Mi43LjAKR2tMUW5GdkdnSWdMaW9PT2FOZHROL3V2WVZUSW81cGs4WVl6WE9VbzZEUGZrQkRuY1NBNVNENkF2NENhUEF0Um85NW1kNDhia21ieVNWU0MybTluQmc9PQo=",
+      "url": "https://github.com/argonprotocol/apps/releases/download/v2.7.0/Argon.Desktop_universal.app.tar.gz"
     }
   }
 }
