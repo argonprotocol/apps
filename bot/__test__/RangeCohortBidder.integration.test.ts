@@ -627,7 +627,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     },
   );
 
-  it('retries a failed sponsored reveal in the last legal block after funding arrives', async context => {
+  it('retries a fee-rejected sponsored reveal in the last legal block after funding arrives', async context => {
     if (!('auctionRulesStartAt' in client.query.miningSlot)) context.skip();
     const funding = fundingAccount.derive('//reveal-retry');
     const proxy = createKeyringPair({});
@@ -651,8 +651,12 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     const setupResult = await new TxSubmitter(client, setup.tx, funding).submit({ useLatestNonce: true });
     await setupResult.waitForFinalizedBlock;
 
-    // Both calls can pay their fees, but the first reveal's fee leaves less than its maximum.
-    await sudoSubmitAndFinalize(client, client.tx.balances.forceSetBalance(funding.address, 6_000_000n));
+    // The untipped commitment is affordable; its fee leaves too little for the reveal's tip.
+    const tip = 600_000n;
+    await sudoSubmitAndFinalize(
+      client,
+      client.tx.balances.forceSetBalance(funding.address, tip + client.consts.balances.existentialDeposit),
+    );
     const frameId = await prepareNextAuction();
     const seats = await accounts.getAvailableMinerAccounts(1);
     expect(seats).toHaveLength(1);
@@ -662,18 +666,19 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       bidAmount: 10_000n,
       maxBid: 5_000_000n,
     });
-    const commitment = await submission.submit({ useLatestNonce: true, tip: 600_000n });
+    const commitment = await submission.submit({ useLatestNonce: true });
     await commitment.waitForInFirstBlock;
     expect(commitment.extrinsicError).toBeUndefined();
     const free = (await client.query.system.account(funding.address)).data.free;
-    expect(free).toBeGreaterThan(5_000_000n);
-    expect(free).toBeLessThan(5_600_000n);
+    expect(free).toBeGreaterThan(client.consts.balances.existentialDeposit + 10_000n);
+    expect(free).toBeLessThan(tip);
 
     const constants = client.consts.miningSlot;
     if (!('bidRevealBlocks' in constants)) throw new Error('Range bidding reveal window is unavailable');
     const deadline = commitment.blockNumber! + constants.bidRevealBlocks;
+    const attempts: TxResult[] = [];
     let refill: Promise<TxResult> | undefined;
-    // Queue a lower-priority refill after broadcasting the first reveal: it executes after the failed call.
+    // Submit the refill only after the node has rejected the unfunded reveal.
     // eslint-disable-next-line @typescript-eslint/unbound-method -- invoked with its original receiver below
     const submitSigned = TxSubmitter.prototype.submitSigned;
     const observeSubmission = vi.spyOn(TxSubmitter.prototype, 'submitSigned').mockImplementation(async function (
@@ -682,19 +687,22 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       options,
     ) {
       const result = await submitSigned.call(this, signedTx, options);
-      if (this.address === proxy.address && !refill) {
-        refill = new TxSubmitter(
-          client,
-          client.tx.balances.transferKeepAlive(funding.address, 10_000_000n),
-          fundingAccount,
-        ).submit({ useLatestNonce: true });
+      if (this.address === proxy.address) {
+        attempts.push(result);
+        if (!refill) {
+          refill = new TxSubmitter(
+            client,
+            client.tx.balances.transferKeepAlive(funding.address, 10_000_000n),
+            fundingAccount,
+          ).submit({ useLatestNonce: true });
+        }
       }
       return result;
     });
     const bidder = new RangeCohortBidder(accounts, frames, frameId, seats, {
       minBid: 10_000n,
       maxBid: 5_000_000n,
-      tipPerTransaction: 600_000n,
+      tipPerTransaction: tip,
     });
     bidder.isBiddingOpen = false;
     bidders.push(bidder);
@@ -727,18 +735,21 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
           );
         }
       }
-      expect(receipts[0]?.error?.errorCode).toBe('miningSlot.InsufficientFunds');
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0].submissionError?.message).toMatch(/payment|pay.*fee/i);
+      expect(attempts[0].extrinsic.submittedAtBlockNumber).toBe(deadline - 2);
+      expect(attempts[1].submissionError).toBeUndefined();
+      expect(attempts[1].extrinsic.nonce).toBe(attempts[0].extrinsic.nonce);
       expect(await settled.query.miningSlot.standingBids(seats[0].address)).toMatchObject({ max: 5_000_000n });
-      expect(receipts).toHaveLength(2);
-      expect(receipts[0].blockNumber).toBe(deadline - 1);
-      expect(receipts[1].blockNumber).toBe(deadline);
-      expect(receipts[1].error).toBeUndefined();
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0].blockNumber).toBe(deadline);
+      expect(receipts[0].error).toBeUndefined();
 
       expect(await settled.query.miningSlot.bidsForNextSlotCohort()).toMatchObject([
         { accountId: seats[0].address, bid: 10_000n },
       ]);
       const expectedFees = receipts.reduce((sum, receipt) => sum + receipt.fee, 0n);
-      await waitFor(30_000, 'both finalized reveal fees', () => bidder.txFees === expectedFees);
+      await waitFor(30_000, 'finalized reveal fee', () => bidder.txFees === expectedFees);
     } finally {
       observeSubmission.mockRestore();
       await bidder.stop(false);

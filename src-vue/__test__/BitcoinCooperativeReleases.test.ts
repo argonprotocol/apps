@@ -603,14 +603,16 @@ describe('cooperative release approval with simulated chain observations', () =>
         // No finalized-block callback runs, and the first broadcast validation cannot reach Argon.
         vi.spyOn(fixture.blockWatch, 'getFinalizedApi').mockRejectedValueOnce(new Error('Archive unavailable'));
         await vi.advanceTimersByTimeAsync(5 * 60_000);
-        await vi.waitFor(async () => {
-          expect((await appDb.bitcoinReleasesTable.getById(persisted.id))?.status).toBe(
-            BitcoinReleaseStatus.ReadyForBitcoinBroadcast,
-          );
+        // Saving the signature makes the return ready before broadcast validation records its failure.
+        await vi.waitFor(() => {
+          expect(restarted.releases.getById(persisted.id)?.statusError).toContain('Archive unavailable');
+        });
+        expect(await appDb.bitcoinReleasesTable.getById(persisted.id)).toMatchObject({
+          status: BitcoinReleaseStatus.ReadyForBitcoinBroadcast,
+          statusError: expect.stringContaining('Archive unavailable'),
         });
         expect(waitingForSignature.value).toBe(false);
         expect(restarted.releases.getById(persisted.id)?.vaultSignatures).toHaveLength(1);
-        expect(restarted.releases.getById(persisted.id)?.statusError).toContain('Archive unavailable');
         await vi.advanceTimersByTimeAsync(5 * 60_000);
         await vi.waitFor(() =>
           expect(restarted.releases.getById(persisted.id)?.status).toBe(BitcoinReleaseStatus.ConfirmingOnBitcoin),

@@ -15,7 +15,7 @@
     "tsc": "tsc"
   },
   "dependencies": {
-    "@argonprotocol/mainchain": "1.6.0-dev.975bc263",
+    "@argonprotocol/mainchain": "1.7.0",
     "@polkadot/api": "17.0.1",
     "@polkadot/api-base": "17.0.1",
     "@polkadot/types": "17.0.1",

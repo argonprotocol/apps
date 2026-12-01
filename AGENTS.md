@@ -17,6 +17,7 @@ These rules apply to implementation and review in this repository. Keep changes 
 ## Evidence and User Privacy
 
 - Tracked source, fixtures, stories, PR descriptions, review comments, shared artifacts, and task handoffs must not contain real user or production-account information. Use deterministic synthetic data or test accounts. Do not copy real names, emails, user wallet addresses, account identifiers, account-specific financial values, credentials, or session data into this evidence. Authorized diagnostic material stays out of tracked source and shared PR evidence; report a non-identifying outcome instead.
+- Public on-chain account identities and chain state retrieved by signing-disabled release qualification are an exception for diagnostic artifacts. Retain the actual exceptions, stacks, assertion details, and public-chain context; do not replace them with generic descriptions because they contain public account data. Keys, credentials, session data, and non-public local account information remain excluded. Tracked test fixtures still use synthetic data or test accounts.
 - Screenshots used as evidence must come from test apps with synthetic data or test accounts. Do not attach, embed, or link screenshots from real user or production-account sessions, including cropped, blurred, or otherwise redacted versions.
 
 ## Vue and UI

@@ -17,16 +17,17 @@ export interface ICollectPayment
   extends Pick<IAccountCollectionRecord, 'account' | 'amounts' | 'blockTime' | 'frameId'> {
   receipts?: readonly IAccountCollectionRecord[];
   hasMoreIndexedEarnings?: boolean;
+  canSettlePoolEarnings?: boolean;
 }
 
-const returnCategories = [
+const returnCategories: readonly (readonly CollectCategory[])[] = [
   ['bondEarnings'],
   ['stakeEarnings'],
   ['bitcoinEarnings'],
   ['stabilizerBuyEarnings', 'liquidRepaymentEarnings'],
   ['vaultEarnings'],
   ['miningEarnings', 'miningMints', 'miningMicronots'],
-] as const satisfies readonly (readonly CollectCategory[])[];
+];
 
 const individuallyOwnedCategories: readonly CollectCategory[] = ['bondEarnings', 'stakeEarnings', 'bitcoinEarnings'];
 
@@ -51,20 +52,24 @@ export function calculateCollectionEarnings({
   const rows = new Map<CollectCategory, CollectionReturn>();
   const allInvestments: IPerformanceReturnInput[] = [];
   const returnOptions = { dayMillis: NetworkConfig.rewardTicksPerFrame * NetworkConfig.tickMillis };
-  let totalIsPartial = false;
 
-  for (const rowCategories of returnCategories) {
-    const categories: readonly CollectCategory[] = rowCategories;
+  // Pool payouts have a native amount but no investment capital history for a return.
+  let totalIsPartial = payments.some(
+    payment => payment.amounts.stabilizerPoolEarnings > 0n || payment.canSettlePoolEarnings,
+  );
+
+  for (const categories of returnCategories) {
+    const payingAccounts = payments.filter(payment => categories.some(category => payment.amounts[category] > 0n));
     const investments: IPerformanceReturnInput[] = [];
     let expectedIncome = 0n;
     let isPartial = false;
-    const payingAccounts = payments.filter(payment => categories.some(category => payment.amounts[category] > 0n));
 
     for (const payment of payingAccounts) {
       let income = categories.reduce((sum, category) => {
         if (category === 'miningMicronots') return sum;
         return sum + payment.amounts[category];
       }, 0n);
+
       if (categories.includes('miningMicronots') && payment.amounts.miningMicronots > 0n) {
         if (!argonotPriceMicrogons || argonotPriceMicrogons <= 0n) {
           isPartial = true;
@@ -73,6 +78,7 @@ export function calculateCollectionEarnings({
         income += Currency.convertMicronotToMicrogonAtPrice(payment.amounts.miningMicronots, argonotPriceMicrogons);
       }
       expectedIncome += income;
+
       const earnings = accountEarnings?.find(earnings => earnings.account === payment.account);
       const collected = earnings?.collected;
       if (collected) {
@@ -93,16 +99,21 @@ export function calculateCollectionEarnings({
         })
         .sort(compareReturnLocations)
         .at(-1);
+
       const positions = groups.flatMap(group =>
         group.positions.filter((position): position is IFinancialInvestmentPosition => {
           if (!positionCollectCategories(position).includes(categories[0])) return false;
+
           if (position.kind === 'bond') {
             const bond = position.bondLot ?? position.history;
             const owner = position.bondLot?.owner ?? position.history?.accountId;
             return owner === payment.account && bond.earningsDestination === 'Collect';
           }
-          if (position.kind === 'bitcoin-liquid')
+
+          if (position.kind === 'bitcoin-liquid') {
             return position.liquid.fissions.some(fission => fission.ownerAccount === payment.account);
+          }
+
           return true;
         }),
       );
@@ -110,6 +121,7 @@ export function calculateCollectionEarnings({
         isPartial = true;
         continue;
       }
+
       if (!positions.length) {
         isPartial = true;
         continue;
@@ -128,16 +140,20 @@ export function calculateCollectionEarnings({
         isPartial = true;
         continue;
       }
+
       investments.push(investment);
       if (payment.hasMoreIndexedEarnings && individuallyOwnedCategories.includes(categories[0])) isPartial = true;
     }
+
     if (!payingAccounts.length) continue;
+
     const performance = calculatePerformanceReturn(investments, returnOptions);
     isPartial ||= performance.totalProfits !== expectedIncome;
     totalIsPartial ||= isPartial;
     if (performance.eligibleCapitalInvested > 0n) rows.set(categories[0], { ...performance, isPartial });
     allInvestments.push(...investments);
   }
+
   if (!allInvestments.length) return { rows };
   return { rows, total: { ...calculatePerformanceReturn(allInvestments, returnOptions), isPartial: totalIsPartial } };
 }

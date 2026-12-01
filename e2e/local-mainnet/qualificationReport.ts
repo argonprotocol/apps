@@ -60,7 +60,7 @@ const captureFailures = (registry?.failures ?? []).map((failure, index) => ({
   phase: 'capture',
   scenario: index + 1,
   stage: 'source capture',
-  reason: describeFailure(failure.error),
+  reason: failure.error,
 }));
 const reviewFailures = accounts
   .filter(account => account.status === 'failed')
@@ -68,7 +68,7 @@ const reviewFailures = accounts
     phase: 'review',
     scenario: index + 1,
     stage: account.stage ?? 'candidate review',
-    reason: describeFailure(account.error),
+    reason: account.error ?? 'No exception message was recorded; inspect review.log.',
     durationMs: account.durationMs,
   }));
 const report = {
@@ -99,9 +99,15 @@ if (report.failures.length) {
   summaryLines.push(
     '| Failed phase | Scenario | Stage | Reason |',
     '| --- | ---: | --- | --- |',
-    ...report.failures.map(
-      failure => `| ${failure.phase} | ${failure.scenario} | ${failure.stage} | ${failure.reason} |`,
-    ),
+    ...report.failures.map(failure => {
+      const reason = failure.reason
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('|', '&#124;')
+        .replace(/\r?\n/g, '<br>');
+      return `| ${failure.phase} | ${failure.scenario} | ${failure.stage} | ${reason} |`;
+    }),
     '',
   );
 }
@@ -109,27 +115,3 @@ const summary = summaryLines.join('\n');
 console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
 if (!qualified) process.exitCode = 1;
-
-function describeFailure(error = ''): string {
-  // Publish fixed descriptions and bounded process status, never private exception details.
-  const appExit = error.match(
-    /^\[E2E\] App process exited before (driver app connection|initial UI readiness check) \(code=(null|\d{1,3}), signal=(null|SIG[A-Z]{1,8})\)/,
-  );
-  if (appExit) {
-    return `App exited before ${appExit[1]} (code=${appExit[2]}, signal=${appExit[3]}).`;
-  }
-
-  if (/Account recovery (changed semantic state|database fingerprint changed)/.test(error)) {
-    return 'Recovery changed previously published state.';
-  }
-  if (/checksum mismatch|integrity check|quick check/i.test(error)) {
-    return 'Database integrity verification failed.';
-  }
-  if (/incomplete history|missing Bitcoin history records|missing creation event/i.test(error)) {
-    return 'Required history is incomplete.';
-  }
-  if (/timed out|timeout|stalled/i.test(error)) {
-    return 'Operation timed out or stopped progressing.';
-  }
-  return 'Stage failed; raw details were retained only on the runner.';
-}

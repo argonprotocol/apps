@@ -2742,5 +2742,29 @@
   {
     "date": "2026-11-20",
     "feeInBitcoins": 0.00000773
+  },
+  {
+    "date": "2026-11-21",
+    "feeInBitcoins": 0.00000509
+  },
+  {
+    "date": "2026-11-22",
+    "feeInBitcoins": 0.00000283
+  },
+  {
+    "date": "2026-11-23",
+    "feeInBitcoins": 0.0000055
+  },
+  {
+    "date": "2026-11-24",
+    "feeInBitcoins": 0.0000058
+  },
+  {
+    "date": "2026-11-25",
+    "feeInBitcoins": 0.00000401
+  },
+  {
+    "date": "2026-11-26",
+    "feeInBitcoins": 0.00000562
   }
 ]

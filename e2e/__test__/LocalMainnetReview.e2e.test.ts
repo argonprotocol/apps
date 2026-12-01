@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -51,6 +53,47 @@ afterEach(() => {
 });
 
 describe('partial capture diagnostics', () => {
+  it('retains a failed review exception and stack through phase exit and report generation', () => {
+    const directory = mkdtempSync(Path.join(tmpdir(), 'qualification-failure-evidence-'));
+    directories.push(directory);
+    const reviewLog = Path.join(directory, 'review.log');
+    const logFile = openSync(reviewLog, 'w');
+    const phaseScript = fileURLToPath(new URL('../local-mainnet/runQualificationPhase.sh', import.meta.url));
+    const fixture = fileURLToPath(new URL('./fixtures/qualificationFailure.ts', import.meta.url));
+    let phase;
+    try {
+      phase = spawnSync('bash', [phaseScript, 'review', process.execPath, '--import', 'tsx', fixture, directory], {
+        stdio: ['ignore', logFile, logFile],
+        env: { ...process.env, CI_TEMP_DIR: directory, GITHUB_STEP_SUMMARY: Path.join(directory, 'summary.md') },
+      });
+    } finally {
+      closeSync(logFile);
+    }
+
+    expect(phase.status).toBe(1);
+    expect(readFileSync(Path.join(directory, 'phase-timings.tsv'), 'utf8')).toMatch(/^review\t\d+\t1\n$/);
+
+    const reportPath = fileURLToPath(new URL('../local-mainnet/qualificationReport.ts', import.meta.url));
+    const report = spawnSync(process.execPath, ['--import', 'tsx', reportPath, '--directory', directory], {
+      encoding: 'utf8',
+    });
+    expect(report.status, report.stderr).toBe(1);
+    const evidence = JSON.parse(readFileSync(Path.join(directory, 'qualification-report.json'), 'utf8'));
+    expect(evidence).toMatchObject({
+      qualified: false,
+      failures: [
+        {
+          stage: 'repeated recovery: account validation',
+          reason: 'Synthetic qualification assertion failed: expected a complete return after recovery',
+        },
+      ],
+    });
+    const output = readFileSync(reviewLog, 'utf8');
+    expect(output).toContain('Error: Synthetic qualification assertion failed');
+    expect(output).toContain('Synthetic underlying recovery failure');
+    expect(output).toContain('qualificationFailure.ts:');
+  });
+
   it.each([
     {
       failure: 'compilation',
@@ -124,25 +167,34 @@ process.exitCode = 101;`,
     },
   );
 
-  it('reports app exit status without publishing private startup details', () => {
+  it('retains app exit and unrecognized assertion failures in the qualification artifact and summary', () => {
     const directory = mkdtempSync(Path.join(tmpdir(), 'qualification-app-exit-'));
     directories.push(directory);
     mkdirSync(Path.join(directory, 'review'));
     const results: AccountReviewResult[] = [
       {
-        label: 'private-scenario-canary',
+        label: 'scenario-label-canary',
         status: 'failed',
         stage: 'app launch',
         error:
-          '[E2E] App process exited before driver app connection (code=null, signal=SIGABRT)\nprivate-startup-canary',
+          '[E2E] App process exited before driver app connection (code=null, signal=SIGABRT)\nstartup-detail-canary',
         durationMs: 17_000,
       },
       {
-        label: 'private-scenario-canary',
+        label: 'scenario-003',
+        status: 'failed',
+        stage: 'repeated recovery: account validation',
+        error:
+          "[E2E] operation 'App.flow.accountReview' did not complete: expected APY | rendered <unavailable>\n" +
+          `Public account: ${encodeAddress(new Uint8Array(32).fill(7), 42)}`,
+        durationMs: 47_000,
+      },
+      {
+        label: 'scenario-label-canary',
         status: 'failed',
         stage: 'app restart',
         error:
-          '[E2E] App process exited before initial UI readiness check (code=101, signal=null)\nprivate-startup-canary',
+          '[E2E] App process exited before initial UI readiness check (code=101, signal=null)\nstartup-detail-canary',
         durationMs: 17_000,
       },
     ];
@@ -158,14 +210,18 @@ process.exitCode = 101;`,
     expect(JSON.parse(reportText)).toMatchObject({
       qualified: false,
       failures: [
-        { reason: 'App exited before driver app connection (code=null, signal=SIGABRT).' },
-        { reason: 'App exited before initial UI readiness check (code=101, signal=null).' },
+        { reason: results[0].error },
+        { stage: 'repeated recovery: account validation', reason: results[1].error },
+        { reason: results[2].error },
       ],
     });
     for (const output of [reportText, result.stdout, readFileSync(summaryPath, 'utf8')]) {
-      expect(output).not.toContain('private-scenario-canary');
-      expect(output).not.toContain('private-startup-canary');
+      expect(output).not.toContain('scenario-label-canary');
+      expect(output).toContain('startup-detail-canary');
+      expect(output).toContain(encodeAddress(new Uint8Array(32).fill(7), 42));
     }
+    expect(result.stdout).toContain('expected APY &#124; rendered &lt;unavailable&gt;<br>Public account:');
+    expect(result.stdout).not.toContain('Stage failed; raw details were retained only on the runner.');
   });
 
   it('continues diagnosis after a corrupt account and rejects incomplete capture even when every review passes', async () => {
@@ -679,10 +735,8 @@ process.exitCode = 101;`,
     });
     expect(partial.status, partial.stderr).toBe(1);
     const partialReportText = readFileSync(Path.join(directory, 'qualification-report.json'), 'utf8');
-    expect(partialReportText).not.toContain(registry.failures[0].error);
+    expect(JSON.parse(partialReportText).failures[0].reason).toBe(registry.failures[0].error);
     expect(partialReportText).not.toContain('"history"');
-    expect(partial.stdout).not.toContain('Missing creation event');
-    expect(readFileSync(Path.join(directory, 'summary.md'), 'utf8')).not.toContain('Missing creation event');
     const partialReport = JSON.parse(partialReportText);
     expect(partialReport.qualified).toBe(false);
     expect(partialReport.captureFailures).toBe(1);
@@ -694,20 +748,20 @@ process.exitCode = 101;`,
         phase: 'capture',
         scenario: 1,
         stage: 'source capture',
-        reason: 'Operation timed out or stopped progressing.',
+        reason: registry.failures[0].error,
       },
       {
         phase: 'review',
         scenario: 1,
         stage: 'opening database',
-        reason: 'Database integrity verification failed.',
+        reason: failedResults[0].error,
         durationMs: expect.any(Number),
       },
       {
         phase: 'review',
         scenario: 2,
         stage: 'database validation',
-        reason: 'Required history is incomplete.',
+        reason: failedResults[2].error,
         durationMs: expect.any(Number),
       },
     ]);
@@ -716,9 +770,8 @@ process.exitCode = 101;`,
       partial.stdout,
       readFileSync(Path.join(directory, 'summary.md'), 'utf8'),
     ]) {
-      expect(output).toContain('Database integrity verification failed.');
-      expect(output).not.toContain('private-diagnostic-canary');
-      expect(output).not.toContain('scenario-001');
+      expect(output).toContain('Account database checksum mismatch for scenario-001');
+      expect(output).toContain('private-diagnostic-canary');
       expect(output).not.toContain(registry.accounts[0].defaultArgonAccountId);
     }
     expect(partial.stdout).toContain('not qualified');

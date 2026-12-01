@@ -13,6 +13,7 @@ import {
   type RuntimeSystemEventRecord,
 } from '@argonprotocol/apps-core';
 import type { HistoricalEvent } from '@argonprotocol/runtime-client/events';
+import type { IBitcoinReleaseRecord } from '../../interfaces/IBitcoinReleaseRecord.ts';
 
 type HistoricalBitcoinLock = NonNullable<HistoricalQueryRecord<'bitcoinLocks', 'locksByUtxoId'>>;
 
@@ -233,6 +234,27 @@ export async function getHistoricalBitcoinFundingUtxos(
     (await client.query.bitcoinUtxos.utxoIdToFundingUtxoRef?.(lockId));
   if (!ref) return [];
   return [{ utxoRef: { txid: ref.txid, vout: ref.outputIndex }, satoshis: historicalSatoshis }];
+}
+
+/** Validate the committed change while allowing other deposits in the same settlement block. */
+export function readBitcoinReleaseChange(
+  release: Pick<IBitcoinReleaseRecord, 'id' | 'expectedTransactionId' | 'changeSatoshis'>,
+  fundingUtxos: readonly IBitcoinLockFundingUtxo[] | undefined,
+): IBitcoinLockFundingUtxo {
+  const { id, expectedTransactionId, changeSatoshis } = release;
+  if (!expectedTransactionId) throw new Error(`Bitcoin release ${id} has no expected change transaction`);
+
+  const utxoRef = { txid: expectedTransactionId, vout: 1 };
+  if (fundingUtxos) {
+    const change = fundingUtxos.find(
+      output => output.utxoRef.txid === utxoRef.txid && output.utxoRef.vout === utxoRef.vout,
+    );
+    if (change?.satoshis !== changeSatoshis) {
+      throw new Error(`Bitcoin release ${id} does not match its retained funding output`);
+    }
+  }
+
+  return { utxoRef, satoshis: changeSatoshis };
 }
 
 // Summarize events for one lock in one Argon block, across historical event names.

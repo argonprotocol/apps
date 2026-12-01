@@ -334,7 +334,6 @@ export interface IFinancialCollectionReturn {
   categories: readonly CollectCategory[];
   collection: IAccountCollectionRecord;
   positionId?: string;
-  updatesApy?: boolean;
   investments?: readonly (IPerformanceReturnInput & { positionId: string; endingDate: Date })[];
 }
 

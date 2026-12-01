@@ -21,7 +21,7 @@ import type { MyVault } from '../MyVault.ts';
 import type { ArgonBonds } from '../ArgonBonds.ts';
 import { getVaultBondEarnings } from '../BondEarnings.ts';
 import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
-import { collectionCutoffs, collectionFrame, isBeforeCollection } from './collections.ts';
+import { collectionCutoffs, collectionFrame, isBeforeCollection, recentReturnCheckpoints } from './collections.ts';
 
 type VaultFinancialPositionArgs = {
   account: IArgonAccountBalance;
@@ -244,16 +244,23 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
     account: string,
   ): Promise<IFinancialCollectionReturn[]> {
     const history = await this.vault.loadPublishedFinancialHistory();
-    return collectionCutoffs(collections, account, ['vaultEarnings']).map(collection => {
+    const cutoffs = collectionCutoffs(collections, account, ['vaultEarnings']);
+
+    return recentReturnCheckpoints(cutoffs, collection => {
       const snapshot: IFinancialCollectionReturn = { categories: ['vaultEarnings'], collection };
       const frame = collectionFrame(collection, this.vault.vaults.miningFrames.frames);
       if (frame === undefined) return snapshot;
+
       const capital = history.capital.filter(event => isBeforeCollection(event, collection));
       const created = capital[0];
-      if (created?.eventType !== 'created' || !created.blockTime) return snapshot;
+      if (created?.eventType !== 'created') return snapshot;
+      if (!created.blockTime) return snapshot;
+
       const coverage = history.revenueCoverage;
-      if (!coverage || coverage.fromBlock > created.blockNumber || coverage.throughBlock < collection.blockNumber)
-        return snapshot;
+      if (!coverage) return snapshot;
+      if (coverage.fromBlock > created.blockNumber) return snapshot;
+      if (coverage.throughBlock < collection.blockNumber) return snapshot;
+
       const revenue = history.revenue.filter(event => isBeforeCollection(event, collection));
       const vaultBondIds = new Set([
         ...this.bonds.data.bondLots.filter(bond => bond.vaultId === created.vaultId).map(bond => bond.id),
@@ -261,11 +268,14 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
       ]);
       const expiredIncome = new Map<number, bigint>();
       for (const event of revenue) {
-        if (event.source !== 'vaultBurn' || event.frameId === undefined) continue;
+        if (event.source !== 'vaultBurn') continue;
+        if (event.frameId === undefined) continue;
+
         let bondShare = 0n;
         for (const earning of this.bonds.data.dailyEarnings) {
           if (earning.frameId !== event.frameId || earning.earningsDestination !== 'Vault') continue;
           if (earning.programType !== 'Vault' || !vaultBondIds.has(earning.bondLotId)) continue;
+
           const settlement = revenue.find(
             item =>
               item.blockNumber >= earning.payoutBlockNumber &&
@@ -275,6 +285,7 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
           if (earning.earningsMicrogons == null) return snapshot;
           bondShare += earning.earningsMicrogons;
         }
+
         if (bondShare > event.amount) return snapshot;
         expiredIncome.set(event.frameId, (expiredIncome.get(event.frameId) ?? 0n) + event.amount - bondShare);
       }
@@ -289,15 +300,20 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
         if (closingFrame === undefined) return snapshot;
         throughFrame = Math.min(throughFrame, closingFrame);
       }
+
       const daily = this.getVaultDailyReturns(created.vaultId, this.vault.createdVault ?? undefined, capital, {
         throughFrame,
         expiredIncome,
       });
+      if (!daily) return snapshot;
+
       const vaultStats = this.vault.vaults.stats?.vaultsById[created.vaultId] ?? this.vault.data.stats;
       if (!vaultStats) return snapshot;
+
       const openingFrame = this.vault.vaults.miningFrames.getForTick(vaultStats.openedTick);
-      if (!daily || openingFrame === undefined || daily.periodDays !== Math.max(0, throughFrame - openingFrame))
-        return snapshot;
+      if (openingFrame === undefined) return snapshot;
+      if (daily.periodDays !== Math.max(0, throughFrame - openingFrame)) return snapshot;
+
       const value = calculateVaultPositionValue({
         uncollectedRevenue: 0n,
         capitalHistory: capital,
@@ -305,6 +321,7 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
       });
       if (value.investedCost === undefined || value.investedCost <= 0n) return snapshot;
       if (capital.some(event => !event.blockTime)) return snapshot;
+
       snapshot.investments = [
         {
           positionId: `vault:${created.vaultId}`,

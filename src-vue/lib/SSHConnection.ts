@@ -31,6 +31,12 @@ export class SSHConnection {
     this.serverHostKey = sshConfig.sshHostKey;
   }
 
+  public matchesServer(details: IConfigServerDetails): boolean {
+    return (
+      this.host === details.ipAddress && this.port === (details.sshPort ?? 22) && this.username === details.sshUser
+    );
+  }
+
   public async connect(retries = 3): Promise<void> {
     if (this.isConnectedPromise || this.isDestroyed) {
       return this.isConnectedPromise;

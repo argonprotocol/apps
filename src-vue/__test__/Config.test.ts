@@ -22,6 +22,7 @@ import { LocalMachine } from '../lib/LocalMachine.ts';
 import { AdvancedRestartOption } from '../interfaces/IAdvancedRestartOption.ts';
 import { invokeWithTimeout } from '../lib/tauriApi.ts';
 import { ServerAdmin } from '../lib/ServerAdmin.ts';
+import { MiningMachine } from '../lib/MiningMachine.ts';
 
 const getStartupClient = vi.fn();
 const startupClients = { get: getStartupClient } as unknown as MainchainClients;
@@ -93,6 +94,46 @@ it('persists the first SSH identity and preserves it when resetting cannot be sa
   vi.mocked(invokeWithTimeout).mockResolvedValueOnce(['/app', 0]);
   await expect(server.isConnected()).resolves.toBe(true);
   expect(restarted.serverDetails.sshHostKey).toBe(replacementKey);
+  await SSH.closeConnection();
+});
+
+it('keeps the configured SSH identity when a different server fails enrollment', async () => {
+  const { SSH } = await vi.importActual<typeof import('../lib/SSH.ts')>('../lib/SSH.ts');
+  const db = await createTestDb();
+  instanceChecks.delete(Config.prototype.constructor);
+  const config = new Config(Promise.resolve(db));
+  await config.load();
+  config.serverDetails = {
+    ipAddress: '192.0.2.1',
+    sshUser: 'argon',
+    type: ServerType.CustomServer,
+    workDir: '~',
+    sshHostKey: 'saved-key',
+  };
+  await config.save();
+
+  const { walletKeys } = createTestWallet();
+  SSH.setConfig(config, walletKeys);
+  const candidate = { ...config.serverDetails, ipAddress: '192.0.2.2', sshHostKey: undefined };
+  vi.mocked(invokeWithTimeout).mockImplementation(async (command, args) => {
+    if (command === 'open_ssh_connection') return args.host === candidate.ipAddress ? 'candidate-key' : 'saved-key';
+    if (command === 'ssh_run_command') {
+      const shellCommand = args.command as string;
+      if (shellCommand.startsWith('cat ')) return ['', 0];
+      if (shellCommand.startsWith('df ')) return ['1', 0];
+    }
+  });
+  const candidateData = await SSH.tryConnection(candidate);
+  expect(() => MiningMachine.ensureInstallationDiskSpace(candidateData.availableDiskBytes)).toThrow(
+    'available disk space',
+  );
+
+  const connection = await SSH.getOrCreateConnection(0);
+  instanceChecks.delete(Config.prototype.constructor);
+  const restarted = new Config(Promise.resolve(db));
+  await restarted.load();
+  expect(restarted.serverDetails.sshHostKey).toBe('saved-key');
+  expect(connection.host).toBe(restarted.serverDetails.ipAddress);
   await SSH.closeConnection();
 });
 

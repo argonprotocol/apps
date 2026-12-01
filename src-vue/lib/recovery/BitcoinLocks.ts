@@ -46,6 +46,7 @@ import {
   getHistoricalBitcoinLockGuarantee,
   getHistoricalBitcoinPendingMints,
   getHistoricalBitcoinReleaseRequest,
+  readBitcoinReleaseChange,
   toBitcoinLockDetails,
   type IHistoricalBitcoinLock,
 } from './BitcoinLockHistory.ts';
@@ -1113,44 +1114,30 @@ export class BitcoinLockRecovery {
         }
 
         if (isPartialRelease && release) {
-          if (!release.expectedTransactionId) {
-            throw new Error(`Bitcoin release ${release.id} has no expected change transaction`);
-          }
           const retainedLock = await getHistoricalBitcoinLock(api, utxoId);
           const expiredAfterSettlement = eventRecords.slice(eventIndex + 1).some(candidate => {
-            return (
-              phase.type === 'ApplyExtrinsic' &&
-              candidate.phase.type === 'ApplyExtrinsic' &&
-              candidate.phase.value === phase.value &&
-              candidate.event.section === 'bitcoinLocks' &&
-              candidate.event.method === 'BitcoinLockTerminated' &&
-              candidate.event.data.lockId === utxoId &&
-              !candidate.event.data.wasUtxoSpent
-            );
+            if (phase.type !== 'ApplyExtrinsic' || candidate.phase.type !== 'ApplyExtrinsic') return false;
+            if (candidate.phase.value !== phase.value) return false;
+            if (candidate.event.section !== 'bitcoinLocks' || candidate.event.method !== 'BitcoinLockTerminated') {
+              return false;
+            }
+
+            return candidate.event.data.lockId === utxoId && !candidate.event.data.wasUtxoSpent;
           });
-          if (
-            (!retainedLock && !expiredAfterSettlement) ||
-            (retainedLock && retainedLock.fundedSatoshis !== release.changeSatoshis)
-          ) {
+
+          if (!retainedLock && !expiredAfterSettlement) {
             throw new Error(`Bitcoin release ${release.id} does not match its retained Lock state`);
           }
-          const [changeOutput, ...additionalOutputs] = retainedLock
-            ? await getHistoricalBitcoinFundingUtxos(api, utxoId, retainedLock.fundedSatoshis)
-            : [{ utxoRef: { txid: release.expectedTransactionId, vout: 1 }, satoshis: release.changeSatoshis }];
-          if (
-            additionalOutputs.length ||
-            !changeOutput ||
-            changeOutput.utxoRef.txid !== release.expectedTransactionId ||
-            changeOutput.utxoRef.vout !== 1 ||
-            changeOutput.satoshis !== release.changeSatoshis
-          ) {
-            throw new Error(`Bitcoin release ${release.id} does not match its retained funding output`);
+
+          let fundingUtxos: IBitcoinLock['fundingUtxos'] | undefined;
+          if (retainedLock) {
+            fundingUtxos = await getHistoricalBitcoinFundingUtxos(api, utxoId, retainedLock.fundedSatoshis);
           }
-          const change = await this.upsertRecoveredUtxo(recovered, {
-            txid: changeOutput.utxoRef.txid,
-            vout: changeOutput.utxoRef.vout,
-            satoshis: changeOutput.satoshis,
-          });
+          const changeOutput = readBitcoinReleaseChange(release, fundingUtxos);
+
+          // Restore the full funding set before assigning the release's change metadata.
+          await this.syncRecoveredFundingUtxos(recovered, fundingUtxos ?? [changeOutput]);
+          const change = this.getRecoveredUtxo(recovered, changeOutput.utxoRef.txid, changeOutput.utxoRef.vout)!;
           Object.assign(change, {
             status: BitcoinUtxoStatus.FundingUtxo,
             spendStatus: BitcoinUtxoSpendStatus.Unspent,
@@ -1159,12 +1146,15 @@ export class BitcoinLockRecovery {
             firstSeenBitcoinHeight: Number(event.data.bitcoinHeight),
             firstSeenOracleHeight: Number(event.data.bitcoinHeight),
           });
+
           const previousSecuritizedSatoshis = recovered.securitizedSatoshis;
-          if (retainedLock) this.applyHistoricalLockSnapshot(recovered, retainedLock);
-          else recovered.securitizedSatoshis = bigIntMin(previousSecuritizedSatoshis, release.changeSatoshis);
+          if (retainedLock) {
+            this.applyHistoricalLockSnapshot(recovered, retainedLock);
+          } else {
+            recovered.securitizedSatoshis = bigIntMin(previousSecuritizedSatoshis, release.changeSatoshis);
+          }
           recovered.status = BitcoinLockStatus.LockFunded;
-          recovered.fundedSatoshis = release.changeSatoshis;
-          recovered.fundingUtxoIds = [change.id];
+
           if (retainedLock && previousSecuritizedSatoshis !== recovered.securitizedSatoshis) {
             this.recordSecuritizationTerm(block, eventRecords[eventIndex], retainedLock, 'partial-release');
           }

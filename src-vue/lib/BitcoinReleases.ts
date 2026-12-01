@@ -13,6 +13,7 @@ import {
   type ArgonCurrentQueryClient,
   type BlockWatch,
   type Currency,
+  type IBitcoinLock,
   type IBlockHeaderInfo,
   type IReleaseRequest,
   type IReleaseRequestDetails,
@@ -42,7 +43,7 @@ import type BitcoinMempool from './BitcoinMempool.ts';
 import { closeFinalizedSecuritization, recordFinalizedSecuritization } from './BitcoinSecuritizationTerms.ts';
 import type { Db } from './Db.ts';
 import { getMainchainClient } from '../stores/mainchain.ts';
-import { getHistoricalBitcoinLockDetails } from './recovery/BitcoinLockHistory.ts';
+import { getHistoricalBitcoinLockDetails, readBitcoinReleaseChange } from './recovery/BitcoinLockHistory.ts';
 import { getTransactionFailureMessage, type TransactionInfo } from './TransactionInfo.ts';
 import type { TransactionTracker } from './TransactionTracker.ts';
 import { ExtrinsicType, TransactionStatus } from './db/TransactionsTable.ts';
@@ -1107,13 +1108,10 @@ export default class BitcoinReleases {
     if (runtimeEvent?.section !== 'bitcoinLocks') return;
 
     if (release.changeSatoshis > 0n) {
-      if (
-        runtimeEvent.method !== 'BitcoinSpentAfterRelease' ||
-        runtimeEvent.data.lockId !== lock.lockId ||
-        runtimeEvent.data.releaseNumber !== release.releaseNumber
-      ) {
-        return;
-      }
+      if (runtimeEvent.method !== 'BitcoinSpentAfterRelease') return;
+      if (runtimeEvent.data.lockId !== lock.lockId) return;
+      if (runtimeEvent.data.releaseNumber !== release.releaseNumber) return;
+
       if (runtimeEvent.data.bitcoinHeight === undefined) {
         throw new Error(`Bitcoin release ${release.id} settlement has no Bitcoin height`);
       }
@@ -1121,37 +1119,37 @@ export default class BitcoinReleases {
       if (extrinsicIndex === undefined) {
         throw new Error(`Bitcoin release ${release.id} settlement is missing its extrinsic index`);
       }
+
       const settlementLock = await getHistoricalBitcoinLockDetails(api, lock.lockId!);
       const settlementIndex = blockEvents.findIndex(candidate => {
         const event = toRuntimeEvent(candidate.event);
-        return (
-          candidate.phase.type === 'ApplyExtrinsic' &&
-          candidate.phase.value === extrinsicIndex &&
-          event?.section === 'bitcoinLocks' &&
-          event.method === 'BitcoinSpentAfterRelease' &&
-          event.data.lockId === release.lockId &&
-          event.data.releaseNumber === release.releaseNumber
-        );
+        if (candidate.phase.type !== 'ApplyExtrinsic') return false;
+        if (candidate.phase.value !== extrinsicIndex) return false;
+        if (event?.section !== 'bitcoinLocks' || event.method !== 'BitcoinSpentAfterRelease') return false;
+
+        return event.data.lockId === release.lockId && event.data.releaseNumber === release.releaseNumber;
       });
+
       const expiredAfterSettlement =
         settlementIndex >= 0 &&
         blockEvents.slice(settlementIndex + 1).some(candidate => {
           const event = toRuntimeEvent(candidate.event);
-          return (
-            candidate.phase.type === 'ApplyExtrinsic' &&
-            candidate.phase.value === extrinsicIndex &&
-            event?.section === 'bitcoinLocks' &&
-            event.method === 'BitcoinLockTerminated' &&
-            event.data.lockId === release.lockId &&
-            !event.data.wasUtxoSpent
-          );
+          if (candidate.phase.type !== 'ApplyExtrinsic') return false;
+          if (candidate.phase.value !== extrinsicIndex) return false;
+          if (event?.section !== 'bitcoinLocks' || event.method !== 'BitcoinLockTerminated') return false;
+
+          return event.data.lockId === release.lockId && !event.data.wasUtxoSpent;
         });
+
       if (!settlementLock && !expiredAfterSettlement) {
         throw new Error(`Bitcoin release ${release.id} did not retain its expected Lock`);
       }
-      const removalPrice = !settlementLock
-        ? await this.currency.fetchMainchainRatesAtBlock({ api, block }).then(rates => rates.BTC)
-        : undefined;
+
+      let removalPrice: bigint | undefined;
+      if (!settlementLock) {
+        const rates = await this.currency.fetchMainchainRatesAtBlock({ api, block });
+        removalPrice = rates.BTC;
+      }
 
       let currentLock: BitcoinLock | undefined;
       if (settlementLock) {
@@ -1162,42 +1160,24 @@ export default class BitcoinReleases {
       const settled = await db.transaction(async transaction => {
         const releaseDraft = await transaction.bitcoinReleasesTable.getById(release.id);
         const lockDraft = await transaction.bitcoinLocksTable.getByLockId(release.lockId);
-        if (!releaseDraft || !lockDraft || lockDraft.activeReleaseId !== release.id) return;
-        if (
-          releaseDraft.kind !== BitcoinReleaseKind.Lock ||
-          releaseDraft.changeSatoshis === 0n ||
-          !releaseDraft.expectedTransactionId
-        ) {
-          return;
-        }
+        if (!releaseDraft || !lockDraft) return;
 
-        const changeOutput = settlementLock?.fundingUtxos[0] ?? {
-          utxoRef: { txid: releaseDraft.expectedTransactionId, vout: 1 },
-          satoshis: releaseDraft.changeSatoshis,
-        };
-        if (
-          (settlementLock &&
-            (settlementLock.fundedSatoshis !== releaseDraft.changeSatoshis ||
-              settlementLock.fundingUtxos.length !== 1)) ||
-          changeOutput.satoshis !== releaseDraft.changeSatoshis ||
-          changeOutput.utxoRef.txid !== releaseDraft.expectedTransactionId ||
-          changeOutput.utxoRef.vout !== 1
-        ) {
-          throw new Error(`Bitcoin release ${release.id} does not match the retained runtime funding output`);
-        }
+        if (lockDraft.activeReleaseId !== release.id) return;
+        if (releaseDraft.kind !== BitcoinReleaseKind.Lock) return;
+        if (releaseDraft.changeSatoshis === 0n) return;
+        if (!releaseDraft.expectedTransactionId) return;
 
-        const previousSecuritizedSatoshis = lockDraft.securitizedSatoshis;
-        const maximumSecuritizedSatoshis = bigIntMin(previousSecuritizedSatoshis, releaseDraft.changeSatoshis);
-        if (settlementLock && settlementLock.securitizedSatoshis > maximumSecuritizedSatoshis) {
-          throw new Error(`Bitcoin release ${release.id} has an unexpected retained securitization`);
-        }
+        const changeOutput = readBitcoinReleaseChange(releaseDraft, settlementLock?.fundingUtxos);
 
         const inputIds = new Set(releaseDraft.inputUtxoIds);
         const inputDrafts = (await transaction.bitcoinUtxosTable.fetchByLockId(release.lockId)).filter(input =>
           inputIds.has(input.id),
         );
+
+        if (inputDrafts.length !== releaseDraft.inputUtxoIds.length) {
+          throw new Error(`Bitcoin release ${release.id} no longer owns its funding inputs`);
+        }
         if (
-          inputDrafts.length !== releaseDraft.inputUtxoIds.length ||
           inputDrafts.some(
             input => input.activeReleaseId !== release.id || input.spendStatus === BitcoinUtxoSpendStatus.Spent,
           )
@@ -1219,6 +1199,7 @@ export default class BitcoinReleases {
           firstSeenBitcoinHeight: Number(runtimeEvent.data.bitcoinHeight),
           firstSeenOracleHeight: Number(runtimeEvent.data.bitcoinHeight),
         });
+
         await transaction.bitcoinReleasesTable.update(releaseDraft, {
           status: BitcoinReleaseStatus.Complete,
           statusError: undefined,
@@ -1227,18 +1208,36 @@ export default class BitcoinReleases {
           argonCompletionBlockTime: blockTime,
           argonCompletionExtrinsicIndex: extrinsicIndex,
         });
+
         for (const input of inputDrafts) await transaction.bitcoinUtxosTable.setSpent(input, release.id);
 
+        // An older settlement must preserve funding already observed in the current Lock.
         const hasNewerFunding = lockDraft.fundingUtxoIds.some(id => !inputIds.has(id));
+        let fundingLock: IBitcoinLock | undefined = currentLock;
+        if (!fundingLock && !hasNewerFunding) {
+          fundingLock = settlementLock;
+        }
+
         let fundingUtxos = [change];
-        if (currentLock) {
-          fundingUtxos = await this.utxoTracking.persistFundingUtxos(transaction, lockDraft, currentLock);
+        if (fundingLock) {
+          fundingUtxos = await this.utxoTracking.persistFundingUtxos(transaction, lockDraft, fundingLock);
         } else if (!hasNewerFunding) {
           lockDraft.fundingUtxoIds = [change.id];
         }
-        if (!settlementLock) {
+
+        if (settlementLock) {
+          await transaction.bitcoinLocksTable.clearActiveRelease(lockDraft, BitcoinLockStatus.LockFunded);
+
+          // Record the historical guarantee even when the current Lock has changed since settlement.
+          await recordFinalizedSecuritization(transaction.bitcoinSecuritizationHistoryTable, {
+            block,
+            extrinsicIndex,
+            lock: settlementLock,
+            origin: 'partial-release',
+          });
+        } else {
           lockDraft.fundedSatoshis = releaseDraft.changeSatoshis;
-          lockDraft.securitizedSatoshis = maximumSecuritizedSatoshis;
+          lockDraft.securitizedSatoshis = bigIntMin(lockDraft.securitizedSatoshis, releaseDraft.changeSatoshis);
           await transaction.bitcoinLocksTable.saveRecoveredHistory(lockDraft);
           await transaction.bitcoinLocksTable.recordRemoval(lockDraft, BitcoinLockStatus.Releasing, {
             removalBlockNumber: block.blockNumber,
@@ -1255,18 +1254,8 @@ export default class BitcoinReleases {
             block,
             extrinsicIndex,
           });
-        } else {
-          if (!currentLock && !hasNewerFunding) {
-            await transaction.bitcoinLocksTable.updateFromCurrentLock(lockDraft, settlementLock);
-          }
-          await transaction.bitcoinLocksTable.clearActiveRelease(lockDraft, BitcoinLockStatus.LockFunded);
-          await recordFinalizedSecuritization(transaction.bitcoinSecuritizationHistoryTable, {
-            block,
-            extrinsicIndex,
-            lock: settlementLock,
-            origin: 'partial-release',
-          });
         }
+
         return { releaseDraft, lockDraft, inputDrafts, fundingUtxos };
       });
       if (!settled) return;
@@ -1277,19 +1266,16 @@ export default class BitcoinReleases {
         const published = this.utxoTracking.getUtxoRecordById(input.id);
         if (published) Object.assign(published, input);
       }
+
       for (const utxo of settled.fundingUtxos) this.utxoTracking.publishUtxo(utxo);
       this.data.releasesById[release.id] = release;
       this.bitcoinLocks.publishFinancialRevision();
       return;
     }
 
-    if (
-      runtimeEvent.method !== 'BitcoinUtxoCosigned' ||
-      runtimeEvent.data.lockId !== lock.lockId ||
-      runtimeEvent.data.releaseNumber !== release.releaseNumber
-    ) {
-      return;
-    }
+    if (runtimeEvent.method !== 'BitcoinUtxoCosigned') return;
+    if (runtimeEvent.data.lockId !== lock.lockId) return;
+    if (runtimeEvent.data.releaseNumber !== release.releaseNumber) return;
 
     const rates = await this.currency.fetchMainchainRatesAtBlock({ api, block }).catch(error => {
       console.warn(`[BitcoinReleases] Unable to load removal price for ${lock.uuid}`, error);

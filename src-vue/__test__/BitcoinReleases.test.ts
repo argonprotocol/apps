@@ -89,9 +89,6 @@ describe('Bitcoin lock release', () => {
       const currentRegistry = getOfflineRegistry();
       const ownerAccount = registry.createType('AccountId32', new Uint8Array(32).fill(17)).toString();
       const expectedSecuritizedSatoshis = specVersion === 161 ? 100n : 400n;
-      let expectedCurrentSecuritizedSatoshis = expectedSecuritizedSatoshis;
-      // The latest Lock has 600 satoshis, of which 300 remain allocated to a Fission.
-      if (!expires && expectedCurrentSecuritizedSatoshis > 300n) expectedCurrentSecuritizedSatoshis = 300n;
       const db = await createTestDb();
       const pendingLock = await db.bitcoinLocksTable.insertPending({
         uuid: 'release-lock',
@@ -415,7 +412,7 @@ describe('Bitcoin lock release', () => {
       const retainedLockData = {
         vaultId: 3,
         ownerAccount,
-        fundedSatoshis: 400n,
+        fundedSatoshis: 500n,
         fissionedSatoshis: 300n,
         securitizationBasis: basis,
         securitizationTick: 130,
@@ -424,28 +421,40 @@ describe('Bitcoin lock release', () => {
         cosignerGuarantee: { basis, guaranteedMicrogons: expectedSecuritizedSatoshis, fundHoldExtensions: {} },
         securityFees: 50n,
         couponPaidFees: 5n,
-        fundingUtxos: new Map([[{ txid: `0x${'a'.repeat(64)}`, outputIndex: 1 }, 400n]]),
+        // The Bitcoin sync also accepts an independent deposit. The runtime map orders it before the change.
+        fundingUtxos: new Map([
+          [{ txid: `0x${'3'.repeat(64)}`, outputIndex: 0 }, 100n],
+          [{ txid: `0x${'a'.repeat(64)}`, outputIndex: 1 }, 400n],
+        ]),
       };
       const retainedLock = registry.createType(
         'Option<PalletBitcoinLocksLockedBitcoin>',
         expires ? null : retainedLockData,
       );
+      // The owner adds another deposit and reduces the Lock guarantee after settlement.
+      const latestLockData = {
+        ...retainedLockData,
+        fundedSatoshis: 600n,
+        cosignerGuarantee: {
+          basis: { ...basis, satoshis: 50n, tick: 131 },
+          guaranteedMicrogons: 50n,
+          fundHoldExtensions: {},
+        },
+        fundingUtxos: new Map([
+          ...retainedLockData.fundingUtxos,
+          [{ txid: `0x${'b'.repeat(64)}`, outputIndex: 0 }, 100n],
+        ]),
+      };
       const latestLock = currentRegistry.createType(
         'Option<PalletBitcoinLocksLockedBitcoin>',
-        expires
-          ? null
-          : {
-              ...retainedLockData,
-              fundedSatoshis: 600n,
-              fundingUtxos: new Map([
-                ...retainedLockData.fundingUtxos,
-                [{ txid: `0x${'b'.repeat(64)}`, outputIndex: 0 }, 200n],
-              ]),
-            },
+        expires ? null : latestLockData,
       );
       const latestApi = runtimeClient({
         registry: currentRegistry,
-        query: { bitcoinLocks: { locksById: async () => latestLock } },
+        query: {
+          bitcoinLocks: { locksById: async () => latestLock, orphanedUtxosByAccount: { entries: async () => [] } },
+          bitcoinUtxos: { confirmedBitcoinBlockTip: async () => ({ blockHeight: 126 }) },
+        },
       });
       restarted = await loadReleaseState(db, {
         blockWatch: { getFinalizedApi: async () => latestApi } as unknown as BlockWatch,
@@ -486,6 +495,32 @@ describe('Bitcoin lock release', () => {
             [settlementEvent, wrongPhaseExpiry],
           ),
         ).rejects.toThrow('did not retain its expected Lock');
+      } else {
+        // Another payment of the right value, or a different value at the right outpoint, cannot settle the release.
+        for (const { outputIndex, satoshis } of [
+          { outputIndex: 0, satoshis: 400n },
+          { outputIndex: 1, satoshis: 399n },
+        ] as const) {
+          const wrongOutput = registry.createType('Option<PalletBitcoinLocksLockedBitcoin>', {
+            ...retainedLockData,
+            fundedSatoshis: satoshis + 400n,
+            fundingUtxos: new Map([
+              [{ txid: `0x${'3'.repeat(64)}`, outputIndex: 1 }, 400n],
+              [{ txid: `0x${'a'.repeat(64)}`, outputIndex }, satoshis],
+            ]),
+          });
+          const wrongApi = runtimeClient({ registry, query: { bitcoinLocks: { locksById: async () => wrongOutput } } });
+          await expect(
+            restarted.releases.completeLockReleaseFromArgon(
+              restarted.lock,
+              restarted.release,
+              settlementBlock,
+              wrongApi as unknown as ArgonApi,
+              settlementEvent,
+              settlementEvents,
+            ),
+          ).rejects.toThrow('does not match its retained funding output');
+        }
       }
       const historyFailure = vi
         .spyOn(securitizationTerms, expires ? 'closeFinalizedSecuritization' : 'recordFinalizedSecuritization')
@@ -523,42 +558,65 @@ describe('Bitcoin lock release', () => {
         query: { bitcoinLocks: { pendingPartialReleaseByLockId } },
       } as unknown as ArgonClient;
       const getHeaderByBlockNumber = vi.fn(async (blockNumber: number) => historyBlock(blockNumber));
+      let canReadSettlement = false;
       const blockWatch = {
         finalizedBlockHeader: finalizedBlock,
         getApi: vi.fn(async () => finalizedApi),
         getFinalizedApi: async () => latestApi,
         getHeaderByBlockNumber,
-        getEventsWithSpec: vi.fn(async (block: ReturnType<typeof historyBlock>) => ({
-          api: settlementApi,
-          specVersion,
-          events:
-            block.blockNumber === settlementBlock.blockNumber
-              ? settlementEvents
-              : block.blockNumber === settlementBlock.blockNumber - 1
-                ? [
-                    historyEvent(specVersion, 'bitcoinLocks', 'BitcoinSpentAfterRelease', {
-                      lockId: 7,
-                      vaultId: 3,
-                      releaseNumber: 2,
-                      bitcoinHeight: 126n,
-                    }),
-                  ]
-                : [],
-        })),
+        getEventsWithSpec: vi.fn(async (block: ReturnType<typeof historyBlock>) => {
+          if (block.blockNumber === settlementBlock.blockNumber) {
+            if (!canReadSettlement) throw new Error('Settlement block temporarily unavailable');
+            return { api: settlementApi, specVersion, events: settlementEvents };
+          }
+          const events = [];
+          if (block.blockNumber === settlementBlock.blockNumber - 1) {
+            events.push(
+              historyEvent(specVersion, 'bitcoinLocks', 'BitcoinSpentAfterRelease', {
+                lockId: 7,
+                vaultId: 3,
+                releaseNumber: 2,
+                bitcoinHeight: 126n,
+              }),
+            );
+          }
+          return { api: settlementApi, specVersion, events };
+        }),
       } as unknown as BlockWatch;
-      restarted = await loadReleaseState(db, { blockWatch });
+      restarted = await loadReleaseState(db, {
+        blockWatch,
+        mempool: { getAddressUtxos: async () => [] } as unknown as BitcoinMempool,
+      });
       await restarted.releases.reconcileLockRelease(restarted.lock, false);
       expect(restarted.release.status).toBe(BitcoinReleaseStatus.WaitingForArgonRecognition);
       expect(getHeaderByBlockNumber).not.toHaveBeenCalled();
 
+      // @ts-expect-error Process a failed finalized header through the same queue as the block subscription.
+      await restarted.bitcoinLocks.checkIncomingArgonBlocks([settlementBlock]);
+      expect(restarted.release.status).toBe(BitcoinReleaseStatus.WaitingForArgonRecognition);
+      if (!expires) {
+        expect(await db.bitcoinLocksTable.getByLockId(7)).toMatchObject({
+          fundedSatoshis: 600n,
+          securitizedSatoshis: 50n,
+          activeReleaseId: restarted.release.id,
+        });
+      }
+      canReadSettlement = true;
       await restarted.releases.reconcileLockRelease(restarted.lock, false);
       expect(restarted.release.status).toBe(BitcoinReleaseStatus.Complete);
       expect(restarted.lock).toMatchObject({
         status: expires ? BitcoinLockStatus.Releasing : BitcoinLockStatus.LockFunded,
         activeReleaseId: undefined,
         fundedSatoshis: expires ? 400n : 600n,
-        fundingUtxoIds: expires ? [expect.any(Number)] : [expect.any(Number), expect.any(Number)],
       });
+      if (!expires) {
+        expect(restarted.tracking.getFundingUtxos(restarted.lock)).toHaveLength(3);
+        expect(restarted.tracking.getUtxoRecord(7, `0x${'3'.repeat(64)}`, 0)).toMatchObject({
+          satoshis: 100n,
+          spendStatus: BitcoinUtxoSpendStatus.Unspent,
+          createdByReleaseId: undefined,
+        });
+      }
       expect(restarted.tracking.getUtxoRecord(7, `0x${'a'.repeat(64)}`, 1)).toMatchObject({
         spendStatus: BitcoinUtxoSpendStatus.Unspent,
         createdByReleaseId: 'lock:7:1',
@@ -571,7 +629,7 @@ describe('Bitcoin lock release', () => {
         status: expires ? BitcoinLockStatus.Releasing : BitcoinLockStatus.LockFunded,
         activeReleaseId: undefined,
         fundedSatoshis: expires ? 400n : 600n,
-        securitizedSatoshis: expectedCurrentSecuritizedSatoshis,
+        securitizedSatoshis: expires ? 400n : 50n,
       });
       expect(restarted.tracking.getUtxosForLock(7)).toEqual(
         expect.arrayContaining([

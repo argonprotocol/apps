@@ -165,7 +165,7 @@ export class LocalMainnetReview {
           stage: this.reviewStage,
           durationMs: Date.now() - startedAt,
         });
-        console.error(`${account.label} failed: ${message}`);
+        console.error(`${account.label} failed during ${this.reviewStage}:`, error);
       }
       writeFileSync(resultsPath, `${JSON.stringify(this.batchResults, null, 2)}\n`);
     }
@@ -296,11 +296,19 @@ export class LocalMainnetReview {
       const recoveredFinancials = await this.runAccountReview(session, reviewInput);
       let recoveredSnapshot: AccountRecoverySnapshotResult | undefined;
       if (this.verifyRecoveryIdempotence) {
-        this.reviewStage = 'repeated recovery';
+        this.reviewStage = 'repeated recovery: snapshot before replay';
         recoveredSnapshot = await this.captureRecoverySnapshot(session, recoveredFinancials);
+
+        this.reviewStage = 'repeated recovery: history replay';
         await session.recoverAccountHistory(this.historyThroughBlock, 600_000);
+
+        this.reviewStage = 'repeated recovery: account validation';
         const repeatedFinancials = await this.runAccountReview(session, reviewInput);
+
+        this.reviewStage = 'repeated recovery: snapshot after replay';
         const repeatedSnapshot = await this.captureRecoverySnapshot(session, repeatedFinancials);
+
+        this.reviewStage = 'repeated recovery: state comparison';
         AccountRecoverySnapshot.assertEquivalent(recoveredSnapshot, repeatedSnapshot, 'repeated forced recovery');
         recoveredSnapshot = repeatedSnapshot;
       }
@@ -569,7 +577,7 @@ export class LocalMainnetReview {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   void LocalMainnetReview.runFromCommandLine().catch(error => {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(error);
     process.exitCode = 1;
   });
 }

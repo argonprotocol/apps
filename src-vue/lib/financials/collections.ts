@@ -13,7 +13,7 @@ import type {
 } from '../../interfaces/IFinancialPosition.ts';
 import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
 
-/** Keep the current and previous positive payment, preserving canonical event order. */
+/** Positive payments for one source, in canonical event order. */
 export function collectionCutoffs(
   collections: readonly IAccountCollectionRecord[],
   account: string,
@@ -23,8 +23,23 @@ export function collectionCutoffs(
     .filter(
       collection => collection.account === account && categories.some(category => collection.amounts[category] > 0n),
     )
-    .sort(compareReturnLocations)
-    .slice(-2);
+    .sort(compareReturnLocations);
+}
+
+/** Reconstruct the two newest cutoffs, looking farther back only when both APYs are incomplete. */
+export function recentReturnCheckpoints<Fact, Checkpoint extends IFinancialReturnCheckpoint>(
+  ordered: readonly Fact[],
+  calculate: (fact: Fact) => Checkpoint,
+): Checkpoint[] {
+  const checkpoints = ordered.slice(-2).map(calculate);
+  if (checkpoints.some(hasCompleteReturnApy)) return checkpoints;
+
+  for (let index = ordered.length - 3; index >= 0; index -= 1) {
+    const checkpoint = calculate(ordered[index]);
+    if (hasCompleteReturnApy(checkpoint)) return [checkpoint, ...checkpoints];
+  }
+
+  return checkpoints;
 }
 
 export function collectionFrame(
@@ -48,7 +63,7 @@ export function calculateRecognizedPerformance(
   positionIds?: ReadonlySet<string>,
   uncollectedInvestments: readonly IPerformanceReturnInput[] = [],
 ) {
-  const groups = groupReturnCheckpoints(snapshots.filter(snapshot => snapshot.updatesApy !== false));
+  const groups = groupReturnCheckpoints(snapshots);
 
   const investments: IPerformanceReturnInput[] = uncollectedInvestments.filter(
     investment => investment.termDays !== null && investment.dailyReturns !== null,
@@ -78,7 +93,6 @@ export function calculateRecognizedPerformance(
 }
 
 export function hasCompleteReturnApy(snapshot: IFinancialReturnCheckpoint): boolean {
-  if (snapshot.updatesApy === false) return false;
   return (
     snapshot.investments?.every(investment => investment.termDays !== null && investment.dailyReturns !== null) ?? false
   );
@@ -175,7 +189,6 @@ export function hasReturnRecognition(
 ): boolean {
   const categories = positionCollectCategories(position);
   return snapshots.some(snapshot => {
-    if (snapshot.updatesApy === false) return false;
     if (!snapshot.categories.some(category => categories.includes(category))) return false;
     if (snapshot.positionId !== undefined) return snapshot.positionId === position.id;
     if (position.kind === 'bond') {

@@ -2222,6 +2222,7 @@ describe('BitcoinLocks history replay publication', () => {
 
       const createdLock = createHistoricalLock({ accountId, liquidityPromised: 0n });
       const fundedLock = { ...createdLock, fundedSatoshis: 7_000n };
+      const sameBlockDeposit = { utxoRef: { txid: `0x${'44'.repeat(32)}`, vout: 0 }, satoshis: 200n };
 
       vi.mocked(BitcoinHistory.getHistoricalBitcoinReleaseRequest)
         .mockResolvedValueOnce({
@@ -2258,7 +2259,7 @@ describe('BitcoinLocks history replay publication', () => {
             ? undefined
             : {
                 ...createHistoricalLock({ accountId, liquidityPromised: 0n }),
-                fundedSatoshis: 4_800n,
+                fundedSatoshis: 5_000n,
                 securitizedSatoshis: 4_800n,
                 securitizationCoverageMicrogons: 4_800n,
               },
@@ -2273,7 +2274,7 @@ describe('BitcoinLocks history replay publication', () => {
         if (replayBlockNumber < 205) {
           return [{ utxoRef: { txid: `0x${'22'.repeat(32)}`, vout: 1 }, satoshis: 6_900n }];
         }
-        return [{ utxoRef: { txid: `0x${'33'.repeat(32)}`, vout: 1 }, satoshis: 4_800n }];
+        return [sameBlockDeposit, { utxoRef: { txid: `0x${'33'.repeat(32)}`, vout: 1 }, satoshis: 4_800n }];
       });
 
       await store.recovery.beginHistoryReplay({ lockScope: 'all' });
@@ -2425,6 +2426,14 @@ describe('BitcoinLocks history replay publication', () => {
         activeReleaseId: undefined,
       });
       expect(retainedLock?.removalReason).toBe(expires ? 'expired' : undefined);
+      if (!expires) {
+        expect(await db.bitcoinUtxosTable.getByLockOutpoint(7, sameBlockDeposit.utxoRef.txid, 0)).toMatchObject({
+          satoshis: 200n,
+          status: BitcoinUtxoStatus.FundingUtxo,
+          spendStatus: BitcoinUtxoSpendStatus.Unspent,
+          createdByReleaseId: undefined,
+        });
+      }
       expect(store.releases.getById('lock:7:1')).toBe(savedRelease);
       expect(savedRelease?.inputUtxoIds).toHaveLength(2);
       expect(store.utxoTracking.getUtxoRecordById(savedInput.id)).toBe(savedInput);

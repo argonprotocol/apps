@@ -28,7 +28,7 @@ import {
   type IStabilizerBuyRecord,
 } from '../../interfaces/IStabilizerBuyPurchase.ts';
 import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
-import { collectionCutoffs, isBeforeCollection } from './collections.ts';
+import { collectionCutoffs, isBeforeCollection, recentReturnCheckpoints } from './collections.ts';
 
 /** Current storage owns claims; the domain records principal releases and reward payments. */
 export function createStabilizerBuyFinancialPositions(
@@ -249,7 +249,9 @@ export function createStabilizerCollectionReturns(
   collections: readonly IAccountCollectionRecord[],
 ): IFinancialCollectionReturn[] {
   const categories = ['stabilizerBuyEarnings', 'liquidRepaymentEarnings'] as const;
-  return collectionCutoffs(collections, snapshot.accountAddress, categories).map(collection => {
+  const cutoffs = collectionCutoffs(collections, snapshot.accountAddress, categories);
+
+  return recentReturnCheckpoints(cutoffs, collection => {
     const result: IFinancialCollectionReturn = { categories, collection };
     const paidAtReceipt = snapshot.frameRewards
       .filter(
@@ -258,14 +260,17 @@ export function createStabilizerCollectionReturns(
       )
       .reduce((sum, rewards) => sum + rewards.paidReward, 0n);
     if (paidAtReceipt !== collection.amounts.stabilizerBuyEarnings) return result;
+
     const positions = createStabilizerBuyFinancialPositions(snapshot, collection);
     if (!positions.length) return result;
     if (
       positions.some(
         position => position.returnIsComplete === false || !position.investedCost || position.startedAt === undefined,
       )
-    )
+    ) {
       return result;
+    }
+
     result.investments = positions.map(position => ({
       positionId: position.id,
       startingDate: position.startedAt!,
