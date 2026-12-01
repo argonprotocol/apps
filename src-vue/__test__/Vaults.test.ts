@@ -98,10 +98,15 @@ class TestVaults extends Vaults {
 
 it.each([161, 162])('preserves visible rewards across a failed frame read and retry on runtime %s', async spec => {
   const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
-  const metadata = new Metadata(
-    registry,
-    Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1],
-  );
+  let metadata: Metadata;
+  if (spec === 162) {
+    metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
+  } else {
+    metadata = new Metadata(
+      registry,
+      Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1],
+    );
+  }
   registry.setMetadata(metadata);
   const constants = decorateConstants(registry, metadata.asLatest, metadata.version);
   let frameUnavailable = true;
