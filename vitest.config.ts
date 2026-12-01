@@ -71,7 +71,7 @@ export default defineConfig({
         },
       },
       {
-        plugins: [vue()],
+        plugins: [vue({ template: { transformAssetUrls: { includeAbsolute: false } } })],
         test: {
           name: 'src-vue',
           testTimeout: 30_000,

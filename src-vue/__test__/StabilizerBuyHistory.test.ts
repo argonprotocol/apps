@@ -1518,6 +1518,10 @@ describe('Stabilizer purchase history and total returns', () => {
     Object.defineProperty(chain.watch, 'bestBlockHeader', { get: () => block(99) });
     await buys.load();
 
+    if (mode === 'restart') {
+      expect(visibleProgress.value.currentStepDetail).toBe('Restoring finalized purchase details.');
+    }
+
     if (mode === 'live') {
       expect(visibleStatus.value).toBe(StabilizerBuyStatus.WaitingForArgonRecognition);
       expect(visibleProgress.value.currentStep).toBe(2);
