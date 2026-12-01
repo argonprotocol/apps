@@ -14,6 +14,7 @@
                 pendingTransfers.some(
                   transfer =>
                     transfer.direction === 'inbound' &&
+                    !transfer.bitcoinCreation &&
                     !transfer.inboundTransfer?.transferState.needsAttention &&
                     ((props.showTransferGuide && transfer.moveToken === MoveToken.ARGN) ||
                       (props.showBitcoinGuide && transfer.moveToken === MoveToken.BTC)),
@@ -59,9 +60,8 @@
             class="data-[state=open]:animate-slideUpAndFade"
             @closeAutoFocus="$event.preventDefault()"
           >
-            <div
-              class="max-h-[420px] w-[520px] overflow-y-auto rounded-lg bg-white px-5 py-2 text-sm text-gray-700 shadow-2xl ring-1 ring-gray-900/20"
-            >
+            <!-- prettier-ignore -->
+            <div class="max-h-[420px] w-[520px] overflow-y-auto rounded-lg bg-white px-5 py-2 text-sm text-gray-700 shadow-2xl ring-1 ring-gray-900/20">
               <article
                 v-for="(transfer, index) in pendingTransfers"
                 :key="`${transfer.direction}:${transfer.id}`"
@@ -69,8 +69,11 @@
                 :class="{ 'border-t border-slate-200': index > 0 }"
               >
                 <div class="font-semibold text-slate-800">
-                  {{ formatAmount(transfer.amount, transfer.moveToken) }} {{ transfer.moveToken }} from
-                  {{ transfer.fromLabel }} to {{ transfer.toLabel }}
+                  <template v-if="transfer.bitcoinCreation">Creating a Bitcoin channel in {{ transfer.toLabel }}</template>
+                  <template v-else>
+                    {{ formatAmount(transfer.amount, transfer.moveToken) }} {{ transfer.moveToken }} from
+                    {{ transfer.fromLabel }} to {{ transfer.toLabel }}
+                  </template>
                 </div>
                 <div class="mt-0.5 truncate text-xs text-slate-500">
                   Started {{ formatStartedAt(transfer.startedAt) }}
@@ -168,6 +171,7 @@ import { getCurrency } from '../../stores/currency.ts';
 import { getBitcoinLocks, getBitcoinTransactionOperations } from '../../stores/bitcoin.ts';
 import { getBitcoinReleaseProgress } from '../../stores/bitcoinLockProgress.ts';
 import type { IBitcoinUtxoRecord } from '../../interfaces/IBitcoinUtxoRecord.ts';
+import { BitcoinLockStatus, type IBitcoinLockRecord } from '../../interfaces/IBitcoinLockRecord.ts';
 import { BitcoinReleaseStatus, type IBitcoinReleaseRecord } from '../../interfaces/IBitcoinReleaseRecord.ts';
 import { getMiningFrames } from '../../stores/mainchain.ts';
 import { getEthereumMoveTracker } from '../../stores/moveFromEthereum.ts';
@@ -198,6 +202,7 @@ type PendingTransfer = {
   outboundTransfer?: IEthereumOutboundActiveTransfer;
   bitcoinUtxo?: IBitcoinUtxoRecord;
   bitcoinRelease?: IBitcoinReleaseRecord;
+  bitcoinCreation?: IBitcoinLockRecord;
 };
 
 const props = defineProps<{ showTransferGuide?: boolean; showBitcoinGuide?: boolean }>();
@@ -226,6 +231,8 @@ const progressNow = Vue.ref(Date.now());
 let progressRefreshInterval: ReturnType<typeof setInterval> | undefined;
 
 const pendingTransfers = Vue.computed<PendingTransfer[]>(() => {
+  progressNow.value;
+
   const inboundTransfers = Object.values(inboundTracker.data.transfersById)
     // Failures belong in status until acknowledged, including after a restart.
     .filter(transfer => isCrosschainTransferUnresolved(transfer.transferState))
@@ -266,6 +273,36 @@ const pendingTransfers = Vue.computed<PendingTransfer[]>(() => {
       };
     });
 
+  const bitcoinChannelCreations = bitcoinLocks
+    .getActiveLocks()
+    .filter(channel => channel.status === BitcoinLockStatus.LockIsProcessingOnArgon)
+    .map<PendingTransfer>(channel => {
+      const progress = bitcoinLocks.getLockProcessingDetails(channel);
+      let detail = 'Waiting for channel creation on Argon...';
+      if (progress.expectedConfirmations > 0) {
+        const confirmation = Math.max(1, progress.confirmations + 1);
+        detail = `Argon confirmation ${Math.min(confirmation, progress.expectedConfirmations)} of ${progress.expectedConfirmations}`;
+      }
+
+      return {
+        id: channel.uuid,
+        direction: 'inbound',
+        moveToken: MoveToken.BTC,
+        amount: 0n,
+        fromLabel: 'Internal App Wallet',
+        toLabel: getBitcoinCosignerLabel(channel.vaultId),
+        startedAt: channel.createdAt.getTime(),
+        updatedAt: channel.updatedAt.getTime(),
+        bitcoinCreation: channel,
+        progress: {
+          progressPct: progress.progressPct,
+          stepLabel: 'Creating Bitcoin channel',
+          detail,
+          error: bitcoinLocks.getLockProcessingError(channel),
+        },
+      };
+    });
+
   const bitcoinChannelFundings = wallets.bitcoinWallet.getPendingInboundUtxos().flatMap<PendingTransfer>(utxo => {
     const channel = bitcoinLocks.getLockById(utxo.lockId);
     if (!channel) return [];
@@ -277,6 +314,7 @@ const pendingTransfers = Vue.computed<PendingTransfer[]>(() => {
     } else if (progress.expectedConfirmations > 0) {
       detail = `Bitcoin confirmation ${Math.min(progress.confirmations + 1, progress.expectedConfirmations)} of ${progress.expectedConfirmations}`;
     }
+
     return [
       {
         id: `${channel.uuid}:${utxo.txid}:${utxo.vout}`,
@@ -328,6 +366,7 @@ const pendingTransfers = Vue.computed<PendingTransfer[]>(() => {
       });
 
       let destinationLabel = 'Bitcoin Network';
+
       try {
         destinationLabel = abbreviateAddress(bitcoinLocks.formatAddressBytes(release.toScriptPubkey), 8);
       } catch {
@@ -354,9 +393,13 @@ const pendingTransfers = Vue.computed<PendingTransfer[]>(() => {
     },
   );
 
-  return [...inboundTransfers, ...outboundTransfers, ...bitcoinChannelFundings, ...bitcoinChannelReleases].sort(
-    (a, b) => b.updatedAt - a.updatedAt,
-  );
+  return [
+    ...inboundTransfers,
+    ...outboundTransfers,
+    ...bitcoinChannelCreations,
+    ...bitcoinChannelFundings,
+    ...bitcoinChannelReleases,
+  ].sort((a, b) => b.updatedAt - a.updatedAt);
 });
 
 const failedTransferCount = Vue.computed(
@@ -372,9 +415,11 @@ Vue.watch(
     pendingTransfers.value.some(transfer => transfer.bitcoinUtxo?.fundingRejectionReason === 'BelowMinimum'),
   async (open, _, onCleanup) => {
     if (!open) return;
+
     let cancelled = false;
     onCleanup(() => (cancelled = true));
     minimumDepositSatoshis.value = undefined;
+
     try {
       const minimum = await bitcoinLocks.minimumSatoshiPerLock();
       if (!cancelled) minimumDepositSatoshis.value = minimum;
@@ -403,6 +448,7 @@ async function dismissTransfer(transfer: PendingTransfer): Promise<void> {
 function getEthereumWalletLabel(address: string) {
   const wallet = wallets.ethereumWallets.findByAddress(address);
   if (wallet) return getEthereumWalletDisplayName(wallet.name);
+
   return address ? abbreviateAddress(address, 8) : 'Ethereum Wallet';
 }
 
@@ -423,6 +469,7 @@ function getBitcoinCosignerLabel(vaultId: number): string {
 function formatAmount(value: bigint, moveToken: MoveToken) {
   if (moveToken === MoveToken.BTC) return satToBtcNm(value).format('0,0.[00000000]');
   if (moveToken === MoveToken.ARGNOT) return micronotToArgonotNm(value).format('0,0.[000000]');
+
   return microgonToArgonNm(value).format('0,0.[000000]');
 }
 
@@ -438,11 +485,13 @@ Vue.onMounted(async () => {
 async function loadPendingTransfers(): Promise<void> {
   isLoadingTransfers.value = true;
   loadError.value = '';
+
   const results = await Promise.allSettled([
     inboundTracker.load(),
     outboundTracker.load(),
     wallets.bitcoinWallet.loadChannels(),
   ]);
+
   const errors = results
     .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
     .map(result => (result.reason instanceof Error ? result.reason.message : String(result.reason)));

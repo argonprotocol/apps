@@ -105,7 +105,8 @@
                           {{ satToBtcNm(send.satoshis).format('0,0.[00000000]') }} BTC
                         </span>
                         <span class="ml-auto text-xs" :class="send.hasError ? 'text-red-600' : 'text-slate-500'">
-                          {{ send.hasError ? 'Needs attention' : `${send.entries.length} transactions` }}
+                          <template v-if="send.hasError">Needs attention</template>
+                          <template v-else>{{ send.entries.length }} transactions</template>
                         </span>
                         <ChevronRightIcon class="size-3.5 shrink-0 text-slate-400" />
                       </div>
@@ -357,38 +358,52 @@ const miningFrames = getMiningFrames();
 const myVault = getMyVault();
 const vaults = getVaults();
 const wallets = useWallets();
+
 const { microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
+
 const bitcoinDetailsAreExpanded = ref(false);
 const openCosignerGuaranteeChannelUuid = ref<string>();
 const floatingZIndex = useFloatingZIndex(2);
+
 const progressNow = ref(Date.now());
 let progressRefreshInterval: ReturnType<typeof setInterval> | undefined;
+
 const defaultArgonWallet = computed(() => wallets.defaultArgonWallet);
 const walletValueIsLoaded = computed(() => financials.savingsIsLoaded);
 const walletTotalValue = computed(() => financials.savingsTotalValue);
+
 const unattachedBitcoinDeposits = computed(() => wallets.bitcoinWallet.getUnattachedDeposits());
 const unattachedBitcoinSatoshis = computed(() =>
   unattachedBitcoinDeposits.value.reduce((total, deposit) => total + deposit.satoshis, 0n),
 );
+
 const bitcoinReleasesBySendId = computed(() => {
   const releasesBySendId = new Map<string, IBitcoinReleaseRecord[]>();
   for (const release of Object.values(bitcoinLocks.releases.data.releasesById)) {
     if (release.kind !== BitcoinReleaseKind.Lock) continue;
+
     const releases = releasesBySendId.get(release.sendId) ?? [];
     releases.push(release);
     releasesBySendId.set(release.sendId, releases);
   }
+
   return releasesBySendId;
 });
+
 const visibleBitcoinSendIds = computed(() => {
   const sendIds = new Set<string>();
   for (const lock of bitcoinLocks.getAllLocks()) {
     const activeRelease = bitcoinLocks.releases.getActiveForLock(lock);
     if (activeRelease?.kind === BitcoinReleaseKind.Lock) sendIds.add(activeRelease.sendId);
   }
-  for (const release of bitcoinLocks.releases.getUnacknowledgedFailedLockReleases()) sendIds.add(release.sendId);
+
+  for (const release of bitcoinLocks.releases.getUnacknowledgedFailedLockReleases()) {
+    sendIds.add(release.sendId);
+  }
+
   return sendIds;
 });
+
 const pendingBitcoinSends = computed<IWalletBitcoinSend[]>(() => {
   void progressNow.value;
 
@@ -396,8 +411,10 @@ const pendingBitcoinSends = computed<IWalletBitcoinSend[]>(() => {
   for (const sendId of visibleBitcoinSendIds.value) {
     const entries = (bitcoinReleasesBySendId.value.get(sendId) ?? []).flatMap(release => {
       if (release.status === BitcoinReleaseStatus.FailedAcknowledged) return [];
+
       const lock = bitcoinLocks.getLockById(release.lockId);
       if (!lock) return [];
+
       return [
         {
           lock,
@@ -411,6 +428,7 @@ const pendingBitcoinSends = computed<IWalletBitcoinSend[]>(() => {
         },
       ];
     });
+
     if (!entries.length) continue;
 
     const satoshis = entries.reduce((total, entry) => total + entry.satoshis, 0n);
@@ -418,27 +436,33 @@ const pendingBitcoinSends = computed<IWalletBitcoinSend[]>(() => {
       (total, entry) => total + entry.releaseProgress.progressPct * Number(entry.satoshis),
       0,
     );
+    const progressPct = satoshis > 0n ? weightedProgress / Number(satoshis) : 0;
+    const pendingSatoshis = entries.reduce(
+      (total, entry) => total + (entry.lock.activeReleaseId === entry.release.id ? entry.satoshis : 0n),
+      0n,
+    );
+
     sends.push({
       sendId,
       entries: entries.sort((left, right) => left.release.createdAt.getTime() - right.release.createdAt.getTime()),
       satoshis,
-      pendingSatoshis: entries.reduce(
-        (total, entry) => total + (entry.lock.activeReleaseId === entry.release.id ? entry.satoshis : 0n),
-        0n,
-      ),
-      progressPct: satoshis > 0n ? weightedProgress / Number(satoshis) : 0,
+      pendingSatoshis,
+      progressPct,
       hasError: entries.some(entry => !!entry.release.statusError),
       hasActiveRelease: entries.some(entry => entry.lock.activeReleaseId === entry.release.id),
       hasUnacknowledgedFailure: entries.some(entry => entry.release.status === BitcoinReleaseStatus.Failed),
     });
   }
+
   return sends.sort(
-    (left, right) => right.entries[0]!.release.createdAt.getTime() - left.entries[0]!.release.createdAt.getTime(),
+    (left, right) => right.entries[0].release.createdAt.getTime() - left.entries[0].release.createdAt.getTime(),
   );
 });
+
 const pendingOutboundSatoshis = computed(() => {
   return pendingBitcoinSends.value.reduce((total, send) => total + send.pendingSatoshis, 0n);
 });
+
 const walletBitcoinSections = computed(() => {
   const locksByVaultId = new Map<number, IWalletBitcoinEntry[]>();
 
@@ -453,28 +477,27 @@ const walletBitcoinSections = computed(() => {
     locksByVaultId.set(lock.vaultId, locks);
   }
 
-  return [
-    ...[...locksByVaultId].map(([vaultId, locks]) => ({
-      key: `vault-${vaultId}`,
-      label: `Cosigner: ${getCosignerName(vaultId)}`,
-      entries: locks.map(entry => {
-        let address: string | undefined;
-        if (locks.length > 1 && entry.lock.scriptDetails) {
-          if (bitcoinLocks.isTerminalLock(entry.lock)) {
-            address = bitcoinLocks.formatP2wshAddress(entry.lock.scriptDetails.p2wshScriptHashHex);
-          } else {
-            address = wallets.bitcoinWallet.getChannelFundingAddress(entry.lock);
-          }
+  return [...locksByVaultId].map(([vaultId, entries]) => ({
+    key: `vault-${vaultId}`,
+    label: `Cosigner: ${getCosignerName(vaultId)}`,
+    entries: entries.map(entry => {
+      let address: string | undefined;
+      if (entries.length > 1 && entry.lock.scriptDetails) {
+        if (bitcoinLocks.isTerminalLock(entry.lock)) {
+          address = bitcoinLocks.formatP2wshAddress(entry.lock.scriptDetails.p2wshScriptHashHex);
+        } else {
+          address = wallets.bitcoinWallet.getChannelFundingAddress(entry.lock);
         }
+      }
 
-        return { ...entry, address };
-      }),
-    })),
-  ];
+      return { ...entry, address };
+    }),
+  }));
 });
 
 function getCosignerName(vaultId: number): string {
   if (vaultId === (myVault.createdVault?.vaultId ?? myVault.vaultId)) return 'Your Vault';
+
   return (
     vaults.operatorNamesByVaultId[vaultId] ??
     (config.upstreamOperator?.vaultId === vaultId ? config.upstreamOperator.name : undefined) ??
