@@ -1,7 +1,8 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
-import { computed, reactive, ref, shallowReactive } from 'vue';
-import { type BlockWatch, NetworkConfig, UnitOfMeasurement } from '@argonprotocol/apps-core';
+import { computed, createVNode, reactive, ref, shallowReactive } from 'vue';
+import { renderToString } from 'vue/server-renderer';
+import { type BlockWatch, type MainchainClients, NetworkConfig, UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { PriceIndex } from '@argonprotocol/mainchain';
 import { WalletForEthereum } from '../lib/WalletForEthereum.ts';
 import { getWalletsForEthereum } from '../stores/wallets.ts';
@@ -16,6 +17,11 @@ import { createTestDb } from './helpers/db.ts';
 import { useFinancials } from '../stores/financials.ts';
 import { reduceFinancialPositions } from '../lib/financials/index.ts';
 import { createFinancialPosition } from '../interfaces/IFinancialPosition.ts';
+import { createStabilizerBuyFinancialPositions } from '../lib/financials/StabilizerBuys.ts';
+import { Currency } from '../lib/Currency.ts';
+import { getCurrency } from '../stores/currency.ts';
+import Dashboard from '../screens/market-stabilizers-screen/Dashboard.vue';
+import { bidOpportunity, buyOpportunity } from './helpers/stabilizerBuy.ts';
 
 vi.mock('../stores/wallets.ts', () => ({ getWalletsForEthereum: vi.fn() }));
 vi.mock('../stores/bitcoin.ts', () => ({
@@ -26,13 +32,154 @@ vi.mock('../stores/stabilizerBuys.ts', () => ({
   getStabilizerBuys: vi.fn(() => ({ data: { buys: [], frameRewards: [], positions: [] } })),
   getStabilizerBuyAlerts: () => undefined,
   getStabilizerBuyPurchases: () => undefined,
+  useStabilizerBuyNavigation: () => ({}),
 }));
 vi.mock('../stores/mainchain.ts', () => ({
-  getMiningFrames: () => ({ events: { on: () => () => undefined } }),
+  getMiningFrames: () => ({ events: { on: () => () => undefined }, framesById: {} }),
 }));
 vi.mock('../stores/financials.ts', () => ({ useFinancials: vi.fn(() => ({})) }));
 vi.mock('../stores/config.ts', () => ({ getConfig: vi.fn(() => ({ isLoaded: false })) }));
-vi.mock('../stores/currency.ts', () => ({ getCurrency: () => ({ priceIndex: new PriceIndex() }) }));
+vi.mock('../stores/currency.ts', () => ({ getCurrency: vi.fn(() => ({ priceIndex: new PriceIndex() })) }));
+vi.mock('../assets/networks/ethereum.svg?component', () => ({ default: { render: () => null } }));
+vi.mock('../screens/market-stabilizers-screen/BlankSlate.vue', () => ({ default: { render: () => null } }));
+vi.mock('../screens/market-stabilizers-screen/components/StabilizerBuyOpportunity.vue', () => ({
+  default: { render: () => null },
+}));
+
+it('restores purchase totals and keeps known returns visible when a separate bid has only a fee record', async () => {
+  const db = await createTestDb();
+  const ownerAccount = buyOpportunity.quote.request.argonAccountId;
+  const buys = new StabilizerBuys({} as BlockWatch, ownerAccount, Promise.resolve(db));
+  buys.data = reactive(buys.data) as StabilizerBuys['data'];
+  await buys.createPurchase({ id: 'restoring-buy', ethereumQuote: buyOpportunity.quote });
+  await buys.recordPurchase('restoring-buy', {
+    status: StabilizerBuyStatus.WaitingForArgonRecognition,
+    spentMicrogons: 300_000_000n,
+    ethereumFeeMicrogons: 1_000_000n,
+    usdcApprovalFeeMicrogons: 0n,
+    ethereumGatewayActivity: {
+      token: buyOpportunity.quote.poolKey.currency0,
+      amount: 400_000_000n,
+      gatewayState: { gatewayActivityNonce: 7n, argonApprovalsNonce: 1n, argonCirculation: 0n, argonotCirculation: 0n },
+      purchase: {
+        repayLiquidId: 0n,
+        repaySignature: '0x',
+        timestamp: 1_767_225_600n,
+        buyer: buyOpportunity.quote.sourceAddress,
+        argonAccountId: ownerAccount,
+        usdcToken: buyOpportunity.quote.usdcToken,
+        usdcSpent: 300_000_000n,
+        argonBought: 400n * 10n ** 18n,
+        poolManager: buyOpportunity.quote.poolManager,
+        poolId: buyOpportunity.quote.poolId,
+        sqrtPriceBeforeX96: 1n,
+        sqrtPriceAfterX96: 2n,
+      },
+    },
+  });
+  const now = new Date('2026-01-01T00:00:00Z');
+  Object.assign(buys.data, {
+    isLoaded: true,
+    isAvailable: true,
+    currentFrameId: 12,
+    positions: [bidOpportunity.position],
+    frameRewards: [
+      {
+        ownerAccount,
+        admissionFrame: 12,
+        bidCount: 1,
+        latestBid: 100,
+        paidReward: 0n,
+        lastUpdatedArgonBlock: 100,
+        bidFees: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  });
+  const financials = reactive({
+    financialPositionAggregate: computed(() =>
+      reduceFinancialPositions([
+        {
+          group: 'stabilizer',
+          state: 'ready',
+          positions: createStabilizerBuyFinancialPositions(buys.snapshot),
+          observation: {
+            observedAt: new Date(now.getTime() + NetworkConfig.rewardTicksPerFrame * NetworkConfig.tickMillis),
+          },
+        },
+      ]),
+    ),
+  });
+  vi.mocked(getStabilizerBuys).mockReturnValue(buys);
+  vi.mocked(useFinancials, { partial: true }).mockReturnValue(financials);
+  vi.mocked(getWalletsForEthereum, { partial: true }).mockReturnValue({ persistedWallets: [] });
+  vi.mocked(getConfig, { partial: true }).mockReturnValue({ isLoaded: false, returnMetric: 'APR' });
+  const currency = new Currency({ events: { on: () => () => undefined } } as unknown as MainchainClients, {} as Config);
+  currency.setKey(UnitOfMeasurement.ARGN, false);
+  vi.mocked(getCurrency).mockReturnValue(currency);
+
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  try {
+    const market = useMarketStabilizers();
+    expect(market.summary.returnSummary.availability).toBe('unavailable');
+    const restoring = (await renderToString(createVNode(Dashboard))).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
+    expect(restoring).toContain('--Total Invested');
+    expect(restoring.match(/400 ARGN/g)).toHaveLength(2);
+    expect(restoring).not.toContain('0.00 invested');
+    expect(restoring).not.toContain('Purchase in Progress');
+    expect(restoring).not.toContain('Purchase details unavailable');
+
+    await buys.recordPurchase('restoring-buy', {
+      admissionFrame: 12,
+      principal: 400_000_000n,
+      purchaseArgonRecognitionBlockNumber: 100,
+      purchaseArgonRecognitionBlockTime: now,
+    });
+    const restored = (await renderToString(createVNode(Dashboard))).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
+    expect(market.summary.returnSummary.investedCost).toBe(301_000_000n);
+    expect(restored).toContain('301.00Total Invested');
+    expect(restored).toContain('301.00 invested');
+    expect(restored).not.toContain('Restoring purchase details');
+    expect(restored.match(/400 ARGN/g)).toHaveLength(1);
+
+    // A failed bid can leave only its fee; no purchase history will arrive for that frame.
+    buys.data.frameRewards.push({
+      ownerAccount,
+      admissionFrame: 13,
+      bidCount: 0,
+      latestBid: 0,
+      paidReward: 0n,
+      lastUpdatedArgonBlock: 101,
+      bidFees: [
+        {
+          blockNumber: 101,
+          blockHash: '0x65',
+          blockTime: now.getTime(),
+          eventIndex: 0,
+          amount: 1_000n,
+          isAmbiguous: false,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    });
+    const feeOnly = (await renderToString(createVNode(Dashboard))).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
+    expect(market.summary.returnSummary.availability).toBe('partial');
+    expect(market.summary.returnSummary.returnAmount).toBe(99_000_000n);
+    expect(feeOnly).toContain('301.00Total Invested');
+    expect(feeOnly).toContain('99.00Net Earnings');
+    expect(feeOnly).toContain('301.00 invested');
+    expect(feeOnly).not.toContain('Purchase details unavailable');
+    expect(feeOnly).not.toContain('Restoring purchase details');
+  } finally {
+    disposePinia(pinia);
+    await buys.close();
+    await db.close();
+    vi.resetAllMocks();
+  }
+});
 
 it.each(['mainnet', 'dev-docker'] as const)(
   'keeps a settled Stabilizer APY fixed as observations advance and payout arrives on %s',

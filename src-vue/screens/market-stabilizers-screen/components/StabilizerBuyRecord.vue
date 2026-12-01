@@ -94,7 +94,7 @@
           </div>
         </div>
         <div class="grid grid-cols-3 gap-3 border-t border-slate-400/30 pt-4 pb-4 text-slate-500">
-          <span v-if="returns && !pendingBuy">
+          <span v-if="returns && returns.availability !== 'unavailable' && !pendingBuy">
             {{ microgonToMoneyNm(returns.investedCost).formatCurrency(currency.symbol) }}
             invested
           </span>

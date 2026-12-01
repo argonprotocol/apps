@@ -19,7 +19,7 @@
         <section class="mt-5 flex flex-row items-end gap-x-2 px-9 text-center">
           <div class="w-1/3 border-b border-slate-400/30 py-5">
             <div class="text-argon-600 inline-flex text-5xl font-bold">
-              <template v-if="summary">
+              <template v-if="summary && summary.returnSummary.availability !== 'unavailable'">
                 <FormattedMoney :value="summary.returnSummary.investedCost" :symbol="currency.symbol" />
               </template>
               <template v-else>--</template>
@@ -251,13 +251,19 @@ const purchaseGroups = computed(() => {
       groupReturn = returns.value.byFrame[admissionFrame];
     }
 
+    let principal = groupBuys.reduce((sum, buy) => sum + (buy.principal ?? 0n), 0n);
+    if (!groupBuys.length && admissionFrame !== undefined) {
+      principal =
+        data.value.positions.find(position => position.admissionFrame === admissionFrame)?.heldPrincipal ?? 0n;
+    }
+
     return {
       id,
       buys: groupBuys,
       rewards,
       admissionFrame,
       isComplete,
-      principal: groupBuys.reduce((sum, buy) => sum + (buy.principal ?? 0n), 0n),
+      principal,
       purchaseDate,
       releasesAt,
       biddingOpensAt,

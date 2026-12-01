@@ -484,11 +484,19 @@ export class StabilizerBuyPurchases {
       const retainedBlock = gatewaySync?.ethereumBlockNumber;
       const nonce = buy.ethereumGatewayActivity?.gatewayState.gatewayActivityNonce;
 
-      if (nonce !== undefined && gatewaySync && gatewaySync.bestGatewayActivityNonce >= nonce) {
+      if (
+        nonce !== undefined &&
+        gatewaySync &&
+        (gatewaySync.finalizedGatewayActivityNonce >= nonce || gatewaySync.bestGatewayActivityNonce >= nonce)
+      ) {
         proof.status = 'complete';
         proof.progressPct = 100;
         argon.status = 'active';
-        argon.detail = 'Waiting for finalized gateway state on Argon.';
+        if (gatewaySync.finalizedGatewayActivityNonce >= nonce) {
+          argon.detail = 'Restoring finalized purchase details.';
+        } else {
+          argon.detail = 'Waiting for finalized gateway state on Argon.';
+        }
       } else if (!gatewaySync || retainedBlock === undefined) {
         proof.detail = 'Waiting for Argon to receive finalized Ethereum state.';
       } else if (sourceBlock !== undefined && retainedBlock < BigInt(sourceBlock)) {
