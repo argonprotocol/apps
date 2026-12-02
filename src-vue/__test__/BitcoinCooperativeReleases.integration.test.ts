@@ -410,7 +410,10 @@ describe.skipIf(skipE2E).sequential('Bitcoin cooperative releases on real chains
       expect(keyAccess).not.toHaveBeenCalled();
 
       await upstream.submitBitcoinCooperativeRelease(request);
-      await harness.bitcoinLocks.cooperativeReleases.refresh({ vaultId: vault.vaultId, server: operatorServer });
+      await waitFor(30e3, 'operator rejection of compensated funding', async () => {
+        await harness.bitcoinLocks.cooperativeReleases.refresh({ vaultId: vault.vaultId, server: operatorServer });
+        return routerDb.bitcoinCooperativeReleasesTable.fetch(request.releaseId)?.operatorError;
+      });
       const rejected = await upstream.submitBitcoinCooperativeRelease(request);
       expect(rejected.operatorError).toContain('was funding it when removed');
       expect(rejected.vaultSignatureHex).toBeUndefined();

@@ -60,15 +60,15 @@ const trackedOtherEthereumTokens = [
 const ETHEREUM_MAINNET_CHAIN_ID = 1;
 
 export class WalletForEthereum extends WalletForChain<WalletType.ethereum> {
+  public observedTokens: readonly IOtherToken[] = [];
+
   private lastBalanceLoadAt = 0;
   private balanceRefreshIsStarted = false;
   private balanceRefreshIntervalId?: number;
   private isLoadingBalances = false;
+  private balanceRevision = 0;
   private readonly balanceLoadIntervalMs = 60_000;
-  private argonTokensPromise?: Promise<{
-    argonTokens: IOtherTokenDefinition[];
-    chainConfig?: IEthereumChainConfig;
-  }>;
+
   constructor(
     address: string,
     private readonly financialCache?: Promise<FinancialCacheTable>,
@@ -92,6 +92,42 @@ export class WalletForEthereum extends WalletForChain<WalletType.ethereum> {
 
   public async refresh(): Promise<void> {
     await this.load({ force: true });
+  }
+
+  public async setBalances(tokens: IOtherToken[], complete = true): Promise<void> {
+    this.balanceRevision++;
+    this.observedTokens = tokens;
+    if (!complete) {
+      // A missing gateway configuration still allows ETH and USDC reads. Retain balances
+      // for the other tokens and only replace the durable cache after a complete read.
+      const units = new Set(tokens.map(token => token.unitOfMeasurement));
+      const retained = this.data.otherTokens.filter(token => !units.has(token.unitOfMeasurement));
+      this.data.otherTokens = [...tokens, ...retained];
+      if (this.data.totalMicrogons || this.data.totalMicronots || retained.some(token => token.value > 0n)) {
+        this.data.balanceIsCached = true;
+      }
+      if (!this.data.balanceIsCached) this.data.balanceUpdatedAt = new Date();
+      this.data.fetchErrorMsg = '';
+      return;
+    }
+
+    const argonToken = tokens.find(isEthereumArgonToken);
+    const argonotToken = tokens.find(isEthereumArgonotToken);
+    const availableMicrogons = argonToken ? convertEthereumTokenBaseUnitsToRuntimeAmount(argonToken.value) : 0n;
+    const availableMicronots = argonotToken ? convertEthereumTokenBaseUnitsToRuntimeAmount(argonotToken.value) : 0n;
+    const snapshot = {
+      ...this.data,
+      otherTokens: tokens.filter(token => !isEthereumArgonFamilyToken(token)),
+      availableMicrogons,
+      availableMicronots,
+      totalMicrogons: availableMicrogons + this.data.reservedMicrogons,
+      totalMicronots: availableMicronots + this.data.reservedMicronots,
+      balanceUpdatedAt: new Date(),
+      balanceIsCached: false,
+      fetchErrorMsg: '',
+    };
+    Object.assign(this.data, snapshot);
+    await cacheExternalWalletBalances(this.financialCache, 'ethereum', snapshot);
   }
 
   public static async inspect(addresses: string[]): Promise<WalletForEthereum[]> {
@@ -186,6 +222,8 @@ export class WalletForEthereum extends WalletForChain<WalletType.ethereum> {
   }
 
   public dispose() {
+    this.balanceRevision++;
+    this.observedTokens = [];
     if (!this.balanceRefreshIsStarted || typeof window === 'undefined') return;
     if (this.balanceRefreshIntervalId !== undefined) window.clearInterval(this.balanceRefreshIntervalId);
     this.balanceRefreshIntervalId = undefined;
@@ -202,34 +240,26 @@ export class WalletForEthereum extends WalletForChain<WalletType.ethereum> {
     this.lastBalanceLoadAt = now;
     this.isLoadingBalances = true;
     this.data.fetchErrorMsg = '';
-
-    const normalizedWalletAddress = getAddress(this.address);
+    const balanceRevision = this.balanceRevision;
 
     try {
-      const ethereumClient = createEthereumPublicClient();
-      const { argonTokens, chainConfig } = await this.loadArgonTokens();
-      const tokens = await loadTokens(ethereumClient, normalizedWalletAddress, [
-        ...argonTokens,
-        ...getTrackedOtherEthereumTokens(chainConfig),
-      ]);
-      const argonToken = tokens.find(isEthereumArgonToken);
-      const argonotToken = tokens.find(isEthereumArgonotToken);
-
-      this.data.otherTokens = tokens.filter(token => !isEthereumArgonFamilyToken(token));
-      this.data.availableMicrogons = argonToken ? convertEthereumTokenBaseUnitsToRuntimeAmount(argonToken.value) : 0n;
-      this.data.availableMicronots = argonotToken
-        ? convertEthereumTokenBaseUnitsToRuntimeAmount(argonotToken.value)
-        : 0n;
-      this.data.totalMicrogons = this.data.availableMicrogons + this.data.reservedMicrogons;
-      this.data.totalMicronots = this.data.availableMicronots + this.data.reservedMicronots;
-      this.data.balanceUpdatedAt = new Date();
-      this.data.balanceIsCached = false;
-      await cacheExternalWalletBalances(this.financialCache, 'ethereum', this.data);
+      const config = await loadEthereumChainConfig().catch(error => {
+        console.warn('Ethereum wallet chain configuration unavailable', error);
+        return undefined;
+      });
+      const tokens = await loadTokens(
+        createEthereumPublicClient(),
+        getAddress(this.address),
+        getEthereumWalletTokenDefinitions(config),
+      );
+      if (balanceRevision === this.balanceRevision) await this.setBalances(tokens, !!config);
     } catch (error) {
+      if (balanceRevision !== this.balanceRevision) return;
       console.error('Ethereum wallet balance load failed', {
         address: this.address,
         error,
       });
+      this.observedTokens = [];
       this.data.fetchErrorMsg = 'Unable to load Ethereum token balances.';
     } finally {
       this.isLoadingBalances = false;
@@ -247,31 +277,6 @@ export class WalletForEthereum extends WalletForChain<WalletType.ethereum> {
       if (document.visibilityState !== 'visible') return;
       void this.loadBalances();
     }, this.balanceLoadIntervalMs);
-  }
-
-  private async loadArgonTokens(): Promise<{
-    argonTokens: IOtherTokenDefinition[];
-    chainConfig?: IEthereumChainConfig;
-  }> {
-    const argonTokensPromise = this.argonTokensPromise ?? loadEthereumArgonTokens();
-    this.argonTokensPromise = argonTokensPromise;
-
-    try {
-      const result = await argonTokensPromise;
-      if (!result.argonTokens.length && this.argonTokensPromise === argonTokensPromise) {
-        this.argonTokensPromise = undefined;
-      }
-      return result;
-    } catch (error) {
-      console.warn('Ethereum wallet chain-config load failed', {
-        address: this.address,
-        error,
-      });
-      if (this.argonTokensPromise === argonTokensPromise) {
-        this.argonTokensPromise = undefined;
-      }
-      return { argonTokens: [] };
-    }
   }
 }
 
@@ -335,32 +340,26 @@ function getTrackedOtherEthereumTokens(chainConfig?: IEthereumChainConfig): read
   return tokens;
 }
 
-async function loadEthereumArgonTokens(): Promise<{
-  argonTokens: IOtherTokenDefinition[];
-  chainConfig?: IEthereumChainConfig;
-}> {
-  const chainConfig = await loadEthereumChainConfig();
-  if (!chainConfig) {
-    return { argonTokens: [] };
-  }
-
-  return {
-    chainConfig,
-    argonTokens: [
-      {
-        symbol: 'ARGN',
-        decimals: 18,
-        address: chainConfig.argonTokenAddress,
-        chain: 'ethereum',
-        unitOfMeasurement: UnitOfMeasurement.ARGN,
-      },
-      {
-        symbol: 'ARGNOT',
-        decimals: 18,
-        address: chainConfig.argonotTokenAddress,
-        chain: 'ethereum',
-        unitOfMeasurement: UnitOfMeasurement.ARGNOT,
-      },
-    ],
-  };
+export function getEthereumWalletTokenDefinitions(
+  chainConfig?: IEthereumChainConfig,
+): readonly IOtherTokenDefinition[] {
+  const otherTokens = getTrackedOtherEthereumTokens(chainConfig);
+  if (!chainConfig) return otherTokens;
+  return [
+    {
+      symbol: 'ARGN',
+      decimals: 18,
+      address: chainConfig.argonTokenAddress,
+      chain: 'ethereum',
+      unitOfMeasurement: UnitOfMeasurement.ARGN,
+    },
+    {
+      symbol: 'ARGNOT',
+      decimals: 18,
+      address: chainConfig.argonotTokenAddress,
+      chain: 'ethereum',
+      unitOfMeasurement: UnitOfMeasurement.ARGNOT,
+    },
+    ...otherTokens,
+  ];
 }

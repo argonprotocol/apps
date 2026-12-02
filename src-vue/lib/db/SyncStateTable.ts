@@ -6,6 +6,7 @@ import type { IBlockHeaderInfo } from '@argonprotocol/apps-core';
 export enum SyncStateKeys {
   Server = 'Server',
   Wallet = 'Wallet',
+  DisconnectedEthereumBalance = 'DisconnectedEthereumBalance',
   WalletHistory = 'WalletHistory',
   FinancialHistory = 'FinancialHistory',
   BondHistory = 'BondHistory',
@@ -24,6 +25,7 @@ type IWalletSyncState = Pick<
 };
 
 export interface ISyncSchemas {
+  [SyncStateKeys.DisconnectedEthereumBalance]: { address: string; balances: Record<string, bigint> };
   [SyncStateKeys.StabilizerBuyOpportunities]: {
     accountId: string;
     buyPoolId?: string;
@@ -116,5 +118,12 @@ export class SyncStateTable extends BaseTable {
   public async get<KEY extends SyncStateKeys>(key: KEY): Promise<ISyncSchemas[KEY] | null> {
     const rawRecords = await this.db.select('SELECT state FROM SyncState WHERE key=? LIMIT 1', [key]);
     return convertFromSqliteFields<{ state: ISyncSchemas[KEY] }[]>(rawRecords, this.fieldTypes)[0]?.state ?? null;
+  }
+
+  public async saveDisconnectedEthereumBalance(address: string, balances: Record<string, bigint>): Promise<void> {
+    const residue = Object.entries(balances).filter(([, value]) => value > 0n);
+    const key = SyncStateKeys.DisconnectedEthereumBalance;
+    if (residue.length) await this.upsert(key, { address, balances: Object.fromEntries(residue) });
+    else await this.db.execute('DELETE FROM SyncState WHERE key = ?', [key]);
   }
 }
