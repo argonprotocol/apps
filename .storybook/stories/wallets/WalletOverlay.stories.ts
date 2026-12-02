@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import * as Vue from 'vue';
-import { BitcoinFission, MoveToken } from '@argonprotocol/apps-core';
+import { BitcoinFission, MoveToken, UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { encodeAddress } from '@polkadot/util-crypto';
+import { getAddress } from 'viem';
 import { BitcoinLockStatus } from '../../../src-vue/lib/db/BitcoinLocksTable.ts';
 import { fn, mocked, spyOn, userEvent, within } from 'storybook/test';
 import {
@@ -26,6 +27,7 @@ import { createScenarioVault } from '../../scenarios/createScenarioVault.ts';
 import { getMyVault, getVaults } from '../../../src-vue/stores/vaults.ts';
 import { getEthereumMoveTracker } from '../../../src-vue/stores/moveFromEthereum.ts';
 import { loadEthereumChainConfig } from '../../../src-vue/lib/EthereumClient.ts';
+import { createEthereumClient } from '../../../src-vue/stores/ethereum.ts';
 import { getConfig } from '../../../src-vue/stores/config.ts';
 import { getTransactionTracker } from '../../../src-vue/stores/transactions.ts';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
@@ -42,7 +44,7 @@ const isInteractive = Vue.ref(false);
 const meta = {
   title: 'Wallets/Overview',
   render: () => ({
-    components: { WalletOverlay, UpgradeToTreasuryOverlay, ConnectorDisconnectOverlay },
+    components: { WalletOverlay, UpgradeToTreasuryOverlay },
     setup() {
       Vue.onMounted(() => {
         document.addEventListener('keydown', preventFixedPreviewKeyboard, true);
@@ -60,7 +62,6 @@ const meta = {
     template: `
       <div class="relative h-screen w-screen overflow-hidden">
         <WalletOverlay />
-        <ConnectorDisconnectOverlay />
         <UpgradeToTreasuryOverlay v-if="showTreasuryUpgrade" />
         <div
           v-if="!isInteractive"
@@ -1658,4 +1659,94 @@ export const PrivateKey: Story = {
 export const PrivateKeyExportError: Story = {
   beforeEach: () => useScenario(WalletType.argon, 'privateKey', 'privateKeyError'),
   play: waitForWalletOverlay,
+};
+
+export const DisconnectEthereumWallet = {
+  render: () => ({
+    components: { ConnectorDisconnectOverlay },
+    template: '<ConnectorDisconnectOverlay />',
+  }),
+  beforeEach: () => {
+    setupWalletScenario('defaultArgon');
+    mocked(createEthereumClient, { partial: true }).mockReturnValue({
+      estimateWalletMove: async ({ wallet, destination }) => {
+        const destinationAddress = destination && getAddress(destination.address);
+        const gas = 21_000n;
+        const maxFeePerGas = 1_000_000_000n;
+        const balanceWei = wallet.id === 41 ? 10_000_000_000_000_000n : 0n;
+        const feeEstimateWei = balanceWei ? gas * maxFeePerGas : 0n;
+        const remainingTokens = balanceWei
+          ? []
+          : [
+              {
+                symbol: 'USDC',
+                unitOfMeasurement: UnitOfMeasurement.USDC,
+                decimals: 6,
+                chain: 'ethereum' as const,
+                address: getAddress('0x3333333333333333333333333333333333333333'),
+                value: 2_500_000n,
+              },
+            ];
+        return {
+          chainId: 1,
+          sourceAddress: getAddress(wallet.address),
+          destinationAddress,
+          expiresAt: Date.now() + 60_000,
+          balanceWei,
+          feeEstimateWei,
+          maxFeePerGas,
+          maxPriorityFeePerGas: maxFeePerGas,
+          needsDestination: balanceWei > 0n && !destinationAddress,
+          remainingTokens,
+          tokens: [
+            {
+              symbol: 'ETH',
+              unitOfMeasurement: UnitOfMeasurement.ETH,
+              decimals: 18,
+              chain: 'ethereum',
+              address: null,
+              value: balanceWei,
+            },
+            ...remainingTokens,
+          ],
+          transfers:
+            destinationAddress && balanceWei
+              ? [{ to: destinationAddress, data: '0x', value: balanceWei - feeEstimateWei, gas }]
+              : [],
+        };
+      },
+    });
+  },
+  play: async () => {
+    basicEmitter.emit('openWalletDisconnectOverlay', { wallet: useWallets().ethereumWallets.find(41)! });
+    await within(document.body).findByRole('button', { name: 'Move funds and disconnect' });
+  },
+} satisfies Story;
+
+export const DisconnectEthereumWalletWithoutGas: Story = {
+  ...DisconnectEthereumWallet,
+  play: async () => {
+    basicEmitter.emit('openWalletDisconnectOverlay', { wallet: useWallets().ethereumWallets.find(42)! });
+    await within(document.body).findByText('2.5 USDC');
+  },
+};
+
+export const DisconnectEthereumWalletConfirming: Story = {
+  ...DisconnectEthereumWallet,
+  beforeEach: () => {
+    DisconnectEthereumWallet.beforeEach();
+    mocked(useWallets().ethereumWallets.disconnect).mockImplementation(async (_wallet, _client, _quote, onProgress) => {
+      onProgress?.({
+        completedTransfers: 0,
+        transaction: { confirmations: 8, expectedConfirmations: 16, progressPct: 50, isFinalized: false },
+      });
+      await new Promise(() => {});
+    });
+  },
+  play: async () => {
+    basicEmitter.emit('openWalletDisconnectOverlay', { wallet: useWallets().ethereumWallets.find(41)! });
+    const canvas = within(document.body);
+    await userEvent.click(await canvas.findByRole('button', { name: 'Move funds and disconnect' }));
+    await canvas.findByRole('progressbar');
+  },
 };

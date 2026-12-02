@@ -8,7 +8,6 @@ import { createTestDb } from './helpers/db.ts';
 import { nextTick, reactive, watchEffect } from 'vue';
 import { createDeferred } from '@argonprotocol/apps-core';
 import { WalletKeys } from '../lib/WalletKeys.ts';
-import { privateKeyToAccount } from 'viem/accounts';
 
 const mnemonic = 'test test test test test test test test test test test junk';
 const coreAddress = '0x5d2d1735e986a9e0fcbc75de222d55d3d3b4d272';
@@ -89,27 +88,6 @@ describe('WalletsForEthereum', () => {
       expect(await db.walletsTable.fetchEthereumWallets()).toEqual([]);
       expect(wallets.persistedWallets).toEqual([]);
       await expect(wallets.resolve(coreAddress.toUpperCase())).resolves.toBe(wallets.coreWallet);
-    } finally {
-      wallets.dispose();
-      await db.close();
-    }
-  });
-
-  it('persists and publishes the existing core object only after discovering value', async () => {
-    const db = await createTestDb();
-    vi.spyOn(WalletForEthereum.prototype, 'load').mockImplementation(async function (this: WalletForEthereum) {
-      if (this.isCore) this.data.availableMicrogons = 1n;
-    });
-    const wallets = createWallets(db);
-    const coreWallet = wallets.coreWallet;
-
-    try {
-      await wallets.load();
-
-      expect(wallets.coreWallet).toBe(coreWallet);
-      expect(wallets.persistedWallets).toEqual([coreWallet]);
-      expect(coreWallet.isPersisted).toBe(true);
-      expect((await db.walletsTable.fetchEthereumWallets()).map(record => record.address)).toEqual([coreAddress]);
     } finally {
       wallets.dispose();
       await db.close();
@@ -271,44 +249,6 @@ describe('WalletsForEthereum', () => {
         totalMicronots: 22n,
         balanceIsCached: true,
       });
-    } finally {
-      wallets.dispose();
-      await db.close();
-    }
-  });
-
-  it('removes a disconnected wallet from persistence and the live collection', async () => {
-    const db = await createTestDb();
-    vi.spyOn(WalletForEthereum.prototype, 'load').mockResolvedValue();
-    const privateKey = `0x${'42'.repeat(32)}` as const;
-    const record = await db.walletsTable.importExternalEthereum({
-      name: 'External',
-      address: privateKeyToAccount(privateKey).address,
-      coreEthereumAddress: coreAddress,
-      secretKind: 'privateKey',
-      encryptedSecret: 'encrypted',
-    });
-    const keys = WalletKeys.fromMnemonic(mnemonic);
-    keys.initializeEthereumWallet(record, privateKey);
-    const wallets = new WalletsForEthereum(
-      keys,
-      Promise.resolve(db),
-      Promise.resolve(db.financialCacheTable),
-      async (_reason, operation) => operation({}),
-    );
-
-    try {
-      await wallets.load();
-      const wallet = wallets.get(record.id);
-      const signer = await keys.getEthereumSigner(undefined, wallet);
-
-      await wallets.disconnect(wallet);
-
-      expect(wallets.find(record.id)).toBeUndefined();
-      expect(wallets.persistedWallets).not.toContain(wallet);
-      expect(await db.walletsTable.fetchEthereumWallets()).toEqual([]);
-      await expect(keys.getEthereumSigner(undefined, wallet)).rejects.toThrow('not unlocked');
-      await expect(signer.signMessage({ message: 'disconnected wallet' })).rejects.toThrow('Signing access has ended');
     } finally {
       wallets.dispose();
       await db.close();

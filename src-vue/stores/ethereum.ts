@@ -2,11 +2,12 @@ import { EthereumClient, getEthereumExecutionRpcUrl } from '../lib/EthereumClien
 import { getConfig } from './config.ts';
 import { getWalletKeys } from './wallets.ts';
 
-export function createEthereumClient(): EthereumClient | undefined {
+export function createEthereumClient(signal?: AbortSignal): EthereumClient | undefined {
   const executionRpcUrl = getEthereumExecutionRpcUrl(getConfig().ethereumExecutionRpcUrl);
   if (!executionRpcUrl) return;
   return new EthereumClient(
     getWalletKeys(),
     () => getEthereumExecutionRpcUrl(getConfig().ethereumExecutionRpcUrl) ?? '',
+    signal,
   );
 }

@@ -917,7 +917,7 @@ function createEthereumWallet(record: IWalletRecord, data?: IWalletData<WalletTy
   const wallet = new WalletForEthereum(record.address, undefined, record);
   if (data) wallet.data = Vue.reactive(data);
   wallet.refresh = fn(async () => undefined);
-  return wallet;
+  return Vue.markRaw(wallet);
 }
 
 function createInboundTransfer(state: WalletTransferScenario): IEthereumInboundActiveTransfer | undefined {

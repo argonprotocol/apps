@@ -20,6 +20,7 @@ sb.mock(import('../src-vue/stores/argonBonds.ts'), { spy: true });
 sb.mock(import('../src-vue/stores/basics.ts'), { spy: true });
 sb.mock(import('../src-vue/stores/bitcoin.ts'), { spy: true });
 sb.mock(import('../src-vue/stores/config.ts'));
+sb.mock(import('../src-vue/stores/ethereum.ts'), { spy: true });
 sb.mock(import('../src-vue/stores/attention.ts'));
 sb.mock(import('../src-vue/stores/marketStabilizers.ts'));
 sb.mock(import('../src-vue/stores/stabilizerBuys.ts'), { spy: true });

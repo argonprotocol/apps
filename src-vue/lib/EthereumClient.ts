@@ -3,6 +3,7 @@ import {
   ETHEREUM_MIN_TRANSFER_AMOUNT,
   ethereumGatewayV0Abi,
   fetch,
+  fetchWithTimeout,
   getEthereumExecutionRpcUrls,
   getErrorDiagnostics,
   getObjectStringProperty,
@@ -12,6 +13,7 @@ import {
   toEthereumGatewayCouncil,
   supportsVersionedEthereumCouncils,
   NetworkConfig,
+  raceWithTimeout,
   type ArgonQueryClient,
 } from '@argonprotocol/apps-core';
 import { decodeEthereumGatewayActivityLog, EvmContracts, hexToU8a, u8aToHex } from '@argonprotocol/mainchain';
@@ -24,6 +26,7 @@ import {
   createPublicClient,
   defineChain,
   encodeFunctionData,
+  erc20Abi,
   ExecutionRevertedError,
   fallback,
   getAddress,
@@ -53,7 +56,8 @@ import { getMainchainClient } from '../stores/mainchain.ts';
 import { SERVER_ENV_VARS } from './Env.ts';
 import { getArgonFinalityMillis } from './TransactionInfo.ts';
 import type { WalletKeys } from './WalletKeys.ts';
-import type { WalletForEthereum } from './WalletForEthereum.ts';
+import { getEthereumWalletTokenDefinitions, loadTokens, type WalletForEthereum } from './WalletForEthereum.ts';
+import type { IOtherToken } from './Wallet.ts';
 
 export type { IEthereumMoveToken } from '../interfaces/IEthereumInboundTransferTracker.ts';
 
@@ -83,6 +87,9 @@ export type IEthereumChainConfig = {
   argonTokenAddress: Address;
   argonotTokenAddress: Address;
 };
+
+export type IEthereumWalletMoveQuote = Awaited<ReturnType<EthereumClient['estimateWalletMove']>>;
+
 export type IEthereumTransactionProgress = {
   blockNumber?: number;
   blockHash?: Hash;
@@ -90,6 +97,10 @@ export type IEthereumTransactionProgress = {
   expectedConfirmations: number;
   progressPct: number;
   isFinalized: boolean;
+};
+export type IEthereumWalletMoveProgress = {
+  completedTransfers: number;
+  transaction?: IEthereumTransactionProgress;
 };
 export type IFinalizedEthereumTransactionProgress = IEthereumTransactionProgress & {
   blockNumber: number;
@@ -208,6 +219,7 @@ export class EthereumClient {
       | 'vaultingAddress'
     >,
     private readonly executionRpcUrlSource: string | (() => string),
+    private readonly signal?: AbortSignal,
   ) {}
 
   public get executionRpcUrl(): string {
@@ -216,10 +228,11 @@ export class EthereumClient {
   }
 
   public get publicClient(): PublicClient {
+    this.signal?.throwIfAborted();
     const executionRpcUrl = this.executionRpcUrl;
     const rpcUrls = JSON.stringify(getEthereumExecutionRpcUrls(executionRpcUrl));
     if (this.publicClientCache?.rpcUrls !== rpcUrls) {
-      this.publicClientCache = { rpcUrls, client: createEthereumPublicClient(undefined, executionRpcUrl) };
+      this.publicClientCache = { rpcUrls, client: createEthereumPublicClient(undefined, executionRpcUrl, this.signal) };
     }
     return this.publicClientCache.client;
   }
@@ -278,6 +291,212 @@ export class EthereumClient {
     } finally {
       if (EthereumClient.submissionLocks.get(key) === submission) EthereumClient.submissionLocks.delete(key);
     }
+  }
+
+  public async readWalletTokens(wallet: WalletForEthereum, chainId?: number): Promise<IOtherToken[]> {
+    const chainConfig = await this.loadChainConfig();
+    const publicClient = this.publicClient;
+    const connectedChainId = await readEthereumRpc(publicClient.getChainId());
+    if (connectedChainId !== chainConfig.chainId || (chainId !== undefined && connectedChainId !== chainId)) {
+      throw new Error('The Ethereum network changed. Refresh the fee estimate before continuing.');
+    }
+    return await readEthereumRpc(
+      loadTokens(publicClient, getAddress(wallet.address), getEthereumWalletTokenDefinitions(chainConfig)),
+    );
+  }
+
+  public async estimateWalletMove({
+    wallet,
+    destination,
+  }: {
+    wallet: WalletForEthereum;
+    destination?: Pick<WalletForEthereum, 'address'>;
+  }) {
+    const { chainId } = await this.loadChainConfig();
+    const sourceAddress = getAddress(wallet.address);
+    const destinationAddress = destination && getAddress(destination.address);
+    if (sourceAddress === destinationAddress) throw new Error('Choose a different Ethereum wallet.');
+
+    const publicClient = this.publicClient;
+    const tokens = await this.readWalletTokens(wallet, chainId);
+    const balanceWei = tokens.find(token => !token.address)?.value ?? 0n;
+    const tokenBalances = tokens.filter(token => token.address && token.value > 0n);
+    let maxFeePerGas = 0n;
+    let maxPriorityFeePerGas = 0n;
+    if (balanceWei > 0n) {
+      const fees = await readEthereumRpc(publicClient.estimateFeesPerGas());
+      maxFeePerGas = fees.maxFeePerGas ?? fees.gasPrice ?? (await readEthereumRpc(publicClient.getGasPrice()));
+      maxPriorityFeePerGas = fees.maxPriorityFeePerGas ?? maxFeePerGas;
+    }
+
+    // Even a plain ETH payment needs 21,000 gas and at least one wei to send.
+    const nativeFeeFloor = 21_000n * maxFeePerGas;
+    const canSend = balanceWei > nativeFeeFloor;
+    const transfers: { to: Address; data: Hex; value: bigint; gas: bigint }[] = [];
+    let feeEstimateWei = 0n;
+    if (destinationAddress && canSend) {
+      const candidates = await Promise.all(
+        tokenBalances.map(async token => {
+          const to = token.address!;
+          const data = encodeFunctionData({
+            abi: erc20Abi,
+            functionName: 'transfer',
+            args: [destinationAddress, token.value],
+          });
+          const gas = await estimateGas(to, data, 0n);
+          if (gas !== undefined) return { to, data, gas, value: 0n };
+        }),
+      );
+
+      // When ETH is limited, cheaper token transfers let us move more balances.
+      for (const transfer of candidates
+        .filter(transfer => transfer !== undefined)
+        .sort((a, b) => Number(a.gas - b.gas))) {
+        const fee = transfer.gas * maxFeePerGas;
+        if (feeEstimateWei + fee > balanceWei) break;
+        transfers.push(transfer);
+        feeEstimateWei += fee;
+      }
+
+      if (balanceWei - feeEstimateWei > nativeFeeFloor) {
+        const gas = await estimateGas(destinationAddress, '0x', 1n);
+        if (gas !== undefined) {
+          const fee = gas * maxFeePerGas;
+          const value = balanceWei - feeEstimateWei - fee;
+          if (value > 0n) {
+            transfers.push({ to: destinationAddress, data: '0x', gas, value });
+            feeEstimateWei += fee;
+          }
+        }
+      }
+    }
+
+    return {
+      chainId,
+      sourceAddress,
+      destinationAddress,
+      expiresAt: Date.now() + 60_000,
+      tokens,
+      balanceWei,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+      feeEstimateWei,
+      transfers,
+      needsDestination: !destinationAddress && canSend,
+      remainingTokens: tokenBalances.filter(token => !transfers.some(transfer => transfer.to === token.address)),
+    };
+
+    async function estimateGas(to: Address, data: Hex, value: bigint) {
+      try {
+        return await readEthereumRpc(
+          publicClient.estimateGas({ account: sourceAddress, to, data, value, maxFeePerGas, maxPriorityFeePerGas }),
+        );
+      } catch (error) {
+        if (error instanceof BaseError && error.walk(cause => cause instanceof InsufficientFundsError)) return;
+        throw error;
+      }
+    }
+  }
+
+  public async moveWalletFunds(
+    wallet: WalletForEthereum,
+    quote: IEthereumWalletMoveQuote,
+    onProgress?: (progress: IEthereumWalletMoveProgress) => void,
+  ): Promise<void> {
+    const from = getAddress(wallet.address);
+    if (from !== quote.sourceAddress) throw new Error('The source wallet changed. Refresh the fee estimate.');
+    if (!quote.destinationAddress || !quote.transfers.length)
+      throw new Error('Choose an attached wallet to move funds.');
+    if (Date.now() >= quote.expiresAt) throw new Error('The fee estimate expired. Refresh it before continuing.');
+
+    for (const [index, request] of quote.transfers.entries()) {
+      onProgress?.({ completedTransfers: index });
+      if (request.data === '0x') {
+        let remainingTokens: IOtherToken[];
+        if (quote.remainingTokens.length) {
+          // Unused fees from confirmed transfers can make another token transferable.
+          const current = await this.estimateWalletMove({ wallet, destination: { address: quote.destinationAddress } });
+          if (current.chainId !== quote.chainId)
+            throw new Error('The Ethereum network changed. Refresh the fee estimate.');
+          if (current.transfers.some(tx => tx.data !== '0x'))
+            throw new Error('More tokens can now be moved. Refresh the fee estimate.');
+          remainingTokens = current.remainingTokens;
+        } else {
+          const tokens = await this.readWalletTokens(wallet, quote.chainId);
+          remainingTokens = tokens.filter(token => token.address && token.value > 0n);
+        }
+        if (
+          remainingTokens.some(
+            token =>
+              !quote.remainingTokens.some(
+                previous => previous.address === token.address && previous.value >= token.value,
+              ),
+          )
+        ) {
+          throw new Error('The token balances changed. Refresh the fee estimate.');
+        }
+      }
+      const txHash = await this.withSubmissionLock({ chainId: quote.chainId, from }, async () => {
+        const publicClient = this.publicClient;
+        const [chainId, pendingNonce, minedNonce, balanceWei] = await readEthereumRpc(
+          Promise.all([
+            publicClient.getChainId(),
+            publicClient.getTransactionCount({ address: from, blockTag: 'pending' }),
+            publicClient.getTransactionCount({ address: from, blockTag: 'latest' }),
+            publicClient.getBalance({ address: from }),
+          ]),
+        );
+        if (chainId !== quote.chainId) throw new Error('The Ethereum network changed. Refresh the fee estimate.');
+        if (pendingNonce !== minedNonce)
+          throw new Error(
+            'This wallet has a pending Ethereum transaction. Wait for it to confirm before trying again.',
+          );
+        const fee = request.gas * quote.maxFeePerGas;
+        if (balanceWei < request.value + fee || balanceWei > quote.balanceWei)
+          throw new Error('The balance changed. Refresh the fee estimate.');
+        const value = request.data === '0x' ? balanceWei - fee : 0n;
+        const gasEstimate = await readEthereumRpc(publicClient.estimateGas({ account: from, ...request, value }));
+        if (gasEstimate > request.gas) throw new Error('The network fee increased. Refresh the fee estimate.');
+
+        const transaction: TransactionSerializableEIP1559 = {
+          ...request,
+          value,
+          type: 'eip1559',
+          chainId,
+          nonce: pendingNonce,
+          maxFeePerGas: quote.maxFeePerGas,
+          maxPriorityFeePerGas: quote.maxPriorityFeePerGas,
+        };
+        await this.configureSignerPolicy();
+        const signature = await this.walletKeys.signEthereumTransaction(
+          serializeTransaction(transaction),
+          this.walletKeys.ethereumHdPath,
+          wallet,
+        );
+        return await submitEthereumTransaction({
+          publicClient,
+          serializedTransaction: serializeTransaction(transaction, signature),
+          fallbackErrorMessage:
+            'Unable to submit the transfer. The wallet remains attached. Check its transactions before trying again.',
+        });
+      });
+      onProgress?.({
+        completedTransfers: index,
+        transaction: {
+          confirmations: -1,
+          expectedConfirmations: this.getTransactionFinalityBlocks(),
+          progressPct: 0,
+          isFinalized: false,
+        },
+      });
+      await this.waitForTransactionFinality({
+        txHash,
+        chainId: quote.chainId,
+        onProgress: transaction => onProgress?.({ completedTransfers: index, transaction }),
+        timeoutMs: Math.max(120_000, this.getTransactionFinalityWaitEstimateMs() * 2),
+      });
+    }
+    onProgress?.({ completedTransfers: quote.transfers.length });
   }
 
   public async startTransferToArgon(args: {
@@ -522,15 +741,21 @@ export class EthereumClient {
     submittedAtMs?: number;
     onProgress?: (progress: IEthereumTransactionProgress) => void;
     onRpcDelay?: (progress?: IEthereumTransactionProgress) => void;
+    timeoutMs?: number;
   }): Promise<IFinalizedEthereumTransactionProgress> {
-    const { txHash, chainId, submittedAtMs, onProgress, onRpcDelay } = args;
+    const { txHash, chainId, submittedAtMs, onProgress, onRpcDelay, timeoutMs } = args;
+    const startedAt = Date.now();
     const transactionVisibilityDeadlineMs =
       submittedAtMs == null ? undefined : submittedAtMs + this.getTransactionFinalityWaitEstimateMs();
     let lastProgress: IEthereumTransactionProgress | undefined;
 
     while (true) {
+      const timeLeft = timeoutMs === undefined ? undefined : startedAt + timeoutMs - Date.now();
+      if (timeLeft !== undefined && timeLeft <= 0) confirmationTimedOut();
       try {
-        const progress = await this.getTransactionProgress({ txHash, chainId });
+        let read = this.getTransactionProgress({ txHash, chainId });
+        if (timeLeft !== undefined) read = raceWithTimeout(read, timeLeft, confirmationTimedOut);
+        const progress = await read;
         lastProgress = progress;
         const { blockNumber, blockHash } = progress;
         onProgress?.(progress);
@@ -564,6 +789,12 @@ export class EthereumClient {
 
         throw error;
       }
+    }
+
+    function confirmationTimedOut(): never {
+      throw new Error(
+        'Ethereum confirmation is taking longer than expected. Your wallet remains attached. Check its transactions before trying again.',
+      );
     }
   }
 
@@ -1063,9 +1294,28 @@ async function loadEthereumChainConfigForRpc(executionRpcUrl: string): Promise<I
     return undefined;
   }
 
-  let configPromise = ethereumChainConfigPromises.get(resolvedExecutionRpcUrl);
+  const cached = ethereumChainConfigPromises.get(resolvedExecutionRpcUrl);
+  if (cached) return cached;
 
-  configPromise ??= (async () => {
+  // Allow the mainchain config read and a full pass through the configured Ethereum endpoints.
+  const configTimeout =
+    ETHEREUM_EXECUTION_RPC_TRANSPORT.timeoutMs * (1 + getEthereumExecutionRpcUrls(resolvedExecutionRpcUrl).length);
+  const configPromise = readEthereumRpc(readConfig(), configTimeout);
+  ethereumChainConfigPromises.set(resolvedExecutionRpcUrl, configPromise);
+
+  try {
+    const config = await configPromise;
+    if (!config) {
+      ethereumChainConfigPromises.delete(resolvedExecutionRpcUrl);
+    }
+
+    return config;
+  } catch (error) {
+    ethereumChainConfigPromises.delete(resolvedExecutionRpcUrl);
+    throw error;
+  }
+
+  async function readConfig() {
     const ethereumClient = createEthereumPublicClientForRpc(resolvedExecutionRpcUrl);
     const client = await getMainchainClient(false);
     let config;
@@ -1091,37 +1341,34 @@ async function loadEthereumChainConfigForRpc(executionRpcUrl: string): Promise<I
       argonTokenAddress: getAddress(ethereumConfig.argonToken),
       argonotTokenAddress: getAddress(ethereumConfig.argonotToken),
     };
-  })();
-  ethereumChainConfigPromises.set(resolvedExecutionRpcUrl, configPromise);
-
-  try {
-    const config = await configPromise;
-    if (!config) {
-      ethereumChainConfigPromises.delete(resolvedExecutionRpcUrl);
-    }
-
-    return config;
-  } catch (error) {
-    ethereumChainConfigPromises.delete(resolvedExecutionRpcUrl);
-    throw error;
   }
+}
+
+// Some native transports can receive headers and then wait indefinitely for the body.
+function readEthereumRpc<T>(read: Promise<T>, timeoutMs = 2 * ETHEREUM_EXECUTION_RPC_TRANSPORT.timeoutMs): Promise<T> {
+  // A silent primary can consume the first transport timeout before the fallback starts.
+  return raceWithTimeout(read, timeoutMs, () => {
+    throw new Error('Ethereum did not respond in time. Check your connection and try again.');
+  });
 }
 
 export function createEthereumPublicClient(
   chain?: Parameters<typeof createPublicClient>[0]['chain'],
   executionRpcUrl?: string,
+  signal?: AbortSignal,
 ): PublicClient {
   const resolvedExecutionRpcUrl = getEthereumExecutionRpcUrl(executionRpcUrl);
   if (!resolvedExecutionRpcUrl) {
     throw new Error('Ethereum execution RPC is not configured for this app instance.');
   }
 
-  return createEthereumPublicClientForRpc(resolvedExecutionRpcUrl, chain);
+  return createEthereumPublicClientForRpc(resolvedExecutionRpcUrl, chain, signal);
 }
 
 function createEthereumPublicClientForRpc(
   executionRpcUrl: string,
   chain?: Parameters<typeof createPublicClient>[0]['chain'],
+  signal?: AbortSignal,
 ): PublicClient {
   const executionRpcUrls = getEthereumExecutionRpcUrls(executionRpcUrl).map(url => {
     const parsedUrl = new URL(url);
@@ -1132,23 +1379,27 @@ function createEthereumPublicClientForRpc(
     parsedUrl.hostname = '127.0.0.1';
     return parsedUrl.toString();
   });
-  const transports = executionRpcUrls.map(url =>
-    http(url, {
+  const transports = executionRpcUrls.map((url, index) => {
+    // A preview makes several reads. Leave time to try the next provider if this one stalls.
+    const timeoutMs = ETHEREUM_EXECUTION_RPC_TRANSPORT.timeoutMs;
+    const previewTimeoutMs = index < executionRpcUrls.length - 1 ? 2_000 : timeoutMs;
+    return http(url, {
       retryCount: ETHEREUM_EXECUTION_RPC_TRANSPORT.requestRetryCount,
-      timeout: ETHEREUM_EXECUTION_RPC_TRANSPORT.timeoutMs,
-      fetchFn: fetch,
-    }),
-  );
+      timeout: timeoutMs,
+      fetchFn: signal ? (_input, init) => fetchWithTimeout(url, { ...init, signal }, previewTimeoutMs) : fetch,
+    });
+  });
 
   const fallbackTransport = fallback(transports, {
     retryCount: ETHEREUM_EXECUTION_RPC_TRANSPORT.fallbackRetryCount,
+    shouldThrow: error => signal?.aborted || shouldThrow(error),
   });
   const client = createPublicClient({
     ...(chain ? { chain } : {}),
     transport: fallbackTransport,
   });
   client.transport.onResponse(({ error, method, status, transport }) => {
-    if (status !== 'error' || shouldThrow(error)) {
+    if (status !== 'error' || signal?.aborted || shouldThrow(error)) {
       return;
     }
 
