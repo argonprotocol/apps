@@ -1158,7 +1158,8 @@ export default class BitcoinLocks {
           });
           return finalized;
         });
-        const model: IBitcoinLockRecord = { ...record, fundedSatoshis: 0n };
+        // Current reconciliation may already have published this lock with newer funding or lifecycle state.
+        const model: IBitcoinLockRecord = this.locksByLockId[record.lockId!] ?? { ...record, fundedSatoshis: 0n };
         this.locksByLockId[model.lockId!] = model;
         const pendingIdx = this.data.pendingLocks.findIndex(pending => pending.uuid === uuid);
         if (pendingIdx >= 0) this.data.pendingLocks.splice(pendingIdx, 1);

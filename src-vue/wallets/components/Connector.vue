@@ -81,9 +81,8 @@
       </ConnectorTokensMenu>
     </div>
     <template v-else-if="securitizationHoldChannel">
-      <div
-        class="text-md text-argon-900/70 absolute -top-2 left-1/2 -translate-x-1/2 rounded-lg border border-black/80 bg-white whitespace-nowrap"
-      >
+      <!-- prettier-ignore -->
+      <div class="text-md text-argon-900/70 absolute -top-2 left-1/2 -translate-x-1/2 rounded-lg border border-black/80 bg-white whitespace-nowrap">
         <span class="bg-argon-900/20 flex items-center gap-1 rounded-lg px-2 inset-shadow-xs inset-shadow-white">
           {{ currency.symbol
           }}{{ microgonToMoneyNm(remainingCoverageMicrogons).formatIfElse('< 100', '0,0.00', '0,0') }}
@@ -130,7 +129,7 @@
             isConnectorPopoverOpen = true;
           "
         >
-          Create Channel
+          {{ channelsWithActiveHold.length > 1 ? 'Receive Bitcoin' : 'Create Channel' }}
         </div>
       </template>
       <template v-else></template>
@@ -182,33 +181,52 @@ const isConnectorPopoverOpen = Vue.computed({
   get: () => props.open,
   set: value => emit('update:open', value),
 });
+
 const selectedTransferToken = Vue.ref<MoveToken.ARGN | MoveToken.ARGNOT>();
 const walletType = Vue.computed(() => props.wallet?.type);
+
 const ethereumWallet = Vue.computed(() => {
   return props.wallet?.type === WalletType.ethereum ? props.wallet : undefined;
 });
 const bitcoinWallet = Vue.computed(() => {
   return props.wallet?.type === WalletType.bitcoin ? props.wallet : undefined;
 });
-const securitizationHoldChannel = Vue.computed(() => bitcoinWallet.value?.getChannelWithActiveSecuritizationHold());
+
+const channelsWithActiveHold = Vue.computed(
+  () =>
+    bitcoinWallet.value?.getChannelsWithActiveSecuritizationHold(
+      props.bitcoinChannelVaultId,
+      props.bitcoinChannelUuid,
+    ) ?? [],
+);
+const securitizationHoldChannel = Vue.computed(() => {
+  if (channelsWithActiveHold.value.length === 1) return channelsWithActiveHold.value[0];
+});
 const remainingCoverageMicrogons = Vue.computed(() => {
   const wallet = bitcoinWallet.value;
   const channel = securitizationHoldChannel.value;
-  return wallet && channel ? wallet.getRemainingChannelCoverage(channel) : 0n;
+  if (!wallet || !channel) return 0n;
+
+  return wallet.getRemainingChannelCoverage(channel);
 });
 const securitizationHoldChannelAddress = Vue.computed(() => {
   const channel = securitizationHoldChannel.value;
   if (!channel?.scriptDetails || !bitcoinWallet.value) return '';
+
   return bitcoinWallet.value.getChannelFundingAddress(channel);
 });
+
 const connectorId = Vue.computed(() => {
   if (walletType.value === WalletType.bitcoin) return WalletType.bitcoin;
+
   return ethereumWallet.value?.id?.toString();
 });
+
 const transferPulseClass = Vue.computed(() => {
   if (props.transferDirections?.length === 2) return 'connector-transfer-pulse-both';
   if (props.transferDirections?.[0] === 'inbound') return 'connector-transfer-pulse-inbound';
   if (props.transferDirections?.[0] === 'outbound') return 'connector-transfer-pulse-outbound';
+
   return '';
 });
 
@@ -221,6 +239,7 @@ function openTransferPopover(moveToken: MoveToken.ARGN | MoveToken.ARGNOT) {
 
 function openConnector() {
   selectedTransferToken.value = undefined;
+
   if (!props.wallet) emit('addConnector');
 }
 </script>

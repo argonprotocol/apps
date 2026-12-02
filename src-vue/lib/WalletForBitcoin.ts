@@ -28,21 +28,22 @@ export class WalletForBitcoin extends WalletForChain<WalletType.bitcoin> {
     await this.getBitcoinLocks().currentLoadPromise;
   }
 
-  public getChannelWithActiveSecuritizationHold(): IBitcoinLockRecord | undefined {
+  public getChannelsWithActiveSecuritizationHold(vaultId?: number, channelUuid?: string): IBitcoinLockRecord[] {
     return this.getBitcoinLocks()
       .getActiveLocks()
-      .filter(lock => this.hasActiveSecuritizationHold(lock))
-      .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime())[0];
+      .filter(lock => {
+        if (vaultId != null && lock.vaultId !== vaultId) return false;
+        if (channelUuid != null && lock.uuid !== channelUuid) return false;
+        return this.hasActiveSecuritizationHold(lock);
+      })
+      .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime());
   }
 
   public findReusableChannelLock(args: { vaultId: number; isOwnedVault: boolean }): IBitcoinLockRecord | undefined {
     const { vaultId, isOwnedVault } = args;
     const bitcoinLocks = this.getBitcoinLocks();
     const candidates = bitcoinLocks.getActiveLocks().filter(lock => lock.vaultId === vaultId);
-    const pendingCreation = candidates.find(lock => lock.status === BitcoinLockStatus.LockIsProcessingOnArgon);
-    if (pendingCreation) return pendingCreation;
-
-    return candidates.find(lock => {
+    const ready = candidates.find(lock => {
       if (lock.status !== BitcoinLockStatus.LockPendingFunding && lock.status !== BitcoinLockStatus.LockFunded) {
         return false;
       }
@@ -54,6 +55,7 @@ export class WalletForBitcoin extends WalletForChain<WalletType.bitcoin> {
       const isEmptyWithoutCoverage = (lock.securitizationCoverageMicrogons ?? 0n) === 0n && lock.fundedSatoshis === 0n;
       return hasUnusedCoverage || holdIsOpen || isEmptyWithoutCoverage;
     });
+    return ready ?? candidates.find(lock => lock.status === BitcoinLockStatus.LockIsProcessingOnArgon);
   }
 
   public hasActiveSecuritizationHold(lock: IBitcoinLockRecord): boolean {

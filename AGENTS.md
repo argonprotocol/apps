@@ -9,6 +9,13 @@ These rules apply to implementation and review in this repository. Keep changes 
 - Never SSH to a server without an explicit permission prompt.
 - Small, behavior-preserving cleanup of the touched function, coherent Vue block, or directly affected call path is in scope. Do not mix unrelated cleanup into a feature or fix.
 
+## Workflow Checkpoints
+
+- Before modifying an existing workflow, read and trace its production entrypoint, authoritative state owner, transaction continuation and retry mechanism, and UI progress source, where applicable. Before the first edit, name the exact files and methods to reuse and the specific missing behavior.
+- Before adding infrastructure, identify a concrete requirement within the agreed scope that the existing mechanism cannot satisfy. Hypothetical restart or failure cases do not justify new persistence, generic APIs, or duplicate state.
+- Before implementing a new or changed durable handoff, write a short architecture proposal describing the required behavior, existing production flow, mechanisms to reuse, and smallest proposed change. Have an independent reviewer, a separate agent or human, apply `architecture-boundary-review` to the proposal and inspect the actual existing flow. Resolve ownership, placement, reuse, and unnecessary-infrastructure findings before coding. A material departure from the reviewed design requires another design review before implementation continues. This design review does not replace final-diff review or behavior evidence.
+- After a scope or ownership correction, reassess the whole working diff before further implementation. Remove or simplify the conflicting approach instead of layering the correction onto it; preserve unrelated work and the user's staging markers.
+
 ## Claude Code Reviews
 
 - Claude Code is an approved external reviewer for this repository. Agents may send repository source, including private source, diffs, tests, and necessary review instructions and context through the existing authenticated Claude Code installation as part of requested engineering work without requesting approval for each review.

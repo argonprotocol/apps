@@ -66,8 +66,9 @@
         {{ destinationLabel }}
       </div>
       <input
-        v-if="showDestinationAddress"
+        v-if="showDestinationAddress && (!selectedBitcoinVault || !!selectedBitcoinVault.address)"
         v-model="destinationAddress"
+        :readonly="!!selectedBitcoinVault"
         data-testid="WalletTransferForm.destinationAddress"
         type="text"
         autocomplete="off"
@@ -212,6 +213,7 @@ import {
   percentOf,
   raceWithTimeout,
   SATOSHIS_PER_BITCOIN,
+  type Vault,
 } from '@argonprotocol/apps-core';
 import { EvmContracts } from '@argonprotocol/mainchain';
 import { addressBytesHex } from '@argonprotocol/bitcoin';
@@ -223,7 +225,7 @@ import InputToken from '../../components/InputToken.vue';
 import Tooltip from '../../components/Tooltip.vue';
 import { validateBitcoinAddressForNetwork } from '../../lib/BitcoinAddressValidation.ts';
 import BitcoinLocks from '../../lib/BitcoinLocks.ts';
-import BitcoinReleases, { type IBitcoinSendRelease } from '../../lib/BitcoinReleases.ts';
+import BitcoinReleases from '../../lib/BitcoinReleases.ts';
 import type { IEthereumMoveToken } from '../../lib/EthereumClient.ts';
 import type { IArgonWalletType } from '../../interfaces/IEthereumInboundTransferTracker.ts';
 import { WalletType } from '../../lib/Wallet.ts';
@@ -236,9 +238,20 @@ import { getBitcoinLocks, getBitcoinTransactionOperations } from '../../stores/b
 import { getEthereumMoveTracker } from '../../stores/moveFromEthereum.ts';
 import { getEthereumOutboundTransferTracker } from '../../stores/moveToEthereum.ts';
 import { getMoveCapital, getWalletKeys } from '../../stores/wallets.ts';
+import { getMyVault } from '../../stores/vaults.ts';
+import { getConfig } from '../../stores/config.ts';
+import { BitcoinLockStatus } from '../../interfaces/IBitcoinLockRecord.ts';
 
 type ITransferArgonWallet = WalletForArgon<'argon'> | WalletForArgon<'miningBot'>;
 export type ITransferWallet = ITransferArgonWallet | WalletForEthereum | WalletForBitcoin;
+
+type BitcoinVaultOption = IOption & {
+  vaultId: number;
+  isOwnedVault: boolean;
+  address?: string;
+  channelUuid?: string;
+  error?: string;
+};
 
 const props = withDefaults(
   defineProps<{
@@ -253,8 +266,10 @@ const emit = defineEmits<{
 }>();
 
 const currency = getCurrency();
+const config = getConfig();
+const myVault = getMyVault();
 const bitcoinLocks = getBitcoinLocks();
-const { bitcoinLockRelease } = getBitcoinTransactionOperations();
+const { bitcoinLockCreate, bitcoinLockRelease } = getBitcoinTransactionOperations();
 const inboundTracker = getEthereumMoveTracker();
 const outboundTracker = getEthereumOutboundTransferTracker();
 const moveCapital = getMoveCapital();
@@ -274,18 +289,95 @@ const selectedMoveToken = Vue.ref<MoveToken>(MoveToken.ARGN);
 const isSliding = Vue.ref(false);
 
 const destination = Vue.ref('');
-const destinationAddress = Vue.ref('');
+const enteredAddress = Vue.ref('');
+const feeEstimateRetry = Vue.ref(0);
+
+const bitcoinWallet = Vue.computed(() =>
+  props.toWallets.find((wallet): wallet is WalletForBitcoin => wallet.type === WalletType.bitcoin),
+);
+const bitcoinVaultOptions = Vue.computed(() => {
+  const wallet = bitcoinWallet.value;
+  const options: BitcoinVaultOption[] = [];
+  if (selectedMoveToken.value !== MoveToken.BTC) return options;
+  if (!wallet) return options;
+
+  // Retrying rechecks funding windows that may have expired without a chain update.
+  void feeEstimateRetry.value;
+
+  const ownVaultId = myVault.createdVault?.vaultId ?? myVault.vaultId;
+  const vaultChoices = [];
+  if (ownVaultId != null) vaultChoices.push({ vaultId: ownVaultId, name: 'Your Vault' });
+
+  const upstream = config.upstreamOperator;
+  if (upstream?.vaultId != null && upstream.vaultId !== ownVaultId) {
+    vaultChoices.push({ vaultId: upstream.vaultId, name: upstream.name || `Vault ${upstream.vaultId}` });
+  }
+
+  for (const choice of vaultChoices) {
+    const isOwnedVault = choice.vaultId === ownVaultId;
+    const channel = wallet.findReusableChannelLock({ vaultId: choice.vaultId, isOwnedVault });
+    const option = { ...choice, value: `bitcoin:${choice.vaultId}`, isOwnedVault, channelUuid: channel?.uuid };
+
+    if (!channel) {
+      if (isOwnedVault) options.push(option);
+      continue;
+    }
+
+    if (channel.status === BitcoinLockStatus.LockIsProcessingOnArgon) {
+      if (isOwnedVault) options.push(option);
+      continue;
+    }
+
+    try {
+      const address = wallet.getChannelFundingAddress(channel);
+      options.push({ ...option, value: `${option.value}:${address}`, address });
+    } catch {
+      if (isOwnedVault) options.push({ ...option, error: 'Unable to verify your vault’s receiving address.' });
+    }
+  }
+
+  return options;
+});
+
+const selectedBitcoinVault = Vue.computed(() =>
+  bitcoinVaultOptions.value.find(
+    option => option.value === destination.value || `bitcoin:${option.vaultId}` === destination.value,
+  ),
+);
+const receivingVault = Vue.computed(() => {
+  const selected = selectedBitcoinVault.value;
+  if (!selected?.isOwnedVault || selected.address || selected.error) return;
+
+  const vault = myVault.createdVault;
+  if (vault?.vaultId === selected.vaultId) return vault;
+});
+const destinationAddress = Vue.computed({
+  get: () => {
+    const vault = selectedBitcoinVault.value;
+    if (vault) return vault.address ?? '';
+
+    return enteredAddress.value;
+  },
+  set: (address: string) => (enteredAddress.value = address),
+});
+
 const destinationWallets = Vue.computed(() =>
   props.toWallets.filter(wallet =>
     selectedMoveToken.value === MoveToken.BTC ? wallet.type === WalletType.bitcoin : wallet.type !== WalletType.bitcoin,
   ),
 );
-const destinationOptions = Vue.computed<IOption[]>(() =>
-  destinationWallets.value.map(wallet => ({ name: getDestinationLabel(wallet), value: getDestinationValue(wallet) })),
-);
-const selectedDestinationWallet = Vue.computed(() =>
-  destinationWallets.value.find(wallet => getDestinationValue(wallet) === destination.value),
-);
+const destinationOptions = Vue.computed<IOption[]>(() => [
+  ...destinationWallets.value.map(wallet => ({
+    name: getDestinationLabel(wallet),
+    value: getDestinationValue(wallet),
+  })),
+  ...bitcoinVaultOptions.value,
+]);
+const selectedDestinationWallet = Vue.computed(() => {
+  if (selectedBitcoinVault.value) return bitcoinWallet.value;
+
+  return destinationWallets.value.find(wallet => getDestinationValue(wallet) === destination.value);
+});
 
 const destinationLabel = Vue.computed(() =>
   selectedDestinationWallet.value ? getDestinationLabel(selectedDestinationWallet.value) : '',
@@ -305,10 +397,12 @@ const destinationAddressPlaceholder = Vue.computed(() =>
 
 const selectedEthereumMoveToken = Vue.computed<IEthereumMoveToken | undefined>(() => {
   if (selectedMoveToken.value === MoveToken.BTC) return;
+
   return selectedMoveToken.value;
 });
 const selectedEthereumWallet = Vue.computed(() => {
   if (isEthereumWallet(props.fromWallet)) return props.fromWallet;
+
   return isEthereumWallet(selectedDestinationWallet.value) ? selectedDestinationWallet.value : undefined;
 });
 
@@ -323,12 +417,10 @@ const isBitcoinTransfer = Vue.computed(
 );
 const minimumAmount = Vue.computed(() => (isEthereumWallet(props.fromWallet) ? ETHEREUM_MIN_TRANSFER_AMOUNT : 0n));
 
-const bitcoinWallet = Vue.computed(() =>
-  props.toWallets.find((wallet): wallet is WalletForBitcoin => wallet.type === WalletType.bitcoin),
-);
 const bitcoinDestinationScript = Vue.computed(() => {
   const address = destinationAddress.value.trim();
   if (!address || validateBitcoinAddressForNetwork(address, bitcoinLocks.bitcoinNetwork)) return;
+
   return addressBytesHex(address, bitcoinLocks.bitcoinNetwork);
 });
 const sendableBitcoinChannels = Vue.computed(
@@ -347,32 +439,36 @@ const availableBitcoinSatoshis = Vue.computed(() =>
   }, 0n),
 );
 
-const tokenOptions = Vue.computed<IOption[]>(() => [
-  {
-    name: 'ARGN',
-    value: MoveToken.ARGN,
-    disabled: getWalletAvailableAmount(props.fromWallet, MoveToken.ARGN) <= 0n,
-  },
-  {
-    name: 'ARGNOT',
-    value: MoveToken.ARGNOT,
-    disabled: getWalletAvailableAmount(props.fromWallet, MoveToken.ARGNOT) <= 0n,
-  },
-  ...(isArgonWallet(props.fromWallet)
-    ? [
-        {
-          name: 'BTC',
-          value: MoveToken.BTC,
-          disabled: !bitcoinWallet.value?.getSendableChannels().length,
-        },
-      ]
-    : []),
-]);
+const tokenOptions = Vue.computed<IOption[]>(() => {
+  const options: IOption[] = [
+    {
+      name: 'ARGN',
+      value: MoveToken.ARGN,
+      disabled: getWalletAvailableAmount(props.fromWallet, MoveToken.ARGN) <= 0n,
+    },
+    {
+      name: 'ARGNOT',
+      value: MoveToken.ARGNOT,
+      disabled: getWalletAvailableAmount(props.fromWallet, MoveToken.ARGNOT) <= 0n,
+    },
+  ];
+
+  if (isArgonWallet(props.fromWallet)) {
+    options.push({
+      name: 'BTC',
+      value: MoveToken.BTC,
+      disabled: !bitcoinWallet.value?.getSendableChannels().length,
+    });
+  }
+
+  return options;
+});
 const hasTokens = Vue.computed(() => {
   const sourceWallet = props.fromWallet;
   const hasArgonTokens = sourceWallet.data.availableMicrogons > 0n || sourceWallet.data.availableMicronots > 0n;
   if (isEthereumWallet(sourceWallet)) return hasArgonTokens;
   if (isArgonWallet(sourceWallet)) return hasArgonTokens || !!bitcoinWallet.value?.getSendableChannels().length;
+
   return false;
 });
 
@@ -401,11 +497,13 @@ const sliderValue = Vue.computed<number[]>({
   get: () => {
     const range = maxValue.value - minimumAmount.value;
     if (range <= 0n) return [0];
+
     return [getPercent(bigIntMax(tokensToMove.value - minimumAmount.value, 0n), range)];
   },
   set: ([percentage]) => {
     const range = maxValue.value - minimumAmount.value;
     if (range < 0n) return;
+
     tokensToMove.value = minimumAmount.value + percentOf(range, percentage ?? 0);
   },
 });
@@ -420,13 +518,7 @@ const bitcoinFeeRatePerSatVb = Vue.computed(
   () => bitcoinFeeRateOptions.value.find(option => option.value === selectedBitcoinFeeRateKey.value)?.sats ?? 5n,
 );
 
-const bitcoinReleasePlan = Vue.ref<IBitcoinSendRelease[]>([]);
-const bitcoinFeeEstimate = Vue.ref<{
-  argonFee: bigint;
-  availableArgons: bigint;
-  bitcoinFee: bigint;
-  canAfford: boolean;
-}>();
+const bitcoinFeeEstimate = Vue.shallowRef<Awaited<ReturnType<typeof estimateBitcoinTransfer>>>();
 
 const outboundQuote = Vue.ref<Awaited<ReturnType<typeof outboundTracker.quoteTransferOut>>>();
 const directArgonFeeMicrogons = Vue.ref<bigint>();
@@ -434,9 +526,9 @@ const feeEstimateWei = Vue.ref<bigint>();
 const feeEstimateMicrogon = Vue.ref<bigint>();
 const feeEstimateMicronot = Vue.computed(() => {
   if (selectedMoveToken.value !== MoveToken.ARGNOT) return;
+
   return outboundQuote.value?.mintingAuthorityTip;
 });
-const argonFeeEstimate = Vue.computed(() => bitcoinFeeEstimate.value?.argonFee ?? feeEstimateMicrogon.value);
 
 const showEthereumFees = Vue.computed(() => !!selectedEthereumMoveToken.value && !!selectedEthereumWallet.value);
 const showFees = Vue.computed(
@@ -454,6 +546,7 @@ const hasSufficientEthereumFeeBalance = Vue.computed(
 );
 const hasSufficientArgonFeeBalance = Vue.computed(() => {
   if (!isOutboundTransfer.value || selectedMoveToken.value !== MoveToken.ARGNOT) return true;
+
   return (
     isArgonWallet(props.fromWallet) &&
     feeEstimateMicrogon.value != null &&
@@ -462,11 +555,12 @@ const hasSufficientArgonFeeBalance = Vue.computed(() => {
 });
 
 const amountFeeEstimateError = Vue.ref('');
-const feeEstimateRetry = Vue.ref(0);
 const isEstimatingFees = Vue.ref(false);
+const argonFeeEstimate = Vue.computed(() => bitcoinFeeEstimate.value?.argonFee ?? feeEstimateMicrogon.value);
 const feeEstimateError = Vue.computed(() => {
   if (amountFeeEstimateError.value) return amountFeeEstimateError.value;
   if (isOutboundTransfer.value) return maximumTransferError.value;
+
   return '';
 });
 const showFeeError = Vue.computed(() => {
@@ -474,23 +568,38 @@ const showFeeError = Vue.computed(() => {
   if (feeEstimateError.value) return true;
   if (isOutboundTransfer.value && feeEstimateWei.value != null && !hasSufficientEthereumFeeBalance.value) return true;
   if (!hasSufficientArgonFeeBalance.value) return true;
+
   return isBitcoinTransfer.value && bitcoinFeeEstimate.value?.canAfford === false;
 });
 
 const bitcoinDestinationError = Vue.computed(() => {
-  if (!isBitcoinTransfer.value || !destinationAddress.value.trim()) return '';
-  return validateBitcoinAddressForNetwork(destinationAddress.value.trim(), bitcoinLocks.bitcoinNetwork);
+  if (!isBitcoinTransfer.value) return '';
+
+  const address = destinationAddress.value.trim();
+  if (!address) return '';
+
+  return validateBitcoinAddressForNetwork(address, bitcoinLocks.bitcoinNetwork);
 });
 const destinationAddressError = Vue.computed(() => {
+  const selectedVault = selectedBitcoinVault.value;
+  if (selectedVault?.error) return selectedVault.error;
+  if (selectedVault && !selectedVault.address && !receivingVault.value) {
+    return 'Your vault details are unavailable. Reopen Send once your vault has loaded.';
+  }
+
   const address = destinationAddress.value.trim();
   if (!isDirectArgonTransfer.value || !address || isValidArgonAccountAddress(address)) return '';
+
   return 'Enter a valid Argon address.';
 });
-const hasValidDestination = Vue.computed(
-  () =>
-    !!selectedDestinationWallet.value &&
-    (!showDestinationAddress.value || (!!destinationAddress.value.trim() && !destinationAddressError.value)),
-);
+const hasValidDestination = Vue.computed(() => {
+  if (!selectedDestinationWallet.value) return false;
+  if (destinationAddressError.value) return false;
+  if (!showDestinationAddress.value) return true;
+  if (receivingVault.value) return true;
+
+  return !!destinationAddress.value.trim();
+});
 
 const submissionError = Vue.ref('');
 const formError = Vue.computed(() => {
@@ -499,11 +608,18 @@ const formError = Vue.computed(() => {
   }
   if (submissionError.value) return submissionError.value;
   if (!isOutboundTransfer.value && maximumTransferError.value) return maximumTransferError.value;
+
   return bitcoinDestinationError.value;
 });
 const isReady = Vue.computed(() => {
   if (isSliding.value || isCalculatingMaximum.value || isEstimatingFees.value) return false;
-  if (formError.value || feeEstimateError.value || !hasValidDestination.value) return false;
+  if (feeEstimateError.value) return false;
+  if (!hasValidDestination.value) return false;
+  if (isBitcoinTransfer.value) {
+    if (bitcoinDestinationError.value) return false;
+  } else if (formError.value) {
+    return false;
+  }
   if (tokensToMove.value <= 0n || tokensToMove.value > maxValue.value) return false;
 
   if (isDirectArgonTransfer.value) return directArgonFeeMicrogons.value !== undefined;
@@ -513,6 +629,7 @@ const isReady = Vue.computed(() => {
   }
   if (showEthereumFees.value) {
     if (isOutboundTransfer.value) return hasSufficientEthereumFeeBalance.value;
+
     return feeEstimateWei.value != null;
   }
   return true;
@@ -521,18 +638,21 @@ const isReady = Vue.computed(() => {
 function getWalletAvailableAmount(wallet: ITransferWallet, moveToken: MoveToken): bigint {
   if (moveToken === MoveToken.ARGN) return wallet.data.availableMicrogons;
   if (moveToken === MoveToken.ARGNOT) return wallet.data.availableMicronots;
+
   return availableBitcoinSatoshis.value;
 }
 
 function getDestinationValue(wallet: ITransferWallet): string {
   if (wallet.type === WalletType.bitcoin) return WalletType.bitcoin;
   if (isEthereumWallet(wallet)) return `${WalletType.ethereum}:${wallet.id ?? wallet.address}`;
+
   return `${wallet.type}:${wallet.address}`;
 }
 
 function getDestinationLabel(wallet: ITransferWallet): string {
   if (isEthereumWallet(wallet)) return wallet.name;
   if (wallet.type === WalletType.bitcoin) return 'Bitcoin Network Address';
+
   return isEthereumWallet(props.fromWallet) ? 'Internal App Wallet' : 'Another Argon Wallet';
 }
 
@@ -556,11 +676,17 @@ Vue.watch(
   destinationOptions,
   options => {
     if (options.some(option => option.value === destination.value)) return;
-    destination.value = options[0]?.value ?? '';
-    destinationAddress.value = '';
+
+    // Keep a selected vault when its first receiving address becomes ready.
+    const readyVault = bitcoinVaultOptions.value.find(
+      option => option.address && destination.value === `bitcoin:${option.vaultId}`,
+    );
+    destination.value = readyVault?.value ?? options[0]?.value ?? '';
+    enteredAddress.value = '';
   },
   { immediate: true },
 );
+
 Vue.watch(selectedDestinationWallet, wallet => emit('selectDestinationWallet', wallet), {
   immediate: true,
   flush: 'post',
@@ -573,6 +699,7 @@ Vue.watch(
     outboundQuote.value = undefined;
   },
 );
+
 Vue.watch(
   () =>
     [
@@ -587,6 +714,7 @@ Vue.watch(
     maximumTransferError.value = '';
     maximumSpendableAmount.value = undefined;
     directArgonFeeMicrogons.value = undefined;
+
     const destinationWallet = selectedDestinationWallet.value;
     if (!isArgonWallet(props.fromWallet) || moveToken === MoveToken.BTC || available <= 0n) {
       isCalculatingMaximum.value = false;
@@ -600,9 +728,12 @@ Vue.watch(
       isCalculatingMaximum.value = false;
       return;
     }
+
     let cancelled = false;
     onCleanup(() => (cancelled = true));
+
     isCalculatingMaximum.value = true;
+
     try {
       if (isEthereumWallet(destinationWallet)) {
         const quote = await raceWithTimeout(
@@ -644,6 +775,7 @@ Vue.watch(
   },
   { immediate: true },
 );
+
 Vue.watch(
   maxValue,
   max => {
@@ -651,18 +783,19 @@ Vue.watch(
   },
   { immediate: true },
 );
+
 Vue.watch(
-  () =>
-    [
-      isSliding.value,
-      tokensToMove.value,
-      selectedMoveToken.value,
-      destination.value,
-      destinationAddress.value,
-      bitcoinFeeRatePerSatVb.value,
-      feeEstimateRetry.value,
-      availableAmount.value,
-    ] as const,
+  [
+    isSliding,
+    tokensToMove,
+    selectedMoveToken,
+    destination,
+    destinationAddress,
+    receivingVault,
+    bitcoinFeeRatePerSatVb,
+    feeEstimateRetry,
+    availableAmount,
+  ],
   async ([sliding, amount], _oldValues, onCleanup) => {
     amountFeeEstimateError.value = '';
     outboundQuote.value = undefined;
@@ -672,83 +805,33 @@ Vue.watch(
     }
 
     if (isBitcoinTransfer.value) {
+      bitcoinFeeEstimate.value = undefined;
       feeEstimateWei.value = undefined;
       feeEstimateMicrogon.value = undefined;
-      bitcoinReleasePlan.value = [];
-      bitcoinFeeEstimate.value = undefined;
-      const channels = sendableBitcoinChannels.value;
-      const toScriptPubkey = destinationAddress.value.trim();
-      if (amount <= 0n || channels.length === 0 || !toScriptPubkey || bitcoinDestinationError.value) {
-        bitcoinFeeEstimate.value = undefined;
-        isEstimatingFees.value = false;
-        return;
-      }
+      isEstimatingFees.value = false;
+      if (amount <= 0n) return;
 
+      const address = destinationAddress.value.trim();
+      const vault = receivingVault.value;
+      if (!address && !vault) return;
+      if (destinationAddressError.value) return;
+      if (bitcoinDestinationError.value) return;
+
+      const input = { amount, address, feeRate: bitcoinFeeRatePerSatVb.value, receivingVault: vault };
       let cancelled = false;
       onCleanup(() => (cancelled = true));
+
       isEstimatingFees.value = true;
+
       try {
-        const estimates = await raceWithTimeout(
-          (async () => {
-            const txSigner = await getWalletKeys().getLiquidLockingSigner();
-            const [minimumRetainedSatoshis, sources] = await Promise.all([
-              getMinimumBitcoinRetainedSatoshis(),
-              Promise.all(
-                channels.map(async channel => {
-                  const canFullyRelease = (channel.fissionedSatoshis ?? 0n) === 0n;
-                  const [fullReleaseFee, partialReleaseFee] = await Promise.all([
-                    canFullyRelease
-                      ? bitcoinLocks.calculateBitcoinNetworkFee(channel, bitcoinFeeRatePerSatVb.value, toScriptPubkey)
-                      : 0n,
-                    bitcoinLocks.calculateBitcoinNetworkFee(
-                      channel,
-                      bitcoinFeeRatePerSatVb.value,
-                      toScriptPubkey,
-                      true,
-                    ),
-                  ]);
-                  return { channel, fullReleaseFee, partialReleaseFee };
-                }),
-              ),
-            ]);
-            minimumBitcoinRetainedSatoshis.value = minimumRetainedSatoshis;
-            const plan = BitcoinReleases.createSendPlan(sources, amount, minimumRetainedSatoshis);
-            const prepared = await Promise.all(
-              plan.map(release =>
-                bitcoinLockRelease.prepare({
-                  lockId: release.channel.lockId!,
-                  bitcoinNetworkFee: release.bitcoinNetworkFee,
-                  destinationSatoshis: release.destinationSatoshis,
-                  toScriptPubkey,
-                  txSigner,
-                }),
-              ),
-            );
-            return { plan, prepared };
-          })(),
-          30_000,
-          () => {
-            throw new Error('Fee estimation timed out. Check your connection and try again.');
-          },
-        );
-        if (!cancelled) {
-          const argonFee = estimates.prepared.reduce((total, prepared) => total + prepared.txFeePlusTip, 0n);
-          const availableArgons = estimates.prepared[0]?.availableBalance ?? 0n;
-          bitcoinReleasePlan.value = estimates.plan;
-          bitcoinFeeEstimate.value = {
-            argonFee,
-            availableArgons,
-            bitcoinFee: estimates.plan.reduce((total, release) => total + release.bitcoinNetworkFee, 0n),
-            canAfford: argonFee <= availableArgons,
-          };
-        }
+        const quote = await raceWithTimeout(estimateBitcoinTransfer(input), 30_000, () => {
+          throw new Error('Fee estimation timed out. Check your connection and try again.');
+        });
+        if (!cancelled) bitcoinFeeEstimate.value = quote;
       } catch (error) {
         if (!cancelled) {
-          bitcoinReleasePlan.value = [];
-          bitcoinFeeEstimate.value = undefined;
-          let errorMessage = 'Unable to estimate the transfer fees.';
-          if (error instanceof Error) errorMessage = error.message;
-          amountFeeEstimateError.value = errorMessage;
+          amountFeeEstimateError.value =
+            error instanceof Error ? error.message : 'Unable to estimate the transfer fees.';
         }
       } finally {
         if (!cancelled) isEstimatingFees.value = false;
@@ -757,7 +840,6 @@ Vue.watch(
     }
 
     bitcoinFeeEstimate.value = undefined;
-    bitcoinReleasePlan.value = [];
     const moveToken = selectedEthereumMoveToken.value;
     const ethereumWallet = selectedEthereumWallet.value;
     if (isDirectArgonTransfer.value || amount <= 0n || !moveToken || !ethereumWallet) {
@@ -766,9 +848,12 @@ Vue.watch(
       isEstimatingFees.value = false;
       return;
     }
+
     let cancelled = false;
     onCleanup(() => (cancelled = true));
+
     isEstimatingFees.value = true;
+
     try {
       if (isEthereumWallet(props.fromWallet)) {
         const estimate = await inboundTracker.estimateFeeWei({
@@ -790,21 +875,25 @@ Vue.watch(
           ethereumWallet: selectedDestinationWallet.value,
         });
         if (cancelled) return;
+
         if (quote.amountToTransfer <= 0n) throw new Error('Enter a larger amount to cover the transfer costs.');
         if (quote.amountToTransfer !== amount) {
           tokensToMove.value = quote.amountToTransfer;
           return;
         }
+
         const ethereumFeeRange = await outboundTracker.estimateFeeRangeWei({
           moveToken,
           amount: quote.amountToTransfer,
           ethereumWallet: selectedDestinationWallet.value,
         });
+
         if (!cancelled) {
           let argonNetworkCost = quote.transactionFeeMicrogons;
           if (moveToken === MoveToken.ARGN) {
             argonNetworkCost += quote.mintingAuthorityTip;
           }
+
           outboundQuote.value = quote;
           feeEstimateWei.value = ethereumFeeRange?.[1];
           feeEstimateMicrogon.value = argonNetworkCost;
@@ -829,6 +918,7 @@ Vue.onMounted(() => {
   void getMinimumBitcoinRetainedSatoshis().catch(error => {
     console.warn('Failed to load the minimum retained Bitcoin amount', error);
   });
+
   void BitcoinLocks.getFeeRates()
     .then(latestFeeRates => {
       bitcoinFeeRateOptions.value = Object.entries(latestFeeRates).map(([key, rate]) => ({
@@ -841,6 +931,78 @@ Vue.onMounted(() => {
       console.warn('Failed to update Bitcoin fee rates, using defaults', error);
     });
 });
+
+async function estimateBitcoinTransfer({
+  amount,
+  address,
+  feeRate,
+  receivingVault,
+}: {
+  amount: bigint;
+  address: string;
+  feeRate: bigint;
+  receivingVault?: Vault;
+}) {
+  const txSigner = await getWalletKeys().getLiquidLockingSigner();
+  const minimumRetained = await getMinimumBitcoinRetainedSatoshis();
+  const script = address ? addressBytesHex(address, bitcoinLocks.bitcoinNetwork) : undefined;
+  const channels = bitcoinWallet.value?.getSendableChannels(script) ?? [];
+
+  // Estimate the P2WSH output size until a real receiving address exists. Never submit this preview.
+  const feeAddress = address || bitcoinLocks.formatP2wshAddress('0020' + '00'.repeat(32));
+
+  const sources = await Promise.all(
+    channels.map(async channel => {
+      const canFullyRelease = (channel.fissionedSatoshis ?? 0n) === 0n;
+      const [fullReleaseFee, partialReleaseFee] = await Promise.all([
+        canFullyRelease ? bitcoinLocks.calculateBitcoinNetworkFee(channel, feeRate, feeAddress) : 0n,
+        bitcoinLocks.calculateBitcoinNetworkFee(channel, feeRate, feeAddress, true),
+      ]);
+      return { channel, fullReleaseFee, partialReleaseFee };
+    }),
+  );
+
+  // The approved quote must keep a snapshot of each source's funding.
+  const plan = BitcoinReleases.createSendPlan(sources, amount, minimumRetained).map(release => ({
+    ...release,
+    channel: { lockId: release.channel.lockId, fundedSatoshis: release.channel.fundedSatoshis },
+  }));
+
+  const sendId = crypto.randomUUID();
+  const preparedReleases = await Promise.all(
+    plan.map(release =>
+      bitcoinLockRelease.prepare({
+        lockId: release.channel.lockId!,
+        sendId,
+        bitcoinNetworkFee: release.bitcoinNetworkFee,
+        destinationSatoshis: release.destinationSatoshis,
+        toScriptPubkey: feeAddress,
+        txSigner,
+      }),
+    ),
+  );
+  const releaseArgonFee = preparedReleases.reduce((total, release) => total + release.txFeePlusTip, 0n);
+  const availableArgons = preparedReleases[0]?.availableBalance ?? 0n;
+
+  let creationFee = 0n;
+  let requiredBalance = releaseArgonFee;
+  if (receivingVault && !selectedBitcoinVault.value?.channelUuid) {
+    const preview = await bitcoinLockCreate.preview({ vault: receivingVault, satoshis: 0n, txSigner });
+    creationFee = preview.securityFee + preview.txFeePlusTip;
+    requiredBalance += preview.requiredWalletBalanceMicrogons;
+  }
+
+  return {
+    plan,
+    sendId,
+    address,
+    receivingVault,
+    feeRate,
+    argonFee: releaseArgonFee + creationFee,
+    bitcoinFee: plan.reduce((total, release) => total + release.bitcoinNetworkFee, 0n),
+    canAfford: availableArgons >= requiredBalance,
+  };
+}
 
 function getMinimumBitcoinRetainedSatoshis(): Promise<bigint> {
   minimumBitcoinRetainedSatoshisPromise ??= bitcoinLocks
@@ -858,7 +1020,8 @@ function getMinimumBitcoinRetainedSatoshis(): Promise<bigint> {
 
 defineExpose({
   availableAmount,
-  bitcoinReleasePlan,
+  bitcoinFeeEstimate,
+  selectedBitcoinVault,
   destinationAddress,
   hasTokens,
   isReady,

@@ -80,7 +80,14 @@ export class BitcoinLockCreate extends TransactionOperation<
   }
 
   public async preview(input: BitcoinLockCreatePreviewInput): Promise<IBitcoinLockCreatePreview> {
-    const { vault, satoshis, txSigner, tip, microgonsAtTargetPerBtc, feeDiscountMicrogons = 0n } = input;
+    const {
+      vault,
+      satoshis,
+      txSigner,
+      tip,
+      microgonsAtTargetPerBtc = this.currency.priceIndex.getSatoshiPriceInTargetMicrogons(SATOSHIS_PER_BITCOIN),
+      feeDiscountMicrogons = 0n,
+    } = input;
     const client = input.client ?? (await getMainchainClient(false));
     const { ownerBitcoinPubkey } = await this.bitcoinLocks.getInitializePreviewPubkey(vault);
     const estimate = await BitcoinLock.createInitializeTx({

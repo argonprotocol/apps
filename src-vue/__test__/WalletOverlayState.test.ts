@@ -425,7 +425,20 @@ describe('wallet overlay state', () => {
       {} as never,
     );
 
-    expect(wallet.getChannelWithActiveSecuritizationHold()).toBe(current);
+    expect(wallet.getChannelsWithActiveSecuritizationHold()).toEqual([current]);
+
+    const other = createLock({
+      uuid: 'other-vault',
+      utxoId: 10,
+      status: BitcoinLockStatus.LockFunded,
+      createdAt: '2026-09-14',
+    });
+    other.vaultId = current.vaultId + 1;
+    bitcoinLocks.data.locksByLockId[other.lockId!] = other;
+    expect(wallet.getChannelsWithActiveSecuritizationHold()).toEqual([other, current]);
+    expect(wallet.getChannelsWithActiveSecuritizationHold(current.vaultId)).toEqual([current]);
+    expect(wallet.getChannelsWithActiveSecuritizationHold(undefined, current.uuid)).toEqual([current]);
+    expect(wallet.getChannelsWithActiveSecuritizationHold(other.vaultId, current.uuid)).toEqual([]);
   });
 
   it('excludes the destination channel from Bitcoin sources as the destination changes', () => {
@@ -502,7 +515,18 @@ describe('wallet overlay state', () => {
     holdExpired.mockReturnValue(false);
     expect(wallet.findReusableChannelLock({ vaultId: 7, isOwnedVault: true })).toBe(channel);
 
+    const pending = createLock({
+      uuid: 'pending-same-vault',
+      utxoId: 8,
+      status: BitcoinLockStatus.LockIsProcessingOnArgon,
+      createdAt: '2026-09-14T00:00:00.000Z',
+    });
+    pending.vaultId = 7;
+    bitcoinLocks.data.locksByLockId[pending.lockId!] = pending;
+    expect(wallet.findReusableChannelLock({ vaultId: 7, isOwnedVault: true })).toBe(channel);
+
     holdExpired.mockReturnValue(true);
+    expect(wallet.findReusableChannelLock({ vaultId: 7, isOwnedVault: true })).toBe(pending);
     channel.status = BitcoinLockStatus.LockPendingFunding;
     channel.securitizationCoverageMicrogons = 0n;
     channel.fundedSatoshis = 0n;

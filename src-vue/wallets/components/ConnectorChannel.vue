@@ -18,12 +18,10 @@
         class="w-108 rounded-lg shadow-2xl"
         @pointerDownOutside="keepOpenForRelatedConnector"
       >
-        <div
-          class="flex max-h-[var(--reka-popover-content-available-height)] flex-col overflow-hidden rounded-lg border border-black/50 bg-white text-left text-gray-700"
-        >
-          <h2
-            class="z-20 mx-1 flex shrink-0 items-center gap-x-2.5 border-b border-slate-400/50 pt-3 pr-3 pb-2 pl-2 select-none"
-          >
+        <!-- prettier-ignore -->
+        <div class="flex max-h-[var(--reka-popover-content-available-height)] flex-col overflow-hidden rounded-lg border border-black/50 bg-white text-left text-gray-700">
+          <!-- prettier-ignore -->
+          <h2 class="z-20 mx-1 flex shrink-0 items-center gap-x-2.5 border-b border-slate-400/50 pt-3 pr-3 pb-2 pl-2 select-none">
             <button
               v-if="
                 !isAddingCosignerGuarantee &&
@@ -751,13 +749,9 @@
                     class="border-argon-700 bg-argon-600 grow cursor-pointer rounded-lg border px-5 py-1 text-white disabled:cursor-default disabled:border-gray-400 disabled:bg-gray-300 disabled:text-gray-500"
                     @click="createChannel"
                   >
-                    {{
-                      isCreatingChannel
-                        ? 'Creating Channel...'
-                        : isOwnedDefaultVault
-                          ? 'Create Address'
-                          : 'Create Channel'
-                    }}
+                    <template v-if="isCreatingChannel">Creating Channel...</template>
+                    <template v-else-if="isOwnedDefaultVault">Create Address</template>
+                    <template v-else>Create Channel</template>
                     &raquo;
                   </button>
                 </WalletGuideAnchor>
@@ -860,10 +854,12 @@ const emit = defineEmits<{
 const currency = getCurrency();
 const floatingZIndex = useFloatingZIndex();
 provideOverlayContentZIndex(Vue.computed(() => floatingZIndex.value.zIndex));
+
 const controller = useCertificationController();
 const isBitcoinFundingGuideActive = Vue.computed(
   () => props.open && props.mode === 'channel' && controller.bitcoinGuideStep === 'wallet',
 );
+
 const config = getConfig();
 const myVault = getMyVault();
 const vaults = getVaults();
@@ -876,10 +872,12 @@ const miningFrames = getMiningFrames();
 
 const { microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
 const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
+
 const treasuryCertificationFundingSatoshis = Vue.computed(() => {
   const currentLiquidity = bitcoinFissions.getAll().reduce((total, fission) => total + fission.liquidityPromised, 0n);
   const remainingLiquidity = bigIntMax(controller.rewardConfig.treasuryBitcoinTargetMicrogons - currentLiquidity, 0n);
   if (remainingLiquidity === 0n) return 0n;
+
   const priceIndex = currency.priceIndex;
   if (!priceIndex.btcUsdPrice?.gt(0) || !priceIndex.argonUsdPrice?.gt(0) || !priceIndex.argonUsdTargetPrice?.gt(0)) {
     return;
@@ -892,14 +890,17 @@ const selectedVaultId = Vue.ref('');
 const coverageMicrogons = Vue.ref(0n);
 const hasReviewedCosignerGuarantee = Vue.ref(false);
 const createChannelButton = Vue.useTemplateRef<HTMLButtonElement>('createChannelButton');
+
 const channelCostPreview = Vue.ref<IBitcoinLockCreatePreview>();
 const channelCostError = Vue.ref('');
 const channelCostRetry = Vue.ref(0);
 const maxValue = Vue.ref(0n);
 const isCreatingChannelRequest = Vue.ref(false);
+
 const isAddingCosignerGuarantee = Vue.ref(false);
 const isLoadingCoverageTerms = Vue.ref(false);
 const isSubmittingCosignerGuarantee = Vue.ref(false);
+
 const maximumCoverageMicrogons = Vue.ref(0n);
 const requestedCoverageMicrogons = Vue.ref(0n);
 const coverageRateMicrogonsPerBtc = Vue.ref(0n);
@@ -907,19 +908,24 @@ const currentBitcoinPriceMicrogonsPerBtc = Vue.ref(0n);
 const coverageSatoshis = Vue.ref(0n);
 const coverageFeeMicrogons = Vue.ref(0n);
 const coverageCouponCreditMicrogons = Vue.ref(0n);
+
 const coverageProgressPct = Vue.ref(0);
 const coverageProgressLabel = Vue.ref('');
 const coverageError = Vue.ref('');
+
 const isLoadingChannels = Vue.ref(false);
 const channelLoadError = Vue.ref('');
 const formError = Vue.ref('');
+
 const sessionChannelUuid = Vue.ref<string>();
 const openedChannel = Vue.ref<IBitcoinLockRecord>();
 const isShowingChannelForm = Vue.ref(false);
 const isShowingArchivedChannels = Vue.ref(false);
 const shouldReturnToArchivedChannels = Vue.ref(false);
+
 const mempool = new BitcoinMempool(ESPLORA_HOST);
 const progressNow = Vue.ref(Date.now());
+
 let channelSessionKey = 0;
 let progressRefreshInterval: ReturnType<typeof setInterval> | undefined;
 let coverageProgressCleanupFns: (() => void)[] = [];
@@ -929,15 +935,13 @@ let coverageQuoteTick: number | undefined;
 let supportedBitcoinRunId = 0;
 
 const sliderValue = Vue.computed<number[]>({
-  get: () =>
-    maxValue.value === 0n
-      ? [0]
-      : [
-          BigNumber(coverageMicrogons.value.toString())
-            .dividedBy(maxValue.value.toString())
-            .multipliedBy(100)
-            .toNumber(),
-        ],
+  get: () => {
+    if (maxValue.value === 0n) return [0];
+
+    return [
+      BigNumber(coverageMicrogons.value.toString()).dividedBy(maxValue.value.toString()).multipliedBy(100).toNumber(),
+    ];
+  },
   set: ([percentage]) => {
     coverageMicrogons.value = bigNumberToBigInt(
       BigNumber(maxValue.value.toString())
@@ -950,6 +954,7 @@ const coverageSliderValue = Vue.computed<number[]>({
   get: () => {
     const availableRange = maximumCoverageMicrogons.value - currentCoverageMicrogons.value;
     if (availableRange <= 0n) return [0];
+
     return [
       BigNumber(requestedCoverageMicrogons.value - currentCoverageMicrogons.value)
         .dividedBy(availableRange.toString())
@@ -977,9 +982,11 @@ const couponProviderLabel = Vue.computed(() => config.upstreamOperator?.name || 
 
 const cosignerChoices = Vue.computed(() => {
   progressNow.value;
+
   const createChoice = (vault: Vault, name: string) => {
     const isOwnedVault = vault.vaultId === myVault.createdVault?.vaultId;
     const channel = props.wallet.findReusableChannelLock({ vaultId: vault.vaultId, isOwnedVault });
+
     let fundingReservationExpiresAt: number | undefined;
     if (channel && channel.status !== BitcoinLockStatus.LockIsProcessingOnArgon) {
       try {
@@ -988,6 +995,7 @@ const cosignerChoices = Vue.computed(() => {
         // Pending and recovered locks can temporarily lack funding-window terms.
       }
     }
+
     return {
       vault,
       name,
@@ -1002,6 +1010,7 @@ const cosignerChoices = Vue.computed(() => {
     const vault =
       props.vaultId === myVault.createdVault?.vaultId ? myVault.createdVault : vaults.vaultsById[props.vaultId];
     if (!vault) return [];
+
     return [
       createChoice(vault, vault.vaultId === myVault.createdVault?.vaultId ? 'Your Vault' : upstreamOperatorName.value),
     ];
@@ -1027,30 +1036,39 @@ const isChoosingCosigner = Vue.computed(
 const canReturnToCosignerChoices = Vue.computed(
   () => !props.vaultId && cosignerChoices.value.length > 1 && !!defaultVault.value,
 );
+
 const securitizationHoldChannel = Vue.computed(() => {
   progressNow.value;
-  return props.wallet.getChannelWithActiveSecuritizationHold();
+  return props.wallet.getChannelsWithActiveSecuritizationHold(
+    props.vaultId ?? defaultVault.value?.vaultId,
+    props.channelUuid,
+  )[0];
 });
+
 const defaultDisplayedChannel = Vue.computed(() => {
   if (props.mode === 'channel') {
     const receiptChannel = bitcoinLocks.getAllLocks().find(channel => {
       if (props.vaultId != null && channel.vaultId !== props.vaultId) return false;
       if (selectedVaultId.value && channel.vaultId.toString() !== selectedVaultId.value) return false;
+
       return bitcoinLocks.utxoTracking.getUnacknowledgedFundingUtxos(channel).length > 0;
     });
     if (receiptChannel) return receiptChannel;
   }
+
   const choice = cosignerChoices.value.find(({ vault }) => vault.vaultId.toString() === selectedVaultId.value);
   return choice?.channel;
 });
 const displayedChannel = Vue.computed(() => {
   const uuid = sessionChannelUuid.value;
   if (!uuid) return;
+
   return props.wallet.getChannel(uuid) ?? (openedChannel.value?.uuid === uuid ? openedChannel.value : undefined);
 });
 
 const pendingCoverageTxInfo = Vue.computed(() => {
   if (!props.open || props.mode !== 'cosigner-guarantee') return;
+
   const lockId = displayedChannel.value?.lockId;
   return lockId == null ? undefined : bitcoinLockResecuritize.getPendingResecuritizationTxInfo(lockId);
 });
@@ -1073,6 +1091,7 @@ const archivedRelease = Vue.computed(() => {
 const archivedDestinationAddress = Vue.computed(() => {
   const destination = archivedRelease.value?.toScriptPubkey;
   if (!destination) return '';
+
   try {
     return bitcoinLocks.formatAddressBytes(destination);
   } catch {
@@ -1110,40 +1129,47 @@ const pendingFundingSatoshis = Vue.computed(() => {
 const isArgonChannelProcessing = Vue.computed(
   () => displayedChannel.value?.status === BitcoinLockStatus.LockIsProcessingOnArgon,
 );
+
 const channelProgress = Vue.computed(() => {
   progressNow.value;
   const channel = displayedChannel.value;
-  return channel
-    ? props.wallet.getChannelProgress(channel)
-    : { progressPct: 0, confirmations: -1, expectedConfirmations: 0 };
+  if (!channel) return { progressPct: 0, confirmations: -1, expectedConfirmations: 0 };
+
+  return props.wallet.getChannelProgress(channel);
 });
 const channelProgressLabel = Vue.computed(() => {
   const { confirmations, expectedConfirmations } = channelProgress.value;
   if (isArgonChannelProcessing.value) {
     if (confirmations < 0 || expectedConfirmations <= 0) return 'Submitting to the Argon network...';
+
     return `Argon confirmation ${Math.min(confirmations + 1, expectedConfirmations)} of ${expectedConfirmations}`;
   }
   if (confirmations < 0) return 'Detected in the Bitcoin mempool. Waiting for the first confirmation...';
   if (expectedConfirmations <= 0) return 'Bitcoin funding detected.';
+
   return `Bitcoin confirmation ${Math.min(confirmations + 1, expectedConfirmations)} of ${expectedConfirmations}`;
 });
 
 const isAcknowledgingFunding = Vue.ref(false);
 const fundingReceiptError = Vue.ref('');
+
 const unacknowledgedFundingUtxos = Vue.computed(() => {
   const channel = displayedChannel.value;
   if (props.mode !== 'channel' || !channel) return [];
+
   return bitcoinLocks.utxoTracking.getUnacknowledgedFundingUtxos(channel);
 });
 const receivedFundingSatoshis = Vue.computed(() => {
   return unacknowledgedFundingUtxos.value.reduce((total, utxo) => total + utxo.satoshis, 0n);
 });
+
 Vue.watch(displayedChannel, () => (fundingReceiptError.value = ''));
 
 const minimumDepositSatoshis = Vue.ref<bigint | null>();
 const channelFundingAddress = Vue.computed(() => {
   const channel = displayedChannel.value;
   if (!channel || isArgonChannelProcessing.value || channel.status === BitcoinLockStatus.LockFailed) return '';
+
   try {
     return props.wallet.getChannelFundingAddress(channel);
   } catch {
@@ -1160,12 +1186,14 @@ async function requestTreasuryAccess() {
 function channelScriptAddress(channel: IBitcoinLockRecord): string {
   const scriptHash = channel.scriptDetails?.p2wshScriptHashHex;
   if (!scriptHash) return '';
+
   try {
     return bitcoinLocks.formatP2wshAddress(scriptHash);
   } catch {
     return '';
   }
 }
+
 const securitizationHoldExpirationTime = Vue.computed(() => {
   const channel = displayedChannel.value;
   return channel ? dayjs.utc(bitcoinLocks.getSecuritizationHoldExpirationTime(channel)) : dayjs.utc();
@@ -1173,6 +1201,7 @@ const securitizationHoldExpirationTime = Vue.computed(() => {
 const channelDisplayError = Vue.computed(() => {
   const channel = displayedChannel.value;
   if (!channel) return '';
+
   const error = props.wallet.getChannelError(channel);
   if (error) return error;
   if (channel.removalReason === 'expired') {
@@ -1195,8 +1224,12 @@ const operatorCoupon = Vue.computed(() => {
   const resumableCoupon = bitcoinLockCoupons.resumableCoupon;
   const currentCoupon = bitcoinLockCoupons.currentCoupon;
   let coupon;
-  if (resumableCoupon?.coupon.vaultId === vault.vaultId) coupon = resumableCoupon;
-  else if (currentCoupon?.coupon.vaultId === vault.vaultId) coupon = currentCoupon;
+  if (resumableCoupon?.coupon.vaultId === vault.vaultId) {
+    coupon = resumableCoupon;
+  } else if (currentCoupon?.coupon.vaultId === vault.vaultId) {
+    coupon = currentCoupon;
+  }
+
   if (!coupon) return;
   if (coupon.coupon.expirationTick != null && miningFrames.currentTick >= coupon.coupon.expirationTick) return;
 
@@ -1223,6 +1256,7 @@ const channelCouponCreditMicrogons = Vue.computed(() => {
 });
 const channelFeeMicrogons = Vue.computed(() => {
   if (isVaultOperator.value) return 0n;
+
   return fullChannelFeeMicrogons.value - channelCouponCreditMicrogons.value;
 });
 const isCreatingChannel = Vue.computed(() => {
@@ -1240,13 +1274,16 @@ const channelE2eState = Vue.computed(() => {
   if (displayedChannel.value.status === BitcoinLockStatus.Released) return 'Archived';
   if (hasPendingInboundUtxos.value) return 'ProcessingOnBitcoin';
   if (displayedChannel.value.status === BitcoinLockStatus.LockFunded) return 'Funded';
+
   return 'ReadyForBitcoin';
 });
 
 Vue.watch(defaultVault, (vault, _, onCleanup) => void updateMaximumCoverage(vault, onCleanup), { immediate: true });
+
 Vue.watch([isBitcoinFundingGuideActive, () => defaultVault.value?.vaultId, coverageMicrogons], () => {
   hasReviewedCosignerGuarantee.value = false;
 });
+
 Vue.watch(
   [
     () => props.open,
@@ -1271,11 +1308,13 @@ Vue.watch(
       cancelled = true;
       clearTimeout(timeout);
     });
+
     try {
       const satoshis =
         liquidityMicrogons === 0n ? 0n : await bitcoinLocks.satoshisForArgonLiquidity(liquidityMicrogons);
       const txSigner = await walletKeys.getLiquidLockingSigner();
       if (cancelled) return;
+
       const preview = await bitcoinLockCreate.preview({ vault, satoshis, txSigner, feeDiscountMicrogons });
       if (!cancelled) channelCostPreview.value = preview;
     } catch {
@@ -1286,28 +1325,35 @@ Vue.watch(
   },
   { immediate: true },
 );
+
 Vue.watch(
   () => releaseState.value.isReleaseStatus,
   isReleasing => {
     if (isReleasing) emit('update:open', false);
   },
 );
+
 Vue.watch(
   cosignerChoices,
   choices => {
     if (choices.some(({ vault }) => vault.vaultId.toString() === selectedVaultId.value)) return;
+
     selectedVaultId.value =
       props.vaultId != null || choices.length === 1 ? (choices[0]?.vault.vaultId.toString() ?? '') : '';
   },
   { immediate: true },
 );
+
 Vue.watch(
   () => props.open,
   async (open, _, onCleanup) => {
     if (!open) return;
+
     let cancelled = false;
     onCleanup(() => (cancelled = true));
+
     minimumDepositSatoshis.value = undefined;
+
     try {
       const minimum = await bitcoinLocks.minimumSatoshiPerLock();
       if (!cancelled) minimumDepositSatoshis.value = minimum;
@@ -1317,6 +1363,7 @@ Vue.watch(
   },
   { immediate: true },
 );
+
 Vue.watch(
   () => [props.open, props.vaultId, props.channelUuid] as const,
   ([open], _, onCleanup) => {
@@ -1335,10 +1382,12 @@ Vue.watch(
       formError.value = '';
       return;
     }
+
     void loadChannels(sessionKey, onCleanup);
   },
   { immediate: true },
 );
+
 Vue.watch(
   () => props.open,
   open => {
@@ -1351,6 +1400,7 @@ Vue.watch(
   },
   { immediate: true },
 );
+
 Vue.watch(
   [requestedCoverageMicrogons, currentBitcoinPriceMicrogonsPerBtc],
   async ([coverageMicrogons, currentBitcoinPrice]) => {
@@ -1363,9 +1413,11 @@ Vue.watch(
 
     const supportedSatoshis = await bitcoinLocks.satoshisForArgonLiquidity(coverageMicrogons, currentBitcoinPrice);
     if (runId !== supportedBitcoinRunId) return;
+
     coverageSatoshis.value = bigIntMin(displayedChannel.value?.fundedSatoshis ?? 0n, supportedSatoshis);
   },
 );
+
 Vue.watch(
   defaultDisplayedChannel,
   (channel, previousChannel) => {
@@ -1389,6 +1441,7 @@ Vue.watch(
   },
   { immediate: true },
 );
+
 Vue.watch(
   pendingCoverageTxInfo,
   txInfo => {
@@ -1396,6 +1449,7 @@ Vue.watch(
   },
   { immediate: true },
 );
+
 Vue.watch(
   () => [props.open, props.channelUuid, displayedChannel.value?.uuid, displayedChannel.value?.status] as const,
   ([open, requestedChannelUuid, displayedChannelUuid, status]) => {
@@ -1408,6 +1462,7 @@ Vue.watch(
     ) {
       return;
     }
+
     if (!isAddingCosignerGuarantee.value) void beginAddCosignerGuarantee();
   },
   { immediate: true },
@@ -1418,17 +1473,21 @@ async function loadChannels(sessionKey = channelSessionKey, onCleanup?: (cleanup
   onCleanup?.(() => (cancelled = true));
   isLoadingChannels.value = true;
   channelLoadError.value = '';
+
   try {
     await props.wallet.loadChannels();
     if (cancelled || sessionKey !== channelSessionKey || !props.open) return;
+
     let channel: IBitcoinLockRecord | undefined;
     if (props.channelUuid) {
       const requestedChannel = props.wallet.getChannel(props.channelUuid);
       if (!requestedChannel) throw new Error('The requested Bitcoin channel is no longer available.');
+
       if (shouldDisplayRequestedChannel(requestedChannel)) channel = requestedChannel;
     } else {
       channel = defaultDisplayedChannel.value;
     }
+
     openedChannel.value = channel;
     sessionChannelUuid.value = channel?.uuid;
     if (!channel && (cosignerChoices.value.length > 1 || !hasChannelOverviewContent.value)) {
@@ -1453,13 +1512,16 @@ function shouldDisplayRequestedChannel(channel: IBitcoinLockRecord): boolean {
   if (channel.status === BitcoinLockStatus.LockFailed || channel.removalReason === 'expired') return true;
   if (props.wallet.hasActiveSecuritizationHold(channel)) return true;
   if (bitcoinLocks.utxoTracking.getUnacknowledgedFundingUtxos(channel).length > 0) return true;
+
   return bitcoinLocks.utxoTracking.getObservedFundingUtxos(channel).length > 0;
 }
 
 async function acknowledgeFunding(): Promise<void> {
   if (isAcknowledgingFunding.value) return;
+
   isAcknowledgingFunding.value = true;
   fundingReceiptError.value = '';
+
   try {
     await bitcoinLocks.utxoTracking.acknowledgeFunding(unacknowledgedFundingUtxos.value);
   } catch {
@@ -1496,8 +1558,10 @@ async function createChannel() {
 
   const sessionKey = channelSessionKey;
   const coupon = channelCouponCreditMicrogons.value > 0n ? operatorCoupon.value : undefined;
+
   isCreatingChannelRequest.value = true;
   formError.value = '';
+
   try {
     const channel = await props.wallet.createChannel({
       vault,
@@ -1506,6 +1570,7 @@ async function createChannel() {
       operatorCoupon: coupon,
       isOwnedVault: isOwnedDefaultVault.value,
     });
+
     if (props.open && sessionKey === channelSessionKey) {
       openedChannel.value = channel;
       sessionChannelUuid.value = channel.uuid;
@@ -1520,6 +1585,7 @@ async function createChannel() {
         console.warn('Unable to refresh the Bitcoin fee coupon after channel creation', error);
       });
     }
+
     isCreatingChannelRequest.value = false;
   }
 }
@@ -1527,6 +1593,7 @@ async function createChannel() {
 function showChannelForm() {
   sessionChannelUuid.value = undefined;
   openedChannel.value = undefined;
+
   if (!props.vaultId && cosignerChoices.value.length > 1) selectedVaultId.value = '';
   isShowingChannelForm.value = true;
   isShowingArchivedChannels.value = false;
@@ -1559,6 +1626,7 @@ function showArchivedChannels() {
 function showChannels() {
   sessionChannelUuid.value = undefined;
   openedChannel.value = undefined;
+
   if (!props.vaultId && cosignerChoices.value.length > 1) selectedVaultId.value = '';
   isShowingChannelForm.value = !props.vaultId && cosignerChoices.value.length > 1;
   isShowingArchivedChannels.value = false;
@@ -1581,6 +1649,7 @@ function navigateBack(): void {
 function stopAddingCosignerGuarantee(): void {
   isAddingCosignerGuarantee.value = false;
   isLoadingCoverageTerms.value = false;
+
   unsubscribeCoverageTicks?.();
   unsubscribeCoverageTicks = undefined;
 }
@@ -1598,7 +1667,9 @@ async function beginAddCosignerGuarantee(): Promise<void> {
   isAddingCosignerGuarantee.value = true;
   isLoadingCoverageTerms.value = true;
   coverageError.value = '';
+
   requestedCoverageMicrogons.value = channel.securitizationCoverageMicrogons ?? 0n;
+
   void bitcoinLockCoupons
     .refresh()
     .then(() => {
@@ -1607,10 +1678,12 @@ async function beginAddCosignerGuarantee(): Promise<void> {
     .catch(error => {
       console.warn('Unable to refresh the Bitcoin cosigner guarantee fee gift', error);
     });
+
   try {
     await miningFrames.load();
     await refreshCoverageTerms();
     updateCoverageFee();
+
     unsubscribeCoverageTicks?.();
     unsubscribeCoverageTicks = miningFrames.onTick(() => {
       if (
@@ -1650,6 +1723,7 @@ async function refreshCoverageTerms(): Promise<void> {
   ]);
   const eligibleRate = rates?.at(-1);
   if (!eligibleRate || !vault || !currentLock) throw new Error('Current cosigner guarantee terms are unavailable.');
+
   const [rateTick, rate] = eligibleRate;
 
   await (await bitcoinLocks.getTable()).updateFromCurrentLock(channel, currentLock);
@@ -1657,6 +1731,7 @@ async function refreshCoverageTerms(): Promise<void> {
   coverageRateMicrogonsPerBtc.value = bigIntMax(rate, channel.microgonsAtTargetPerBtc ?? 0n);
   currentBitcoinPriceMicrogonsPerBtc.value = rate;
   coverageQuoteTick = Number(rateTick);
+
   const currentCoverage = channel.securitizationCoverageMicrogons ?? 0n;
   const availableCoverage = vault.availableBitcoinSpace(channel.ownerAccount);
   const maximumCoverageAtCurrentRate = BitcoinLock.calculateLiquidityPromised({
@@ -1688,6 +1763,7 @@ function updateCoverageFee(): void {
     vaultClaimBitcoinHeight: channel.scriptDetails.vaultClaimHeight,
     currentBitcoinHeight: bitcoinLocks.data.oracleBitcoinBlockHeight,
   });
+
   const coupon = getCosignerGuaranteeCoupon(channel);
   const pendingCredit =
     coupon?.uses?.find(use => use.status === 'Prepared' && use.utxoId === channel.lockId && use.feeCoupon)
@@ -1707,6 +1783,7 @@ async function submitCosignerGuarantee(): Promise<void> {
   isSubmittingCosignerGuarantee.value = true;
   coverageError.value = '';
   cleanupCoverageProgress();
+
   try {
     await refreshCoverageTerms();
     if (requestedCoverageMicrogons.value > maximumCoverageMicrogons.value) {
@@ -1714,6 +1791,7 @@ async function submitCosignerGuarantee(): Promise<void> {
       updateCoverageFee();
       throw new Error(`${channelCosignerLabel(channel)} capacity changed. Review the updated maximum and try again.`);
     }
+
     const vault = vaults.vaultsById[channel.vaultId];
     if (!vault) {
       throw new Error(`${channelCosignerLabel(channel)} is currently unavailable.`);
@@ -1731,6 +1809,7 @@ async function submitCosignerGuarantee(): Promise<void> {
       txSigner: await walletKeys.getLiquidLockingSigner(),
       operatorCoupon: getCosignerGuaranteeCoupon(channel),
     });
+
     trackCoverageTransaction(txInfo);
   } catch (error) {
     isSubmittingCosignerGuarantee.value = false;
@@ -1745,6 +1824,7 @@ function trackCoverageTransaction(txInfo: TransactionInfo<IBitcoinResecuritizati
   cleanupCoverageProgress();
   trackedCoverageTransactionId = txInfo.tx.id;
   coverageProgressPct.value = txInfo.getStatus().progressPct;
+
   trackTransactionProgress({
     txInfos: [txInfo],
     isSubmitting: isSubmittingCosignerGuarantee,
@@ -1773,6 +1853,7 @@ function getCosignerGuaranteeCoupon(channel: IBitcoinLockRecord) {
 
 function channelCosignerLabel(channel: IBitcoinLockRecord): string {
   if (channel.vaultId === (myVault.createdVault?.vaultId ?? myVault.vaultId)) return 'Your Vault';
+
   return vaults.operatorNamesByVaultId[channel.vaultId] ?? upstreamOperatorName.value;
 }
 
