@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import type { TxOutspend } from '@mempool/mempool.js/lib/interfaces/bitcoin/transactions';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { BitcoinNetwork, CosignScript, HDKey, Transaction } from '@argonprotocol/bitcoin';
-import { Keyring, hexToU8a, u8aToHex } from '@argonprotocol/mainchain';
+import { Keyring, getOfflineRegistry, hexToU8a, u8aToHex } from '@argonprotocol/mainchain';
 import {
   type ArgonQueryClient,
   type ArgonClient,
@@ -1364,14 +1364,13 @@ async function createFixture(inputSatoshis = 50_000n, historicalSpecVersion = 15
     fundingSpend: undefined as TxOutspend | undefined,
     broadcasts: [] as string[],
     reorgedFundingTxid: '',
-    currentRuntimeSpecVersion: 161,
+    currentRuntimeSpecVersion: 163,
     minimumSatoshis: 100_000n,
   };
   const query = {
     system: { number: async () => 200 },
     vaults: {
-      pendingCosignByVaultId: async () => [],
-      orphanedUtxoAccountsByVaultId: { entries: async () => [] },
+      pendingCosignsByVault: { keys: async () => [] },
       revenuePerFrameByVault: async () => [],
       argonotCommitmentByVaultId: async () => null,
     },
@@ -1397,9 +1396,7 @@ async function createFixture(inputSatoshis = 50_000n, historicalSpecVersion = 15
   )![1];
   historicalRegistry.setMetadata(new Metadata(historicalRegistry, historicalMetadata), undefined, undefined, true);
 
-  const liveRegistry = new TypeRegistry();
-  const liveMetadata = Object.entries(metadataByRuntime).find(([key]) => key.endsWith('-161'))![1];
-  liveRegistry.setMetadata(new Metadata(liveRegistry, liveMetadata), undefined, undefined, true);
+  const liveRegistry = getOfflineRegistry();
 
   const lockCodec = (codecRegistry: TypeRegistry, snapshot: BitcoinLocksLocksByIdResultSpec159Variant1) => {
     const pallet = codecRegistry.metadata.pallets.find(pallet => pallet.name.eq('BitcoinLocks'))!;
