@@ -13,6 +13,8 @@ limit_req_zone $binary_remote_addr zone=http_per_ip:10m rate=30r/s;
 limit_req_zone $binary_remote_addr zone=ws_handshake_per_ip:10m rate=15r/s;
 limit_conn_zone $binary_remote_addr zone=conn_per_ip:10m;
 
+log_format tls_transport '$time_iso8601 tls=$ssl_protocol group=$ssl_curve cipher=$ssl_cipher status=$status';
+
 server {
   listen 443 ssl;
   http2 on;
@@ -27,7 +29,10 @@ server {
   ssl_session_cache shared:SSL:10m;
   ssl_session_timeout 1d;
   ssl_protocols TLSv1.2 TLSv1.3;
-  ssl_prefer_server_ciphers off;
+  # A separate preference group requests a hybrid key share even if only a classical share arrived.
+  ssl_ecdh_curve X25519MLKEM768/X25519:prime256v1:secp384r1:secp521r1:X448;
+  ssl_prefer_server_ciphers on;
+  access_log /var/log/nginx/access.log tls_transport;
 
   resolver 127.0.0.11 valid=10s ipv6=off;
 

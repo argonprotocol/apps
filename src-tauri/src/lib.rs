@@ -524,6 +524,10 @@ fn reload_if_app_root_empty(window: WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Install before any HTTP clients; other dependencies also enable rustls' ring provider.
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .expect("The hybrid TLS provider must be installed before creating clients");
     color_backtrace::install();
 
     let context: tauri::Context = tauri::generate_context!();
