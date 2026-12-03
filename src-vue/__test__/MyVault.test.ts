@@ -554,10 +554,36 @@ describe('MyVault cosign recovery', () => {
       .fn()
       .mockResolvedValueOnce([{ frameId: 1, uncollectedRevenue: 42n }])
       .mockResolvedValueOnce([{ frameId: 1, uncollectedRevenue: 84n }]);
-    const orphanEntries = vi
+    const pendingCosigns = vi
       .fn()
-      .mockResolvedValueOnce([[{ args: [7, 'SyntheticOrphanOwner'] }, 2]])
-      .mockResolvedValueOnce([[{ args: [7, 'SyntheticOrphanOwner'] }, 3]]);
+      .mockResolvedValueOnce(
+        Array.from({ length: 2 }, (_, outputIndex) => ({
+          args: [
+            7,
+            [
+              '0x00',
+              {
+                type: 'Orphan',
+                value: { owner: 'SyntheticOrphanOwner', utxoRef: { txid: `0x${'42'.repeat(32)}`, outputIndex } },
+              },
+            ],
+          ],
+        })),
+      )
+      .mockResolvedValueOnce(
+        Array.from({ length: 3 }, (_, outputIndex) => ({
+          args: [
+            7,
+            [
+              '0x00',
+              {
+                type: 'Orphan',
+                value: { owner: 'SyntheticOrphanOwner', utxoRef: { txid: `0x${'42'.repeat(32)}`, outputIndex } },
+              },
+            ],
+          ],
+        })),
+      );
     const orphanDetails = [0, 1].map(
       outputIndex =>
         [
@@ -627,8 +653,7 @@ describe('MyVault cosign recovery', () => {
           vaultsById: vi.fn(async () => getOfflineRegistry().createType<ArgonPrimitivesVault>('ArgonPrimitivesVault')),
           argonotSecuritizationByVaultId: vi.fn(async (): ReturnType<typeof Vault.getArgonotSecuritization> => null),
           revenuePerFrameByVault: frameRevenues,
-          pendingCosignByVaultId: vi.fn(async () => []),
-          orphanedUtxoAccountsByVaultId: { entries: orphanEntries },
+          pendingCosignsByVault: { keys: pendingCosigns },
         },
         bitcoinLocks: {
           orphanedUtxosByAccount: {
@@ -685,7 +710,7 @@ describe('MyVault cosign recovery', () => {
     await onFinalized([{ blockNumber: 9, blockHash: '0x09' }]);
 
     expect(myVault.data.createdVault).toBeInstanceOf(Vault);
-    expect(orphanEntries).toHaveBeenCalledTimes(1);
+    expect(pendingCosigns).toHaveBeenCalledTimes(1);
     expect(frameRevenues).toHaveBeenCalledTimes(1);
 
     orphanDetails.push([
@@ -727,7 +752,7 @@ describe('MyVault cosign recovery', () => {
     expect(refreshExternalLocks).toHaveBeenCalledWith(finalizedApi);
 
     // Queued events may predate an already-completed return. Current approvals use the newest finalized state.
-    orphanEntries.mockResolvedValue([]);
+    pendingCosigns.mockResolvedValue([]);
     getBlockEventsWithSpec.mockResolvedValueOnce({
       api: {
         ...finalizedApi,
@@ -750,7 +775,6 @@ describe('MyVault cosign recovery', () => {
     expect(myVault.data.pendingOrphanCosignCount).toBe(0);
     expect(myVault.collectBuilder.getBitcoinSigningRequests()).toEqual([]);
     expect(myVault.collectBuilder.getNotice()?.signatureCount ?? 0).toBe(0);
-    expect(getBlockEventsWithSpec).toHaveBeenCalledTimes(5);
 
     myVault.data.isLoaded = true;
     const account: IArgonAccountBalance = {
@@ -1568,8 +1592,7 @@ describe('MyVault cosign recovery', () => {
     const getFinalizedClient = vi.spyOn(mainchainStore, 'getFinalizedClient').mockResolvedValue({
       query: {
         vaults: {
-          pendingCosignByVaultId: vi.fn(async () => []),
-          orphanedUtxoAccountsByVaultId: { entries: vi.fn(async () => []) },
+          pendingCosignsByVault: { keys: vi.fn(async () => []) },
           revenuePerFrameByVault: vi.fn(async () => []),
         },
       },
@@ -1595,16 +1618,28 @@ describe('MyVault cosign recovery', () => {
     const client = {
       query: {
         vaults: {
-          pendingCosignByVaultId: vi.fn().mockResolvedValue([]),
-          revenuePerFrameByVault: vi.fn().mockResolvedValue([{ uncollectedRevenue: 40n }]),
-          orphanedUtxoAccountsByVaultId: {
-            entries: vi.fn().mockResolvedValue([[{ args: [7, 'SyntheticOrphanOwner'] }, 2]]),
+          pendingCosignsByVault: {
+            keys: vi.fn(async () =>
+              [0, 1].map(outputIndex => ({
+                args: [
+                  7,
+                  [
+                    '0x00',
+                    {
+                      type: 'Orphan',
+                      value: { owner: 'SyntheticOrphanOwner', utxoRef: { txid: `0x${'42'.repeat(32)}`, outputIndex } },
+                    },
+                  ],
+                ],
+              })),
+            ),
           },
+          revenuePerFrameByVault: vi.fn().mockResolvedValue([{ uncollectedRevenue: 40n }]),
         },
       },
       tx: {
         utility: { batchAll },
-        vaults: { collect },
+        treasuryPositions: { collect },
       },
     };
     const finalizedClient = client;
@@ -1659,9 +1694,8 @@ describe('MyVault cosign recovery', () => {
     const client = {
       query: {
         vaults: {
-          pendingCosignByVaultId: vi.fn().mockResolvedValue([]),
+          pendingCosignsByVault: { keys: vi.fn().mockResolvedValue([]) },
           revenuePerFrameByVault: vi.fn().mockResolvedValue([{ uncollectedRevenue: 40n }]),
-          orphanedUtxoAccountsByVaultId: { entries: vi.fn().mockResolvedValue([]) },
         },
       },
       tx: {
@@ -1669,9 +1703,7 @@ describe('MyVault cosign recovery', () => {
         utility: {
           batchAll,
         },
-        vaults: {
-          collect,
-        },
+        treasuryPositions: { collect },
       },
     };
     const { myVault, globalCouncil, mintingAuthorities } = createVault();
@@ -1705,7 +1737,7 @@ describe('MyVault cosign recovery', () => {
       { approvalHash: '0x' + '11'.repeat(32) },
       { approvalHash: '0x' + '22'.repeat(32) },
     ]);
-    expect(collect).toHaveBeenCalledWith(7);
+    expect(collect).toHaveBeenCalledWith();
     expect(submission?.txs).toEqual([{ kind: 'queue-approval' }, { kind: 'collect' }]);
     expect(submission).toEqual({
       txs: [{ kind: 'queue-approval' }, { kind: 'collect' }],
@@ -1728,9 +1760,8 @@ describe('MyVault cosign recovery', () => {
     const client = {
       query: {
         vaults: {
-          pendingCosignByVaultId: vi.fn().mockResolvedValue([]),
+          pendingCosignsByVault: { keys: vi.fn().mockResolvedValue([]) },
           revenuePerFrameByVault: vi.fn().mockResolvedValue([{ uncollectedRevenue: 40n }]),
-          orphanedUtxoAccountsByVaultId: { entries: vi.fn().mockResolvedValue([]) },
         },
       },
       tx: {
@@ -1738,9 +1769,7 @@ describe('MyVault cosign recovery', () => {
         utility: {
           batchAll,
         },
-        vaults: {
-          collect,
-        },
+        treasuryPositions: { collect },
       },
     };
     const { myVault, globalCouncil, mintingAuthorities } = createVault();
@@ -1777,7 +1806,7 @@ describe('MyVault cosign recovery', () => {
 
     expect(buildApprovePendingGatewayUpdateTxs).toHaveBeenCalledWith(client, []);
     expect(batchAll).not.toHaveBeenCalled();
-    expect(collect).toHaveBeenCalledWith(7);
+    expect(collect).toHaveBeenCalledWith();
     expect(submission).toEqual({
       txs: [{ kind: 'collect' }],
       metadata: {
@@ -2766,8 +2795,7 @@ it.each([40n, 0n])(
     const query = {
       operationalAccounts: ownerQueries.query.operationalAccounts,
       vaults: {
-        pendingCosignByVaultId: async () => [],
-        orphanedUtxoAccountsByVaultId: { entries: async () => [] },
+        pendingCosignsByVault: { keys: async () => [] },
         revenuePerFrameByVault: async () => [{ uncollectedRevenue: vaultRevenue }],
       },
       system: { account: async () => ({ nonce: 0 }) },

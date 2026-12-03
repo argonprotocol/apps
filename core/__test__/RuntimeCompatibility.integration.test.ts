@@ -1,4 +1,4 @@
-import { TreasuryPositions, totalCollectArgons, buildPriceIndexSubmitTx } from '@argonprotocol/apps-core';
+import { TreasuryPositions, totalCollectArgons } from '@argonprotocol/apps-core';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import BigNumber from 'bignumber.js';
 import { Keyring, toFixedNumber } from '@argonprotocol/mainchain';
@@ -223,7 +223,7 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
 
     const balanceBeforeCollect = await client.query.system.account(signer.address);
     const ownershipBeforeCollect = await client.query.ownership.account(signer.address);
-    const collection = await submitAndFinalize(client, TreasuryPositions.buildCollectTx(client, { vaultId }), signer);
+    const collection = await submitAndFinalize(client, TreasuryPositions.buildCollectTx(client), signer);
     if (collection.extrinsicError) throw collection.extrinsicError;
     const vaultCollection = collection.events.find(
       event => event.section === 'vaults' && event.method === 'VaultCollected',
@@ -283,8 +283,7 @@ async function publishBitcoinPrice(client: ArgonClient, btcUsdPrice: number): Pr
   const oracle = new Keyring({ type: 'sr25519' }).addFromUri('//Eve//oracle');
   const result = await submitAndFinalize(
     client,
-    buildPriceIndexSubmitTx(
-      client,
+    client.tx.priceIndex.submit(
       {
         btcUsdPrice: toFixedNumber(btcUsdPrice, 18),
         argonUsdPrice: toFixedNumber(1.06, 18),
@@ -293,6 +292,7 @@ async function publishBitcoinPrice(client: ArgonClient, btcUsdPrice: number): Pr
         argonTimeWeightedAverageLiquidity: toFixedNumber(100_000_000, 18),
         tick,
       },
+      null,
       null,
     ),
     oracle,

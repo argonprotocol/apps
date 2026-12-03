@@ -1,5 +1,5 @@
 import { MICROGONS_PER_ARGON } from '@argonprotocol/mainchain';
-import type { LiveQueryRecord, LiveRuntimeQueries } from '@argonprotocol/runtime-client';
+import type { HistoricalQueryRecord, LiveQueryRecord, LiveRuntimeQueries } from '@argonprotocol/runtime-client';
 
 import { MICRONOTS_PER_ARGONOT } from './Currency.js';
 import type { ArgonQueryClient } from './MainchainClients.js';
@@ -23,7 +23,7 @@ export class BondLot {
   declare public readonly program: RuntimeBondLot['program'];
   declare public readonly bonds: RuntimeBondLot['bonds'];
   declare public readonly isFlexible: RuntimeBondLot['isFlexible'];
-  public readonly lockedFrameTerms?: Extract<RuntimeBondLot, { lockedFrameTerms: unknown }>['lockedFrameTerms'];
+  public readonly lockedFrameTerms?: NonNullable<HistoricalQueryRecord<'treasury', 'bondLotById'>>['lockedFrameTerms'];
   declare public readonly createdFrameId: RuntimeBondLot['createdFrameId'];
   declare public readonly participatedFrames: RuntimeBondLot['participatedFrames'];
   declare public readonly lastFrameEarningsFrameId: RuntimeBondLot['lastFrameEarningsFrameId'];
@@ -36,7 +36,7 @@ export class BondLot {
 
   constructor(
     public readonly id: number,
-    lot: RuntimeBondLot,
+    lot: RuntimeBondLot & Pick<BondLot, 'lockedFrameTerms'>,
     public readonly ownAddress?: string,
   ) {
     Object.assign(this, lot);
@@ -48,7 +48,7 @@ export class BondLot {
     ownAddress?: string,
   ): BondLot {
     const bondLot = new BondLot(id, lot, ownAddress);
-    if (!('lockedFrameTerms' in lot)) bondLot.earningsDestination = 'Collect';
+    bondLot.earningsDestination = 'Collect';
     return bondLot;
   }
 

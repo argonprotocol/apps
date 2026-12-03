@@ -36,6 +36,7 @@ const position = {
 const capital = {
   frameId: 10,
   totalActiveBonds: 1_000n,
+  quantities: { bonds: 1_000n, stakes: 0n, fissionLiquidity: 0n },
   targetSecuritization: 1_000n,
   totalSecuritization: 1_000n,
   vaultSecuritizationPositions: { 4: position },
@@ -183,6 +184,7 @@ describe('Treasury rewards', () => {
       capital: {
         ...capital,
         totalActiveBonds: 1_000n,
+        quantities: { bonds: 1_000n, stakes: 0n, fissionLiquidity: 0n },
         totalSecuritization: 1_000_000_000n,
         targetSecuritization: 1_000_000_000n,
         vaultSecuritizationPositions: {

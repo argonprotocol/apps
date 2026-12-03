@@ -60,7 +60,7 @@ describe('Stabilizer buy auction position', () => {
           buysByAccountAndFrame: {
             entries: async () => [[{ args: ['synthetic-owner', toHex(12n, { size: 8 })] }, purchase]],
           },
-          payoutStateByAccount: async () => ({ payableReward: 0n, nextPayoutFrame: 42 }),
+          nextSettlementFrameByAccount: async () => 42,
           liquidRepaysByAccountAndGatewayNonce: {
             entries: async () => [[{ args: ['synthetic-owner', toHex(7n, { size: 8 })] }, repayment]],
           },
@@ -73,6 +73,7 @@ describe('Stabilizer buy auction position', () => {
             ],
           },
         },
+        treasuryPositions: { positionsByAccount: async () => null },
         bitcoinFissions: { rValueHighWaterByFrame: { multi: frameHighs } },
       },
     } as unknown as ArgonCurrentQueryClient;

@@ -1,4 +1,3 @@
-import { buildPriceIndexSubmitTx } from '@argonprotocol/apps-core';
 import { getHistoricalBitcoinLockDetails } from '../lib/recovery/BitcoinLockHistory.ts';
 import { BitcoinFissionRecovery } from '../lib/recovery/BitcoinFissions.ts';
 import { getFinalizedClient } from '../stores/mainchain.ts';
@@ -1111,8 +1110,7 @@ async function submitBitcoinPrice(
   });
   await submitAndFinalize(
     client,
-    buildPriceIndexSubmitTx(
-      client,
+    client.tx.priceIndex.submit(
       {
         btcUsdPrice: toFixedNumber(btcUsdPrice, 18),
         argonUsdPrice: toFixedNumber(argonUsdPrice, 18),
@@ -1121,6 +1119,7 @@ async function submitBitcoinPrice(
         argonTimeWeightedAverageLiquidity: toFixedNumber(100_000_000, 18),
         tick: BigInt(tick),
       },
+      null,
       null,
     ),
     priceOracle,

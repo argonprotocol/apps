@@ -114,6 +114,7 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
   ): VaultPosition[] {
     let securitization = args.liveVault?.securitization;
     let committedMicronots = 0n;
+    let walletHeldRevenue = 0n;
     let uncollectedRevenue = 0n;
     if (args.liveVault) {
       if (!args.account) throw new Error('Vault operator account is missing from the Argon wallet snapshot');
@@ -121,10 +122,10 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
       securitization = args.account.microgonHolds
         .filter(hold => hold.id.type === 'Vaults' && hold.id.value.type === 'EnterVault')
         .reduce((sum, hold) => sum + hold.amount, 0n);
-      uncollectedRevenue = args.account.microgonHolds
+      walletHeldRevenue = args.account.microgonHolds
         .filter(hold => hold.id.type === 'Vaults' && hold.id.value.type === 'PendingCollect')
         .reduce((sum, hold) => sum + hold.amount, 0n);
-      if (args.account.earnings) uncollectedRevenue = args.account.earnings.available.vaultEarnings;
+      uncollectedRevenue = args.account.earnings?.available.vaultEarnings ?? walletHeldRevenue;
       committedMicronots = args.account.micronotHolds
         .filter(
           hold =>
@@ -147,7 +148,6 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
       (args.liveVault ? this.vault.vaults.operatorNamesByVaultId[vaultId] : undefined) ?? `Vault ${vaultId}`;
     const value = calculateVaultPositionValue({
       securitization,
-      uncollectedRevenue,
       capitalHistory: vaultCapitalHistory,
       collectedRevenue: revenueHistory.filter(record => record.source === 'vaultCollect'),
     });
@@ -189,6 +189,15 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
     capitalFlows.sort((left, right) => new Date(left.occurredAt).getTime() - new Date(right.occurredAt).getTime());
     const hasCompleteCapitalHistory = value.hasCompleteCapitalHistory;
     const dailyHistory = this.getVaultDailyReturns(vaultId, args.liveVault, vaultCapitalHistory);
+    let performanceEndingCapital: bigint | undefined;
+    if (value.settledPrincipalValue !== undefined) {
+      performanceEndingCapital =
+        value.currentValue +
+        uncollectedRevenue +
+        value.settledPrincipalValue +
+        value.paidIncome -
+        bondEarnings.totalEarnings;
+    }
     const positions: VaultPosition[] = [
       createFinancialPosition(
         'vault',
@@ -211,12 +220,9 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
           capitalHistory: vaultCapitalHistory,
           revenueHistory,
           returnIsComplete: hasCompleteAttribution,
-          performanceEndingCapital:
-            value.currentValue !== undefined && value.settledPrincipalValue !== undefined
-              ? value.currentValue + value.settledPrincipalValue + value.paidIncome - bondEarnings.totalEarnings
-              : undefined,
+          performanceEndingCapital,
         },
-        { ...value, paidIncome },
+        { ...value, currentValue: value.currentValue + walletHeldRevenue, paidIncome },
       ),
     ];
 
@@ -315,7 +321,6 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
       if (daily.periodDays !== Math.max(0, throughFrame - openingFrame)) return snapshot;
 
       const value = calculateVaultPositionValue({
-        uncollectedRevenue: 0n,
         capitalHistory: capital,
         collectedRevenue: [],
       });

@@ -456,7 +456,7 @@ export function calculatePositionReturn(
       if (position.performanceEndingCapital === undefined) continue;
       endingCapital = position.performanceEndingCapital;
     } else if (
-      (position.kind === 'bitcoin-liquid' || position.kind === 'vault') &&
+      (position.kind === 'bitcoin-liquid' || position.kind === 'vault' || position.kind === 'stabilizer-buy') &&
       position.performanceEndingCapital !== undefined
     ) {
       endingCapital = position.performanceEndingCapital;

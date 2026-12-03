@@ -1,6 +1,7 @@
 import Fs from 'node:fs';
 import Path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createGunzip } from 'node:zlib';
 import * as Tar from 'tar';
 
 const MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024;
@@ -138,21 +139,21 @@ async function inspectArchive(): Promise<void> {
   }
 }
 
-function isZipArchive(archivePath: string): boolean {
-  const descriptor = Fs.openSync(archivePath, 'r');
-  try {
-    return archiveFormatFromContents(readAt(descriptor, 4, 0)) === 'zip';
-  } finally {
-    Fs.closeSync(descriptor);
-  }
-}
-
 async function inspectArchivePath(
   archivePath: string,
   depth: number,
   context: InspectionContext,
 ): Promise<ArchiveInspection> {
-  return isZipArchive(archivePath) ? inspectZip(archivePath, depth, context) : inspectTar(archivePath, depth, context);
+  const descriptor = Fs.openSync(archivePath, 'r');
+  let prefix: Buffer;
+  try {
+    prefix = readAt(descriptor, 4, 0);
+  } finally {
+    Fs.closeSync(descriptor);
+  }
+  const format = archiveFormatFromContents(prefix);
+  if (format === 'zip') return inspectZip(archivePath, depth, context);
+  return inspectTar(archivePath, format === 'tar', depth, context);
 }
 
 async function inspectZip(archivePath: string, depth: number, context: InspectionContext): Promise<ArchiveInspection> {
@@ -301,56 +302,118 @@ function printEntries(entries: ArchiveEntry[], prefix = ''): void {
   }
 }
 
-async function inspectTar(archivePath: string, depth: number, context: InspectionContext): Promise<ArchiveInspection> {
+async function inspectTar(
+  archivePath: string,
+  isGzip: boolean,
+  depth: number,
+  context: InspectionContext,
+): Promise<ArchiveInspection> {
   const entries: ArchiveEntry[] = [];
-  const parser = new Tar.Parser({
-    strict: true,
-    maxMetaEntrySize: MAX_PAX_BYTES,
-    maxDecompressionRatio: MAX_COMPRESSION_RATIO,
-    brotli: false,
-    zstd: false,
-  });
-  const source = Fs.createReadStream(archivePath);
-  const inspections: Promise<void>[] = [];
-  parser.on('entry', (tarEntry: Tar.ReadEntry) => {
-    const inspection = inspectTarEntry(tarEntry, entries, depth, context);
-    inspections.push(inspection);
-    void inspection.catch(error => parser.abort(error instanceof Error ? error : new InspectionError(String(error))));
-  });
-  parser.on('ignoredEntry', (tarEntry: Tar.ReadEntry) => {
-    if (tarEntry.meta) {
-      parser.abort(new InspectionError(`PAX header is larger than ${MAX_PAX_BYTES} bytes`));
-      return;
+  let entry: ArchiveEntry | undefined;
+  let isRegular = false;
+  let prefix: Buffer[] = [];
+  let prefixLength = 0;
+  for await (const event of readTarEvents(archivePath, isGzip)) {
+    if (event.type === 'entry') {
+      ({ entry, isRegular } = inspectTarEntry(event.entry, context));
+      if (event.entry.ignore && entry) entries.push(entry);
+      prefix = [];
+      prefixLength = 0;
+    } else if (event.type === 'body') {
+      if (!entry || !isRegular || prefixLength === MAX_NESTED_ARCHIVE_BYTES) continue;
+      const length = Math.min(event.data.length, MAX_NESTED_ARCHIVE_BYTES - prefixLength);
+      prefix.push(Buffer.from(event.data.buffer, event.data.byteOffset, length));
+      prefixLength += length;
+    } else if (event.type === 'entryEnd' && entry) {
+      if (isRegular) await inspectContents(entry, Buffer.concat(prefix, prefixLength), depth, context);
+      entries.push(entry);
+      entry = undefined;
     }
-    const entry = createEntry(tarEntry.path, tarEntry.size);
-    inspectEntry(entry, false, false, tarEntry.mode ?? 0);
-    entry.issues.push('non-regular archive entry');
-    registerEntry(entry, context);
-    entries.push(entry);
-  });
-  const parsed = new Promise<void>((resolve, reject) => {
-    parser.once('end', resolve);
-    parser.once('error', reject);
-    source.once('error', reject);
-  });
-
-  source.pipe(parser);
-  await parsed;
-  await Promise.all(inspections);
+  }
   validateCollection(entries);
   return { format: 'tar', entries };
 }
 
-async function inspectTarEntry(
-  tarEntry: Tar.ReadEntry,
-  entries: ArchiveEntry[],
-  depth: number,
-  context: InspectionContext,
-): Promise<void> {
-  if (!Number.isSafeInteger(tarEntry.size) || tarEntry.size < 0) {
-    throw new InspectionError('TAR size exceeds the supported range');
+async function* readTarEvents(archivePath: string, isGzip: boolean) {
+  const parser = new Tar.Parser({ strict: true, maxMetaEntrySize: MAX_PAX_BYTES });
+  const source = Fs.createReadStream(archivePath);
+  // Only gzip is accepted. Drain it even after TAR ends to verify its trailer and ratio.
+  const gunzip = isGzip ? createGunzip() : undefined;
+  const input: AsyncIterable<Buffer> = gunzip ? source.compose(gunzip) : source;
+  let decompressedBytes = 0;
+
+  const header = Buffer.alloc(TAR_BLOCK_SIZE);
+  let headerBytes = 0;
+  let bodyBytes = 0;
+  let ended = false;
+  for await (const chunk of input) {
+    if (gunzip) {
+      decompressedBytes += chunk.length;
+      const ratio = decompressedBytes / gunzip.bytesWritten;
+      if (ratio > MAX_COMPRESSION_RATIO) {
+        throw new InspectionError(`max decompression ratio exceeded: ${ratio.toFixed(2)} > ${MAX_COMPRESSION_RATIO}`);
+      }
+    }
+    let offset = 0;
+    while (!ended && offset < chunk.length) {
+      const readingHeader = bodyBytes === 0;
+      if (readingHeader) {
+        const length = Math.min(chunk.length - offset, TAR_BLOCK_SIZE - headerBytes);
+        chunk.copy(header, headerBytes, offset, offset + length);
+        headerBytes += length;
+        offset += length;
+        if (headerBytes < TAR_BLOCK_SIZE) continue;
+        headerBytes = 0;
+        parser.push(header);
+      } else {
+        const length = Math.min(chunk.length - offset, bodyBytes);
+        parser.push(chunk.subarray(offset, offset + length));
+        bodyBytes -= length;
+        offset += length;
+      }
+
+      let event = parser.next();
+      if (readingHeader && !event) {
+        // Tar 8 silently skips oversized PAX and GNU metadata, so check before reading that body.
+        const size = new Tar.Header(header).size ?? 0;
+        if (!Number.isSafeInteger(size) || size < 0) {
+          throw new InspectionError('TAR size exceeds the supported range');
+        }
+        if (size > MAX_PAX_BYTES) throw new InspectionError(`PAX header is larger than ${MAX_PAX_BYTES} bytes`);
+        bodyBytes = Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE;
+      }
+      for (; event; event = parser.next()) {
+        if (event.type === 'entry') {
+          const { size } = event.entry;
+          if (!Number.isSafeInteger(size) || size < 0) {
+            throw new InspectionError('TAR size exceeds the supported range');
+          }
+          bodyBytes = Math.ceil(size / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE;
+        }
+        if (event.type === 'end') ended = true;
+        else yield event;
+      }
+    }
+    if (ended && chunk.subarray(offset).some(byte => byte !== 0)) {
+      throw new InspectionError('TAR contains nonzero data after the end of the archive');
+    }
   }
+  if (!ended) {
+    parser.end();
+    for (let event = parser.next(); event; event = parser.next()) {
+      if (event.type !== 'end') yield event;
+    }
+  }
+}
+
+function inspectTarEntry(tarEntry: Tar.EntryData, context: InspectionContext) {
   const entry = createEntry(tarEntry.path, tarEntry.size);
+  if (tarEntry.ignore) {
+    inspectEntry(entry, false, false, tarEntry.mode ?? 0);
+    entry.issues.push('non-regular archive entry');
+    registerEntry(entry, context);
+    return { entry, isRegular: false };
+  }
   if (tarEntry.size > MAX_ENTRY_BYTES) {
     entry.issues.push(`entry larger than ${MAX_ENTRY_BYTES} bytes`);
   }
@@ -367,14 +430,11 @@ async function inspectTarEntry(
     if (entry.issues.length > 0) {
       throw new InspectionError(`Finder metadata entry ${JSON.stringify(entry.name)}: ${entry.issues.join('; ')}`);
     }
-    await readEntryPrefix(tarEntry, 0);
-    return;
+    return { entry: undefined, isRegular };
   }
 
   inspectEntry(entry, isDirectory, isRegular, tarEntry.mode ?? 0);
-  const contents = await readEntryPrefix(tarEntry, isRegular ? MAX_NESTED_ARCHIVE_BYTES : 0);
-  if (isRegular) await inspectContents(entry, contents, depth, context);
-  entries.push(entry);
+  return { entry, isRegular };
 }
 
 async function inspectContents(

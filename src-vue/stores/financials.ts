@@ -176,7 +176,6 @@ export const useFinancials = defineStore('financials', () => {
     return walletFinancials.loadPositions({
       ...snapshot,
       accounts,
-      collectibleAccounts: snapshot.accounts,
       claimedHolds: {
         treasury: treasuryHoldsAreClaimed,
         miningSlot: miningClaimsHolds,

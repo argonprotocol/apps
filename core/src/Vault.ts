@@ -266,25 +266,16 @@ export class Vault implements Omit<RuntimeVault, 'securitizationReleaseSchedule'
   public static async getPendingCosigns(client: ArgonCurrentQueryClient, vaultId: number) {
     const lockIds: number[] = [];
     const orphanCounts = new Map<string, number>();
-    const requests = await client.query.vaults.pendingCosignsByVault?.keys(vaultId);
-    if (requests) {
-      for (const key of requests) {
-        const request = key.args[1][1];
-        if (request.type === 'Lock') lockIds.push(Number(request.value));
-        else {
-          const owner = request.value.owner;
-          orphanCounts.set(owner, (orphanCounts.get(owner) ?? 0) + 1);
-        }
+    const requests = await client.query.vaults.pendingCosignsByVault.keys(vaultId);
+    for (const key of requests) {
+      const request = key.args[1][1];
+      if (request.type === 'Lock') lockIds.push(Number(request.value));
+      else {
+        const owner = request.value.owner;
+        orphanCounts.set(owner, (orphanCounts.get(owner) ?? 0) + 1);
       }
-      return { lockIds, orphanCounts };
     }
-
-    const [pendingLocks, owners] = await Promise.all([
-      client.query.vaults.pendingCosignByVaultId(vaultId),
-      client.query.vaults.orphanedUtxoAccountsByVaultId.entries(vaultId),
-    ]);
-    for (const [key, count] of owners ?? []) orphanCounts.set(key.args[1], count);
-    return { lockIds: pendingLocks ?? [], orphanCounts };
+    return { lockIds, orphanCounts };
   }
 
   public static buildSetArgonotSecuritizationTx(client: ArgonClient, amount: bigint) {

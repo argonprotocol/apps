@@ -73,10 +73,10 @@ export function calculatePrincipalPositionValue(args: {
 
 export function calculateVaultPositionValue(args: {
   securitization?: bigint;
-  uncollectedRevenue: bigint;
   capitalHistory: readonly IVaultCapitalEvent[];
   collectedRevenue: readonly { amount: bigint }[];
 }): IInvestmentPositionValue & {
+  currentValue: bigint;
   paidIncome: bigint;
   hasCompleteCapitalHistory: boolean;
   remainingPrincipal: bigint;
@@ -124,7 +124,7 @@ export function calculateVaultPositionValue(args: {
     args.capitalHistory[0]?.eventType === 'created' && observedSecuritization === currentSecuritization;
 
   return {
-    currentValue: currentSecuritization + args.uncollectedRevenue,
+    currentValue: currentSecuritization,
     investedCost: hasCompleteCapitalHistory ? investedCost : undefined,
     paidIncome: args.collectedRevenue.reduce((total, event) => total + event.amount, 0n),
     settledPrincipalValue: hasCompleteCapitalHistory ? settledPrincipalValue : undefined,

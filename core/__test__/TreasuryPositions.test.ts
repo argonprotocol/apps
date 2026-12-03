@@ -84,6 +84,7 @@ describe('account collection earnings', () => {
     const client = runtimeClient({
       consts: { treasuryPositions: { maxEarningChangesPerCall: registry.createType('u32', 2) } },
       query: {
+        stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
         treasuryPositions: {
           positionsByAccount: Object.assign(async () => position, { multi: async () => [position] }),
           earningsIndexes: async () =>
@@ -111,7 +112,7 @@ describe('account collection earnings', () => {
     });
 
     const treasuryPositions = new TreasuryPositions();
-    const [earnings] = (await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [account]))!;
+    const [earnings] = await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [account]);
     expect(earnings.available.bondEarnings).toBe(9n);
     expect(earnings.available.miningMints).toBe(15n);
     expect(earnings.available.miningMicronots).toBe(9n);
@@ -128,15 +129,13 @@ describe('account collection earnings', () => {
       miningSeats: 2,
       miningMintCheckpoint: 10,
     });
-    const [accrued] = (await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [account]))!;
+    const [accrued] = await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [account]);
     expect(accrued.available.bondEarnings).toBe(19n);
     expect(accrued.available.miningEarnings).toBe(21n);
     expect(boundaryReads).toBe(2);
 
     bondIndex = 1_500_000_000_000_000_000n;
-    const [nextFrame] = (await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [
-      account,
-    ]))!;
+    const [nextFrame] = await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [account]);
     expect(nextFrame.available.bondEarnings).toBe(20n);
     expect(boundaryReads).toBe(4);
   });
@@ -149,6 +148,7 @@ describe('account collection earnings', () => {
     const client = runtimeClient({
       consts: { treasuryPositions: { maxEarningChangesPerCall: registry.createType('u32', 1) } },
       query: {
+        stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
         treasuryPositions: {
           positionsByAccount: Object.assign(async () => position, { multi: async () => [position] }),
           earningsIndexes: async () =>
@@ -172,16 +172,9 @@ describe('account collection earnings', () => {
       },
     });
 
-    const [earnings] = (await new TreasuryPositions().readAccounts(client as unknown as ArgonCurrentQueryClient, [
+    const [earnings] = await new TreasuryPositions().readAccounts(client as unknown as ArgonCurrentQueryClient, [
       account,
-    ]))!;
+    ]);
     expect(earnings.available.bondEarnings).toBe(1n);
-  });
-
-  it('does not enable Collect on the deployed runtime without the new earnings indexes', async () => {
-    const client = runtimeClient({ query: { treasuryPositions: {} } });
-    expect(
-      await new TreasuryPositions().readAccounts(client as unknown as ArgonCurrentQueryClient, [account]),
-    ).toBeUndefined();
   });
 });

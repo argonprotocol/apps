@@ -92,14 +92,10 @@
     >
       <AlertIcon class="h-18 text-yellow-700" />
       <h1 class="mt-8 text-xl font-bold text-yellow-800">
-        <template v-if="vaultBondState?.isAtBondLotLimit">The network's bond lot limit is reached</template>
-        <template v-else>{{ vaultLabel }} has no available Argon Bond space</template>
+        {{ vaultLabel }} has no available Argon Bond space
       </h1>
       <p class="mt-4 max-w-150 text-lg leading-relaxed font-light">
-        <template v-if="vaultBondState?.isAtBondLotLimit">
-          Existing bond lots must finish returning before another purchase can be accepted.
-        </template>
-        <template v-else-if="isOwnedVault">
+        <template v-if="isOwnedVault">
           Add Argon securitization to create more Bond space without displacing your flexible bonds.
         </template>
         <template v-else>

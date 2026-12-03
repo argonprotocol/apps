@@ -162,7 +162,6 @@ describe('FinancialPositions', () => {
   it('tracks vault deposits and returned capital separately from revenue', () => {
     const value = calculateVaultPositionValue({
       securitization: 160n,
-      uncollectedRevenue: 10n,
       capitalHistory: [
         { vaultId: 7, eventType: 'created', securitization: 100n },
         {
@@ -184,7 +183,7 @@ describe('FinancialPositions', () => {
     });
 
     expect(value).toEqual({
-      currentValue: 170n,
+      currentValue: 160n,
       investedCost: 200n,
       paidIncome: 20n,
       settledPrincipalValue: 40n,
@@ -198,7 +197,6 @@ describe('FinancialPositions', () => {
     expect(
       calculateVaultPositionValue({
         securitization: 100n,
-        uncollectedRevenue: 0n,
         capitalHistory: [
           { vaultId: 7, eventType: 'created', securitization: 100n },
           {
@@ -222,7 +220,6 @@ describe('FinancialPositions', () => {
     expect(
       calculateVaultPositionValue({
         securitization: 80n,
-        uncollectedRevenue: 0n,
         capitalHistory: [
           { vaultId: 7, eventType: 'created', securitization: 100n },
           {
@@ -249,7 +246,6 @@ describe('FinancialPositions', () => {
     expect(
       calculateVaultPositionValue({
         securitization: 60n,
-        uncollectedRevenue: 0n,
         capitalHistory: [
           { vaultId: 7, eventType: 'created', securitization: 100n },
           {
@@ -278,7 +274,6 @@ describe('FinancialPositions', () => {
     expect(
       calculateVaultPositionValue({
         securitization: 80n,
-        uncollectedRevenue: 0n,
         capitalHistory: [
           { vaultId: 7, eventType: 'created', securitization: 100n },
           { vaultId: 7, eventType: 'capitalLost', amount: 20n },
@@ -300,7 +295,6 @@ describe('FinancialPositions', () => {
     expect(
       calculateVaultPositionValue({
         securitization: 100n,
-        uncollectedRevenue: 0n,
         capitalHistory: [
           { vaultId: 7, eventType: 'created', securitization: 100n },
           { vaultId: 7, eventType: 'capitalLost', amount: 20n },
@@ -328,7 +322,6 @@ describe('FinancialPositions', () => {
     expect(
       calculateVaultPositionValue({
         securitization: 75n,
-        uncollectedRevenue: 0n,
         capitalHistory: [
           { vaultId: 7, eventType: 'created', securitization: 100n },
           { vaultId: 7, eventType: 'capitalLost', amount: 20n },
@@ -348,7 +341,6 @@ describe('FinancialPositions', () => {
 
   it('keeps closed vault capital invested until later releases complete', () => {
     const releasing = calculateVaultPositionValue({
-      uncollectedRevenue: 0n,
       capitalHistory: [
         { vaultId: 7, eventType: 'created', securitization: 100n },
         { vaultId: 7, eventType: 'closed', securitizationRemaining: 40n, securitizationReleased: 60n },
@@ -356,7 +348,6 @@ describe('FinancialPositions', () => {
       collectedRevenue: [],
     });
     const completed = calculateVaultPositionValue({
-      uncollectedRevenue: 0n,
       capitalHistory: [
         { vaultId: 7, eventType: 'created', securitization: 100n },
         { vaultId: 7, eventType: 'closed', securitizationRemaining: 40n, securitizationReleased: 60n },

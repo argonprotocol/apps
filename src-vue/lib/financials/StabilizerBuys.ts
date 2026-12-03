@@ -182,8 +182,13 @@ export function createStabilizerBuyFinancialPositions(
 
     let investedCost: bigint | undefined;
     if (returnIsComplete) investedCost = capitalFlows.reduce((sum, flow) => sum + flow.amount, 0n);
-    let currentValue = currentPrincipal;
-    if (rewardsMatch) currentValue += unpaidReward;
+    const paidIncome =
+      (hasPaidReward ? (rewards?.paidReward ?? 0n) : 0n) +
+      (rewards?.repaymentRewards ?? [])
+        .filter(reward => !collection || isBeforeCollection(reward, collection))
+        .reduce((sum, reward) => sum + reward.amount, 0n);
+    let performanceEndingCapital = currentPrincipal + settledCapitalValue + paidIncome;
+    if (rewardsMatch) performanceEndingCapital += unpaidReward;
 
     const rewardIsSettled = hasPaidReward || rewards?.awardedReward === 0n;
     const isCompleted =
@@ -206,15 +211,12 @@ export function createStabilizerBuyFinancialPositions(
         endedAt: isCompleted ? endedAt : undefined,
         capitalFlows,
         returnIsComplete,
+        performanceEndingCapital,
       },
       {
-        currentValue,
+        currentValue: currentPrincipal,
         investedCost,
-        paidIncome:
-          (hasPaidReward ? (rewards?.paidReward ?? 0n) : 0n) +
-          (rewards?.repaymentRewards ?? [])
-            .filter(reward => !collection || isBeforeCollection(reward, collection))
-            .reduce((sum, reward) => sum + reward.amount, 0n),
+        paidIncome,
         settledPrincipalValue: settledCapitalValue,
       },
     );
@@ -236,7 +238,7 @@ export function createStabilizerBuyFinancialPositions(
           lifecycle: 'held',
           returnIsComplete: false,
         },
-        { currentValue: payableReward, paidIncome: 0n },
+        { currentValue: 0n, paidIncome: 0n },
       ),
     );
   }
@@ -301,7 +303,10 @@ export function calculateStabilizerBuyReturn({
 }) {
   let projectedPosition = position;
   if (expectedReward !== undefined && position.currentValue !== undefined) {
-    projectedPosition = { ...position, currentValue: position.currentValue + expectedReward };
+    const endingCapital =
+      position.performanceEndingCapital ??
+      position.currentValue + (position.settledPrincipalValue ?? 0n) + (position.paidIncome ?? 0n);
+    projectedPosition = { ...position, performanceEndingCapital: endingCapital + expectedReward };
   }
   const result = calculatePositionReturn([projectedPosition], group);
   if (position.admissionFrame !== undefined) delete result.apy;
