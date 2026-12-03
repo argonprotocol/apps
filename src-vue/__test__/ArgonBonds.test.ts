@@ -1,3 +1,4 @@
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import { type FrameSystemEventRecord, getOfflineRegistry } from '@argonprotocol/mainchain';
 import {
   toPlain,
@@ -377,7 +378,6 @@ describe('ArgonBonds', () => {
       flexibleBonds: 1_900,
       reservedBondSpace: 0,
       replacementBonds: 0,
-      isAtBondLotLimit: false,
     };
     const readVault = vi.spyOn(Vault, 'get').mockResolvedValue(vault);
     const readBonds = vi.spyOn(TreasuryBonds, 'getVaultBondState').mockResolvedValue(bondState as any);
@@ -555,11 +555,11 @@ describe('ArgonBonds', () => {
     expect((await db.bondLotHistoryTable.fetchAll(accountId))[0]?.flexibilityHistory).toHaveLength(1);
   });
 
-  it.each([161, 162])('keeps live admission separate from frozen participation on runtime %s', async spec => {
-    const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
-    if (spec !== 162) {
+  it.each([162, 163])('keeps live admission separate from frozen participation on runtime %s', async spec => {
+    const registry = spec === 163 ? getOfflineRegistry() : new TypeRegistry();
+    if (spec !== 163) {
       registry.setMetadata(
-        new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1]),
+        new Metadata(registry, JSON.parse((await readRuntimeSource('1.7.0')).metadataSource!).result),
       );
     }
     const runtimeVault = registry.createType('ArgonPrimitivesVault', {
@@ -578,7 +578,6 @@ describe('ArgonBonds', () => {
       displacedFlexibleBonds: 0,
       lockedFrameTerms: { flexibleBonds: 900, displacedFlexibleBonds: 0 },
     });
-    let totalLots = 2;
     let vaultUnavailable = true;
     let retryVaultReads = 0;
     const lots = new Map([
@@ -615,7 +614,6 @@ describe('ArgonBonds', () => {
           percentForVaultPool: new BigNumber(0.51),
           percentForArgonBondPool: new BigNumber(0.49),
           minimumArgonsPerContributor: 100_000_000n,
-          maxArgonBondLots: 4,
         },
       },
       query: {
@@ -629,7 +627,6 @@ describe('ArgonBonds', () => {
             }
             return toPlain(currentBondState);
           },
-          totalArgonBondLots: async () => totalLots,
           bondLotIdsByVault: {
             keys: async (vaultId: number) => (vaultId === 4 ? [...lots.keys()].map(id => ({ args: [4, id] })) : []),
           },
@@ -738,7 +735,6 @@ describe('ArgonBonds', () => {
         }),
       ),
     );
-    totalLots = 3;
     currentBondState = registry.createType('PalletTreasuryVaultBondState', {
       regularBonds: 1000,
       flexibleBonds: 900,
@@ -765,10 +761,7 @@ describe('ArgonBonds', () => {
     expect(argonBonds.availableBondSpace(vault)).toBe(1_000_000_000n);
     expect(argonBonds.getVaultBonds(7).isLoaded).toBe(true);
 
-    totalLots = 4;
     marketEvent = { section: 'treasury', method: 'BondLotPurchased', data: { vaultId: 7, accountId } };
-    onBestBlocks!([{ blockNumber: 102, blockHash: '0x102', frameId: 10 } as IBlockHeaderInfo]);
-    await vi.waitFor(() => expect(argonBonds.availableBondSpace(vault)).toBe(0n));
 
     // The next best notification can arrive while an older block's events are
     // still loading. A same-height replacement must win for both market and lots.
@@ -783,7 +776,6 @@ describe('ArgonBonds', () => {
         treasury: {
           ...client.query.treasury,
           bondLotsByVault: async () => toPlain(olderBondState),
-          totalArgonBondLots: async () => 4,
           bondLotIdsByVault: { keys: async () => [...olderLots.keys()].map(id => ({ args: [4, id] })) },
           bondLotIdsByAccount: { keys: async () => [...olderLots.keys()].map(id => ({ args: [accountId, id] })) },
           bondLotById: { multi: async (ids: number[]) => ids.map(id => olderLots.get(id)) },
@@ -792,7 +784,6 @@ describe('ArgonBonds', () => {
     };
     onBestBlocks!([{ blockNumber: 103, blockHash: '0x103a', frameId: 10 } as IBlockHeaderInfo]);
     lots.delete(3);
-    totalLots = 2;
     currentBondState = registry.createType('PalletTreasuryVaultBondState', {
       regularBonds: 100,
       flexibleBonds: 900,
@@ -800,8 +791,10 @@ describe('ArgonBonds', () => {
       lockedFrameTerms: { flexibleBonds: 900, displacedFlexibleBonds: 0 },
     });
     onBestBlocks!([{ blockNumber: 103, blockHash: '0x103b', frameId: 10 } as IBlockHeaderInfo]);
-    await vi.waitFor(() => expect(argonBonds.availableBondSpace(vault)).toBe(1_900_000_000n));
-    expect(argonBonds.data.bondLots.map(lot => lot.id)).toEqual([1, 2]);
+    await vi.waitFor(() => {
+      expect(argonBonds.availableBondSpace(vault)).toBe(1_900_000_000n);
+      expect(argonBonds.data.bondLots.map(lot => lot.id)).toEqual([1, 2]);
+    });
     olderEvents.resolve();
     await olderSnapshotRead.promise;
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -867,7 +860,6 @@ describe('ArgonBonds', () => {
                   regularBondLots: [{ bondLotId: vaultId, bonds }],
                 }),
               ),
-            totalArgonBondLots: async () => 2,
             bondLotIdsByVault: { keys: async (vaultId: number) => [{ args: [vaultId, vaultId] }] },
             bondLotIdsByAccount: { keys: async () => [4, 7].map(id => ({ args: [accountId, id] })) },
             bondLotById: {

@@ -553,6 +553,7 @@ export function setupAppScenario({
       capital: {
         frameId: 0,
         totalActiveBonds: 0n,
+        quantities: { bonds: 0n, stakes: 0n, fissionLiquidity: 0n },
         totalSecuritization: 0n,
         targetSecuritization: 0n,
         vaultSecuritizationPositions: {},

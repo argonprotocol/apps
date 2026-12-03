@@ -116,7 +116,6 @@ export function setupVaultingPortfolioScenario() {
     reservedBondSpace: 0,
     replacementBonds: 0,
     minimumPurchaseBonds: 100,
-    isAtBondLotLimit: false,
     currentFrame: {
       frameId: currentFrameId,
       vaultBonds: 870,

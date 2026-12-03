@@ -517,7 +517,6 @@ export class ArgonBonds {
       reservedBondSpace: 0,
       replacementBonds: 0,
       minimumPurchaseBonds: 1,
-      isAtBondLotLimit: false,
       currentFrame: {
         frameId: 0,
         vaultBonds: 0,

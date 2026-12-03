@@ -233,14 +233,7 @@ export class TreasuryBonds {
       configuredMinimumMicrounits: constants.minimumArgonsPerContributor,
       replacementBonds,
     });
-    let isAtBondLotLimit = false;
-    const maxArgonBondLots =
-      'maxArgonBondLots' in client.consts.treasury ? client.consts.treasury.maxArgonBondLots : undefined;
-    if (maxArgonBondLots !== undefined) {
-      isAtBondLotLimit = ((await client.query.treasury.totalArgonBondLots()) ?? 0) >= maxArgonBondLots;
-    }
-
-    return { ...state, bondLots, replacementBonds, minimumPurchaseBonds, isAtBondLotLimit };
+    return { ...state, bondLots, replacementBonds, minimumPurchaseBonds };
   }
 
   public static availableBondSpace({
@@ -252,12 +245,12 @@ export class TreasuryBonds {
     capacityMicrogons: bigint;
     bondState?: Pick<
       Awaited<ReturnType<typeof TreasuryBonds.getVaultBondState>>,
-      'regularBonds' | 'flexibleBonds' | 'reservedBondSpace' | 'replacementBonds' | 'isAtBondLotLimit'
+      'regularBonds' | 'flexibleBonds' | 'reservedBondSpace' | 'replacementBonds'
     >;
     vault?: Vault;
     preserveFlexibleBonds?: boolean;
   }): bigint {
-    if (vault?.isClosed || bondState?.isAtBondLotLimit) return 0n;
+    if (vault?.isClosed) return 0n;
     const bondCapacity = TreasuryBonds.getBondPurchaseCapacity(capacityMicrogons);
     if (bondCapacity === 0) return 0n;
     const regularBonds = bondState?.regularBonds ?? 0;

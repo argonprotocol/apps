@@ -49,10 +49,6 @@ export const WalletBelowMinimum: Story = {
   beforeEach: () => setupBondPurchaseScenario('belowMinimum'),
 };
 
-export const NetworkLotLimit: Story = {
-  beforeEach: () => setupBondPurchaseScenario('lotLimit'),
-};
-
 export const PendingWithdrawalLimitsPurchase: Story = {
   beforeEach: () => setupBondPurchaseScenario('withdrawalLimited'),
 };

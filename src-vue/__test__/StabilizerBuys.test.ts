@@ -1,6 +1,6 @@
 import { maxUint128, toHex } from 'viem';
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
-import { getBundledMetadata } from '@argonprotocol/runtime-client';
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import { createTypedEventEmitter, type BlockWatch, type IBlockHeaderInfo } from '@argonprotocol/apps-core';
 import { decorateStorage, decorateExtrinsics } from '@polkadot/types/metadata/decorate';
 import { Metadata, TypeRegistry } from '@polkadot/types';
@@ -9,12 +9,10 @@ import { expect, it, vi } from 'vitest';
 import { StabilizerBuys } from '../lib/StabilizerBuys.ts';
 import { createTestDb } from './helpers/db.ts';
 
-it.each([161, 162])('preserves the purchase snapshot through failed refresh and restart on runtime %s', async spec => {
-  const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
-  if (spec !== 162) {
-    registry.setMetadata(
-      new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1]),
-    );
+it.each([162, 163])('preserves the purchase snapshot through failed refresh and restart on runtime %s', async spec => {
+  const registry = spec === 163 ? getOfflineRegistry() : new TypeRegistry();
+  if (spec !== 163) {
+    registry.setMetadata(new Metadata(registry, JSON.parse((await readRuntimeSource('1.7.0')).metadataSource!).result));
   }
   const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
   const storage = decorateStorage(registry, metadata.asLatest, metadata.version);
@@ -47,13 +45,6 @@ it.each([161, 162])('preserves the purchase snapshot through failed refresh and 
           }),
       },
       stabilizerBuys: {
-        payoutStateByAccount: async () => {
-          if (spec !== 161) return;
-          return registry.createType('PalletStabilizerBuysAccountPayoutState', {
-            payableReward,
-            nextPayoutFrame: null,
-          });
-        },
         liquidRepaysByAccountAndGatewayNonce: Object.assign(() => undefined, { entries: async () => [] }),
         bidsByAuction: Object.assign(() => undefined, {
           entries: async () => {
@@ -211,53 +202,5 @@ it.each([161, 162])('preserves the purchase snapshot through failed refresh and 
   } finally {
     await buys.close();
     await restarted?.close();
-  }
-});
-
-it('shows an upgrade requirement for an absent pallet and becomes available after the runtime changes', async () => {
-  const registry = getOfflineRegistry();
-  const block = { blockNumber: 10, blockHash: '0x10', tick: 100 } as IBlockHeaderInfo;
-  const events = createTypedEventEmitter<{ finalized: (blocks: [IBlockHeaderInfo]) => void }>();
-  let upgraded = false;
-  const blockWatch = {
-    start: async () => undefined,
-    finalizedBlockHeader: block,
-    events,
-    getApi: async () => {
-      const miningSlot = { nextFrameId: async () => registry.createType('u64', 14) };
-      if (!upgraded) return { registry, query: { miningSlot } };
-
-      return {
-        registry,
-        query: {
-          miningSlot,
-          treasuryPositions: {
-            positionsByAccount: async () => registry.createType('PalletTreasuryPositionsPosition'),
-          },
-          stabilizerBuys: {
-            buysByAccountAndFrame: Object.assign(() => undefined, { entries: async () => [] }),
-            liquidRepaysByAccountAndGatewayNonce: Object.assign(() => undefined, { entries: async () => [] }),
-            nextSettlementFrameByAccount: async () => registry.createType('Option<u64>'),
-          },
-        },
-      };
-    },
-  } as unknown as BlockWatch;
-  blockWatch.getEvents = async () => [];
-  const buys = new StabilizerBuys(blockWatch, registry.createType('AccountId32').toString(), createTestDb());
-
-  try {
-    await buys.load();
-    expect(buys.data.isLoaded).toBe(true);
-    expect(buys.data.isAvailable).toBe(false);
-    expect(buys.data.error).toContain('runtime upgrade');
-
-    upgraded = true;
-    events.emit('finalized', [{ ...block, blockNumber: 11 }]);
-    await vi.waitFor(() => expect(buys.data.isAvailable).toBe(true));
-    expect(buys.data.positions).toEqual([]);
-    expect(buys.data.error).toBeUndefined();
-  } finally {
-    await buys.close();
   }
 });

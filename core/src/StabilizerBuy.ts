@@ -5,7 +5,6 @@ import { toArgonAccountIdHex } from './Ethereum.js';
 import { GenericCall } from '@polkadot/types/generic';
 import { Vec } from '@polkadot/types-codec';
 import type { ArgonClient, ArgonCurrentQueryClient } from './MainchainClients.js';
-import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 import BigNumber from 'bignumber.js';
 import { bigNumberToBigInt } from './utils.js';
 import { BitcoinLock } from './BitcoinLock.js';
@@ -24,13 +23,6 @@ export interface IStabilizerBuyBid {
   matchingBasis: bigint;
   requestedReward: bigint;
   fundingEstimate: bigint;
-}
-
-export class StabilizerBuysUnavailableError extends Error {
-  constructor() {
-    super('Stabilizer Buys requires an Argon runtime upgrade.');
-    this.name = 'StabilizerBuysUnavailableError';
-  }
 }
 
 /** One account's held principal and requested reward in an admission-frame auction. */
@@ -70,11 +62,8 @@ export class StabilizerBuy {
       this.getPayoutState(client, account),
       client.query.stabilizerBuys.liquidRepaysByAccountAndGatewayNonce.entries(account),
     ]);
-    if (!entries) throw new StabilizerBuysUnavailableError();
-    if (!buys) throw new StabilizerBuysUnavailableError();
-
     const liquidRepayments: LiquidRepayment[] = [];
-    for (const [key, repayment] of repaymentEntries ?? []) {
+    for (const [key, repayment] of repaymentEntries) {
       if (!repayment) continue;
       const liquidRepayment: LiquidRepayment = { ...repayment, gatewayActivityNonce: BigInt(key.args[1]) };
       try {
@@ -103,23 +92,18 @@ export class StabilizerBuy {
   }
 
   public static async getPayoutState(client: ArgonCurrentQueryClient, account: string) {
-    const payout = await client.query.stabilizerBuys.payoutStateByAccount(account);
-    if (payout) return payout;
-
     const [position, nextPayoutFrame] = await Promise.all([
       client.query.treasuryPositions.positionsByAccount(account),
       client.query.stabilizerBuys.nextSettlementFrameByAccount(account),
     ]);
     return {
-      payableReward: position && 'collectAccrued' in position ? position.collectAccrued.stabilizerBuyEarnings : 0n,
+      payableReward: position?.collectAccrued.stabilizerBuyEarnings ?? 0n,
       nextPayoutFrame,
     };
   }
 
   public static async getBids(client: ArgonCurrentQueryClient, admissionFrame: number) {
     const entries = await client.query.stabilizerBuys.bidsByAuction.entries(BigInt(admissionFrame));
-    if (!entries) throw new StabilizerBuysUnavailableError();
-
     return entries.map(([key]) => {
       const [rate, amountRank] = key.args[1];
       return {
@@ -194,7 +178,6 @@ export class StabilizerBuy {
       client.query.stabilizerBuys.auctionAllocationQueue.keys(),
       Promise.all(admissionFrames.map(async frame => client.query.stabilizerBuys.auctions(frame))),
     ]);
-    if (!queued) throw new StabilizerBuysUnavailableError();
     const pendingFrames = new Set(queued.map(key => Number(BigInt(key.args[0].orderedId))));
     const settled = new Map<number, Auction>();
     for (const [index, auction] of auctions.entries()) {
@@ -213,17 +196,9 @@ export class StabilizerBuy {
     rewardPercent: number;
   }) {
     const { client, account, admissionFrame, rewardPercent } = args;
-    const transactions = client.tx as typeof client.tx | PreviousRuntimeSpec.Transactions<'promise'>;
-    if (!('stabilizerBuys' in transactions) || !transactions.stabilizerBuys?.bid) {
-      throw new StabilizerBuysUnavailableError();
-    }
-
     const header = await client.rpc.chain.getHeader();
     const snapshot = runtimeClient(await client.raw.at(header.hash));
     const nextFrameId = await snapshot.query.miningSlot.nextFrameId();
-    if (nextFrameId === null)
-      throw new Error('The current admission frame is unavailable; retry once the chain updates.');
-
     const { positions } = await StabilizerBuy.getForAccount(snapshot, account);
     const position = positions.find(position => position.admissionFrame === admissionFrame);
     if (!position) throw new Error('No held purchase exists for this account and admission frame.');
@@ -235,7 +210,7 @@ export class StabilizerBuy {
     });
     if (error) throw new Error(error);
 
-    return transactions.stabilizerBuys.bid(admissionFrame, rewardPercent);
+    return client.tx.stabilizerBuys.bid(admissionFrame, rewardPercent);
   }
 
   /** Fee preview does not require a held purchase or an open bid window. */
@@ -245,12 +220,7 @@ export class StabilizerBuy {
     admissionFrame,
     rewardPercent,
   }: Parameters<typeof StabilizerBuy.buildBidTx>[0]): Promise<bigint> {
-    const transactions = client.tx as typeof client.tx | PreviousRuntimeSpec.Transactions<'promise'>;
-    if (!('stabilizerBuys' in transactions) || !transactions.stabilizerBuys?.bid) {
-      throw new StabilizerBuysUnavailableError();
-    }
-
-    const fee = await transactions.stabilizerBuys.bid(admissionFrame, rewardPercent).paymentInfo(account);
+    const fee = await client.tx.stabilizerBuys.bid(admissionFrame, rewardPercent).paymentInfo(account);
     return fee.partialFee.toBigInt();
   }
 

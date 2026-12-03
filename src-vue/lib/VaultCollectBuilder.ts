@@ -259,7 +259,7 @@ export class VaultCollectBuilder {
         ...bitcoinTxs,
       ];
       if (shouldCollectRevenue) {
-        txs.push(TreasuryPositions.buildCollectTx(client, { vaultId }));
+        txs.push(TreasuryPositions.buildCollectTx(client));
       }
       return {
         txs,
