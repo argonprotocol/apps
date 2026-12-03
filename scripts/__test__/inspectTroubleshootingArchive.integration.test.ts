@@ -77,6 +77,63 @@ describe('troubleshooting archive inspector', { tags: ['no-argon-network'] }, ()
     expect((await readdir(directory)).sort()).toEqual(['source', 'support.tar.gz']);
   });
 
+  it('rejects a gzip archive with a truncated trailer', async () => {
+    const directory = await temporaryDirectory();
+    const archive = Path.join(directory, 'support.tar.gz');
+    await tar.create({ file: archive, gzip: true }, [new tar.WriteEntry({ path: 'diagnostics.log' }, 'diagnostics')]);
+    const contents = await readFile(archive);
+    await writeFile(archive, contents.subarray(0, -4));
+
+    const result = spawnSync('yarn', ['troubleshoot:inspect', archive], { encoding: 'utf8' });
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('unexpected end of file');
+  });
+
+  it('rejects a TAR with a second archive after its end marker', async () => {
+    const directory = await temporaryDirectory();
+    const archive = Path.join(directory, 'support.tar');
+    const additional = Path.join(directory, 'additional.tar');
+    await tar.create({ file: archive }, [new tar.WriteEntry({ path: 'diagnostics.log' }, 'diagnostics')]);
+    await tar.create({ file: additional }, [new tar.WriteEntry({ path: 'additional.log' }, 'more diagnostics')]);
+    await writeFile(archive, Buffer.concat([await readFile(archive), await readFile(additional)]));
+
+    const result = spawnSync('yarn', ['troubleshoot:inspect', archive], { encoding: 'utf8' });
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('nonzero data after the end of the archive');
+  });
+
+  it.each(['ExtendedHeader', 'NextFileHasLongPath'] as const)('rejects oversized %s metadata', async type => {
+    const directory = await temporaryDirectory();
+    const archive = Path.join(directory, 'support.tar');
+    const metadata = Buffer.alloc(65 * 1024);
+    const header = Buffer.alloc(512);
+    new tar.Header({ path: 'metadata', type, size: metadata.length }).encode(header);
+    await tar.create({ file: archive }, [new tar.WriteEntry({ path: 'diagnostics.log' }, 'diagnostics')]);
+    await writeFile(archive, Buffer.concat([header, metadata, await readFile(archive)]));
+
+    const result = spawnSync('yarn', ['troubleshoot:inspect', archive], { encoding: 'utf8' });
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('PAX header is larger than 65536 bytes');
+  });
+
+  it('reports an unsupported TAR entry instead of silently skipping it', async () => {
+    const directory = await temporaryDirectory();
+    const archive = Path.join(directory, 'support.tar');
+    const header = Buffer.alloc(512);
+    new tar.Header({ path: 'volume', type: 'TapeVolumeHeader', size: 0 }).encode(header);
+    await tar.create({ file: archive }, [new tar.WriteEntry({ path: 'diagnostics.log' }, 'diagnostics')]);
+    await writeFile(archive, Buffer.concat([header, await readFile(archive)]));
+
+    const result = spawnSync('yarn', ['troubleshoot:inspect', archive], { encoding: 'utf8' });
+
+    expect(result.status).toBe(2);
+    expect(result.stdout).toContain('REJECTED: "volume" (0 bytes) (non-regular archive entry)');
+    expect(result.stdout).toContain('SAFE: "diagnostics.log"');
+  });
+
   it('reports GNU long-path TAR bundles without extracting them on the host', async () => {
     const directory = await temporaryDirectory();
     const source = Path.join(directory, 'source');
