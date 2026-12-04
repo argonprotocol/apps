@@ -115,12 +115,12 @@
             <PurchaseStatus v-else :status="pendingBuy.status" />
           </span>
           <span v-else />
-          <span v-if="!pendingBuy && returns?.apy !== undefined" class="text-right">
+          <span v-if="!pendingBuy && returns" class="text-right">
             <template v-if="isBiddingUpcoming && !paydowns.length">
-              <Returns :returns="returns" metric="APY" :hideDecimalsAt="10" :showLabel="false" />
-              savings APY
+              <Returns :returns="returns" :hideDecimalsAt="10" :showLabel="false" />
+              savings {{ config.returnMetric }}
             </template>
-            <Returns v-else :returns="returns" metric="APY" :hideDecimalsAt="10" />
+            <Returns v-else :returns="returns" :hideDecimalsAt="10" />
           </span>
         </div>
         <ProgressBar
@@ -152,6 +152,7 @@ import PurchaseStatus from './PurchaseStatus.vue';
 import numeral, { createNumeralHelpers } from '../../../lib/numeral.ts';
 import Returns from '../../../components/Returns.vue';
 import { getCurrency } from '../../../stores/currency.ts';
+import { getConfig } from '../../../stores/config.ts';
 import { StabilizerBuys } from '../../../lib/StabilizerBuys.ts';
 
 const props = withDefaults(
@@ -173,6 +174,7 @@ const props = withDefaults(
 );
 
 const currency = getCurrency();
+const config = getConfig();
 const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const paydowns = computed(() => props.buys.filter(buy => StabilizerBuys.getRequestedLiquidId(buy) !== undefined));

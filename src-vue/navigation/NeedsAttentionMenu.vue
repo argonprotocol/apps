@@ -63,14 +63,17 @@
                 <div>
                   Your {{ attention.stabilizerBid.bid.latestBid }}% bid currently qualifies for an estimated
                   <strong>
-                    ₳{{ microgonToArgonNm(attention.stabilizerBid.bid.fundingEstimate).format('0,0.00') }}
+                    {{ currency.symbol
+                    }}{{ microgonToMoneyNm(attention.stabilizerBid.bid.fundingEstimate).format('0,0.00') }}
                   </strong>
-                  of ₳{{ microgonToArgonNm(attention.stabilizerBid.bid.requestedReward).format('0,0.00') }} in bonuses.
+                  of {{ currency.symbol
+                  }}{{ microgonToMoneyNm(attention.stabilizerBid.bid.requestedReward).format('0,0.00') }} in bonuses.
                 </div>
                 <div class="mt-1">A smaller percentage can move your bid ahead.</div>
               </template>
               <template v-else>
-                You have ₳{{ microgonToArgonNm(attention.stabilizerBid.position.purchase.principal).format('0,0.00') }}
+                You have {{ currency.symbol
+                }}{{ microgonToMoneyNm(attention.stabilizerBid.position.purchase.principal).format('0,0.00') }}
                 in held buys. Submit your first bid to qualify for a bonus.
               </template>
             </template>
@@ -97,7 +100,8 @@ import { useAttention, openStabilizerBuyNotice } from '../stores/attention.ts';
 import type { IStabilizerBuyOpportunity } from '../interfaces/IStabilizerBuyPurchase.ts';
 
 const attention = useAttention();
-const { microgonToArgonNm } = createNumeralHelpers(getCurrency());
+const currency = getCurrency();
+const { microgonToMoneyNm, microgonToArgonNm } = createNumeralHelpers(currency);
 const emit = defineEmits<{ close: [] }>();
 const props = defineProps<{ isOpen: boolean }>();
 

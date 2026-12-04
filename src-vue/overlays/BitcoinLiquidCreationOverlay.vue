@@ -375,7 +375,7 @@
             <div class="w-1/3 px-3">
               <header class="text-sm font-bold opacity-40">PROJECTED EARNINGS</header>
               <div class="text-argon-600 py-1 text-3xl font-bold">
-                +{{ argonSymbol }}{{ microgonToArgonNm(projectedEarningsMicrogons).format('0,0.00') }}
+                +{{ currency.symbol }}{{ microgonToMoneyNm(projectedEarningsMicrogons).format('0,0.00') }}
               </div>
               <div class="text-sm font-light opacity-80">Modeled Over One Year</div>
             </div>
@@ -512,7 +512,7 @@ const myVault = getMyVault();
 const wallets = useWallets();
 const vaultingStats = useVaultingStats();
 
-const { microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
 const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
 
 const selectedVaultIds = Vue.ref([...props.state.selectedVaultIds]);

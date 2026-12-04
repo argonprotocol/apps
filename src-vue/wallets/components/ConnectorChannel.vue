@@ -348,19 +348,19 @@
                         <span class="grow">Cosigner guarantee fee</span>
                         <span v-if="coverageCouponCreditMicrogons">
                           <span class="mr-1 line-through">
-                            {{ argonSymbol
+                            {{ currency.symbol
                             }}{{
-                              microgonToArgonNm(coverageFeeMicrogons + coverageCouponCreditMicrogons).format('0,0.00')
+                              microgonToMoneyNm(coverageFeeMicrogons + coverageCouponCreditMicrogons).format('0,0.00')
                             }}
                           </span>
-                          {{ argonSymbol }}{{ microgonToArgonNm(coverageFeeMicrogons).format('0,0.00') }}
+                          {{ currency.symbol }}{{ microgonToMoneyNm(coverageFeeMicrogons).format('0,0.00') }}
                         </span>
                         <span v-else>
-                          {{ argonSymbol }}{{ microgonToArgonNm(coverageFeeMicrogons).format('0,0.00') }}
+                          {{ currency.symbol }}{{ microgonToMoneyNm(coverageFeeMicrogons).format('0,0.00') }}
                         </span>
                       </div>
                       <div v-if="coverageCouponCreditMicrogons" class="pb-2 text-xs text-slate-500">
-                        {{ argonSymbol }}{{ microgonToArgonNm(coverageCouponCreditMicrogons).format('0,0.00') }} gift
+                        {{ currency.symbol }}{{ microgonToMoneyNm(coverageCouponCreditMicrogons).format('0,0.00') }} gift
                         from
                         {{ upstreamOperatorName }}
                       </div>
@@ -676,8 +676,8 @@
                   <SliderThumb class="block h-6 w-6 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none" />
                 </SliderRoot>
                 <div class="mt-1 flex justify-between text-xs text-stone-400">
-                  <span>{{ currency.symbol }}0</span>
-                  <span>{{ currency.symbol }}{{ microgonToArgonNm(maxValue).format('0,0.[00]') }}</span>
+                  <span>{{ argonSymbol }}0</span>
+                  <span>{{ argonSymbol }}{{ microgonToArgonNm(maxValue).format('0,0.[00]') }}</span>
                 </div>
               </div>
               <div v-if="!isOwnedDefaultVault" class="mt-6 flex flex-col gap-x-3">
@@ -691,24 +691,24 @@
                       <template v-if="isVaultOperator">Waived</template>
                       <template v-else-if="channelCouponCreditMicrogons">
                         <span class="mr-1 line-through">
-                          {{ argonSymbol }}{{ microgonToArgonNm(fullChannelFeeMicrogons).format('0,0.00') }}
+                          {{ currency.symbol }}{{ microgonToMoneyNm(fullChannelFeeMicrogons).format('0,0.00') }}
                         </span>
-                        {{ argonSymbol }}{{ microgonToArgonNm(channelFeeMicrogons).format('0,0.00') }}
+                        {{ currency.symbol }}{{ microgonToMoneyNm(channelFeeMicrogons).format('0,0.00') }}
                       </template>
                       <template v-else>
-                        {{ argonSymbol }}{{ microgonToArgonNm(channelFeeMicrogons).format('0,0.00') }}
+                        {{ currency.symbol }}{{ microgonToMoneyNm(channelFeeMicrogons).format('0,0.00') }}
                       </template>
                     </div>
                   </div>
                   <div v-if="channelCouponCreditMicrogons" class="pb-2 text-xs text-slate-500">
-                    {{ argonSymbol }}{{ microgonToArgonNm(channelCouponCreditMicrogons).format('0,0.00') }} fee waiver
+                    {{ currency.symbol }}{{ microgonToMoneyNm(channelCouponCreditMicrogons).format('0,0.00') }} fee waiver
                     from {{ couponProviderLabel }}
                   </div>
                   <div v-if="channelCostPreview" class="flex border-t border-gray-300 py-2">
                     <div class="grow">Network Fee (estimated)</div>
                     <div>
-                      {{ argonSymbol
-                      }}{{ microgonToArgonNm(channelCostPreview.txFeePlusTip).format('0,0.00', Math.ceil) }}
+                      {{ currency.symbol
+                      }}{{ microgonToMoneyNm(channelCostPreview.txFeePlusTip).format('0,0.00', Math.ceil) }}
                     </div>
                   </div>
                   <div v-if="channelCostError" class="py-2 text-xs text-amber-700">
@@ -870,7 +870,7 @@ const { bitcoinLockResecuritize, bitcoinLockCreate } = getBitcoinTransactionOper
 const walletKeys = getWalletKeys();
 const miningFrames = getMiningFrames();
 
-const { microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
 const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
 
 const treasuryCertificationFundingSatoshis = Vue.computed(() => {

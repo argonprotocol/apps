@@ -678,6 +678,6 @@ async function refreshArgonFeeQuote(runId: number): Promise<void> {
 
 function formatArgon(microgons: bigint): string {
   const value = Math.abs(microgonToArgonNm(microgons)._value);
-  return `${currency.symbol}${microgonToArgonNm(microgons).format(value > 0 && value < 0.01 ? '0,0.[000000]' : '0,0.00')}`;
+  return `${currency.recordsByKey.ARGN.symbol}${microgonToArgonNm(microgons).format(value > 0 && value < 0.01 ? '0,0.[000000]' : '0,0.00')}`;
 }
 </script>

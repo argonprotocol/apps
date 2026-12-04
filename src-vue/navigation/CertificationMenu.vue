@@ -219,7 +219,7 @@ import {
   PopoverRoot,
 } from 'reka-ui';
 import { XMarkIcon } from '@heroicons/vue/24/outline';
-import { MICROGONS_PER_ARGON, NetworkConfig, BitcoinLock } from '@argonprotocol/apps-core';
+import { NetworkConfig, BitcoinLock } from '@argonprotocol/apps-core';
 
 import basicEmitter from '../emitters/basicEmitter.ts';
 import { getConfig } from '../stores/config.ts';
@@ -245,7 +245,7 @@ const emit = defineEmits<{
   close: [];
 }>();
 
-const { microgonToArgonNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const rootRef = Vue.ref<HTMLElement>();
 const isOpen = Vue.ref(false);
@@ -321,7 +321,7 @@ const upstreamOperatorName = Vue.computed(() => {
   return config.upstreamOperator?.name || 'your upstream operator';
 });
 const operationalActivationRewardLabel = Vue.computed(() => {
-  return formatArgon(controller.rewardConfig.operationalActivationReward);
+  return microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).formatCurrency(currency.symbol);
 });
 
 const checklistDescription = Vue.computed(() => {
@@ -442,11 +442,6 @@ Vue.watch(isCertificationMenuVisible, isVisible => {
 
   isOpen.value = false;
 });
-
-function formatArgon(amount: bigint) {
-  const wholeArgon = BigInt(MICROGONS_PER_ARGON);
-  return `₳${microgonToArgonNm(amount).format(amount % wholeArgon === 0n ? '0,0' : '0,0.00')}`;
-}
 
 defineExpose({
   $el: rootRef,

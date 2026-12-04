@@ -3,12 +3,12 @@
     <div v-if="!isProcessing" class="space-y-4">
       <div class="px-5 pt-2 pb-1">
         <div class="text-base leading-6 text-slate-700">
-          Your completed Argon Operational Certification has earned you ₳{{
-            microgonToArgonNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]')
-          }}
+          Your completed Argon Operational Certification has earned you {{ currency.symbol
+          }}{{ microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]') }}
           ready to claim from the Argon Treasury.*
           <template v-if="hasTreasuryReserveShortfall && claimableNow !== undefined">
-            The Argon Treasury currently has ₳{{ microgonToArgonNm(claimableNow).format('0,0.[00]') }}
+            The Argon Treasury currently has {{ currency.symbol
+            }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }}
             available to claim. More funds will be available after the next Mining Auction completes
             <template v-if="nextReserveRefreshAt">
               <CountdownClock :time="nextReserveRefreshAt" v-slot="{ days, hours, minutes, seconds, isFinished }">
@@ -69,7 +69,9 @@
           @click="activateAndClaimReward"
         >
           <template v-if="claimableNow === undefined">Activate and Claim Reward</template>
-          <template v-else>Activate and Claim ₳{{ microgonToArgonNm(claimableNow).format('0,0.[00]') }}</template>
+          <template v-else>
+            Activate and Claim {{ currency.symbol }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }}
+          </template>
         </button>
       </div>
     </div>
@@ -152,7 +154,7 @@ const wallets = useWallets();
 const walletKeys = getWalletKeys();
 const transactionTracker = getTransactionTracker();
 
-const { microgonToArgonNm } = createNumeralHelpers(currency);
+const { microgonToArgonNm, microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const treasuryReserves = Vue.ref<bigint>();
 const claimableNow = Vue.ref<bigint>();

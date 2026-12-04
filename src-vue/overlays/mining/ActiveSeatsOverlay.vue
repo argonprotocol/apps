@@ -40,7 +40,7 @@
                 <tr class="border-b border-slate-200 last:border-b-0" tabindex="0">
                   <td class="py-3 font-bold">{{ row.seat.id }}</td>
                   <td class="py-3 text-right font-mono">
-                    {{ microgonToArgonNm(row.seat.miner?.bidAmount ?? 0n).format('0,0.00') }} ARGN
+                    {{ microgonToMoneyNm(row.seat.miner?.bidAmount ?? 0n).formatCurrency(currency.symbol) }}
                   </td>
                   <td class="py-3 text-right font-mono">
                     <template v-if="row.tooltipStats">
@@ -144,7 +144,7 @@ const mining = getMining();
 const miningFrames = getMiningFrames();
 const myMiningSeats = getMyMiningSeats();
 const wallets = useWallets();
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 const ourBidAddresses = new Set<string>();
 const floatingZIndex = useTopOverlayFloatingZIndex();
 const seats = Vue.ref<IActiveMiningSeatRow[]>([]);

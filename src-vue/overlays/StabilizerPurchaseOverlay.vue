@@ -285,12 +285,9 @@
             <template v-else>part of a Liquid</template>
             and
             <strong v-if="purchaseProjections?.withLiquid">
-              earn up to ₳{{
-                microgonToArgonNm(purchaseProjections.withLiquid.liquidRepaymentBonus).format('0,0.[00]')
-              }}
-              extra in bonuses (+{{
-                numeral(purchaseProjections.withLiquid.liquidRepaymentBonusApy).format('0,0.[0]')
-              }}% APY).
+              earn up to {{ currency.symbol
+              }}{{ microgonToMoneyNm(purchaseProjections.withLiquid.liquidRepaymentBonus).format('0,0.[00]') }} extra in
+              bonuses (+{{ numeral(purchaseProjections.withLiquid.liquidRepaymentBonusApy).format('0,0.[0]') }}% APY).
             </strong>
             <template v-else>earn an extra repayment bonus.</template>
             You’ll pay down using the most favorable rate over the next {{ holdingPeriodDays }} days and keep the rest
@@ -401,8 +398,8 @@
             <div class="text-argon-600 py-1 text-3xl font-bold">
               <!-- prettier-ignore -->
               <template v-if="hasCurrentQuote && purchaseProjection">
-                {{ numeral(formatUnits(purchaseProjection.earnings.min, 6)).formatCurrency('₳', 1) }}<template v-if="purchaseProjection.earnings.max !== purchaseProjection.earnings.min">–{{
-                  numeral(formatUnits(purchaseProjection.earnings.max, 6)).formatCurrency('₳', 1)
+                {{ microgonToMoneyNm(purchaseProjection.earnings.min).formatCurrency(currency.symbol, 1) }}<template v-if="purchaseProjection.earnings.max !== purchaseProjection.earnings.min">–{{
+                  microgonToMoneyNm(purchaseProjection.earnings.max).formatCurrency(currency.symbol, 1)
                 }}</template>
               </template>
               <template v-else>--</template>
@@ -651,7 +648,7 @@ const walletKeys = getWalletKeys();
 
 const currency = getCurrency();
 const bitcoinLocks = getBitcoinLocks();
-const { satToBtcNm, microgonToArgonNm } = createNumeralHelpers(currency);
+const { satToBtcNm, microgonToArgonNm, microgonToMoneyNm } = createNumeralHelpers(currency);
 const isLiquidAttachmentOpen = ref(false);
 const selectedLiquidId = ref(props.initialLiquidId);
 const selectedLiquid = computed(() => props.liquids.find(liquid => liquid.liquidId === selectedLiquidId.value));

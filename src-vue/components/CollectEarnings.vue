@@ -7,11 +7,12 @@
           <Tooltip :asChild="true">
             <span tabindex="0" class="cursor-help">
               <template v-if="getArgonValue(collectCategories) !== undefined">
-                ₳{{
-                  microgonToArgonNm(getArgonValue(collectCategories)!).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00')
+                {{ currency.symbol
+                }}{{
+                  microgonToMoneyNm(getArgonValue(collectCategories)!).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00')
                 }}
               </template>
-              <template v-else>₳--</template>
+              <template v-else>{{ currency.symbol }}--</template>
             </span>
             <template #content>
               <div>{{ microgonToArgonNm(totalCollectArgons(amounts)).format('0,0.[000000]') }} ARGN</div>
@@ -84,11 +85,12 @@
                     --
                   </template>
                   <template v-else-if="getArgonValue(categories) !== undefined">
-                    ₳{{
-                      microgonToArgonNm(getArgonValue(categories)!).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00')
+                    {{ currency.symbol
+                    }}{{
+                      microgonToMoneyNm(getArgonValue(categories)!).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00')
                     }}
                   </template>
-                  <template v-else>₳--</template>
+                  <template v-else>{{ currency.symbol }}--</template>
                   <Tooltip v-if="categories[0] === 'miningEarnings'" :asChild="true">
                     <button
                       type="button"
@@ -174,7 +176,7 @@ const collectingCategories = Vue.computed(() =>
 );
 
 const currency = getCurrency();
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 const collectReturns = Vue.computed(() =>
   calculateCollectionEarnings({
     payments: props.payments,
