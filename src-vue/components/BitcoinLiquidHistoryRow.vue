@@ -38,7 +38,7 @@
 
       <div v-if="entry.kind === 'closed'" class="text-right text-sm font-normal text-slate-500">
         <template v-if="entry.transactionFee !== undefined">
-          {{ argonSymbol }}{{ microgonToArgonNm(entry.transactionFee).format('0,0.00[0000]') }} fees
+          {{ currency.symbol }}{{ microgonToMoneyNm(entry.transactionFee).format('0,0.00[0000]') }} fees
         </template>
         <template v-else>Fees unavailable</template>
       </div>
@@ -82,7 +82,7 @@
                 </span>
                 <span class="font-normal text-slate-500">
                   <template v-if="entry.actionFees !== undefined">
-                    {{ argonSymbol }}{{ microgonToArgonNm(entry.actionFees).format('0,0.00') }} fees
+                    {{ currency.symbol }}{{ microgonToMoneyNm(entry.actionFees).format('0,0.00') }} fees
                   </template>
                   <template v-else>Fees unavailable</template>
                 </span>
@@ -120,7 +120,7 @@
 
     <p v-if="entry.kind === 'closed'" class="mt-1 text-sm text-slate-500">
       <template v-if="entry.totalCloseCost !== undefined">
-        Total close cost was {{ argonSymbol }}{{ microgonToArgonNm(entry.totalCloseCost).format('0,0.00[0000]') }},
+        Total close cost was {{ currency.symbol }}{{ microgonToMoneyNm(entry.totalCloseCost).format('0,0.00[0000]') }},
         including transaction fees.
       </template>
       <template v-else>This Liquid closed; its total close cost is unavailable.</template>
@@ -196,7 +196,7 @@ const props = withDefaults(
 const emit = defineEmits<{ viewPaydown: [admissionFrame: number] }>();
 
 const currency = getCurrency();
-const { microgonToArgonNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, microgonToArgonNm } = createNumeralHelpers(currency);
 const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
 const inlineDetailsOpen = Vue.ref(false);
 const liquidityState = Vue.computed(() => {

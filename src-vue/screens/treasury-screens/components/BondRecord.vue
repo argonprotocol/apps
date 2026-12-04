@@ -51,7 +51,7 @@
         <div SecondRow>
           <span>
             <template v-if="position?.investedCost !== undefined">
-              {{ argonSymbol }}{{ microgonToArgonNm(position.investedCost).format('0,0.00') }} cost basis
+              {{ currency.symbol }}{{ microgonToMoneyNm(position.investedCost).format('0,0.00') }} cost basis
             </template>
             <template v-else>Cost basis unavailable</template>
           </span>
@@ -93,7 +93,6 @@ import { BondLot } from '@argonprotocol/apps-core';
 import { getMiningFrames } from '../../../stores/mainchain.ts';
 import { getVaults } from '../../../stores/vaults.ts';
 import type { IBondFinancialPosition } from '../../../interfaces/IFinancialPosition.ts';
-import { UnitOfMeasurement } from '../../../lib/Currency.ts';
 
 dayjs.extend(utc);
 
@@ -102,7 +101,6 @@ const miningFrames = getMiningFrames();
 const vaults = getVaults();
 
 const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm } = createNumeralHelpers(currency);
-const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
 
 const props = withDefaults(
   defineProps<{

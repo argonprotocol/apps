@@ -494,7 +494,7 @@
                       <header class="font-semibold text-slate-500">Earnings</header>
                       <div class="text-argon-600 pt-1 font-mono text-3xl font-bold">
                         <template v-if="chartReturnsByFrame[item.id].earningsMicrogons !== undefined">
-                          {{ currency.recordsByKey.ARGN.symbol }}{{ microgonToArgonNm(chartReturnsByFrame[item.id].earningsMicrogons!).formatIfElse('< 100', '0,0.00', '0,0') }}
+                          {{ currency.symbol }}{{ microgonToMoneyNm(chartReturnsByFrame[item.id].earningsMicrogons!).formatIfElse('< 100', '0,0.00', '0,0') }}
                         </template>
                         <template v-else>&mdash;</template>
                       </div>
@@ -535,11 +535,11 @@
                     <div class="space-y-1">
                       <p class="flex justify-between gap-6">
                         <span class="text-slate-500">Bitcoin Locking Fees</span>
-                        <span>{{ currency.recordsByKey.ARGN.symbol }}{{ microgonToArgonNm(chartStatsByFrame[item.id].bitcoinFeeRevenue - chartStatsByFrame[item.id].bitcoinFeeCouponValueUsed!).format('0,0.00') }}</span>
+                        <span>{{ currency.symbol }}{{ microgonToMoneyNm(chartStatsByFrame[item.id].bitcoinFeeRevenue - chartStatsByFrame[item.id].bitcoinFeeCouponValueUsed!).format('0,0.00') }}</span>
                       </p>
                       <p class="flex justify-between gap-6">
                         <span class="text-slate-500">Vault Rewards</span>
-                        <span>{{ currency.recordsByKey.ARGN.symbol }}{{ microgonToArgonNm(chartReturnsByFrame[item.id].earningsMicrogons! - chartStatsByFrame[item.id].bitcoinFeeRevenue + chartStatsByFrame[item.id].bitcoinFeeCouponValueUsed!).format('0,0.00') }}</span>
+                        <span>{{ currency.symbol }}{{ microgonToMoneyNm(chartReturnsByFrame[item.id].earningsMicrogons! - chartStatsByFrame[item.id].bitcoinFeeRevenue + chartStatsByFrame[item.id].bitcoinFeeCouponValueUsed!).format('0,0.00') }}</span>
                       </p>
                     </div>
                   </div>

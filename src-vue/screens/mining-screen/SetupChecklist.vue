@@ -80,7 +80,7 @@
                 <BotCapital align="start" :alignOffset="alignOffsetForBotCapital">
                   <span @mouseenter="alignOffsetForBotCapital = calculateAlignOffset($event, botCreateOverlayReferenceElement, 'start')" class="underline decoration-dashed underline-offset-4 decoration-slate-600/80 cursor-pointer">
                     capital commitment of
-                    {{ currency.symbol }}{{ microgonToArgonNm(capitalCommitment || 0n).formatIfElse('< 100_000_000', '0,0.00', '0,0.[00]') }}
+                    {{ currency.symbol }}{{ microgonToMoneyNm(capitalCommitment || 0n).formatIfElse('< 100_000_000', '0,0.00', '0,0.[00]') }}
                   </span>
                 </BotCapital>
                 with an
@@ -236,7 +236,7 @@ const currency = getCurrency();
 const controller = useCertificationController();
 const calculator = getBiddingCalculator();
 
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 
 const openBotCreate = Vue.ref(false);
 const botCreateOverlayReferenceElement = Vue.ref<HTMLElement | null>(null);

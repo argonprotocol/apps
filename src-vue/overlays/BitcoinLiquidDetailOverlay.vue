@@ -156,9 +156,9 @@
                             {{ dayjs(receipt.blockTime).format('MMM D, YYYY h:mm A') }}
                           </span>
                           <strong class="whitespace-nowrap text-slate-700">
-                            {{ argonSymbol
+                            {{ currency.symbol
                             }}{{
-                              microgonToArgonNm(receipt.bitcoinEarningsByLiquid![liquid.liquidId]).formatIfElse(
+                              microgonToMoneyNm(receipt.bitcoinEarningsByLiquid![liquid.liquidId]).formatIfElse(
                                 '< 0.01',
                                 '0,0.00[0000]',
                                 '0,0.00',
@@ -178,7 +178,7 @@
                 data-testid="BitcoinLiquid.details.disbursements"
                 class="py-1 text-2xl font-bold text-slate-600"
               >
-                {{ argonSymbol }}{{ microgonToArgonNm(financialPosition.paidIncome).format('0,0.00') }}
+                {{ currency.symbol }}{{ microgonToMoneyNm(financialPosition.paidIncome).format('0,0.00') }}
               </div>
               <div
                 v-else
@@ -731,7 +731,7 @@ const { bitcoinLiquidClose, bitcoinLiquidRatchet } = getBitcoinTransactionOperat
 const vaults = getVaults();
 const myVault = getMyVault();
 const walletKeys = getWalletKeys();
-const { microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
 const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
 
 const liquid = Vue.toRef(props, 'liquid');

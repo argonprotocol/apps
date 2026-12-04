@@ -14,15 +14,14 @@
 
         <p class="mt-5 text-base leading-7 text-slate-700">
           You’ve earned an upgrade code. Use the Onboarding tab to upgrade a treasury user you trust to an operator.
-          When they complete the Argon Operational Certification, you both earn ₳{{
-            microgonToArgonNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]')
-          }}.
+          When they complete the Argon Operational Certification, you both earn {{ currency.symbol
+          }}{{ microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]') }}.
         </p>
 
         <div class="text-argon-700 mt-6 text-4xl leading-tight font-bold">
-          Every {{ controller.rewardConfig.operationalReferralsPerBonusReward }} successful referrals earns a ₳{{
-            microgonToArgonNm(controller.rewardConfig.operationalReferralBonusReward).format('0,0.[00]')
-          }}
+          Every {{ controller.rewardConfig.operationalReferralsPerBonusReward }} successful referrals earns a
+          {{ currency.symbol
+          }}{{ microgonToMoneyNm(controller.rewardConfig.operationalReferralBonusReward).format('0,0.[00]') }}
           bonus.
         </div>
 
@@ -39,12 +38,14 @@
       >
         <div class="text-argon-700/70 text-xs font-semibold tracking-widest uppercase">Rewards</div>
         <div class="text-argon-700 mt-2 text-4xl font-bold">
-          ₳{{ microgonToArgonNm(controller.inviteSlotProgress.rewardsEarnedAmount).format('0,0.[00]') }}
+          {{ currency.symbol
+          }}{{ microgonToMoneyNm(controller.inviteSlotProgress.rewardsEarnedAmount).format('0,0.[00]') }}
         </div>
         <div class="mt-2 text-sm leading-6 text-slate-500">
-          ₳{{ microgonToArgonNm(controller.inviteSlotProgress.rewardsCollectedAmount).format('0,0.[00]') }} has been
-          claimed. ₳{{ microgonToArgonNm(controller.pendingRewardsAmount).format('0,0.[00]') }} is waiting for you to
-          claim.
+          {{ currency.symbol
+          }}{{ microgonToMoneyNm(controller.inviteSlotProgress.rewardsCollectedAmount).format('0,0.[00]') }} has been
+          claimed. {{ currency.symbol }}{{ microgonToMoneyNm(controller.pendingRewardsAmount).format('0,0.[00]') }} is
+          waiting for you to claim.
         </div>
       </div>
 
@@ -65,9 +66,8 @@
     >
       <div class="text-argon-700/70 text-xs font-semibold tracking-widest uppercase">Referrer Reward</div>
       <div class="mt-2 text-sm leading-6 text-slate-600">
-        {{ referrerRewardName }} also received ₳{{
-          microgonToArgonNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]')
-        }}
+        {{ referrerRewardName }} also received {{ currency.symbol
+        }}{{ microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]') }}
         because you activated your certification through their invite code.
       </div>
     </div>
@@ -107,7 +107,7 @@ const controller = useCertificationController();
 const config = getConfig();
 const currency = getCurrency();
 
-const { microgonToArgonNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm } = createNumeralHelpers(currency);
 const referrerRewardName = Vue.computed(() => {
   const upstreamOperator = config.upstreamOperator;
   if (!upstreamOperator?.name) return '';

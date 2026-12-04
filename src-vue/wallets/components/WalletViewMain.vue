@@ -227,7 +227,7 @@
                     </span>
                     <span class="ml-auto text-xs text-slate-500">
                       {{ currency.symbol
-                      }}{{ microgonToArgonNm(entry.lock.securitizationCoverageMicrogons ?? 0n).format('0,0.[00]') }}
+                      }}{{ microgonToMoneyNm(entry.lock.securitizationCoverageMicrogons ?? 0n).format('0,0.[00]') }}
                       guaranteed
                     </span>
                     <ChevronRightIcon class="size-3.5 shrink-0 text-slate-400" />
@@ -359,7 +359,7 @@ const myVault = getMyVault();
 const vaults = getVaults();
 const wallets = useWallets();
 
-const { microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, satToBtcNm } = createNumeralHelpers(currency);
 
 const bitcoinDetailsAreExpanded = ref(false);
 const openCosignerGuaranteeChannelUuid = ref<string>();

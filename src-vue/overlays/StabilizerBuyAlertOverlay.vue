@@ -100,8 +100,8 @@
           <header class="font-bold text-gray-600/60">PROJECTED EARNINGS</header>
           <div class="text-argon-600 py-1 text-3xl font-bold">
             <template v-if="projection && market.availableUsdc !== undefined && market.availableUsdc > 0n">
-              {{ numeral(formatUnits(projection.earnings.min, 6)).formatCurrency('₳', 1) }}–{{
-                numeral(formatUnits(projection.earnings.max, 6)).formatCurrency('₳', 1)
+              {{ microgonToMoneyNm(projection.earnings.min).formatCurrency(currency.symbol, 1) }}–{{
+                microgonToMoneyNm(projection.earnings.max).formatCurrency(currency.symbol, 1)
               }}
             </template>
             <template v-else>--</template>
@@ -163,10 +163,13 @@ import OverlayBase from './OverlayBase.vue';
 import InputNumber from '../components/InputNumber.vue';
 import RadioButton from '../components/RadioButton.vue';
 import Tooltip from '../components/Tooltip.vue';
-import numeral from '../lib/numeral.ts';
+import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
+import { getCurrency } from '../stores/currency.ts';
 
 const emit = defineEmits<{ close: [] }>();
 const market = useMarketStabilizers();
+const currency = getCurrency();
+const { microgonToMoneyNm } = createNumeralHelpers(currency);
 const hasAlert = computed(() => market.config.stabilizerBuyAlert !== undefined);
 const termDays = computed(() => market.data.market?.purchaseHoldFrames);
 

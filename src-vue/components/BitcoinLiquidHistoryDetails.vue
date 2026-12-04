@@ -102,7 +102,7 @@
         <dt class="text-slate-500">Transaction fee</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
           <template v-if="entry.transactionFee !== undefined">
-            {{ argonSymbol }}{{ microgonToArgonNm(entry.transactionFee).format('0,0.00[0000]') }}
+            {{ currency.symbol }}{{ microgonToMoneyNm(entry.transactionFee).format('0,0.00[0000]') }}
           </template>
           <template v-else>Unavailable</template>
         </dd>
@@ -111,7 +111,7 @@
         <dt class="text-slate-500">Securitization fee</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
           <template v-if="entry.securityFee !== undefined">
-            {{ argonSymbol }}{{ microgonToArgonNm(entry.securityFee).format('0,0.00') }}
+            {{ currency.symbol }}{{ microgonToMoneyNm(entry.securityFee).format('0,0.00') }}
           </template>
           <template v-else>Unavailable</template>
         </dd>
@@ -139,6 +139,6 @@ const props = withDefaults(
 );
 
 const currency = getCurrency();
-const { microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
 const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
 </script>

@@ -40,10 +40,10 @@
             </div>
             <header class="mt-5 mb-1 font-bold text-slate-800">3. Earn Rewards</header>
             <p class="mx-auto max-w-72 leading-relaxed text-slate-900/60">
-              You and new operators earn ₳{{
-                microgonToArgonNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]')
-              }} each. You earn ₳{{
-                microgonToArgonNm(controller.rewardConfig.operationalReferralBonusReward).format('0,0.[00]')
+              You and new operators earn {{ currency.symbol }}{{
+                microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]')
+              }} each. You earn {{ currency.symbol }}{{
+                microgonToMoneyNm(controller.rewardConfig.operationalReferralBonusReward).format('0,0.[00]')
               }} every {{ controller.rewardConfig.operationalReferralsPerBonusReward }}.
             </p>
           </li>
@@ -78,7 +78,7 @@ import GrowVaultIcon from './images/grow-vault.svg?component';
 const config = getConfig();
 const controller = useCertificationController();
 const currency = getCurrency();
-const { microgonToArgonNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm } = createNumeralHelpers(currency);
 function continueOnboarding() {
   config.onboardingSetupStatus = OnboardingSetupStatus.Checklist;
   void config.save();

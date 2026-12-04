@@ -204,20 +204,20 @@
                       <template v-if="(rewards?.awardedReward ?? expectedBonus ?? 0n) > 0n">
                         <dt>Bid Bonus</dt>
                         <dd class="text-right font-semibold whitespace-nowrap">
-                          ₳{{
-                            numeral(formatUnits(rewards?.awardedReward ?? expectedBonus ?? 0n, 6)).format('0,0.[00]')
-                          }}
+                          {{ currency.symbol
+                          }}{{ microgonToMoneyNm(rewards?.awardedReward ?? expectedBonus ?? 0n).format('0,0.[00]') }}
                         </dd>
                       </template>
                       <template v-if="paydownBonus > 0n || returns.potentialLiquidBonus > 0n">
                         <dt>Liquid Paydown Bonus</dt>
                         <dd class="text-right font-semibold whitespace-nowrap">
                           <template v-if="returns.potentialLiquidBonus > 0n">
-                            Up to ₳{{
-                              numeral(formatUnits(paydownBonus + returns.potentialLiquidBonus, 6)).format('0,0.[00]')
-                            }}
+                            Up to {{ currency.symbol
+                            }}{{ microgonToMoneyNm(paydownBonus + returns.potentialLiquidBonus).format('0,0.[00]') }}
                           </template>
-                          <template v-else>₳{{ numeral(formatUnits(paydownBonus, 6)).format('0,0.[00]') }}</template>
+                          <template v-else>
+                            {{ currency.symbol }}{{ microgonToMoneyNm(paydownBonus).format('0,0.[00]') }}
+                          </template>
                         </dd>
                       </template>
                     </dl>
@@ -227,20 +227,17 @@
             </div>
             <div class="px-3">
               <header class="text-sm font-bold text-slate-400">
-                <template v-if="isBiddingUpcoming && !paydowns.length">SAVINGS APY</template>
-                <template v-else>APY</template>
+                <template v-if="isBiddingUpcoming && !paydowns.length">SAVINGS</template>
+                {{ config.returnMetric }}
               </header>
               <div class="py-1 text-2xl font-bold text-slate-600">
-                <Returns
-                  v-if="returns?.apy !== undefined"
-                  :returns="returns"
-                  metric="APY"
-                  :hideDecimalsAt="10"
-                  :showLabel="false"
-                />
+                <Returns :returns="returns" :hideDecimalsAt="10" :showLabel="false" />
                 <template
                   v-if="
-                    returns.maximumApy !== undefined && returns.apy !== undefined && returns.maximumApy > returns.apy
+                    config.returnMetric === 'APY' &&
+                    returns.maximumApy !== undefined &&
+                    returns.apy !== undefined &&
+                    returns.maximumApy > returns.apy
                   "
                 >
                   –
@@ -252,7 +249,10 @@
                   />
                 </template>
               </div>
-              <div class="text-sm text-slate-500">Annualized return</div>
+              <div class="text-sm text-slate-500">
+                <template v-if="config.returnMetric === 'RTD'">Since purchase</template>
+                <template v-else>Annualized return</template>
+              </div>
             </div>
           </div>
         </section>
@@ -266,9 +266,9 @@
             <span class="flex items-center gap-3 text-sm text-slate-500">
               <span v-if="!isBiddingOpen && totalBonus !== undefined" class="flex items-center gap-3 group-open:hidden">
                 <span>
-                  ₳{{ numeral(formatUnits(totalBonus, 6)).format('0,0.[00]') }}
+                  {{ currency.symbol }}{{ microgonToMoneyNm(totalBonus).format('0,0.[00]') }}
                   <template v-if="maximumBonus !== undefined && maximumBonus > totalBonus">
-                    – ₳{{ numeral(formatUnits(maximumBonus, 6)).format('0,0.[00]') }}
+                    – {{ currency.symbol }}{{ microgonToMoneyNm(maximumBonus).format('0,0.[00]') }}
                   </template>
                   total bonus
                 </span>
@@ -289,12 +289,13 @@
             <template v-if="isBiddingOpen && bidOptions.matchingBasis !== undefined">
               <!-- prettier-ignore -->
               <template v-if="bidOptions.rewardBudget !== undefined && bidOptions.rewardBudget < bidOptions.matchingBasis">
-                Your maximum bonus is ₳{{ numeral(formatUnits(bidOptions.matchingBasis, 6)).format('0,0.[00]') }},
-                but this round’s smaller pool caps it at ₳{{ numeral(formatUnits(bidOptions.rewardBudget, 6)).format('0,0.[00]') }}.
+                Your maximum bonus is {{ currency.symbol }}{{ microgonToMoneyNm(bidOptions.matchingBasis).format('0,0.[00]') }},
+                but this round’s smaller pool caps it at {{ currency.symbol }}{{ microgonToMoneyNm(bidOptions.rewardBudget).format('0,0.[00]') }}.
               </template>
               <template v-else>
-                Your maximum bonus is ₳{{ numeral(formatUnits(bidOptions.matchingBasis, 6)).format('0,0.[00]') }},
-                subject to this round’s available funding.
+                Your maximum bonus is {{ currency.symbol
+                }}{{ microgonToMoneyNm(bidOptions.matchingBasis).format('0,0.[00]') }}, subject to this round’s
+                available funding.
               </template>
             </template>
             <template v-if="isBiddingUpcoming || (bidOptions.cohortBids?.length ?? 0) > 1">
@@ -316,9 +317,9 @@
               <template v-if="totalBonus !== undefined">
                 <header class="font-bold text-gray-600/60">TOTAL BONUS</header>
                 <div class="text-argon-600 py-1 text-3xl font-bold">
-                  ₳{{ numeral(formatUnits(totalBonus, 6)).format('0,0.[00]') }}
+                  {{ currency.symbol }}{{ microgonToMoneyNm(totalBonus).format('0,0.[00]') }}
                   <template v-if="maximumBonus !== undefined && maximumBonus > totalBonus">
-                    – ₳{{ numeral(formatUnits(maximumBonus, 6)).format('0,0.[00]') }}
+                    – {{ currency.symbol }}{{ microgonToMoneyNm(maximumBonus).format('0,0.[00]') }}
                   </template>
                 </div>
                 <div class="flex items-center justify-center gap-1 font-light text-slate-500">
@@ -333,17 +334,20 @@
                     <template #content>
                       <dl class="grid grid-cols-[1fr_auto] gap-x-5 gap-y-1 text-sm font-normal text-slate-500">
                         <dt>Bid Bonus</dt>
-                        <dd class="text-right">₳{{ numeral(formatUnits(bidBonus ?? 0n, 6)).format('0,0.[00]') }}</dd>
+                        <dd class="text-right">
+                          {{ currency.symbol }}{{ microgonToMoneyNm(bidBonus ?? 0n).format('0,0.[00]') }}
+                        </dd>
                         <dt>Liquid Paydown Bonus</dt>
                         <dd class="text-right">
                           <template v-if="(returns?.potentialLiquidBonus ?? 0n) > 0n">
-                            Up to ₳{{
-                              numeral(formatUnits(paydownBonus + (returns?.potentialLiquidBonus ?? 0n), 6)).format(
-                                '0,0.[00]',
-                              )
+                            Up to {{ currency.symbol
+                            }}{{
+                              microgonToMoneyNm(paydownBonus + (returns?.potentialLiquidBonus ?? 0n)).format('0,0.[00]')
                             }}
                           </template>
-                          <template v-else>₳{{ numeral(formatUnits(paydownBonus, 6)).format('0,0.[00]') }}</template>
+                          <template v-else>
+                            {{ currency.symbol }}{{ microgonToMoneyNm(paydownBonus).format('0,0.[00]') }}
+                          </template>
                         </dd>
                       </dl>
                     </template>
@@ -353,7 +357,7 @@
               <template v-else>
                 <header class="font-bold text-gray-600/60">BONUS POOL</header>
                 <div v-if="bidOptions.rewardBudget !== undefined" class="text-argon-600 py-1 text-3xl font-bold">
-                  ₳{{ numeral(formatUnits(bidOptions.rewardBudget, 6)).format('0,0.[00]') }}
+                  {{ currency.symbol }}{{ microgonToMoneyNm(bidOptions.rewardBudget).format('0,0.[00]') }}
                 </div>
                 <div v-else class="py-1 text-3xl font-bold text-slate-500">
                   <template v-if="market.data.currentFrameId < admissionFrame + 2">Pending</template>
@@ -524,10 +528,10 @@
                         <template v-else>{{ bid.latestBid }}%</template>
                       </td>
                       <td class="px-3 py-3 text-right">
-                        ₳{{ numeral(formatUnits(bid.requestedReward, 6)).format('0,0.[00]') }}
+                        {{ currency.symbol }}{{ microgonToMoneyNm(bid.requestedReward).format('0,0.[00]') }}
                       </td>
                       <td class="px-3 py-3 text-right">
-                        ₳{{ numeral(formatUnits(bid.fundingEstimate, 6)).format('0,0.[00]') }}
+                        {{ currency.symbol }}{{ microgonToMoneyNm(bid.fundingEstimate).format('0,0.[00]') }}
                         <span
                           v-if="bid.fundingEstimate > 0n && bid.fundingEstimate < bid.requestedReward"
                           class="font-light"
@@ -543,11 +547,11 @@
                   <td class="px-3 py-3 text-right">{{ rewards.latestBid }}%</td>
                   <td class="px-3 py-3 text-right">
                     <template v-if="rewards.requestedReward !== undefined">
-                      ₳{{ numeral(formatUnits(rewards.requestedReward, 6)).format('0,0.[00]') }}
+                      {{ currency.symbol }}{{ microgonToMoneyNm(rewards.requestedReward).format('0,0.[00]') }}
                     </template>
                   </td>
                   <td class="px-3 py-3 text-right">
-                    ₳{{ numeral(formatUnits(rewards.awardedReward, 6)).format('0,0.[00]') }}
+                    {{ currency.symbol }}{{ microgonToMoneyNm(rewards.awardedReward).format('0,0.[00]') }}
                   </td>
                 </tr>
               </tbody>
@@ -576,7 +580,7 @@
           >
             <span>Your estimate:</span>
             <span class="text-argon-600 font-semibold">
-              {{ numeral(formatUnits(bidOptions.projectedEarnings, 6)).formatCurrency('₳', 1) }}
+              {{ microgonToMoneyNm(bidOptions.projectedEarnings).formatCurrency(currency.symbol, 1) }}
             </span>
             net earnings
             <span aria-hidden="true">·</span>
@@ -714,6 +718,7 @@ import Tooltip from '../components/Tooltip.vue';
 import CountdownClock from '../components/CountdownClock.vue';
 import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
 import { getCurrency } from '../stores/currency.ts';
+import { getConfig } from '../stores/config.ts';
 import Returns from '../components/Returns.vue';
 
 import { useMarketStabilizers } from '../stores/marketStabilizers.ts';
@@ -733,6 +738,7 @@ const buys = getStabilizerBuys();
 const walletKeys = getWalletKeys();
 const wallets = useWallets();
 const currency = getCurrency();
+const config = getConfig();
 const { microgonToMoneyNm, satToBtcNm } = createNumeralHelpers(currency);
 
 const purchases = computed(() => market.data.buys.filter(buy => buy.admissionFrame === props.admissionFrame));

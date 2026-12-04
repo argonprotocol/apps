@@ -155,10 +155,14 @@ import { useBasics } from '../stores/basics.ts';
 import { open as tauriOpenUrl } from '@tauri-apps/plugin-shell';
 import { NetworkConfig } from '@argonprotocol/apps-core';
 import { getMyVault } from '../stores/vaults.ts';
+import { getCurrency } from '../stores/currency.ts';
+import { createNumeralHelpers } from '../lib/numeral.ts';
 
 const basics = useBasics();
 const controller = useCertificationController();
 const myVault = getMyVault();
+const currency = getCurrency();
+const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const isOpen = Vue.ref(false);
 const currentStepId = Vue.ref<OperationalStepId | null>(null);
@@ -177,7 +181,8 @@ const overlayDescription = Vue.computed(() => {
   }
 
   const withUpstream = controller.chainProgress.hasUpstreamAccount ? ' (along with your upstream operator)' : '';
-  return `Complete the following steps, and you'll earn${withUpstream} a ₳500 bonus from the Argon Network.`;
+  const reward = microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).formatCurrency(currency.symbol);
+  return `Complete the following steps, and you'll earn${withUpstream} a ${reward} bonus from the Argon Network.`;
 });
 
 function formatStepTitle(stepId: OperationalStepId) {
