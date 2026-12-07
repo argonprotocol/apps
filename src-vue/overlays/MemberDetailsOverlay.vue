@@ -68,7 +68,8 @@
         <div class="mt-3 text-sm text-slate-500">
           <div class="flex items-center">
             <span class="font-mono text-slate-700">
-              ₳{{ formatFeeWaiverAmount(invite.bitcoinLockCoupon.originalFeeCreditMicrogons) }}
+              {{ currency.symbol
+              }}{{ microgonToMoneyNm(invite.bitcoinLockCoupon.originalFeeCreditMicrogons).format('0,0') }}
             </span>
             <span class="ml-1">fee waiver</span>
             <template v-if="invite.bitcoinLockCoupon.status === 'Used'">
@@ -86,10 +87,13 @@
                 · Unused
               </span>
               <span v-if="(invite.bitcoinLockCoupon.usedFeeCreditMicrogons ?? 0n) > 0n" class="ml-2">
-                · ₳{{ formatFeeWaiverAmount(invite.bitcoinLockCoupon.usedFeeCreditMicrogons ?? 0n) }} used
+                · {{ currency.symbol
+                }}{{ microgonToMoneyNm(invite.bitcoinLockCoupon.usedFeeCreditMicrogons ?? 0n).format('0,0') }} used
               </span>
               <span v-if="(invite.bitcoinLockCoupon.pendingFeeCreditMicrogons ?? 0n) > 0n" class="ml-2">
-                · ₳{{ formatFeeWaiverAmount(invite.bitcoinLockCoupon.pendingFeeCreditMicrogons ?? 0n) }} pending
+                · {{ currency.symbol
+                }}{{ microgonToMoneyNm(invite.bitcoinLockCoupon.pendingFeeCreditMicrogons ?? 0n).format('0,0') }}
+                pending
               </span>
             </template>
             <template
@@ -585,10 +589,6 @@ Vue.onUnmounted(() => {
 function formatArgonTokenAmount(amount: bigint) {
   const format = amount % BigInt(MICROGONS_PER_ARGON) === 0n ? '0,0' : '0,0.00';
   return microgonToArgonNm(amount).format(format);
-}
-
-function formatFeeWaiverAmount(amount: bigint) {
-  return microgonToArgonNm(amount).format('0,0');
 }
 
 function formatMemberDate(date: Date) {

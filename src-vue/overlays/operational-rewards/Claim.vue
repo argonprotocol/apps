@@ -4,27 +4,33 @@
       <div class="rounded-2xl border border-slate-200 bg-white px-5 py-4">
         <div class="text-lg font-semibold text-slate-800">Claim Operational Rewards</div>
         <div class="mt-2 text-sm leading-6 text-slate-500">
-          You can claim up to ₳{{ microgonToArgonNm(claimableNow).format('0,0.[00]') }} of your rewards from the Argon
-          Treasury Reserves right now.
+          You can claim up to {{ currency.symbol }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }} of your
+          rewards from the Argon Treasury Reserves right now.
         </div>
       </div>
 
       <div StatsBox box class="grid grid-cols-3 overflow-hidden text-center">
         <div StatWrapper class="border-r border-slate-200/70 px-4 py-4">
-          <div Stat class="text-3xl! leading-none">₳{{ microgonToArgonNm(pendingRewards).format('0,0.[00]') }}</div>
+          <div Stat class="text-3xl! leading-none">
+            {{ currency.symbol }}{{ microgonToMoneyNm(pendingRewards).format('0,0.[00]') }}
+          </div>
           <div class="mt-2 text-xs font-semibold tracking-widest text-slate-400 uppercase">Pending</div>
         </div>
 
         <div StatWrapper class="border-r border-slate-200/70 px-4 py-4">
           <div Stat class="text-3xl! leading-none">
             <template v-if="treasuryReserves === undefined">Pending</template>
-            <template v-else>₳{{ microgonToArgonNm(treasuryReserves).format('0,0.[00]') }}</template>
+            <template v-else>
+              {{ currency.symbol }}{{ microgonToMoneyNm(treasuryReserves).format('0,0.[00]') }}
+            </template>
           </div>
           <div class="mt-2 text-xs font-semibold tracking-widest text-slate-400 uppercase">Treasury Reserves</div>
         </div>
 
         <div StatWrapper class="px-4 py-4">
-          <div Stat class="text-3xl! leading-none">₳{{ microgonToArgonNm(claimableNow).format('0,0.[00]') }}</div>
+          <div Stat class="text-3xl! leading-none">
+            {{ currency.symbol }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }}
+          </div>
           <div class="mt-2 text-xs font-semibold tracking-widest text-slate-400 uppercase">Claimable Now</div>
         </div>
       </div>
@@ -83,7 +89,7 @@
           class="bg-argon-button hover:bg-argon-button-hover rounded-lg px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-default disabled:opacity-40"
           @click="claimRewards"
         >
-          Claim ₳{{ microgonToArgonNm(claimableNow).format('0,0.[00]') }}
+          Claim {{ currency.symbol }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }}
         </button>
       </div>
     </div>
@@ -162,7 +168,7 @@ const wallets = useWallets();
 const walletKeys = getWalletKeys();
 const transactionTracker = getTransactionTracker();
 
-const { microgonToArgonNm } = createNumeralHelpers(currency);
+const { microgonToArgonNm, microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const pendingRewards = Vue.ref(0n);
 const treasuryReserves = Vue.ref<bigint>();

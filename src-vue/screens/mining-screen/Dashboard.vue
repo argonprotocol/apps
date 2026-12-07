@@ -213,8 +213,8 @@
                     <div class="px-4">
                       <header class="font-semibold text-slate-500">Earnings</header>
                       <div class="text-argon-600 pt-1 font-mono text-3xl font-bold">
-                        {{ currency.recordsByKey.ARGN.symbol }}{{
-                          microgonToArgonNm(chartFramesById[item.id].microgonValueOfRewards).formatIfElse('< 100', '0,0.00', '0,0')
+                        {{ currency.symbol }}{{
+                          microgonToMoneyNm(chartFramesById[item.id].microgonValueOfRewards).formatIfElse('< 100', '0,0.00', '0,0')
                         }}
                       </div>
                       <p class="mt-1 text-slate-500">
@@ -279,7 +279,7 @@
                         <span class="text-right">
                           <template v-if="inspectedWinningBidRange">
                             <template v-if="inspectedWinningBidRange.minimum !== undefined && inspectedWinningBidRange.maximum !== undefined">
-                              {{ currency.recordsByKey.ARGN.symbol }}{{ microgonToArgonNm(inspectedWinningBidRange.minimum).format('0,0.00') }}–{{ currency.recordsByKey.ARGN.symbol }}{{ microgonToArgonNm(inspectedWinningBidRange.maximum).format('0,0.00') }} / seat
+                              {{ currency.symbol }}{{ microgonToMoneyNm(inspectedWinningBidRange.minimum).format('0,0.00') }}–{{ currency.symbol }}{{ microgonToMoneyNm(inspectedWinningBidRange.maximum).format('0,0.00') }} / seat
                             </template>
                             <template v-else>None</template>
                           </template>
@@ -297,7 +297,7 @@
                         <span class="text-slate-500">Your Max Bid</span>
                         <span class="text-right">
                           <template v-if="inspectedBidActivity?.maximumMicrogons !== undefined">
-                            {{ currency.recordsByKey.ARGN.symbol }}{{ microgonToArgonNm(inspectedBidActivity.maximumMicrogons).format('0,0.00') }} / seat
+                            {{ currency.symbol }}{{ microgonToMoneyNm(inspectedBidActivity.maximumMicrogons).format('0,0.00') }} / seat
                           </template>
                           <template v-else-if="inspectedBidActivity">None</template>
                           <template v-else>&mdash;</template>

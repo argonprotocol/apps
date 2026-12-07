@@ -57,7 +57,7 @@
             <div class="flex items-center justify-between text-sm text-slate-600">
               <span class="font-semibold">Fees to waive</span>
               <span class="font-mono font-semibold text-slate-800">
-                {{ currency.symbol }}{{ microgonToArgonNm(feeCreditMicrogons).format('0,0.[00]') }}
+                {{ currency.symbol }}{{ microgonToMoneyNm(feeCreditMicrogons).format('0,0.[00]') }}
               </span>
             </div>
             <SliderRoot
@@ -105,7 +105,7 @@
                 <Tooltip
                   as-child
                   side="top"
-                  :content="`Your vault currently has ${currency.symbol}${microgonToArgonNm(memberBondCapacityMicrogons).format('0,0.[00]')} of available Argon Bond capacity. Treasury verification requires ${currency.symbol}${microgonToArgonNm(controller.rewardConfig.treasuryMinimumBonds).format('0,0.[00]')}. You can create more Bond space by locking more Bitcoin, or you can make your own Bonds flexible.`"
+                  :content="`Your vault currently has ${microgonToArgonNm(memberBondCapacityMicrogons).format('0,0.[00]')} ARGN of available Argon Bond capacity. Treasury verification requires ${microgonToArgonNm(controller.rewardConfig.treasuryMinimumBonds).format('0,0.[00]')} ARGN. You can create more Bond space by locking more Bitcoin, or you can make your own Bonds flexible.`"
                 >
                   <span class="ml-1 inline-flex cursor-help align-text-bottom">
                     <InformationCircleIcon class="size-4 text-yellow-700" />
@@ -408,7 +408,7 @@ async function loadInviteCapacity(preserveFeeWaiverAmount = false) {
     inviteCreationBlockedReason.value =
       availableLiquidityMicrogons >= microgonsPerArgon
         ? ''
-        : `Member invites require at least ${currency.symbol}1 of available Bitcoin lock space.`;
+        : 'Member invites require at least 1 ARGN of available Bitcoin lock space.';
   }
 }
 

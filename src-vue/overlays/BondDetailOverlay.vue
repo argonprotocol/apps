@@ -67,7 +67,7 @@
             <header class="text-sm font-bold opacity-40">COST BASIS</header>
             <div data-testid="Bond.details.costBasis" class="py-1 text-2xl font-bold text-slate-600">
               <template v-if="costBasis !== undefined">
-                {{ argonSymbol }}{{ microgonToArgonNm(costBasis).format('0,0.00') }}
+                {{ currency.symbol }}{{ microgonToMoneyNm(costBasis).format('0,0.00') }}
               </template>
               <template v-else>&mdash;</template>
             </div>
@@ -78,7 +78,7 @@
             <header class="text-sm font-bold opacity-40">LIFETIME DISTRIBUTIONS</header>
             <div data-testid="Bond.details.distributions" class="py-1 text-2xl font-bold text-slate-600">
               <template v-if="lifetimeEarnings !== undefined">
-                {{ microgonToArgonNm(lifetimeEarnings).formatCurrency(argonSymbol) }}
+                {{ microgonToMoneyNm(lifetimeEarnings).formatCurrency(currency.symbol) }}
               </template>
               <template v-else>&mdash;</template>
             </div>
@@ -176,16 +176,16 @@
               </td>
               <td class="py-2 text-right">
                 <template v-if="record.earningsMicrogons != null">
-                  {{ argonSymbol
-                  }}{{ microgonToArgonNm(record.earningsMicrogons).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00') }}
+                  {{ currency.symbol
+                  }}{{ microgonToMoneyNm(record.earningsMicrogons).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00') }}
                 </template>
                 <template v-else>Unavailable</template>
               </td>
               <td class="py-2 text-right">
                 <template v-if="record.cumulativeEarningsMicrogons !== undefined">
-                  {{ argonSymbol
+                  {{ currency.symbol
                   }}{{
-                    microgonToArgonNm(record.cumulativeEarningsMicrogons).formatIfElse(
+                    microgonToMoneyNm(record.cumulativeEarningsMicrogons).formatIfElse(
                       '< 0.01',
                       '0,0.00[0000]',
                       '0,0.00',
@@ -252,7 +252,6 @@ import OverlayBase from './OverlayBase.vue';
 import Tooltip from '../components/Tooltip.vue';
 import ProgressBar from '../components/ProgressBar.vue';
 import { getCurrency } from '../stores/currency.ts';
-import { UnitOfMeasurement } from '../lib/Currency.ts';
 import { getMiningFrames } from '../stores/mainchain.ts';
 import { getMyVault, getVaults } from '../stores/vaults.ts';
 import { BondLot, getPercent, MICRONOTS_PER_ARGONOT } from '@argonprotocol/apps-core';
@@ -283,7 +282,6 @@ const financialHistory = useFinancialHistory();
 const financials = useFinancials();
 
 const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm } = createNumeralHelpers(currency);
-const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
 
 const props = withDefaults(
   defineProps<{
