@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import Path from 'node:path';
 import { createDeferred, MiningFrames, NetworkConfig } from '../src/index.ts';
 import type { IBlockHeaderInfo } from '../src/BlockWatch.ts';
+import type { IFrameHistory } from '../src/interfaces/IFramesHistory.ts';
 
 describe('MiningFrames frame refresh recovery', () => {
   afterEach(() => {
@@ -32,6 +36,7 @@ describe('MiningFrames frame refresh recovery', () => {
     const updatesWriter = {
       read: async () =>
         JSON.stringify([
+          ...Array.from({ length: 18 }, (_, frameId) => createFrameHistory(frameId)),
           {
             frameId: 18,
             frameStartTick: 1_800,
@@ -99,6 +104,170 @@ describe('MiningFrames frame refresh recovery', () => {
     expect(miningFrames.framesById[18]).toMatchObject({ firstBlockHash: '0xfork-18', firstBlockTick: 1_816 });
     expect(miningFrames.framesById[19]).toMatchObject({ firstBlockHash: '0xfork-19', firstBlockTick: 1_910 });
     await miningFrames.stop();
+  });
+
+  it('repairs an older gap at startup and persists it without negative frames hiding the gap', async () => {
+    NetworkConfig.setNetwork('dev-docker');
+
+    const directory = await mkdtemp(Path.join(tmpdir(), 'mining-frame-gap-'));
+    const historyPath = Path.join(directory, 'frames.json');
+    const savedFrames = Array.from({ length: 21 }, (_, index) => createFrameHistory(index - 2)).filter(
+      frame => frame.frameId !== 17,
+    );
+    await writeFile(historyPath, JSON.stringify(savedFrames));
+    const updatesWriter = {
+      read: () => readFile(historyPath, 'utf8'),
+      write: (data: string) => writeFile(historyPath, data),
+    };
+    const latestHeader = createHeaderInfo(182, '0xlatest', '0x181', 18, 1_820);
+    const api = {
+      query: { miningSlot: { frameStartBlockNumbers: vi.fn().mockResolvedValue([181, 171, 161]) } },
+      runtimeVersion: { specVersion: createNumberLike(153) },
+    };
+    const blockWatch = {
+      latestHeaders: [latestHeader],
+      start: vi.fn(),
+      getApi: vi.fn().mockResolvedValue(api),
+      getHeader: vi.fn(async (blockNumber: number) => {
+        const frameId = Math.floor(blockNumber / 10);
+        return createHeaderInfo(blockNumber, `0xframe${frameId}`, '0xparent', frameId, frameId * 100 + 10);
+      }),
+      events: { on: vi.fn().mockReturnValue(vi.fn()) },
+    };
+    const log = vi.spyOn(console, 'log');
+    const miningFrames = new MiningFrames({} as any, blockWatch as any, updatesWriter);
+    let restored: MiningFrames | undefined;
+    try {
+      await miningFrames.load();
+
+      expect(miningFrames.getTickStart(17)).toBe(1_710);
+      expect(miningFrames.currentFrameId).toBe(18);
+      expect(miningFrames.getTickStart(16)).toBe(1_610);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('(1 missing)'));
+      const persisted = JSON.parse(await readFile(historyPath, 'utf8')) as IFrameHistory[];
+      expect(persisted.find(frame => frame.frameId === 17)).toMatchObject({
+        frameStartTick: 1_710,
+        firstBlockNumber: 171,
+        firstBlockHash: '0xframe17',
+      });
+      expect(persisted.map(frame => frame.frameId)).toEqual(Array.from({ length: 21 }, (_, index) => index - 2));
+
+      await miningFrames.stop();
+      blockWatch.getHeader.mockClear();
+      restored = new MiningFrames({} as any, blockWatch as any, updatesWriter);
+      await restored.load();
+      expect(restored.getTickStart(17)).toBe(1_710);
+      expect(blockWatch.getHeader.mock.calls.map(([number]) => number)).toEqual([181]);
+    } finally {
+      await miningFrames.stop();
+      await restored?.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps an exhausted gap pending and repairs it on the next block without regressing current observers', async () => {
+    NetworkConfig.setNetwork('dev-docker');
+
+    const latestHeader = createHeaderInfo(182, '0xlatest', '0x181', 18, 1_820);
+    const api = {
+      query: { miningSlot: { frameStartBlockNumbers: vi.fn().mockResolvedValue([181]) } },
+      runtimeVersion: { specVersion: createNumberLike(153) },
+    };
+    const blockWatch = {
+      latestHeaders: [latestHeader],
+      start: vi.fn(),
+      getApi: vi.fn().mockResolvedValue(api),
+      getHeader: vi.fn(async (blockNumber: number) => {
+        const frameId = Math.floor(blockNumber / 10);
+        return createHeaderInfo(blockNumber, `0xframe${frameId}`, '0xparent', frameId, frameId * 100 + 10);
+      }),
+      events: { on: vi.fn().mockReturnValue(vi.fn()) },
+    };
+    const miningFrames = new MiningFrames({} as any, blockWatch as any, {
+      read: async () =>
+        JSON.stringify(
+          Array.from({ length: 19 }, (_, id) => createFrameHistory(id)).filter(
+            x => x.frameId !== 15 && x.frameId !== 17,
+          ),
+        ),
+      write: vi.fn(),
+    });
+    await miningFrames.load();
+    const observedFrame = vi.fn<(frameId: number) => void>();
+    const observedTick = vi.fn<(tick: number) => void>();
+    const frameSubscription = miningFrames.onFrameId(observedFrame);
+    const tickSubscription = miningFrames.onTick(observedTick);
+    try {
+      expect(miningFrames.getTickStart(16)).toBe(1_610);
+      const historyReadsBeforeWaiting = blockWatch.getApi.mock.calls.length;
+      const waiting = await Promise.allSettled(
+        Array.from({ length: 10 }, (_, index) => miningFrames.waitForFrameId(index % 2 === 0 ? 15 : 17)),
+      );
+      expect(waiting.every(result => result.status === 'rejected')).toBe(true);
+      expect(blockWatch.getApi.mock.calls.length).toBe(historyReadsBeforeWaiting);
+
+      api.query.miningSlot.frameStartBlockNumbers.mockResolvedValue([181, 171, 161, 151, 141]);
+      await miningFrames['onBestBlocks']([
+        { ...latestHeader, blockNumber: 183, blockHash: '0xnext', parentHash: latestHeader.blockHash, tick: 1_830 },
+      ]);
+
+      await expect(miningFrames.waitForFrameId(17)).resolves.toBeUndefined();
+      expect(miningFrames.getTickStart(15)).toBe(1_510);
+      expect(miningFrames.getTickStart(17)).toBe(1_710);
+      expect(miningFrames.getTickStart(16)).toBe(1_610);
+      expect(miningFrames.currentFrameId).toBe(18);
+      expect(observedFrame.mock.calls.map(([id]) => id)).toEqual([18, 18, 18]);
+      expect(observedTick.mock.calls.map(([tick]) => tick)).toEqual([1_820, 1_820, 1_820, 1_830]);
+    } finally {
+      frameSubscription.unsubscribe();
+      tickSubscription.unsubscribe();
+      await miningFrames.stop();
+    }
+  });
+
+  it('waits for the requested future record when a newer frame is published first', async () => {
+    NetworkConfig.setNetwork('dev-docker');
+
+    const latestHeader = createHeaderInfo(182, '0xlatest', '0x181', 18, 1_820);
+    const missingHeader = createDeferred<IBlockHeaderInfo>();
+    const api = {
+      query: { miningSlot: { frameStartBlockNumbers: vi.fn().mockResolvedValue([181]) } },
+      runtimeVersion: { specVersion: createNumberLike(153) },
+    };
+    const blockWatch = {
+      latestHeaders: [latestHeader],
+      start: vi.fn(),
+      getApi: vi.fn().mockResolvedValue(api),
+      getHeader: vi.fn(async (blockNumber: number) => {
+        if (blockNumber === 191) return await missingHeader.promise;
+        const frameId = Math.floor(blockNumber / 10);
+        return createHeaderInfo(blockNumber, `0xframe${frameId}`, '0xparent', frameId, frameId * 100 + 10);
+      }),
+      events: { on: vi.fn().mockReturnValue(vi.fn()) },
+    };
+    const miningFrames = new MiningFrames({} as any, blockWatch as any, {
+      read: async () => JSON.stringify(Array.from({ length: 19 }, (_, id) => createFrameHistory(id))),
+      write: vi.fn(),
+    });
+    await miningFrames.load();
+    let requestedFrameIsReady = false;
+    const waiting = miningFrames.waitForFrameId(19).then(() => {
+      requestedFrameIsReady = true;
+    });
+    api.query.miningSlot.frameStartBlockNumbers.mockResolvedValue([201, 191, 181]);
+    const update = miningFrames['onBestBlocks']([createHeaderInfo(202, '0xnew-tip', '0x201', 20, 2_020)]);
+    try {
+      await vi.waitFor(() => expect(blockWatch.getHeader).toHaveBeenCalledWith(191));
+      expect(miningFrames.currentFrameId).toBe(20);
+      expect(requestedFrameIsReady).toBe(false);
+    } finally {
+      missingHeader.resolve(createHeaderInfo(191, '0xframe19', '0xparent', 19, 1_910));
+      await update;
+      await waiting;
+      await miningFrames.stop();
+    }
+    expect(requestedFrameIsReady).toBe(true);
+    expect(miningFrames.getTickStart(19)).toBe(1_910);
   });
 
   it('refreshes and retries a stale persisted frame behind a valid newer frame', async () => {
@@ -296,6 +465,19 @@ function createHeaderInfo(
 function createNumberLike(value: number) {
   return {
     toNumber: () => value,
+  };
+}
+
+function createFrameHistory(frameId: number): IFrameHistory {
+  const tick = frameId * 100 + 10;
+  return {
+    frameId,
+    frameStartTick: tick,
+    dateStart: MiningFrames.getTickDate(tick),
+    firstBlockNumber: frameId * 10 + 1,
+    firstBlockHash: `0xframe${frameId}`,
+    firstBlockTick: tick,
+    firstBlockSpecVersion: 153,
   };
 }
 

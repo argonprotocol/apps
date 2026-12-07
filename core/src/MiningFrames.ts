@@ -117,11 +117,6 @@ export class MiningFrames {
           this.currentFrameId = Math.max(...this.frameIds);
         }
       }
-      const missingFrameCount = Math.max(0, this.currentFrameId + 1 - this.frameIds.length);
-      console.log(
-        `[Mining Frames] Loading with current frame ID: ${this.currentFrameId} of known frames ${this.frameIds.length} (${missingFrameCount} missing)`,
-      );
-
       if (!this.framesById[0]) {
         const client = await this.clients.prunedClientOrArchivePromise;
         const genesisHash = client.genesisHash.toHex();
@@ -138,13 +133,24 @@ export class MiningFrames {
           firstBlockSpecVersion: spec.specVersion.toNumber(),
         });
       }
+
+      const frameIds = this.frameIds.filter(frameId => frameId >= 0);
+      const missingFrameCount = Math.max(0, this.currentFrameId + 1 - frameIds.length);
+      const firstMissingFrameId = frameIds.findIndex((frameId, index) => frameId !== index);
+      console.log(
+        `[Mining Frames] Loading with current frame ID: ${this.currentFrameId} of known frames ${this.frameIds.length} (${missingFrameCount} missing)`,
+      );
+
       const blockWatchStartedAt = Date.now();
       await this.blockWatch.start();
       console.info(`[Mining Frames] Block watch ready in ${Date.now() - blockWatchStartedAt}ms`);
 
       realtimeWatch = this.blockWatch.events.on('best-blocks', headers => void this.onBestBlocks(headers));
       const initialRefreshStartedAt = Date.now();
-      await this.onBestBlocks(this.blockWatch.latestHeaders, this.currentFrameId);
+      await this.onBestBlocks(
+        this.blockWatch.latestHeaders,
+        firstMissingFrameId === -1 ? this.currentFrameId : firstMissingFrameId,
+      );
       console.info(`[Mining Frames] Initial frame refresh ready in ${Date.now() - initialRefreshStartedAt}ms`);
 
       this.unsubscribes.push(realtimeWatch);
@@ -264,12 +270,18 @@ export class MiningFrames {
   }
 
   public async waitForFrameId(frameId: number): Promise<void> {
-    if (this.currentFrameId >= frameId) {
-      return;
+    if (this.framesById[frameId]) return;
+
+    if (frameId <= this.currentFrameId) {
+      if (!this.pendingFrameRefresh || frameId < this.pendingFrameRefresh.throughFrameId) {
+        this.pendingFrameRefresh = { throughFrameId: frameId };
+      }
+      throw new Error(`Frame ID ${frameId} is not present in frame history; retry when frame history is available.`);
     }
+
     return new Promise(resolve => {
-      const unsubscribe = this.events.on('on-frame', ({ frameId: n }) => {
-        if (n >= frameId) {
+      const unsubscribe = this.events.on('on-frame', () => {
+        if (this.framesById[frameId]) {
           resolve();
           unsubscribe();
         }
@@ -292,16 +304,16 @@ export class MiningFrames {
   }
 
   public onTick(callback: (tick: number) => Promise<void> | void): { unsubscribe: () => void } {
-    const unsubscribe = this.events.on('on-tick', tick => {
-      void callback(tick);
+    const unsubscribe = this.events.on('on-tick', () => {
+      void callback(this.currentTick);
     });
     void callback(this.currentTick);
     return { unsubscribe };
   }
 
   public onFrameId(callback: (frameId: number) => Promise<void> | void): { unsubscribe: () => void } {
-    const unsubscribe = this.events.on('on-frame', ({ frameId }) => {
-      void callback(frameId);
+    const unsubscribe = this.events.on('on-frame', () => {
+      void callback(this.currentFrameId);
     });
     void callback(this.currentFrameId);
     return { unsubscribe };
@@ -506,6 +518,7 @@ export class MiningFrames {
         return;
       }
       let hasChanges = false;
+      let reachedRequiredFrame = false;
       do {
         const blockNumber = queue.shift()!;
         const header = await this.blockWatch.getHeader(blockNumber);
@@ -536,6 +549,7 @@ export class MiningFrames {
         }
 
         if (frameId <= refresh.throughFrameId) {
+          reachedRequiredFrame = this.framesById[refresh.throughFrameId] !== undefined;
           break;
         }
 
@@ -553,7 +567,7 @@ export class MiningFrames {
       if (hasChanges) {
         await this.safeSaveUpdates();
       }
-      if (this.pendingFrameRefresh === refresh) this.pendingFrameRefresh = undefined;
+      if (reachedRequiredFrame && this.pendingFrameRefresh === refresh) this.pendingFrameRefresh = undefined;
     } catch (error) {
       console.warn('[Mining Frames] Failed to refresh frame history, will retry on the next block', error);
     }
