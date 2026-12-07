@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmod, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import Path from 'node:path';
@@ -80,14 +81,31 @@ describe('troubleshooting archive inspector', { tags: ['no-argon-network'] }, ()
   it('rejects a gzip archive with a truncated trailer', async () => {
     const directory = await temporaryDirectory();
     const archive = Path.join(directory, 'support.tar.gz');
-    await tar.create({ file: archive, gzip: true }, [new tar.WriteEntry({ path: 'diagnostics.log' }, 'diagnostics')]);
+    // Cross stream chunk boundaries before the decoder reaches the truncated trailer.
+    const diagnostics = Buffer.concat(
+      Array.from({ length: 4096 }, (_, index) => createHash('sha256').update(String(index)).digest()),
+    );
+    await tar.create({ file: archive, gzip: true }, [new tar.WriteEntry({ path: 'diagnostics.log' }, diagnostics)]);
     const contents = await readFile(archive);
     await writeFile(archive, contents.subarray(0, -4));
 
     const result = spawnSync('yarn', ['troubleshoot:inspect', archive], { encoding: 'utf8' });
 
-    expect(result.status).toBe(2);
+    expect(result.status, result.stderr).toBe(2);
     expect(result.stderr).toContain('unexpected end of file');
+  });
+
+  it('rejects an incomplete nonzero TAR header after a valid entry', async () => {
+    const directory = await temporaryDirectory();
+    const archive = Path.join(directory, 'support.tar');
+    await tar.create({ file: archive }, [new tar.WriteEntry({ path: 'diagnostics.log' }, 'diagnostics')]);
+    const contents = await readFile(archive);
+    await writeFile(archive, Buffer.concat([contents.subarray(0, 1024), Buffer.from('incomplete header')]));
+
+    const result = spawnSync('yarn', ['troubleshoot:inspect', archive], { encoding: 'utf8' });
+
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain('incomplete nonzero header');
   });
 
   it('rejects a TAR with a second archive after its end marker', async () => {

@@ -234,6 +234,7 @@ it.each([true, false])(
     const { getWalletKeys } = await import('../stores/wallets.ts');
     const { getUpstreamOperatorAuthClient } = await import('../stores/server.ts');
     const { enrollUpstreamRecovery } = await import('../stores/bootstrapRecovery.ts');
+    const { default: basicEmitter } = await import('../emitters/basicEmitter.ts');
     const mnemonic = 'test test test test test test test test test test test junk';
     const reference = WalletKeys.fromMnemonic(mnemonic);
     const recoverySeed = await reference.getUpstreamEndpointRecoverySeed();
@@ -330,6 +331,11 @@ it.each([true, false])(
         };
       },
     } as unknown as TransactionTracker;
+    const approve = async (request: import('../emitters/basicEmitter.ts').IAccountAuthenticationRequest) => {
+      await request.verify('');
+      request.resolve();
+    };
+    basicEmitter.on('requestAccountAuthentication', approve);
     const store = useStartupStore();
     try {
       await store.initialize();
@@ -401,6 +407,7 @@ it.each([true, false])(
       store.installer?.stop();
       const { useRuntimeCompatibility } = await import('../stores/runtimeCompatibility.ts');
       useRuntimeCompatibility().$dispose();
+      basicEmitter.off('requestAccountAuthentication', approve);
       setDbPromise(undefined);
       await db.close();
       vi.restoreAllMocks();
@@ -408,6 +415,82 @@ it.each([true, false])(
     }
   },
 );
+
+it('keeps startup on the unlock prompt until native authentication succeeds', async () => {
+  vi.resetModules();
+  delete (globalThis as { __argonConfig?: unknown }).__argonConfig;
+  setActivePinia(createPinia());
+  vi.stubGlobal('ResizeObserver', class {});
+  await cryptoWaitReady();
+  const { createTestDb } = await import('./helpers/db.ts');
+  const { setDbPromise } = await import('../stores/helpers/dbPromise.ts');
+  const { WalletKeys } = await import('../lib/WalletKeys.ts');
+  const { getWalletKeys } = await import('../stores/wallets.ts');
+  const { useStartupStore } = await import('../stores/startup.ts');
+  const { default: basicEmitter } = await import('../emitters/basicEmitter.ts');
+  const mnemonic = 'test test test test test test test test test test test junk';
+  const wallet = JSON.stringify({
+    encryptedMnemonic: 'synthetic-ciphertext',
+    meta: WalletKeys.deriveIdentity(mnemonic),
+    protection: 'system',
+  });
+  let blocked = true;
+  external.native.mockReset().mockImplementation(async (command: string, args: any) => {
+    if (command === 'delete_wallet_file') return;
+    if (command === 'read_wallet_file') return args.filename === 'wallet.json' ? wallet : null;
+    if (command === 'keychain_info') return { method: 'system' };
+    if (command === 'system_authentication_option') return 'touchId';
+    if (command === 'keychain_decrypt') {
+      if (blocked) throw new Error('User interaction is not allowed.');
+      return [mnemonic];
+    }
+    throw new Error(`Unexpected native command: ${command}`);
+  });
+  const db = await createTestDb();
+  setDbPromise(Promise.resolve(db));
+  await db.configTable.insertOrReplace({
+    walletAccountsHadPreviousLife: 'false',
+    userJurisdiction: JsonExt.stringify({ countryCode: 'US' }),
+  });
+  external.clients = {
+    get: () => new Promise(() => undefined),
+    events: createTypedEventEmitter(),
+  } as unknown as MainchainClients;
+  external.tracker = { load: async () => undefined } as unknown as TransactionTracker;
+  let request: import('../emitters/basicEmitter.ts').IAccountAuthenticationRequest | undefined;
+  const openPrompt = (next: NonNullable<typeof request>) => (request = next);
+  basicEmitter.on('requestAccountAuthentication', openPrompt);
+  const store = useStartupStore();
+  const initialization = store.initialize();
+  void initialization.catch(() => undefined);
+  try {
+    await vi.waitFor(() => expect(request).toBeDefined());
+    expect(request!.canCancel).not.toBe(false);
+    await expect(request!.verify('')).rejects.toThrow('User interaction is not allowed.');
+    expect(store.isLoading).toBe(true);
+    expect(store.isWalletReady).toBe(false);
+    expect(store.errorMessage).toBe('');
+    expect(() => getWalletKeys()).toThrow('Wallet startup has not finished.');
+
+    blocked = false;
+    await request!.verify('');
+    request!.resolve();
+    await initialization;
+    expect(store.isWalletReady).toBe(true);
+    expect(store.isLoading).toBe(false);
+    expect(store.errorMessage).toBe('');
+    expect(getWalletKeys().canSign).toBe(true);
+    expect(getWalletKeys().vaultingAddress).toBe(WalletKeys.deriveIdentity(mnemonic).vaultingAddress);
+  } finally {
+    store.bot?.dispose();
+    store.installer?.stop();
+    basicEmitter.off('requestAccountAuthentication', openPrompt);
+    setDbPromise(undefined);
+    await db.close();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
 
 it.each([
   'database load failure',
@@ -429,8 +512,18 @@ it.each([
   const { WalletKeys } = await import('../lib/WalletKeys.ts');
   const { useStartupStore } = await import('../stores/startup.ts');
   const { default: basicEmitter } = await import('../emitters/basicEmitter.ts');
-  const cancelApproval = (request: import('../emitters/basicEmitter.ts').IAccountAuthenticationRequest) =>
-    request.reject(nativeError);
+  const respondToApproval = async (request: import('../emitters/basicEmitter.ts').IAccountAuthenticationRequest) => {
+    if (failure === 'cancelled approval') {
+      request.reject(nativeError);
+      return;
+    }
+    try {
+      await request.verify('');
+      request.resolve();
+    } catch (error) {
+      request.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  };
   const mnemonic = 'test test test test test test test test test test test junk';
   const wallet = JSON.stringify({
     encryptedMnemonic: 'synthetic-ciphertext',
@@ -495,7 +588,7 @@ it.each([
       events: createTypedEventEmitter(),
     } as unknown as MainchainClients;
   }
-  basicEmitter.on('requestAccountAuthentication', cancelApproval);
+  basicEmitter.on('requestAccountAuthentication', respondToApproval);
   const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const store = useStartupStore();
   try {
@@ -507,7 +600,7 @@ it.each([
       'configuration read failure': 'Your account could not be opened. Please try again.',
       'read failure': 'Your saved account could not be read.',
       'unreadable account': 'Your saved account could not be read.',
-      'unlock failure': 'Your device could not unlock this account. Please try again.',
+      'unlock failure': 'Your account is still locked. Try again to unlock it.',
       'cancelled approval': 'Your account is still locked. Try again to unlock it.',
       'secure storage failure': 'Your account could not be opened. Please try again.',
       'configuration failure': 'Your account could not be opened. Please try again.',
@@ -533,7 +626,7 @@ it.each([
   } finally {
     store.bot?.dispose();
     store.installer?.stop();
-    basicEmitter.off('requestAccountAuthentication', cancelApproval);
+    basicEmitter.off('requestAccountAuthentication', respondToApproval);
     setDbPromise(undefined);
     await db.close();
     vi.restoreAllMocks();
@@ -576,6 +669,7 @@ it.each([
     const { useStartupStore, getAppStartup, getInstaller, getBot } = await import('../stores/startup.ts');
     const { getConfig } = await import('../stores/config.ts');
     const { getWalletKeys } = await import('../stores/wallets.ts');
+    const { default: basicEmitter } = await import('../emitters/basicEmitter.ts');
     const mnemonic = 'test test test test test test test test test test test junk';
     const reference = WalletKeys.fromMnemonic(mnemonic);
     external.wallet = {
@@ -749,6 +843,11 @@ it.each([
     const connectBot = vi
       .spyOn(BotWsClient, 'connectToServerGateway')
       .mockRejectedValue(new Error('Synthetic gateway offline'));
+    const approve = async (request: import('../emitters/basicEmitter.ts').IAccountAuthenticationRequest) => {
+      await request.verify('');
+      request.resolve();
+    };
+    basicEmitter.on('requestAccountAuthentication', approve);
     const store = useStartupStore();
     let initialization = store.initialize();
     let concurrentInitialization = store.initialize();
@@ -936,6 +1035,7 @@ it.each([
       store.installer?.stop();
       const { useRuntimeCompatibility } = await import('../stores/runtimeCompatibility.ts');
       useRuntimeCompatibility().$dispose();
+      basicEmitter.off('requestAccountAuthentication', approve);
       setDbPromise(undefined);
       await db.close();
       vi.restoreAllMocks();

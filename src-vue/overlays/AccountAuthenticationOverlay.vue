@@ -1,5 +1,6 @@
 <template>
   <OverlayBase
+    v-if="request?.method !== 'system' || errorMessage"
     :isOpen="!!request"
     :title="request?.reason"
     :showCloseIcon="false"
@@ -45,7 +46,9 @@
           :disabled="isVerifying || (request?.method === 'passcode' && !passcode)"
           class="bg-argon-button hover:bg-argon-button-hover cursor-pointer rounded-md px-4 py-1 font-bold text-white disabled:cursor-default disabled:opacity-50"
         >
-          {{ isVerifying ? 'Unlocking…' : 'Confirm' }}
+          <template v-if="isVerifying">Unlocking…</template>
+          <template v-else-if="request?.method === 'system'">Unlock</template>
+          <template v-else>Confirm</template>
         </button>
       </footer>
     </form>
@@ -63,6 +66,7 @@ const passcode = Vue.ref('');
 const errorMessage = Vue.ref('');
 const isVerifying = Vue.ref(false);
 const inputId = Vue.useId();
+let hasPendingAutomaticAttempt = false;
 
 function open(next: IAccountAuthenticationRequest) {
   if (request.value) {
@@ -74,7 +78,36 @@ function open(next: IAccountAuthenticationRequest) {
   errorMessage.value = '';
   request.value = next;
   console.info('[SecurityAccess]', { event: 'prompt-opened', accessId: next.accessId, method: next.method });
-  if (next.method === 'system') void confirm();
+  hasPendingAutomaticAttempt = next.method === 'system';
+  confirmWhenForeground();
+}
+
+async function confirm() {
+  const current = request.value;
+  if (!current || isVerifying.value) return;
+  if (current.method === 'passcode' && !passcode.value) return;
+  // Native prompts can change window focus; only the first attempt is automatic.
+  hasPendingAutomaticAttempt = false;
+  isVerifying.value = true;
+  errorMessage.value = '';
+  try {
+    if (current.method === 'system') await Vue.nextTick();
+    await current.verify(passcode.value);
+    if (request.value !== current) return;
+    request.value = undefined;
+    current.resolve();
+  } catch (error) {
+    if (request.value !== current) return;
+    console.warn('[SecurityAccess] Unable to confirm account access', error);
+    if (current.method === 'system') {
+      errorMessage.value = 'Authentication was not completed. Try again to continue.';
+    } else {
+      errorMessage.value = error instanceof Error ? error.message : String(error);
+    }
+  } finally {
+    passcode.value = '';
+    isVerifying.value = false;
+  }
 }
 
 function cancel() {
@@ -88,33 +121,27 @@ function dismiss() {
     console.info('[SecurityAccess]', { event: 'prompt-canceled', accessId: current.accessId, method: current.method });
   request.value = undefined;
   passcode.value = '';
+  hasPendingAutomaticAttempt = false;
   current?.reject(new Error('Account Security confirmation canceled.'));
 }
 
-async function confirm() {
-  const current = request.value;
-  if (!current || isVerifying.value) return;
-  if (current.method === 'passcode' && !passcode.value) return;
-  isVerifying.value = true;
-  errorMessage.value = '';
-  try {
-    await current.verify(passcode.value);
-    if (request.value !== current) return;
-    request.value = undefined;
-    current.resolve();
-  } catch (error) {
-    if (request.value === current) errorMessage.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    passcode.value = '';
-    isVerifying.value = false;
-  }
+function confirmWhenForeground() {
+  if (!hasPendingAutomaticAttempt) return;
+  if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+  void confirm();
 }
 
 basicEmitter.on('requestAccountAuthentication', open);
 basicEmitter.on('closeAllOverlays', cancel);
+Vue.onMounted(() => {
+  window.addEventListener('focus', confirmWhenForeground);
+  document.addEventListener('visibilitychange', confirmWhenForeground);
+});
 Vue.onBeforeUnmount(() => {
   basicEmitter.off('requestAccountAuthentication', open);
   basicEmitter.off('closeAllOverlays', cancel);
+  window.removeEventListener('focus', confirmWhenForeground);
+  document.removeEventListener('visibilitychange', confirmWhenForeground);
   dismiss();
 });
 </script>

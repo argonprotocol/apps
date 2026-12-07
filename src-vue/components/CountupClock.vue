@@ -32,6 +32,7 @@ const hours = Vue.ref(0);
 const minutes = Vue.ref(0);
 const seconds = Vue.ref(0);
 const isNull = Vue.ref(false);
+let intervalId: ReturnType<typeof setInterval>;
 
 function updateTime() {
   let totalSecondsElapsed = 0;
@@ -57,13 +58,11 @@ function updateTime() {
     seconds: seconds.value,
     isNull: isNull.value,
   });
-  setTimeout(updateTime, 1000);
 }
-Vue.watch(
-  () => props.time,
-  () => {
-    updateTime();
-  },
-);
-Vue.onMounted(updateTime);
+Vue.watch(() => props.time, updateTime);
+Vue.onMounted(() => {
+  intervalId = setInterval(updateTime, 1000);
+  updateTime();
+});
+Vue.onUnmounted(() => clearInterval(intervalId));
 </script>

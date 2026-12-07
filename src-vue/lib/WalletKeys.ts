@@ -241,7 +241,7 @@ export class WalletKeys {
         };
         const contents = authentication
           ? await decrypt(authentication)
-          : await accountSecurity.request('unlock your account', decrypt);
+          : await accountSecurity.request('unlock your account', decrypt, { promptSystemAuthentication: true });
         mnemonic = contents.mnemonic;
         decryptedSecrets = contents.secrets;
       } catch (error) {

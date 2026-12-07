@@ -1,6 +1,7 @@
 import Fs from 'node:fs';
 import Path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import type { Readable } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 import * as Tar from 'tar';
 
@@ -153,7 +154,8 @@ async function inspectArchivePath(
   }
   const format = archiveFormatFromContents(prefix);
   if (format === 'zip') return inspectZip(archivePath, depth, context);
-  return inspectTar(archivePath, format === 'tar', depth, context);
+  const isGzip = prefix.subarray(0, 2).equals(Buffer.from([0x1f, 0x8b]));
+  return inspectTar(archivePath, isGzip, depth, context);
 }
 
 async function inspectZip(archivePath: string, depth: number, context: InspectionContext): Promise<ArchiveInspection> {
@@ -339,7 +341,13 @@ async function* readTarEvents(archivePath: string, isGzip: boolean) {
   const source = Fs.createReadStream(archivePath);
   // Only gzip is accepted. Drain it even after TAR ends to verify its trailer and ratio.
   const gunzip = isGzip ? createGunzip() : undefined;
-  const input: AsyncIterable<Buffer> = gunzip ? source.compose(gunzip) : source;
+  let input: AsyncIterable<Buffer> = source;
+  if (gunzip) {
+    const decompressed: Readable = source.compose(gunzip);
+    // The file can finish before the decoder validates its trailer.
+    gunzip.on('error', error => decompressed.destroy(error));
+    input = decompressed;
+  }
   let decompressedBytes = 0;
 
   const header = Buffer.alloc(TAR_BLOCK_SIZE);
@@ -397,6 +405,9 @@ async function* readTarEvents(archivePath: string, isGzip: boolean) {
     if (ended && chunk.subarray(offset).some(byte => byte !== 0)) {
       throw new InspectionError('TAR contains nonzero data after the end of the archive');
     }
+  }
+  if (headerBytes > 0 && header.subarray(0, headerBytes).some(byte => byte !== 0)) {
+    throw new InspectionError('TAR contains an incomplete nonzero header');
   }
   if (!ended) {
     parser.end();
