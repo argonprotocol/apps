@@ -1,7 +1,6 @@
 import { decodeAddress, EvmContracts } from '@argonprotocol/mainchain';
 import type { HistoricalQueryRecord } from '@argonprotocol/runtime-client';
-import type { ArgonClient, ArgonQueryClient } from './MainchainClients.js';
-import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
+import type { ArgonQueryClient } from './MainchainClients.js';
 import type { Registry } from '@polkadot/types/types';
 import {
   BaseError,
@@ -116,26 +115,4 @@ export async function getLatestArgonFinalizedExecutionHeader(client: ArgonQueryC
 
 export function toArgonAccountIdHex(address: string): Hex {
   return toHex(decodeAddress(address), { size: 32 });
-}
-
-/** Keep collateral selection additive while the deployed runtime still has five arguments. */
-export function buildRegisterMintingAuthorityTx(
-  client: ArgonClient,
-  ...args: Parameters<ArgonClient['tx']['crosschainTransfer']['registerMintingAuthority']>
-) {
-  const register = client.tx.crosschainTransfer.registerMintingAuthority as
-    | ArgonClient['tx']['crosschainTransfer']['registerMintingAuthority']
-    | PreviousRuntimeSpec.Transactions<'promise'>['crosschainTransfer']['registerMintingAuthority'];
-  if (register.meta.args.length === 5) {
-    const [chain, key, signature, microgons, micronots, bondLotIds] = args;
-    if (bondLotIds != null) throw new Error('Selecting bond collateral requires a network runtime upgrade.');
-    return (register as PreviousRuntimeSpec.Transactions<'promise'>['crosschainTransfer']['registerMintingAuthority'])(
-      chain,
-      key,
-      signature,
-      microgons,
-      micronots,
-    );
-  }
-  return client.tx.crosschainTransfer.registerMintingAuthority(...args);
 }

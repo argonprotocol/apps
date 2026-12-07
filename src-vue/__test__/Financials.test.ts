@@ -393,17 +393,38 @@ describe('financial position accounting', () => {
     expect(stabilizerBuys?.returnSummary.returnAmount).toBeUndefined();
   });
 
-  it('moves collected income from custody into the wallet without changing net worth or inventing an investment', async () => {
+  it('adds Collect earnings to net worth only when collection credits the wallet', async () => {
     const account = createArgonAccount({ availableMicrogons: 100n });
-    account.earnings = {
-      account: account.address,
-      available: { ...emptyCollectAmounts(), bondEarnings: 5n, miningMicronots: 2_000_000n },
-      collected: emptyCollectAmounts(),
-      hasPoolPositions: false,
-      canSettlePoolEarnings: false,
-      earningsStartFrame: 1,
-      hasMoreIndexedEarnings: false,
-    };
+    const registry = getOfflineRegistry();
+    let record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      collectAccrued: {
+        bondEarnings: 5n,
+        stakeEarnings: 7n,
+        bitcoinEarnings: 11n,
+        stabilizerPoolEarnings: 13n,
+        stabilizerBuyEarnings: 17n,
+        liquidRepaymentEarnings: 19n,
+        vaultEarnings: 23n,
+        miningMints: 3n,
+      },
+      pendingMiningRewards: { frameId: 7, microgons: 13n, micronots: 2_000_000n },
+    });
+    const client = runtimeClient({
+      consts: { treasuryPositions: { maxEarningChangesPerCall: registry.createType('u32', 2) } },
+      query: {
+        treasuryPositions: {
+          positionsByAccount: { multi: async () => [record] },
+          earningsIndexes: async () => registry.createType('PalletTreasuryPositionsEarningsIndexState'),
+          miningMintIndex: async () => registry.createType('PalletTreasuryPositionsMiningMintIndexState'),
+        },
+        stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
+      },
+    }) as unknown as ArgonCurrentQueryClient;
+    const positions = new TreasuryPositions();
+    [account.earnings] = await positions.readAccounts(client, [account.address], { frameId: 7 });
+    expect(account.earnings.available.miningEarnings).toBe(0n);
+    expect(account.earnings.available.miningMicronots).toBe(0n);
+
     const source = createWalletsForFinancialTest(account.address);
     const before = await source.loadPositions({
       accounts: [account],
@@ -411,21 +432,45 @@ describe('financial position accounting', () => {
       liveArgonotRateMicrogons: 3n,
     });
     const beforeTotal = reduceFinancialPositions(readySnapshots(before));
-    expect(beforeTotal.netWorth).toBe(111n);
+    expect(beforeTotal.netWorth).toBe(100n);
     expect(beforeTotal.accountReturn.availability).toBe('not-applicable');
-    account.availableMicrogons = 105n;
+
+    [account.earnings] = await positions.readAccounts(client, [account.address], { frameId: 8 });
+    expect(account.earnings.available.miningEarnings).toBe(13n);
+    expect(account.earnings.available.miningMicronots).toBe(2_000_000n);
+    const matured = await source.loadPositions({
+      accounts: [account],
+      claimedHolds: { treasury: false, miningSlot: false, vaults: false },
+      liveArgonotRateMicrogons: 3n,
+    });
+    expect(reduceFinancialPositions(readySnapshots(matured)).netWorth).toBe(beforeTotal.netWorth);
+
+    account.availableMicrogons = 211n;
     account.availableMicronots = 2_000_000n;
-    account.earnings = { ...account.earnings, available: emptyCollectAmounts(), collected: account.earnings.available };
+    record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      collected: {
+        bondEarnings: 5n,
+        stakeEarnings: 7n,
+        bitcoinEarnings: 11n,
+        stabilizerPoolEarnings: 13n,
+        stabilizerBuyEarnings: 17n,
+        liquidRepaymentEarnings: 19n,
+        vaultEarnings: 23n,
+        miningEarnings: 13n,
+        miningMints: 3n,
+        miningMicronots: 2_000_000n,
+      },
+    });
+    [account.earnings] = await positions.readAccounts(client, [account.address], { frameId: 8 });
     const after = await source.loadPositions({
       accounts: [account],
       claimedHolds: { treasury: false, miningSlot: false, vaults: false },
       liveArgonotRateMicrogons: 3n,
     });
-    expect(reduceFinancialPositions(readySnapshots(after)).netWorth).toBe(beforeTotal.netWorth);
-    expect(after.some(position => position.kind === 'collectible-earnings')).toBe(false);
+    expect(reduceFinancialPositions(readySnapshots(after)).netWorth).toBe(217n);
   });
 
-  it('retains known claim value while indexed, pool and unpriced earnings remain incomplete', async () => {
+  it('keeps wallet value ready while Collect earnings are incomplete', async () => {
     const account = createArgonAccount({ availableMicrogons: 100n });
     account.earnings = {
       account: account.address,
@@ -445,17 +490,7 @@ describe('financial position accounting', () => {
       accounts: [account],
       claimedHolds: { treasury: false, miningSlot: false, vaults: false },
     });
-    const claims = positions.filter(position => position.kind === 'collectible-earnings');
-    expect(claims.find(position => position.category === 'bondEarnings')).toMatchObject({
-      currentValue: 5n,
-      currentValueIsComplete: false,
-    });
-    expect(claims.find(position => position.category === 'stabilizerPoolEarnings')).toMatchObject({
-      currentValue: 7n,
-      currentValueIsComplete: false,
-    });
-    expect(claims.find(position => position.category === 'miningMicronots')?.currentValue).toBeUndefined();
-    expect(reduceFinancialPositions(readySnapshots(positions))).toMatchObject({ readiness: 'partial', netWorth: 112n });
+    expect(reduceFinancialPositions(readySnapshots(positions))).toMatchObject({ readiness: 'ready', netWorth: 100n });
   });
 
   it('values wallet ARGNOT without reporting it as an investment return', () => {
@@ -1869,7 +1904,7 @@ describe('financial position accounting', () => {
     });
     const result = calculateCollectionEarnings({
       payments: [
-        { account: lot.owner, frameId: 25, blockTime: frames.getFrameDate(25), amounts: accountEarnings![0].available },
+        { account: lot.owner, frameId: 25, blockTime: frames.getFrameDate(25), amounts: accountEarnings[0].available },
       ],
       groups: reduceFinancialPositions(readySnapshots(positions)).groups,
       collections: [],
@@ -4607,6 +4642,29 @@ describe('financial position accounting', () => {
       capitalFlows: [{ amount: 5_000_000n, occurredAt: startedAt }],
     });
     expect(calculatePositionReturn([...bondPositions, pending]).returnAmount).toBe(5_000_000n);
+    const protocolAccount = createArgonAccount({ address: flexibleLot.owner, microgonVaultHold: 5_000_000n });
+    protocolAccount.earnings = {
+      account: protocolAccount.address,
+      available: { ...emptyCollectAmounts(), vaultEarnings: 3_000_000n },
+      collected: emptyCollectAmounts(),
+      earningsStartFrame: 1,
+      hasMoreIndexedEarnings: false,
+      hasPoolPositions: false,
+      canSettlePoolEarnings: false,
+    };
+    const [protocolCustody] = source.createFinancialPositions({
+      liveVault,
+      account: protocolAccount,
+      capitalHistory,
+      revenueCoverage: { fromBlock: 0, throughBlock: 100 },
+    });
+    expect(protocolCustody).toMatchObject({
+      currentValue: 5_000_000n,
+      uncollectedRevenue: 3_000_000n,
+      performanceEndingCapital: 7_500_000n,
+    });
+    expect(calculatePositionReturn([...bondPositions, protocolCustody]).returnAmount).toBe(5_000_000n);
+
     // The same total hold from a different frame cannot prove this bond income is still pending.
     vault.pendingRevenueFrames[0].frameId = 10;
     const [unknown] = source.createFinancialPositions({ liveVault, account: pendingAccount, capitalHistory });

@@ -2,8 +2,8 @@ import { PriceIndex, getOfflineRegistry } from '@argonprotocol/mainchain';
 import BigNumber from 'bignumber.js';
 import { Metadata, TypeRegistry } from '@polkadot/types';
 import { decorateConstants, decorateExtrinsics, decorateStorage } from '@polkadot/types/metadata/decorate';
-import { StabilizerBuy, StabilizerBuysUnavailableError } from '../src/StabilizerBuy.ts';
-import { getBundledMetadata, runtimeClient } from '@argonprotocol/runtime-client';
+import { runtimeClient } from '@argonprotocol/runtime-client';
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import { describe, expect, it } from 'vitest';
 import { BitcoinLock } from '../src/BitcoinLock.ts';
 import { BitcoinFission } from '../src/BitcoinFission.ts';
@@ -11,35 +11,16 @@ import { Vault } from '../src/Vault.ts';
 import { TreasuryPositions } from '../src/TreasuryPositions.ts';
 import type { ArgonClient, ArgonCurrentQueryClient } from '../src/MainchainClients.ts';
 
-it('requires an upgrade before starting Stabilizer Buys on a runtime without the pallet', async () => {
-  const registry = new TypeRegistry();
-  const metadata = new Metadata(
-    registry,
-    Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-160'))![1],
-  );
-  registry.setMetadata(metadata);
-  const client = runtimeClient({
-    registry,
-    query: decorateStorage(registry, metadata.asLatest, metadata.version),
-  }) as unknown as ArgonCurrentQueryClient;
-  const account = registry.createType('AccountId32', new Uint8Array(32).fill(17));
-  await expect(StabilizerBuy.getForAccount(client, account.toString())).rejects.toBeInstanceOf(
-    StabilizerBuysUnavailableError,
-  );
-  await expect(BitcoinFission.getPendingRepaymentLiquidIds(client, account.toString())).resolves.toEqual(new Set());
-});
+const deployedSource = await readRuntimeSource('1.7.0');
 
-// Only storage transport is replaced; both codecs and native decoding use shipped runtime metadata.
-describe.each([161, 162])('runtime %s protocol normalization', spec => {
-  const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
+// Only storage transport is replaced; codecs and native decoding use the published runtime metadata.
+describe.each([162, 163])('runtime %s protocol normalization', spec => {
+  const registry = spec === 163 ? getOfflineRegistry() : new TypeRegistry();
   let metadata: Metadata;
-  if (spec === 162) {
+  if (spec === 163) {
     metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
   } else {
-    metadata = new Metadata(
-      registry,
-      Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1],
-    );
+    metadata = new Metadata(registry, JSON.parse(deployedSource.metadataSource!).result);
     registry.setMetadata(metadata);
   }
   const ownerAccount = new Uint8Array(32).fill(17);
@@ -49,26 +30,58 @@ describe.each([161, 162])('runtime %s protocol normalization', spec => {
     fundHoldExtensions: { 144: 1n },
   };
 
-  it('encodes linked collections without replacing the deployed vault call', async () => {
+  it('encodes self and linked collections on both supported runtimes', () => {
     const client = runtimeClient({
       registry,
       query: decorateStorage(registry, metadata.asLatest, metadata.version),
       tx: decorateExtrinsics(registry, metadata.asLatest, metadata.version),
     }) as unknown as ArgonClient;
     const account = registry.createType('AccountId32', ownerAccount).toString();
-    const collection = registry.createType('Call', TreasuryPositions.buildCollectTx(client, { vaultId: 7 }));
-    expect(collection.section).toBe(spec === 161 ? 'vaults' : 'treasuryPositions');
+    const collection = registry.createType('Call', TreasuryPositions.buildCollectTx(client));
+    expect(collection.section).toBe('treasuryPositions');
     expect(collection.method).toBe('collect');
-    if (spec === 161) {
-      expect(collection.args[0].toString()).toBe('7');
-      expect(() => TreasuryPositions.buildCollectTx(client, { account })).toThrow('runtime upgrade');
-      await expect(new TreasuryPositions().readAccounts(client, [account])).resolves.toBeUndefined();
-      return;
-    }
     const linkedCollection = registry.createType('Call', TreasuryPositions.buildCollectTx(client, { account }));
     expect(linkedCollection.section).toBe('treasuryPositions');
     expect(linkedCollection.method).toBe('collectFor');
     expect(linkedCollection.args[0].toString()).toBe(account);
+  });
+
+  it('makes pending mining rewards collectable only after their earning frame closes', async () => {
+    let record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      collectAccrued: { miningEarnings: 11n, miningMicronots: 9n },
+      pendingMiningRewards: { frameId: 7, microgons: 13n, micronots: 17n },
+    });
+    const client = runtimeClient({
+      registry,
+      consts: decorateConstants(registry, metadata.asLatest, metadata.version),
+      query: {
+        stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
+        treasuryPositions: {
+          positionsByAccount: { multi: async () => [record] },
+          earningsIndexes: async () => registry.createType('PalletTreasuryPositionsEarningsIndexState'),
+          miningMintIndex: async () => registry.createType('PalletTreasuryPositionsMiningMintIndexState'),
+        },
+      },
+    }) as unknown as ArgonCurrentQueryClient;
+    const positions = new TreasuryPositions();
+    const account = registry.createType('AccountId32', ownerAccount).toString();
+    const [earningFrame] = await positions.readAccounts(client, [account], { frameId: 7 });
+    expect(earningFrame.available.miningEarnings).toBe(11n);
+    expect(earningFrame.available.miningMicronots).toBe(9n);
+
+    // Frame closure makes the existing pending record collectable without another reward or storage write.
+    const [closedFrame] = await positions.readAccounts(client, [account], { frameId: 8 });
+    const miningEarnings = spec === 163 ? 24n : 11n;
+    const miningMicronots = spec === 163 ? 26n : 9n;
+    expect(closedFrame.available.miningEarnings).toBe(miningEarnings);
+    expect(closedFrame.available.miningMicronots).toBe(miningMicronots);
+    expect(earningFrame.available.miningEarnings).toBe(11n);
+
+    record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      collectAccrued: { miningEarnings, miningMicronots },
+    });
+    const [settled] = await positions.readAccounts(client, [account], { frameId: 8 });
+    expect(settled.available).toEqual(closedFrame.available);
   });
 
   it('keeps Lock coverage separate from each Fission guarantee', async () => {

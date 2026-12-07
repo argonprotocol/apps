@@ -33,7 +33,6 @@ type BondPurchaseState =
   | 'noUpstream'
   | 'ownedNoCapacity'
   | 'belowMinimum'
-  | 'lotLimit'
   | 'withdrawalLimited';
 type StakePurchaseState = 'loadError' | 'ready' | 'walletLimited' | 'progress' | 'progressError' | 'complete';
 
@@ -45,7 +44,7 @@ export function setupBondPurchaseScenario(state: BondPurchaseState) {
   else if (ownerFlexible) myVaultId = 1;
 
   const hasAvailableBondSpace =
-    ['available', 'walletLimited', 'belowMinimum', 'lotLimit', 'withdrawalLimited'].includes(state) ||
+    ['available', 'walletLimited', 'belowMinimum', 'withdrawalLimited'].includes(state) ||
     (ownerFlexible && state !== 'ownerFlexibleNoCapacity');
   const { controller, wallets } = setupAppScenario({
     selectedTab: TopTab.ArgonBonds,
@@ -116,7 +115,6 @@ export function setupBondPurchaseScenario(state: BondPurchaseState) {
           vault.vaultId,
           {
             minimumPurchaseBonds: 100,
-            isAtBondLotLimit: state === 'lotLimit',
             flexibleBonds:
               ownerFlexible && vault.vaultId !== 7 ? (state === 'ownerFlexibleNoCapacity' ? 2_168 : 1_900) : 0,
           },
@@ -131,7 +129,6 @@ export function setupBondPurchaseScenario(state: BondPurchaseState) {
     availableBondSpace: fn(vault => {
       if (state === 'ownedNoCapacity') return 0n;
       if (ownerFlexible && vault.vaultId !== 7) return 2_168n * BigInt(MICROGONS_PER_ARGON);
-      if (state === 'lotLimit') return 0n;
       if (state === 'withdrawalLimited') return 300_000_000n;
       if (hasAvailableBondSpace) return 1_026_000_000n;
       return vault.vaultId === 7 ? 120_000_000n : 80_000_000n;

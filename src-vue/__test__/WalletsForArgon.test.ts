@@ -665,6 +665,7 @@ describe('WalletsForArgon live balance tracking', () => {
   });
 
   it('reuses financial balances and holds only across proven quiet blocks, preserving observation and retry boundaries', async () => {
+    const registry = getOfflineRegistry();
     const headers = Array.from({ length: 4 }, (_, index) => ({
       ...blockHeader(index, String(index)),
       parentHash: `0x${index - 1}`,
@@ -707,6 +708,18 @@ describe('WalletsForArgon live balance tracking', () => {
       ...api,
       query: {
         ...api.query,
+        treasuryPositions: {
+          ...api.query.treasuryPositions,
+          positionsByAccount: {
+            multi: async (addresses: string[]) =>
+              addresses.map((_, index) =>
+                registry.createType(
+                  'Option<PalletTreasuryPositionsPosition>',
+                  index === 0 ? { pendingMiningRewards: { frameId: 1, microgons: 13n, micronots: 17n } } : null,
+                ),
+              ),
+          },
+        },
         balances: { holds: { multi: holds } },
         ownership: { ...api.query.ownership, holds: { multi: async () => [] } },
       },
@@ -716,6 +729,8 @@ describe('WalletsForArgon live balance tracking', () => {
     expect(holds).not.toHaveBeenCalled();
     const initial = await wallets.readAccountSnapshot({ api: chainApi, header: headers[0] });
     expect(initial.accounts[0].microgonHolds).toEqual([stabilizerHold]);
+    expect(initial.accounts[0].earnings?.available.miningEarnings).toBe(0n);
+    expect(initial.accounts[0].earnings?.available.miningMicronots).toBe(0n);
 
     const quiet = await wallets.readAccountSnapshot({ api: chainApi, header: headers[1] });
     expect(holds).toHaveBeenCalledOnce();
@@ -740,6 +755,8 @@ describe('WalletsForArgon live balance tracking', () => {
     expect(matured.accounts[0].microgonHolds).toEqual([]);
     expect(matured.accounts[0].availableMicrogons).toBe(100n);
     expect(matured.accounts[0].reservedMicrogons).toBe(0n);
+    expect(matured.accounts[0].earnings?.available.miningEarnings).toBe(13n);
+    expect(matured.accounts[0].earnings?.available.miningMicronots).toBe(17n);
     expect(matured.observation.blockHash).toBe(headers[3].blockHash);
 
     // An older explicit snapshot cannot replace the current cached observation.
@@ -749,6 +766,7 @@ describe('WalletsForArgon live balance tracking', () => {
     const current = await wallets.readAccountSnapshot({ api: chainApi, header: headers[3] });
     expect(current.accounts[0].microgonHolds).toEqual([]);
     expect(current.accounts[0].availableMicrogons).toBe(100n);
+    expect(current.accounts[0].earnings?.available.miningEarnings).toBe(13n);
 
     wallets.configureDefaultArgonWallet('5new-default');
     const reconfigured = await wallets.readAccountSnapshot({ api: chainApi, header: headers[3] });
@@ -1277,8 +1295,16 @@ function walletBalance(block: IBlockHeaderInfo, availableMicrogons: bigint) {
 }
 
 function balanceApi(defaultAvailableMicrogons: bigint) {
+  const registry = getOfflineRegistry();
   return {
+    consts: { treasuryPositions: { maxEarningChangesPerCall: registry.createType('u32', 32) } },
     query: {
+      treasuryPositions: {
+        earningsIndexes: async () => registry.createType('PalletTreasuryPositionsEarningsIndexState'),
+        miningMintIndex: async () => registry.createType('PalletTreasuryPositionsMiningMintIndexState'),
+        positionsByAccount: { multi: async (addresses: string[]) => addresses.map(() => null) },
+      },
+      stabilizerPools: { positionIdsByAccount: { multi: async (addresses: string[]) => addresses.map(() => []) } },
       system: {
         account: {
           multi: async (addresses: string[]) =>

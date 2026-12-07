@@ -1,6 +1,5 @@
 import { AccountSecurityBatch, type AccountSecurity } from './AccountSecurity.ts';
 import {
-  buildRegisterMintingAuthorityTx,
   type ArgonQueryClient,
   bigIntMax,
   bigIntMin,
@@ -496,8 +495,7 @@ export class MintingAuthorities {
       );
 
       const txInfo = await this.transactionTracker.submitAndWatch({
-        tx: buildRegisterMintingAuthorityTx(
-          client,
+        tx: client.tx.crosschainTransfer.registerMintingAuthority(
           'Ethereum',
           signer,
           await this.walletKeys.signEthereumPersonalMessage(

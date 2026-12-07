@@ -170,7 +170,7 @@ describe('Stabilizer purchase history and total returns', () => {
     const quietBlock = chain.watch.finalizedBlockHeader;
 
     // The published predecessor has been trimmed, but this header still extends it.
-    const quietBest = (await buys.readAccountSnapshot(account, quietBlock))!;
+    const quietBest = await buys.readAccountSnapshot(account, quietBlock);
     expect(createStabilizerBuyFinancialPositions(quietBest)[0].currentValue).toBe(100_000_000n);
     expect(payoutRead).not.toHaveBeenCalled();
     await buys.refresh(quietBlock);
@@ -178,7 +178,7 @@ describe('Stabilizer purchase history and total returns', () => {
     expect(buys.data.financialRevision).toBe(revision);
     expect((await db.stabilizerBuysTable.fetchAll(chain.accountId)).frameRewards).toEqual(saved.frameRewards);
     expect(
-      createStabilizerBuyFinancialPositions((await buys.readAccountSnapshot(account, quietBlock))!)[0].currentValue,
+      createStabilizerBuyFinancialPositions(await buys.readAccountSnapshot(account, quietBlock))[0].currentValue,
     ).toBe(100_000_000n);
     expect(payoutRead).not.toHaveBeenCalled();
 
@@ -188,8 +188,11 @@ describe('Stabilizer purchase history and total returns', () => {
     const awardBlock = chain.watch.finalizedBlockHeader;
     await expect(buys.readAccountSnapshot(account, awardBlock)).rejects.toThrow('finalized');
     await buys.refresh(awardBlock);
-    const awarded = (await buys.readAccountSnapshot(account, awardBlock))!;
-    expect(createStabilizerBuyFinancialPositions(awarded)[0].currentValue).toBe(105_000_000n);
+    const awarded = await buys.readAccountSnapshot(account, awardBlock);
+    expect(createStabilizerBuyFinancialPositions(awarded)[0]).toMatchObject({
+      currentValue: 100_000_000n,
+      performanceEndingCapital: 105_000_000n,
+    });
     expect(buys.data.financialRevision).toBeGreaterThan(revision);
     expect((await db.stabilizerBuysTable.fetchAll(chain.accountId)).frameRewards[0].awardedReward).toBe(5_000_000n);
   });
@@ -357,12 +360,13 @@ describe('Stabilizer purchase history and total returns', () => {
     chain.maturingKeys.length = 0;
     chain.advance(15, 0n, 5_000_000n);
     await buys.refresh(block(15));
-    expect(visibleValue.value).toBe(5_000_000n);
+    expect(visibleValue.value).toBe(0n);
     expect(buys.data.frameRewards[0].rewardAward?.amount).toBe(5_000_000n);
     expect(createStabilizerBuyFinancialPositions(buys.snapshot)[0]).toMatchObject({
       lifecycle: 'held',
       paidIncome: 0n,
       settledPrincipalValue: 100_000_000n,
+      performanceEndingCapital: 105_000_000n,
     });
     expect(buys.data.isRestoringHistory).toBe(false);
   });
@@ -736,8 +740,11 @@ describe('Stabilizer purchase history and total returns', () => {
     const scan = vi
       .spyOn(chain.rawApi.query.stabilizerBuys.buysByAccountAndFrame, 'entries')
       .mockRejectedValue(new Error('Financial validation must not enumerate the account again.'));
-    const snapshot = (await buys.readAccountSnapshot(account, block(12)))!;
-    expect(createStabilizerBuyFinancialPositions(snapshot)[0].currentValue).toBe(105_000_000n);
+    const snapshot = await buys.readAccountSnapshot(account, block(12));
+    expect(createStabilizerBuyFinancialPositions(snapshot)[0]).toMatchObject({
+      currentValue: 100_000_000n,
+      performanceEndingCapital: 105_000_000n,
+    });
     scan.mockRestore();
     chain.events.set(13, [
       eventRecord({
@@ -770,7 +777,8 @@ describe('Stabilizer purchase history and total returns', () => {
       expect(createStabilizerBuyFinancialPositions(restarted.snapshot)[0]).toMatchObject({
         investedCost: 44_127_500n,
         returnIsComplete: true,
-        currentValue: 105_000_000n,
+        currentValue: 100_000_000n,
+        performanceEndingCapital: 105_000_000n,
       });
     } finally {
       await restarted.close();
@@ -1008,7 +1016,7 @@ describe('Stabilizer purchase history and total returns', () => {
       ],
       micronotHolds: [],
     };
-    const snapshot = (await buys.readAccountSnapshot(account, block(11)))!;
+    const snapshot = await buys.readAccountSnapshot(account, block(11));
     expect(snapshot.positions[0].heldPrincipal).toBe(100_000_000n + scenario.ordinary);
 
     chain.advance(12, scenario.ordinary, scenario.award);

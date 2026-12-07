@@ -1,16 +1,15 @@
-import type { CurrentRuntimeQueries, RuntimeQueryResult } from '@argonprotocol/runtime-client';
+import type { LiveQueryRecord, RuntimeQueryResult, CurrentRuntimeQueries } from '@argonprotocol/runtime-client';
 import type { ArgonClient, ArgonCurrentQueryClient } from './MainchainClients.js';
 import type { RuntimeEvent } from './TxResult.js';
-import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 import { bigIntMax, bigIntMin } from './utils.js';
 import { FIXED_U128_ONE, U128_MAX } from './FixedU128.js';
 import { JsonExt } from './JsonExt.js';
 
-type Position = NonNullable<RuntimeQueryResult<CurrentRuntimeQueries['treasuryPositions']['positionsByAccount']>>;
+type Position = NonNullable<LiveQueryRecord<'treasuryPositions', 'positionsByAccount'>>;
 type Indexes = RuntimeQueryResult<CurrentRuntimeQueries['treasuryPositions']['earningsIndexes']>;
 export type CollectAmounts = Position['collectAccrued'];
 export type CollectCategory = keyof CollectAmounts;
-export type AccountEarnings = NonNullable<Awaited<ReturnType<TreasuryPositions['readAccounts']>>>[number];
+export type AccountEarnings = Awaited<ReturnType<TreasuryPositions['readAccounts']>>[number];
 
 export const collectCategories = [
   'bondEarnings',
@@ -57,16 +56,9 @@ export class TreasuryPositions {
     { key: string; result: Awaited<ReturnType<typeof TreasuryPositions.readIndexedEarnings>> }
   >();
 
-  public static buildCollectTx(client: ArgonClient, { vaultId, account }: { vaultId?: number; account?: string } = {}) {
-    const transactions = client.tx as typeof client.tx & PreviousRuntimeSpec.Transactions<'promise'>;
-    if (account) {
-      if (!transactions.treasuryPositions?.collectFor)
-        throw new Error('Collecting linked earnings requires a network runtime upgrade.');
-      return transactions.treasuryPositions.collectFor(account);
-    }
-    if (transactions.treasuryPositions?.collect) return transactions.treasuryPositions.collect();
-    if (vaultId === undefined) throw new Error('Collect requires a network runtime upgrade.');
-    return transactions.vaults.collect(vaultId);
+  public static buildCollectTx(client: ArgonClient, { account }: { account?: string } = {}) {
+    if (account) return client.tx.treasuryPositions.collectFor(account);
+    return client.tx.treasuryPositions.collect();
   }
 
   public static async validateCollectAccounts(
@@ -99,21 +91,26 @@ export class TreasuryPositions {
     { frameId, refreshPools = true }: { frameId?: number; refreshPools?: boolean } = {},
   ) {
     const indexes = await client.query.treasuryPositions.earningsIndexes();
-    if (!indexes) return;
-
     const [positions, mintIndex, poolPositions] = await Promise.all([
       client.query.treasuryPositions.positionsByAccount.multi(accounts),
       client.query.treasuryPositions.miningMintIndex(),
       client.query.stabilizerPools.positionIdsByAccount.multi(accounts),
     ]);
-    if (!mintIndex) throw new Error('Mining earnings are temporarily unavailable.');
-    this.poolPositions = new Map(accounts.map((account, index) => [account, poolPositions?.[index] ?? []]));
+    this.poolPositions = new Map(accounts.map((account, index) => [account, poolPositions[index] ?? []]));
+    const hasPoolPositions = poolPositions.some(owned => owned.length);
+    if (
+      frameId === undefined &&
+      (hasPoolPositions ||
+        positions.some(position => position && 'pendingMiningRewards' in position && position.pendingMiningRewards))
+    ) {
+      frameId = (await client.query.miningSlot.nextFrameId()) - 1;
+    }
+
     let poolSettlement: ReadonlySet<string> = new Set();
-    if (poolPositions?.some(owned => owned.length)) {
-      frameId ??= (await client.query.miningSlot.nextFrameId()) - 1;
+    if (hasPoolPositions) {
       const key = JsonExt.stringify([frameId, [...this.poolPositions]]);
       if (refreshPools || this.poolSettlement?.key !== key) {
-        this.poolSettlement = { key, accounts: await this.readPoolSettlement(client, frameId) };
+        this.poolSettlement = { key, accounts: await this.readPoolSettlement(client, frameId!) };
       }
       poolSettlement = this.poolSettlement.accounts;
     }
@@ -123,14 +120,14 @@ export class TreasuryPositions {
 
     return await Promise.all(
       positions.map(async (position, index) => {
-        if (!position || !('collectAccrued' in position)) {
+        if (!position) {
           return {
             account: accounts[index],
             earningsStartFrame: indexes.startFrame,
             available: emptyCollectAmounts(),
             collected: emptyCollectAmounts(),
             hasMoreIndexedEarnings: false,
-            hasPoolPositions: (poolPositions?.[index]?.length ?? 0) > 0,
+            hasPoolPositions: (poolPositions[index]?.length ?? 0) > 0,
             canSettlePoolEarnings: poolSettlement.has(accounts[index]),
           };
         }
@@ -159,13 +156,19 @@ export class TreasuryPositions {
         const { hasMoreIndexedEarnings } = indexed.result;
         available.miningMints +=
           bigIntMax(0n, mintIndex.microgonsPerSeat - position.miningMintCheckpoint) * BigInt(position.miningSeats);
+        const pending = 'pendingMiningRewards' in position ? position.pendingMiningRewards : undefined;
+        // Collection settles a closed frame even when no later mining reward has written the position.
+        if (pending && pending.frameId < frameId!) {
+          available.miningEarnings += pending.microgons;
+          available.miningMicronots += pending.micronots;
+        }
         return {
           account: accounts[index],
           earningsStartFrame: indexes.startFrame,
           available,
           collected: position.collected,
           hasMoreIndexedEarnings,
-          hasPoolPositions: (poolPositions?.[index]?.length ?? 0) > 0,
+          hasPoolPositions: (poolPositions[index]?.length ?? 0) > 0,
           canSettlePoolEarnings: poolSettlement.has(accounts[index]),
         };
       }),
@@ -211,8 +214,6 @@ export class TreasuryPositions {
     const amounts = { ...position.collectAccrued };
     const earning = structuredClone(position.earningPositions);
     const maxChanges = client.consts.treasuryPositions.maxEarningChangesPerCall;
-    if (maxChanges === undefined) throw new Error('The network does not support account earnings settlement.');
-
     let changes = 0;
     while (
       earning.nextChangeFrame !== null &&
@@ -245,7 +246,6 @@ export class TreasuryPositions {
   /** Offer settlement only when Collect can advance a proven frame or retire an expired enrollment. */
   private async readPoolSettlement(client: ArgonCurrentQueryClient, frameId: number): Promise<ReadonlySet<string>> {
     const constants = client.consts.stabilizerPools;
-    if (!('claimWindowFrames' in constants)) throw new Error('Pool settlement requires a network runtime upgrade.');
     const positions = [...this.poolPositions.values()].flat();
     const [registrations, checkpoints, continuations, starts] = await Promise.all([
       client.query.stabilizerPools.stabilizerPoolRegistrations.multi(positions),
@@ -253,8 +253,6 @@ export class TreasuryPositions {
       client.query.stabilizerPools.positionContinuations.multi(positions),
       client.query.stabilizerPools.stabilizerPoolFrameStartMillis(),
     ]);
-    if (!registrations || !checkpoints || !continuations || !starts)
-      throw new Error('Pool settlement requires a network runtime upgrade.');
     const oldestFrame = Math.max(0, frameId - constants.claimWindowFrames - 1);
     const frames = registrations.map((registration, index) => {
       const enrollment =
@@ -270,7 +268,6 @@ export class TreasuryPositions {
         ? client.query.stabilizerPools.positionCheckpoints.multi(retired.map(p => [p.positionManager, p.uniswapNftId]))
         : Promise.resolve([]),
     ]);
-    if (!rates || !retiredCheckpoints) throw new Error('Pool settlement requires a network runtime upgrade.');
     const history = new Map(retired.map((position, index) => [JsonExt.stringify(position), retiredCheckpoints[index]]));
     const ready = new Set<string>();
     for (let index = 0; index < positions.length; index += 1) {
@@ -301,8 +298,7 @@ export class TreasuryPositions {
       }
 
       let firstEligibleFrame = enrollment.firstEligibleFrameId;
-      let coverage = ('provenThroughBlock' in checkpoint ? checkpoint.provenThroughBlock : checkpoint.provenThrough)
-        .timestampMillis;
+      let coverage = checkpoint.provenThroughBlock.timestampMillis;
       const periodIndex = continuation.earningPeriods.findIndex(period => frame < period.replacementStartFrameId);
       if (periodIndex >= 0) {
         const period = continuation.earningPeriods[periodIndex];
@@ -312,14 +308,11 @@ export class TreasuryPositions {
         if (!previous || !successor)
           throw new Error('A continued pool earnings checkpoint is temporarily unavailable.');
         firstEligibleFrame = period.firstEligibleFrameId;
-        const proven = 'provenThroughBlock' in previous ? previous.provenThroughBlock : previous.provenThrough;
-        const maintained =
-          'maintainedSinceBlock' in successor ? successor.maintainedSinceBlock : successor.maintainedSince;
+        const proven = previous.provenThroughBlock;
+        const maintained = successor.maintainedSinceBlock;
         coverage = bigIntMax(proven.timestampMillis, maintained.timestampMillis);
         if (frame + 1 === period.replacementStartFrameId) {
-          const provenSuccessor =
-            'provenThroughBlock' in successor ? successor.provenThroughBlock : successor.provenThrough;
-          coverage = provenSuccessor.timestampMillis;
+          coverage = successor.provenThroughBlock.timestampMillis;
         }
       }
       if (frame < firstEligibleFrame) {

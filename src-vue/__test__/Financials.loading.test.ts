@@ -346,6 +346,15 @@ function getMockBitcoinLiquids() {
   return createBitcoinLiquids({ fissions: Object.values(mocks.bitcoinFissions.data.fissionsById) });
 }
 
+const emptyEarningsQueries = {
+  treasuryPositions: { positionsByAccount: async () => null },
+  stabilizerBuys: {
+    buysByAccountAndFrame: { entries: async () => [], multi: async () => [] },
+    liquidRepaysByAccountAndGatewayNonce: { entries: async () => [], multi: async () => [] },
+    nextSettlementFrameByAccount: async () => null,
+  },
+};
+
 describe('financials store lifecycle', () => {
   let pinia: Pinia;
 
@@ -469,7 +478,11 @@ describe('financials store lifecycle', () => {
     mocks.blockWatch.latestHeaders = [mocks.blockWatch.finalizedBlockHeader];
     mocks.blockWatch.finalizedHashes = {};
     mocks.blockWatch.getApi.mockImplementation(async () => ({
-      query: { ticks: { currentTick: async () => 1 }, miningSlot: { nextFrameId: async () => 2 } },
+      query: {
+        ...emptyEarningsQueries,
+        ticks: { currentTick: async () => 1 },
+        miningSlot: { nextFrameId: async () => 2 },
+      },
     }));
     mocks.blockWatch.getApi.mockClear();
     mocks.blockWatch.getHeaderByBlockNumber.mockClear();
@@ -1213,11 +1226,8 @@ describe('financials store lifecycle', () => {
     expect(financials.financialPositionAggregate.readiness).toBe('partial');
   });
 
-  it('keeps a basic wallet and its Stabilizer claims coherent through a payout', async () => {
-    const registry = new TypeRegistry();
-    registry.setMetadata(
-      new Metadata(registry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-161'))![1]),
-    );
+  it('adds Stabilizer rewards to the coherent wallet book only after payout', async () => {
+    const registry = getOfflineRegistry();
     const buys = getStabilizerBuys();
     const position = markRaw(
       new StabilizerBuy(
@@ -1249,7 +1259,11 @@ describe('financials store lifecycle', () => {
     mocks.blockWatch.getApi.mockImplementation(async () => ({
       registry,
       query: {
+        ...emptyEarningsQueries,
         ticks: { currentTick: async () => 1 },
+        treasuryPositions: {
+          positionsByAccount: async () => ({ collectAccrued: { stabilizerBuyEarnings: isPaid ? 0n : 5n } }),
+        },
         stabilizerBuys: {
           buysByAccountAndFrame: Object.assign(() => undefined, {
             multi: async (keys: readonly unknown[]) =>
@@ -1262,8 +1276,7 @@ describe('financials store lifecycle', () => {
               }),
           }),
           liquidRepaysByAccountAndGatewayNonce: { multi: async () => [] },
-          payoutStateByAccount: async () =>
-            registry.createType('PalletStabilizerBuysAccountPayoutState', { payableReward: isPaid ? 0 : 5 }),
+          nextSettlementFrameByAccount: async () => registry.createType('Option<u64>'),
         },
       },
     }));
@@ -1279,9 +1292,9 @@ describe('financials store lifecycle', () => {
     });
     const financials = useFinancials();
     await vi.waitFor(() =>
-      expect(financials.financialPositionAggregate.groupSummaries.stabilizer.currentValue).toBe(105n),
+      expect(financials.financialPositionAggregate.groupSummaries.stabilizer.currentValue).toBe(100n),
     );
-    expect(financials.financialPositionAggregate.netWorth).toBe(115n);
+    expect(financials.financialPositionAggregate.netWorth).toBe(110n);
 
     isPaid = true;
     expect(mocks.walletsForArgon.readAccountSnapshot).toHaveBeenCalledWith(
@@ -1296,8 +1309,8 @@ describe('financials store lifecycle', () => {
     balanceListener();
     await vi.waitFor(() => expect(financials.financialPositionAggregate.groupSummaries.stabilizer.state).toBe('stale'));
     expect(financials.financialPositionAggregate.groupSummaries.liquid.currentValue).toBe(10n);
-    expect(financials.financialPositionAggregate.groupSummaries.stabilizer.currentValue).toBe(105n);
-    expect(financials.financialPositionAggregate.netWorth).toBe(115n);
+    expect(financials.financialPositionAggregate.groupSummaries.stabilizer.currentValue).toBe(100n);
+    expect(financials.financialPositionAggregate.netWorth).toBe(110n);
 
     buys.data.positions = [];
     buys.data.payableReward = 0n;
@@ -1362,9 +1375,9 @@ describe('financials store lifecycle', () => {
       btcUsdPrice: { isZero: () => false },
       argonUsdTargetPrice: { isZero: () => false },
     };
-    const finalizedClient = { query: { ticks: { currentTick: async () => 1 } } };
-    const best1Client = { query: { ticks: { currentTick: async () => 1 } } };
-    const best2Client = { query: { ticks: { currentTick: async () => 2 } } };
+    const finalizedClient = { query: { ...emptyEarningsQueries, ticks: { currentTick: async () => 1 } } };
+    const best1Client = { query: { ...emptyEarningsQueries, ticks: { currentTick: async () => 1 } } };
+    const best2Client = { query: { ...emptyEarningsQueries, ticks: { currentTick: async () => 2 } } };
     mocks.blockWatch.bestBlockHeader = best1;
     mocks.blockWatch.latestHeaders = [finalized, best1];
     mocks.blockWatch.getApi.mockImplementation(async header => {
@@ -1372,7 +1385,7 @@ describe('financials store lifecycle', () => {
       if (header.blockHash === best2.blockHash) return best2Client;
       return finalizedClient;
     });
-    const bondLot = BondLot.fromRuntime(1, runtimeLot, runtimeLot.owner);
+    const bondLot = new BondLot(1, runtimeLot, runtimeLot.owner);
     mocks.argonBonds.data = reactive({
       ...mocks.argonBonds.data,
       bondLots: [markRaw(bondLot)],
@@ -1720,6 +1733,7 @@ describe('financials store lifecycle', () => {
       let isFrameAvailable = true;
       mocks.blockWatch.getApi.mockImplementation(async header => ({
         query: {
+          ...emptyEarningsQueries,
           ticks: { currentTick: async () => 1 },
           miningSlot: { nextFrameId: async () => (isFrameAvailable ? (header.blockNumber === 1 ? 22 : 23) : null) },
         },
@@ -2173,7 +2187,11 @@ describe('financials store lifecycle', () => {
     mocks.blockWatch.finalizedBlockHeader = mocks.blockWatch.bestBlockHeader;
     mocks.blockWatch.latestHeaders = [mocks.blockWatch.finalizedBlockHeader];
     mocks.blockWatch.getApi.mockImplementation(async () => ({
-      query: { ticks: { currentTick: async () => 2 }, miningSlot: { nextFrameId: async () => 3 } },
+      query: {
+        ...emptyEarningsQueries,
+        ticks: { currentTick: async () => 2 },
+        miningSlot: { nextFrameId: async () => 3 },
+      },
     }));
     mocks.argonBonds.data = shallowReactive({ ...mocks.argonBonds.data, currentFrameId: 2 });
     mocks.argonBonds.lastFinalizedCompletedFrameId = 1;

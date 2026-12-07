@@ -16,7 +16,7 @@ import { ArgonBondsFinancials } from '../lib/financials/ArgonBonds.ts';
 import { VaultFinancials } from '../lib/financials/MyVault.ts';
 import { calculatePositionReturn } from '../lib/financials/index.ts';
 import { VaultHistory } from '../lib/recovery/MyVault.ts';
-import { didFailedReleaseRemoveHold } from '../lib/recovery/ArgonBonds.ts';
+import { didFailedReleaseRemoveHold, readHistoricalBondLot } from '../lib/recovery/ArgonBonds.ts';
 import { createTestDb } from './helpers/db.ts';
 import { createMockWalletKeys } from './helpers/wallet.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
@@ -192,6 +192,18 @@ describe('native bond earnings recovery', () => {
       },
     };
     const current = snapshots.get(200)!;
+    const liveRegistry = getOfflineRegistry();
+    const liveRecord = liveRegistry.createType('Option<PalletTreasuryBondLot>', candidateLots[3].toJSON());
+    const liveApi = runtimeClient({
+      registry: liveRegistry,
+      query: {
+        treasury: {
+          bondLotIdsByAccount: { keys: async () => [{ args: [owner, 7] }] },
+          bondLotById: Object.assign(async () => liveRecord, { multi: async () => [liveRecord] }),
+        },
+      },
+    });
+    const liveLot = (await BondLot.get(liveApi as any, 7, owner))!;
     const chainWatch = {
       finalizedBlockHeader: { ...block, blockNumber: 200, blockHash: '0x200' },
       getHeader: async (height: number) => ({ ...block, blockNumber: height, blockHash: `0x${height}` }),
@@ -200,7 +212,7 @@ describe('native bond earnings recovery', () => {
         return snapshots.get(height)!;
       },
       getEvents: async (header: IBlockHeaderInfo) => events.get(header.blockNumber) ?? [],
-      getCurrentApi: async () => current,
+      getCurrentApi: async () => liveApi,
     };
     const miningFrames = {
       blockWatch: chainWatch,
@@ -232,7 +244,7 @@ describe('native bond earnings recovery', () => {
       return domain;
     };
     // 159 paid flexible yield to the vault without updating this lot's counters.
-    const deployedSnapshot = (await BondLot.get(snapshots.get(125) as any, 7, owner))!;
+    const deployedSnapshot = (await readHistoricalBondLot(snapshots.get(125) as any, 7, owner))!;
     await db.bondLotHistoryTable.recordObservation({
       lot: deployedSnapshot,
       blockNumber: 125,
@@ -248,7 +260,7 @@ describe('native bond earnings recovery', () => {
     });
     expect(imported.getEarningsHistory(7).isComplete).toBe(false);
 
-    const newerLot = (await BondLot.get(current as any, 7, owner))!;
+    const newerLot = (await readHistoricalBondLot(current as any, 7, owner))!;
     await db.bondLotHistoryTable.recordObservation({
       lot: newerLot,
       blockNumber: 200,
@@ -268,7 +280,7 @@ describe('native bond earnings recovery', () => {
     };
     await db.bondEarningsTable.upsert(incorrectEarnings);
     const domain = createDomain();
-    domain.data.bondLots = [newerLot];
+    domain.data.bondLots = [liveLot];
     domain.data.isLoaded = true;
     await domain.refreshHistory();
     let visiblePosition = new ArgonBondsFinancials(domain).createFinancialPositions({
@@ -306,7 +318,7 @@ describe('native bond earnings recovery', () => {
     await domain.publishRecoveredHistory();
 
     // Live metrics can include the backfill before its finalized event reaches local history.
-    await domain.refreshBondLots(current as any);
+    await domain.refreshBondLots(liveApi as any);
     expect(domain.data.bondHistory[0].earningsBackfills).toEqual([]);
     expect(visiblePosition).toMatchObject({ paidIncome: 2_800_000n, returnIsComplete: true });
 
@@ -327,7 +339,7 @@ describe('native bond earnings recovery', () => {
     expect(await db.syncStateTable.get(SyncStateKeys.BondHistory)).toBeNull();
     expect(domain.data.bondHistory).toBe(before);
     expect(visiblePosition).toEqual(visibleBefore);
-    expect(domain.data.bondLots).toEqual([newerLot]);
+    expect(domain.data.bondLots).toEqual([liveLot]);
     expect(domain.data.dailyEarnings).toEqual(beforeEarnings);
     expect(await db.bondEarningsTable.fetchAll(owner)).toEqual(beforeEarnings);
     expect(domain.data.bondHistory[0].earningsHistoryThroughFrame).toBe(9);
@@ -358,7 +370,7 @@ describe('native bond earnings recovery', () => {
       isComplete: true,
     });
     const restarted = createDomain();
-    restarted.data.bondLots = [newerLot];
+    restarted.data.bondLots = [liveLot];
     restarted.data.isLoaded = true;
     await restarted.refreshHistory();
     await restarted.importHistoryBlock(backfillBlock, [earningsBackfill]);
@@ -464,7 +476,7 @@ describe('native bond earnings recovery', () => {
         });
       if (scheduledExit) {
         await db.bondLotHistoryTable.recordRelease({
-          lot: (await BondLot.get(parent as any, 7, owner))!,
+          lot: (await readHistoricalBondLot(parent as any, 7, owner))!,
           parentBlockNumber: 149,
           parentBlockHash: '0x149',
           release: {
@@ -690,7 +702,7 @@ it('keeps frozen displacement, zero payouts and missing payouts distinct across 
   };
   await db.syncStateTable.upsert(SyncStateKeys.BondHistory, { accountId: owner, blockNumber: 149, blockHash: '0x149' });
   await db.bondLotHistoryTable.recordObservation({
-    lot: (await BondLot.get(newer as any, 7))!,
+    lot: (await readHistoricalBondLot(newer as any, 7, owner))!,
     blockNumber: 200,
     blockHash: '0x200',
   });

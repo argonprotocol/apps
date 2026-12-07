@@ -126,8 +126,8 @@ __metadata:
   resolution: "@argonprotocol/apps-bot@workspace:bot"
   dependencies:
     "@argonprotocol/apps-core": "workspace:*"
-    "@argonprotocol/mainchain": "npm:1.7.0"
-    "@argonprotocol/testing": "npm:1.7.0"
+    "@argonprotocol/mainchain": "npm:1.7.0-dev.855d831a"
+    "@argonprotocol/testing": "npm:1.7.0-dev.855d831a"
     "@types/cors": "npm:^2.8.19"
     "@types/express": "npm:^5.0.3"
     "@types/ws": "npm:^8.18.1"
@@ -151,9 +151,9 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@argonprotocol/apps-core@workspace:core"
   dependencies:
-    "@argonprotocol/mainchain": "npm:1.7.0"
+    "@argonprotocol/mainchain": "npm:1.7.0-dev.855d831a"
     "@argonprotocol/runtime-client": "workspace:*"
-    "@argonprotocol/testing": "npm:1.7.0"
+    "@argonprotocol/testing": "npm:1.7.0-dev.855d831a"
     "@polkadot/api": "npm:17.0.1"
     "@polkadot/keyring": "npm:^14.0.3"
     "@polkadot/rpc-provider": "npm:17.0.1"
@@ -176,7 +176,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@argonprotocol/apps-discord-verifier@workspace:discord-verifier"
   dependencies:
-    "@argonprotocol/mainchain": "npm:1.7.0"
+    "@argonprotocol/mainchain": "npm:1.7.0-dev.855d831a"
     "@argonprotocol/runtime-client": "workspace:*"
     "@polkadot/util": "npm:^14.0.3"
     "@polkadot/util-crypto": "npm:^14.0.3"
@@ -198,8 +198,8 @@ __metadata:
     "@acala-network/chopsticks": "npm:1.5.0"
     "@argonprotocol/apps-bot": "workspace:*"
     "@argonprotocol/apps-core": "workspace:*"
-    "@argonprotocol/mainchain": "npm:1.7.0"
-    "@argonprotocol/testing": "npm:1.7.0"
+    "@argonprotocol/mainchain": "npm:1.7.0-dev.855d831a"
+    "@argonprotocol/testing": "npm:1.7.0-dev.855d831a"
     "@types/ws": "npm:^8.5.13"
     "@uniswap/universal-router-sdk": "npm:5.16.0"
     "@uniswap/v3-sdk": "npm:3.31.8"
@@ -218,9 +218,9 @@ __metadata:
   resolution: "@argonprotocol/apps-indexer@workspace:indexer"
   dependencies:
     "@argonprotocol/apps-core": "workspace:*"
-    "@argonprotocol/mainchain": "npm:1.7.0"
+    "@argonprotocol/mainchain": "npm:1.7.0-dev.855d831a"
     "@argonprotocol/runtime-client": "workspace:*"
-    "@argonprotocol/testing": "npm:1.7.0"
+    "@argonprotocol/testing": "npm:1.7.0-dev.855d831a"
     "@types/express": "npm:^5.0.3"
     bignumber.js: "npm:^9.3.1"
     cors: "npm:^2.8.5"
@@ -238,7 +238,7 @@ __metadata:
   resolution: "@argonprotocol/apps-router@workspace:router"
   dependencies:
     "@argonprotocol/apps-core": "workspace:*"
-    "@argonprotocol/mainchain": "npm:1.7.0"
+    "@argonprotocol/mainchain": "npm:1.7.0-dev.855d831a"
     "@polkadot/util": "npm:^14.0.3"
     "@polkadot/util-crypto": "npm:^14.0.3"
     "@types/express": "npm:^5.0.3"
@@ -251,24 +251,24 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@argonprotocol/bitcoin@npm:1.7.0":
-  version: 1.7.0
-  resolution: "@argonprotocol/bitcoin@npm:1.7.0"
+"@argonprotocol/bitcoin@npm:1.7.0-dev.855d831a":
+  version: 1.7.0-dev.855d831a
+  resolution: "@argonprotocol/bitcoin@npm:1.7.0-dev.855d831a"
   dependencies:
-    "@argonprotocol/mainchain": "npm:1.7.0"
+    "@argonprotocol/mainchain": "npm:1.7.0-dev.855d831a"
     "@noble/secp256k1": "npm:^2.3.0"
     "@scure/bip32": "npm:^1.7.0"
     "@scure/bip39": "npm:^1.6.0"
     "@scure/btc-signer": "npm:^1.8.1"
     bignumber.js: "npm:^9.3.1"
     bs58check: "npm:^4.0.0"
-  checksum: 10c0/d7a5f9ea3fb222203e8cd27cdbf6c4c120c57479b6034b453b270d41f1859b49a73aa749fd33825888d1c2cb3c60fb7eb8f93be1eb2d72039d9cecfba72e461a
+  checksum: 10c0/6579a0779dc8a8dceb3fd83d3f3cc9c90f32dbbb2e5b536106666f8fc9945846d9b08f09c18b36dc6f12ae6b09a25aa8ed0daf28d091384279e58316131dc04b
   languageName: node
   linkType: hard
 
-"@argonprotocol/mainchain@npm:1.7.0":
-  version: 1.7.0
-  resolution: "@argonprotocol/mainchain@npm:1.7.0"
+"@argonprotocol/mainchain@npm:1.7.0-dev.855d831a":
+  version: 1.7.0-dev.855d831a
+  resolution: "@argonprotocol/mainchain@npm:1.7.0-dev.855d831a"
   dependencies:
     "@ethereumjs/block": "npm:^10.1.3"
     "@ethereumjs/common": "npm:^10.1.3"
@@ -285,7 +285,7 @@ __metadata:
     bignumber.js: "npm:^9.3.1"
     camelcase-keys: "npm:^9.1.3"
     viem: "npm:^2.38.5"
-  checksum: 10c0/27ea41b9a5f4c06e021005bf305d8178e59f5a79d4c3b49d7193c6f39f3bf03bc7aaa0dfca72be994d1bd4f4f6df723702f6af82599fbea8a25fada802a448d4
+  checksum: 10c0/298fd1748636d530768f2c84c95b0152162d4e08d23623442a5500d40e81c972ff71d92e1eaf512e9a60823f755bcd2bd0134f85b02ce4f5ce629b6e69cf62c1
   languageName: node
   linkType: hard
 
@@ -293,7 +293,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@argonprotocol/runtime-client@workspace:runtime-client"
   dependencies:
-    "@argonprotocol/mainchain": "npm:1.7.0"
+    "@argonprotocol/mainchain": "npm:1.7.0-dev.855d831a"
     "@polkadot/api": "npm:17.0.1"
     "@polkadot/api-base": "npm:17.0.1"
     "@polkadot/types": "npm:17.0.1"
@@ -307,11 +307,11 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@argonprotocol/testing@npm:1.7.0":
-  version: 1.7.0
-  resolution: "@argonprotocol/testing@npm:1.7.0"
+"@argonprotocol/testing@npm:1.7.0-dev.855d831a":
+  version: 1.7.0-dev.855d831a
+  resolution: "@argonprotocol/testing@npm:1.7.0-dev.855d831a"
   dependencies:
-    "@argonprotocol/mainchain": "npm:1.7.0"
+    "@argonprotocol/mainchain": "npm:1.7.0-dev.855d831a"
     detect-port: "npm:^2.1.0"
     docker-compose: "npm:^1.2.0"
     ethers: "npm:^6.15.0"
@@ -320,7 +320,7 @@ __metadata:
     pg: "npm:^8.16.3"
     proper-lockfile: "npm:^4.1.2"
     viem: "npm:^2.38.5"
-  checksum: 10c0/4b17348ace99706a54d8178ca97137c03984544fe0f750ac80b93b965174a55b49f6131ae208a2b9f8189e779ac1829f108a6ffd965ea42467b4f38251d126ed
+  checksum: 10c0/a25b7bf317abcb3c01998f377f5f964df434a1c50c7bf404c071662742a74504866977aebcab7637c4565162a0ee4adb0d6431ba087d26e932803c5e8cd9973b
   languageName: node
   linkType: hard
 
@@ -6011,10 +6011,10 @@ __metadata:
     "@actions/github": "npm:^9.1.1"
     "@argonprotocol/apps-bot": "workspace:*"
     "@argonprotocol/apps-core": "workspace:*"
-    "@argonprotocol/bitcoin": "npm:1.7.0"
-    "@argonprotocol/mainchain": "npm:1.7.0"
+    "@argonprotocol/bitcoin": "npm:1.7.0-dev.855d831a"
+    "@argonprotocol/mainchain": "npm:1.7.0-dev.855d831a"
     "@argonprotocol/runtime-client": "workspace:*"
-    "@argonprotocol/testing": "npm:1.7.0"
+    "@argonprotocol/testing": "npm:1.7.0-dev.855d831a"
     "@chenfengyuan/vue-countdown": "npm:^2.1.3"
     "@flaticon/flaticon-uicons": "npm:^3.3.1"
     "@headlessui/vue": "npm:^1.7.23"

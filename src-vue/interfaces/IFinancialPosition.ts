@@ -84,14 +84,6 @@ export interface IWalletBalanceFinancialPosition extends IFinancialPositionBase 
   nativeAmount?: bigint;
 }
 
-export interface ICollectibleEarningsFinancialPosition extends IFinancialPositionBase {
-  kind: 'collectible-earnings';
-  group: 'liquid';
-  accountId: string;
-  category: CollectCategory;
-  nativeAmount: bigint;
-}
-
 export interface IWalletHoldingFinancialPosition extends IFinancialInvestmentPositionBase {
   kind: 'wallet-holding';
   group: 'liquid';
@@ -227,6 +219,7 @@ export interface IStabilizerBuyFinancialPosition extends IFinancialInvestmentPos
   admissionFrame?: number;
   rewardPayout?: IStabilizerBuyFrameRewards['payout'];
   returnIsComplete: boolean;
+  performanceEndingCapital?: bigint;
 }
 
 export type IFinancialInvestmentPosition =
@@ -240,7 +233,6 @@ export type IFinancialInvestmentPosition =
   | IStabilizerBuyFinancialPosition;
 
 export type IFinancialPosition =
-  | ICollectibleEarningsFinancialPosition
   | IWalletBalanceFinancialPosition
   | IEthereumWalletFinancialPosition
   | IBaseWalletFinancialPosition
@@ -262,7 +254,6 @@ type FinancialPositionKind = keyof IFinancialPositionByKind;
 
 const financialGroupByPositionKind = {
   'wallet-balance': 'liquid',
-  'collectible-earnings': 'liquid',
   'wallet-holding': 'liquid',
   'ethereum-wallet-balance': 'ethereum',
   'base-wallet-balance': 'base',

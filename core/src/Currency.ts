@@ -1,4 +1,3 @@
-import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 import BigNumber from 'bignumber.js';
 import { bigNumberToBigInt } from './utils.js';
 import { MICROGONS_PER_ARGON, PriceIndex } from '@argonprotocol/mainchain';
@@ -621,21 +620,4 @@ async function fetchKrakenEthUsdPrice(): Promise<number | null> {
 function parsePositiveNumber(value: string | number | undefined): number | null {
   const parsed = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
-
-/** Oracle pool revisions are optional on the deployed runtime. */
-export function buildPriceIndexSubmitTx(
-  client: ArgonClient,
-  index: Parameters<ArgonClient['tx']['priceIndex']['submit']>[0],
-  ethereum: Parameters<ArgonClient['tx']['priceIndex']['submit']>[1],
-  stabilizerPoolRevision: Parameters<ArgonClient['tx']['priceIndex']['submit']>[2] = null,
-) {
-  const submit = client.tx.priceIndex.submit as
-    | ArgonClient['tx']['priceIndex']['submit']
-    | PreviousRuntimeSpec.Transactions<'promise'>['priceIndex']['submit'];
-  if (submit.meta.args.length === 2) {
-    if (stabilizerPoolRevision != null) throw new Error('Pool price revisions require a network runtime upgrade.');
-    return (submit as PreviousRuntimeSpec.Transactions<'promise'>['priceIndex']['submit'])(index, ethereum);
-  }
-  return client.tx.priceIndex.submit(index, ethereum, stabilizerPoolRevision);
 }

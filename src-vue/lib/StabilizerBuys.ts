@@ -6,7 +6,6 @@ import {
   createTypedEventEmitter,
   raceWithTimeout,
   StabilizerBuyQuoteUnavailableError,
-  StabilizerBuysUnavailableError,
   type IBlockHeaderInfo,
   type ArgonCurrentQueryClient,
 } from '@argonprotocol/apps-core';
@@ -316,7 +315,6 @@ export class StabilizerBuys {
         let currentFrameId = block.frameId;
         if (currentFrameId === undefined) {
           const nextFrameId = await client.query.miningSlot.nextFrameId();
-          if (nextFrameId === null) throw new Error('The current admission frame is unavailable; retry the refresh.');
           currentFrameId = Math.max(0, nextFrameId - 1);
         }
 
@@ -530,11 +528,6 @@ export class StabilizerBuys {
           this.queueHistory(block, 0);
       } catch (error) {
         this.data.error = error instanceof Error ? error.message : String(error);
-        if (error instanceof StabilizerBuysUnavailableError) {
-          this.data.isAvailable = false;
-          this.data.isLoaded = true;
-          return;
-        }
         for (const observed of blocks) this.pendingRefreshBlocks.set(observed.blockNumber, observed);
         throw error;
       }
@@ -622,38 +615,32 @@ export class StabilizerBuys {
     // Check known claims and the wallet's total hold; no map scans or price forecasts are needed.
     const client = runtimeClient(await this.blockWatch.getApi(block));
     const liquidRepayments = snapshot.positions.flatMap(position => position.liquidRepayments);
-    try {
-      const [payout, purchases, repayments] = await Promise.all([
-        StabilizerBuy.getPayoutState(client, address),
-        client.query.stabilizerBuys.buysByAccountAndFrame.multi(
-          snapshot.positions.map(position => [address, toHex(BigInt(position.admissionFrame), { size: 8 })]),
-        ),
-        client.query.stabilizerBuys.liquidRepaysByAccountAndGatewayNonce.multi(
-          liquidRepayments.map(repayment => [address, toHex(repayment.gatewayActivityNonce, { size: 8 })]),
-        ),
-      ]);
-      if (!payout || !purchases || !repayments) throw new StabilizerBuysUnavailableError();
+    const [payout, purchases, repayments] = await Promise.all([
+      StabilizerBuy.getPayoutState(client, address),
+      client.query.stabilizerBuys.buysByAccountAndFrame.multi(
+        snapshot.positions.map(position => [address, toHex(BigInt(position.admissionFrame), { size: 8 })]),
+      ),
+      client.query.stabilizerBuys.liquidRepaysByAccountAndGatewayNonce.multi(
+        liquidRepayments.map(repayment => [address, toHex(repayment.gatewayActivityNonce, { size: 8 })]),
+      ),
+    ]);
 
-      const repaymentsByNonce = new Map(
-        liquidRepayments.map((repayment, index) => [repayment.gatewayActivityNonce, repayments[index]]),
-      );
-      const samePrincipal = purchases.every((purchase, index) => {
-        if (!purchase) return false;
-        const position = snapshot.positions[index];
-        let principal = purchase.principal;
-        for (const repayment of position.liquidRepayments) {
-          const current = repaymentsByNonce.get(repayment.gatewayActivityNonce);
-          if (!current) return false;
-          principal += current.microgons;
-        }
-        return principal === position.heldPrincipal;
-      });
-      if (!samePrincipal || payout.payableReward !== snapshot.payableReward)
-        throw new Error('Waiting for a finalized Stabilizer Buys snapshot matching the wallet balances.');
-    } catch (error) {
-      if (error instanceof StabilizerBuysUnavailableError && heldPrincipal === 0n && !snapshot.buys.length) return;
-      throw error;
-    }
+    const repaymentsByNonce = new Map(
+      liquidRepayments.map((repayment, index) => [repayment.gatewayActivityNonce, repayments[index]]),
+    );
+    const samePrincipal = purchases.every((purchase, index) => {
+      if (!purchase) return false;
+      const position = snapshot.positions[index];
+      let principal = purchase.principal;
+      for (const repayment of position.liquidRepayments) {
+        const current = repaymentsByNonce.get(repayment.gatewayActivityNonce);
+        if (!current) return false;
+        principal += current.microgons;
+      }
+      return principal === position.heldPrincipal;
+    });
+    if (!samePrincipal || payout.payableReward !== snapshot.payableReward)
+      throw new Error('Waiting for a finalized Stabilizer Buys snapshot matching the wallet balances.');
 
     return snapshot;
   }
@@ -1166,7 +1153,6 @@ export class StabilizerBuys {
   private async readOpportunityMarket(client: ArgonCurrentQueryClient, frameId: number) {
     try {
       const rules = client.consts.stabilizerBuys;
-      if (!rules) throw new StabilizerBuysUnavailableError();
 
       const [approvedPool, prices, matchingRate, frameRewardTicksRemaining, auction] = await client.queryMulti([
         client.query.stabilizerBuys.approvedPool,

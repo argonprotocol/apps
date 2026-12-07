@@ -1,4 +1,3 @@
-import { buildPriceIndexSubmitTx } from '@argonprotocol/apps-core';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import Path from 'node:path';
@@ -346,8 +345,7 @@ describe.skipIf(skipE2E).sequential('Bitcoin cooperative releases on real chains
       });
       const observation = await submitAndFinalize(
         client,
-        buildPriceIndexSubmitTx(
-          client,
+        client.tx.priceIndex.submit(
           {
             btcUsdPrice: toFixedNumber(prices.btcUsdPrice, 18),
             argonUsdPrice: toFixedNumber(prices.argonUsdPrice, 18),
@@ -356,6 +354,7 @@ describe.skipIf(skipE2E).sequential('Bitcoin cooperative releases on real chains
             argonTimeWeightedAverageLiquidity: toFixedNumber(prices.argonTimeWeightedAverageLiquidity, 18),
             tick: BigInt(freshTick),
           },
+          null,
           null,
         ),
         new Keyring({ type: 'sr25519' }).addFromUri('//Eve//oracle'),

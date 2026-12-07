@@ -8,7 +8,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import {
-  buildPriceIndexSubmitTx,
   Currency,
   MoveTo,
   MainchainClients,
@@ -250,11 +249,12 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
     const currentTick = await client.query.ticks.currentTick();
     await submitAndFinalize(
       client,
-      buildPriceIndexSubmitTx(client,
+      client.tx.priceIndex.submit(
         {
           ...TEST_PRICES,
           tick: BigInt(currentTick),
         },
+        null,
         null,
       ),
       new Keyring({ type: 'sr25519' }).addFromUri('//Eve//oracle'),
@@ -773,8 +773,9 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
       // This fixture has no price oracle; earlier transfers can outlive the runtime's price window.
       await submitAndFinalize(
         client,
-        buildPriceIndexSubmitTx(client,
+        client.tx.priceIndex.submit(
           { ...TEST_PRICES, tick: BigInt(await client.query.ticks.currentTick()) },
+          null,
           null,
         ),
         new Keyring({ type: 'sr25519' }).addFromUri('//Eve//oracle'),

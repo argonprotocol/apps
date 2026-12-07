@@ -5,7 +5,6 @@ import * as os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'crypto';
 import { version as packageVersion } from '../package.json';
-import type { WriteEntry } from 'tar';
 
 function getGitExecutablePaths(repoRoot: string): Set<string> {
   const result = spawnSync('git', ['ls-files', '--stage', 'server'], {
@@ -49,15 +48,15 @@ function getGitExecutablePaths(repoRoot: string): Set<string> {
     fs.cpSync(serverSourceDir, stagingDir, { recursive: true });
     await tar.create(
       {
-        gzip: { mtime: 0 } as any,
+        gzip: true,
         portable: true,
         noMtime: true, // need for deterministic hashes
         file: filePath,
         cwd: stagingDir,
-        onWriteEntry: (entry: WriteEntry) => {
+        onWriteEntry: entry => {
           const normalizedPath = entry.path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '');
-          if (!executablePaths.has(normalizedPath) || !entry.stat) return;
-          entry.stat.mode |= 0o111;
+          if (!executablePaths.has(normalizedPath) || entry.mode === undefined) return;
+          entry.mode |= 0o111;
         },
       },
       [''],
