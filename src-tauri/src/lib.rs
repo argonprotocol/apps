@@ -4,6 +4,7 @@ use log::trace;
 use nosleep::{NoSleep, NoSleepType};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::NSWindow;
+use rustls::crypto::aws_lc_rs;
 use secrecy::{ExposeSecret, SecretString};
 use sp_core::{Pair, ed25519, sr25519};
 use std::fs;
@@ -524,6 +525,10 @@ fn reload_if_app_root_empty(window: WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Install before any HTTP clients; other dependencies also enable rustls' ring provider.
+    aws_lc_rs::default_provider()
+        .install_default()
+        .expect("The hybrid TLS provider must be installed before creating clients");
     color_backtrace::install();
 
     let context: tauri::Context = tauri::generate_context!();
