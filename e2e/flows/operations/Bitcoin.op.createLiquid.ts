@@ -200,4 +200,37 @@ export default new Operation<IBitcoinFlowContext, ILiquidCreateState>(import.met
       await flow.waitFor('BitcoinLiquidDetailOverlay', { timeoutMs: 20_000 });
     }
   },
+  async diagnose({ flow }) {
+    const visibility = await flow.queryApp(
+      () =>
+        [
+          ...document.querySelectorAll<HTMLElement>(
+            '[role="dialog"][data-state="open"][data-testid="BitcoinLiquidCreationOverlay"]',
+          ),
+        ].map(element => {
+          const style = window.getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          const hiddenAncestor = element.closest<HTMLElement>('[aria-hidden="true"], [inert]');
+          return {
+            animationsDisabled: document.documentElement.dataset.e2eNoMotion === '1',
+            connected: element.isConnected,
+            display: style.display,
+            visibility: style.visibility,
+            opacity: style.opacity,
+            bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+            hiddenAncestor: hiddenAncestor
+              ? {
+                  tag: hiddenAncestor.tagName,
+                  testId: hiddenAncestor.getAttribute('data-testid'),
+                  role: hiddenAncestor.getAttribute('role'),
+                  ariaHidden: hiddenAncestor.getAttribute('aria-hidden'),
+                  inert: hiddenAncestor.hasAttribute('inert'),
+                }
+              : null,
+          };
+        }),
+      { timeoutMs: 5_000 },
+    );
+    console.error('[E2E] Liquid dialog visibility:', JSON.stringify(visibility));
+  },
 });

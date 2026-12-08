@@ -32,18 +32,11 @@ document.addEventListener('click', event => {
 });
 
 const isE2E = __ARGON_DRIVER_WS__.trim().length > 0;
-const isE2EHeadless = isE2E && __ARGON_E2E_HEADLESS__;
-const screenshotMode = __ARGON_E2E_SCREENSHOT_MODE__.trim().toLowerCase();
-const isE2EScreenshotCaptureEnabled =
-  isE2E && screenshotMode.length > 0 && !['0', 'false', 'off', 'none'].includes(screenshotMode);
 
-if (isE2EHeadless || isE2EScreenshotCaptureEnabled) {
+if (isE2E) {
   // Global animation kill-switch for deterministic automated runs.
   MotionGlobalConfig.skipAnimations = true;
   MotionGlobalConfig.instantAnimations = true;
-}
-
-if (isE2EHeadless || isE2EScreenshotCaptureEnabled) {
   document.documentElement.dataset.e2eNoMotion = '1';
 }
 
