@@ -1,6 +1,21 @@
 {
   "argonBondsByFrame": [
     {
+      "frameId": 642,
+      "participatingBonds": "453538n",
+      "poolDistributed": "282673334n"
+    },
+    {
+      "frameId": 641,
+      "participatingBonds": "453538n",
+      "poolDistributed": "219264222n"
+    },
+    {
+      "frameId": 640,
+      "participatingBonds": "453038n",
+      "poolDistributed": "232948338n"
+    },
+    {
       "frameId": 639,
       "participatingBonds": "452569n",
       "poolDistributed": "217347402n"
@@ -212,6 +227,24 @@
     }
   ],
   "argonotStakingByFrame": [
+    {
+      "frameId": 642,
+      "microgonsPerArgonot": "2083333n",
+      "participatingBonds": 617024,
+      "poolDistributed": "1350840000n"
+    },
+    {
+      "frameId": 641,
+      "microgonsPerArgonot": "2080524n",
+      "participatingBonds": 617024,
+      "poolDistributed": "1471213500n"
+    },
+    {
+      "frameId": 640,
+      "microgonsPerArgonot": "2743445n",
+      "participatingBonds": 606627,
+      "poolDistributed": "1563170927n"
+    },
     {
       "frameId": 639,
       "microgonsPerArgonot": "2743445n",
@@ -1924,9 +1957,24 @@
       "auctionPoolMicrogons": "9722740000n",
       "includesBondPayments": false,
       "vaultPoolMicrogons": "4958597400n"
+    },
+    "640": {
+      "auctionPoolMicrogons": "10421140000n",
+      "includesBondPayments": false,
+      "vaultPoolMicrogons": "5314781400n"
+    },
+    "641": {
+      "auctionPoolMicrogons": "9808090000n",
+      "includesBondPayments": false,
+      "vaultPoolMicrogons": "5002125900n"
+    },
+    "642": {
+      "auctionPoolMicrogons": "9005600000n",
+      "includesBondPayments": false,
+      "vaultPoolMicrogons": "4592856000n"
     }
   },
-  "synchedToFrame": 639,
+  "synchedToFrame": 642,
   "vaultsById": {
     "1": {
       "baseline": {
@@ -1934,6 +1982,63 @@
         "feeRevenue": "500000n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "311094n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "193n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "193n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "311094n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "150n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "150n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "311094n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "159n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "159n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -2754,6 +2859,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "897229081n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "559209n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "559209n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "897229081n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "433767n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "433767n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "897229081n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "461347n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "461347n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "897229081n",
           "securitizationActivated": "0n",
@@ -3556,6 +3718,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "1n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "0n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "0n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "1n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "0n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "0n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "1n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "0n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "0n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -4403,6 +4622,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "200000000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "49350319899n",
+          "securitizationActivated": "42590217699n",
+          "treasuryPool": {
+            "externalCapital": "49350000000n",
+            "totalEarnings": "181179143n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "181179143n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "200000000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "49350319899n",
+          "securitizationActivated": "42590217699n",
+          "treasuryPool": {
+            "externalCapital": "49350000000n",
+            "totalEarnings": "235770264n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "235770264n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "200000000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "49350319899n",
+          "securitizationActivated": "42590217699n",
+          "treasuryPool": {
+            "externalCapital": "49350000000n",
+            "totalEarnings": "188971100n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "188971100n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "200000000000n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -8776,6 +9052,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "17608214631n",
+          "securitizationActivated": "14597528936n",
+          "treasuryPool": {
+            "externalCapital": "17608000000n",
+            "totalEarnings": "63148271n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "63148271n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "17608214631n",
+          "securitizationActivated": "14597528936n",
+          "treasuryPool": {
+            "externalCapital": "17608000000n",
+            "totalEarnings": "81424828n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "81424828n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "17608214631n",
+          "securitizationActivated": "14597528936n",
+          "treasuryPool": {
+            "externalCapital": "17608000000n",
+            "totalEarnings": "65402398n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "65402398n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "17608214631n",
           "securitizationActivated": "14597528936n",
@@ -13078,6 +13411,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "71715745715n",
+          "securitizationActivated": "61578283695n",
+          "treasuryPool": {
+            "externalCapital": "71715000000n",
+            "totalEarnings": "255325651n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "255325651n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "71715745715n",
+          "securitizationActivated": "61578283695n",
+          "treasuryPool": {
+            "externalCapital": "71715000000n",
+            "totalEarnings": "328263407n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "328263407n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "71715745715n",
+          "securitizationActivated": "61578283695n",
+          "treasuryPool": {
+            "externalCapital": "71715000000n",
+            "totalEarnings": "263849688n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "263849688n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -17430,6 +17820,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "16000000000n",
+          "securitizationActivated": "14974304058n",
+          "treasuryPool": {
+            "externalCapital": "16000000000n",
+            "totalEarnings": "60754721n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "60754721n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "16000000000n",
+          "securitizationActivated": "14974304058n",
+          "treasuryPool": {
+            "externalCapital": "16000000000n",
+            "totalEarnings": "79832590n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "79832590n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "16000000000n",
+          "securitizationActivated": "14974304058n",
+          "treasuryPool": {
+            "externalCapital": "16000000000n",
+            "totalEarnings": "63988969n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "63988969n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "16000000000n",
           "securitizationActivated": "14974304058n",
@@ -21737,6 +22184,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "17898399192n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "17898000000n",
+            "totalEarnings": "18216619n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "18216619n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "17898399192n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "17898000000n",
+            "totalEarnings": "14130278n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "14130278n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "17898399192n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "17898000000n",
+            "totalEarnings": "15028715n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "15028715n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "17898399192n",
           "securitizationActivated": "0n",
@@ -25675,6 +26179,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "7415645233n",
+          "securitizationActivated": "2809255486n",
+          "treasuryPool": {
+            "externalCapital": "4858000000n",
+            "totalEarnings": "17863488n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "17863488n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "7415645233n",
+          "securitizationActivated": "2809255486n",
+          "treasuryPool": {
+            "externalCapital": "4858000000n",
+            "totalEarnings": "18677082n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "18677082n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "7415645233n",
+          "securitizationActivated": "2809255486n",
+          "treasuryPool": {
+            "externalCapital": "4858000000n",
+            "totalEarnings": "15593115n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "15593115n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -30048,6 +30609,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "44523517741n",
+          "securitizationActivated": "43133917007n",
+          "treasuryPool": {
+            "externalCapital": "44208000000n",
+            "totalEarnings": "174621577n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "174621577n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "44523517741n",
+          "securitizationActivated": "43133917007n",
+          "treasuryPool": {
+            "externalCapital": "44208000000n",
+            "totalEarnings": "229978710n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "229978710n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "44523517741n",
+          "securitizationActivated": "43133917007n",
+          "treasuryPool": {
+            "externalCapital": "44208000000n",
+            "totalEarnings": "185556763n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "185556763n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "44523517741n",
           "securitizationActivated": "43133917007n",
@@ -34350,6 +34968,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "20000000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "37455776469n",
+          "securitizationActivated": "28506500126n",
+          "treasuryPool": {
+            "externalCapital": "37455000000n",
+            "totalEarnings": "135849599n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "135849599n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "20000000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "37455776469n",
+          "securitizationActivated": "28506500126n",
+          "treasuryPool": {
+            "externalCapital": "37455000000n",
+            "totalEarnings": "175949189n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "175949189n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "20000000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "37455776469n",
+          "securitizationActivated": "28506500126n",
+          "treasuryPool": {
+            "externalCapital": "37455000000n",
+            "totalEarnings": "141179535n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "141179535n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "20000000000n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -38723,6 +39398,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "31281000000n",
+          "securitizationActivated": "24386737564n",
+          "treasuryPool": {
+            "externalCapital": "31281000000n",
+            "totalEarnings": "106399897n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "106399897n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "31281000000n",
+          "securitizationActivated": "24386737564n",
+          "treasuryPool": {
+            "externalCapital": "31281000000n",
+            "totalEarnings": "134224897n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "134224897n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "31281000000n",
+          "securitizationActivated": "24386737564n",
+          "treasuryPool": {
+            "externalCapital": "31281000000n",
+            "totalEarnings": "108371588n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "108371588n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "31281000000n",
           "securitizationActivated": "24386737564n",
@@ -43058,6 +43790,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "7350713892n",
+          "securitizationActivated": "1979248559n",
+          "treasuryPool": {
+            "externalCapital": "4133000000n",
+            "totalEarnings": "15291775n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "15291775n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "7350713892n",
+          "securitizationActivated": "1979248559n",
+          "treasuryPool": {
+            "externalCapital": "4133000000n",
+            "totalEarnings": "14192827n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "14192827n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "7350713892n",
+          "securitizationActivated": "1979248559n",
+          "treasuryPool": {
+            "externalCapital": "4133000000n",
+            "totalEarnings": "12152098n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "12152098n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -47431,6 +48220,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "3670133892n",
+          "securitizationActivated": "3494938803n",
+          "treasuryPool": {
+            "externalCapital": "1132000000n",
+            "totalEarnings": "14465142n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "14465142n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "3670133892n",
+          "securitizationActivated": "3494938803n",
+          "treasuryPool": {
+            "externalCapital": "1132000000n",
+            "totalEarnings": "18962229n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "18962229n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "3670133892n",
+          "securitizationActivated": "3494938803n",
+          "treasuryPool": {
+            "externalCapital": "1132000000n",
+            "totalEarnings": "15243532n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "15243532n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "3670133892n",
           "securitizationActivated": "3494938803n",
@@ -51738,6 +52584,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "16628203892n",
+          "securitizationActivated": "13544802177n",
+          "treasuryPool": {
+            "externalCapital": "13084000000n",
+            "totalEarnings": "59386369n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "59386369n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "16628203892n",
+          "securitizationActivated": "13544802177n",
+          "treasuryPool": {
+            "externalCapital": "13084000000n",
+            "totalEarnings": "76623024n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "76623024n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "16628203892n",
+          "securitizationActivated": "13544802177n",
+          "treasuryPool": {
+            "externalCapital": "13084000000n",
+            "totalEarnings": "61219438n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "61219438n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "16628203892n",
           "securitizationActivated": "13544802177n",
@@ -56040,6 +56943,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "4178050000n",
+          "securitizationActivated": "1366588773n",
+          "treasuryPool": {
+            "externalCapital": "628000000n",
+            "totalEarnings": "9270621n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "9270621n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "4178050000n",
+          "securitizationActivated": "1366588773n",
+          "treasuryPool": {
+            "externalCapital": "628000000n",
+            "totalEarnings": "9196269n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "9196269n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "4178050000n",
+          "securitizationActivated": "1366588773n",
+          "treasuryPool": {
+            "externalCapital": "628000000n",
+            "totalEarnings": "7588241n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "7588241n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -60385,6 +61345,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "5530000000n",
+          "securitizationActivated": "5208350379n",
+          "treasuryPool": {
+            "externalCapital": "5141000000n",
+            "totalEarnings": "20662826n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "20662826n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "5636018818n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "5530000000n",
+          "securitizationActivated": "5208350379n",
+          "treasuryPool": {
+            "externalCapital": "5141000000n",
+            "totalEarnings": "27088934n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "27088934n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "5636018818n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "5530000000n",
+          "securitizationActivated": "5208350379n",
+          "treasuryPool": {
+            "externalCapital": "5141000000n",
+            "totalEarnings": "21639818n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "21639818n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "5636018818n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "5530000000n",
           "securitizationActivated": "5208350379n",
@@ -64552,6 +65569,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2384109206n",
+          "securitizationActivated": "1653879859n",
+          "treasuryPool": {
+            "externalCapital": "2384000000n",
+            "totalEarnings": "7451644n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "7451644n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2384109206n",
+          "securitizationActivated": "1653879859n",
+          "treasuryPool": {
+            "externalCapital": "2384000000n",
+            "totalEarnings": "9044265n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "9044265n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2384109206n",
+          "securitizationActivated": "1653879859n",
+          "treasuryPool": {
+            "externalCapital": "2384000000n",
+            "totalEarnings": "7370719n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "7370719n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "2384109206n",
           "securitizationActivated": "1653879859n",
@@ -68122,6 +69196,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "14000000000n",
+          "securitizationActivated": "811800321n",
+          "treasuryPool": {
+            "externalCapital": "2191000000n",
+            "totalEarnings": "38432786n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "38432786n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "14000000000n",
+          "securitizationActivated": "8209794202n",
+          "treasuryPool": {
+            "externalCapital": "2191000000n",
+            "totalEarnings": "44095528n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "44095528n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "14000000000n",
+          "securitizationActivated": "8209794202n",
+          "treasuryPool": {
+            "externalCapital": "2191000000n",
+            "totalEarnings": "35390542n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "35390542n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "14000000000n",
           "securitizationActivated": "8209794202n",
@@ -70030,6 +71161,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "7059000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "4399611n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "4399611n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "7059000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "3412693n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "3412693n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "7059000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "3629680n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "3629680n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -71973,6 +73161,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "23500000000n",
+          "securitizationActivated": "20638216166n",
+          "treasuryPool": {
+            "externalCapital": "23500000000n",
+            "totalEarnings": "75673714n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "75673714n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.803539094455"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "5000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "23500000000n",
+          "securitizationActivated": "20638216166n",
+          "treasuryPool": {
+            "externalCapital": "23500000000n",
+            "totalEarnings": "93386281n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "93386281n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.803539094455"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "5000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "23500000000n",
+          "securitizationActivated": "20638216166n",
+          "treasuryPool": {
+            "externalCapital": "23500000000n",
+            "totalEarnings": "75385784n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "75385784n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.803539094455"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "5000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "23500000000n",
           "securitizationActivated": "20638216166n",
@@ -73875,6 +75120,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "45882000000n",
+          "securitizationActivated": "35499071841n",
+          "treasuryPool": {
+            "externalCapital": "45882000000n",
+            "totalEarnings": "156296082n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "156296082n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "45882000000n",
+          "securitizationActivated": "35499071841n",
+          "treasuryPool": {
+            "externalCapital": "45882000000n",
+            "totalEarnings": "197295218n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "197295218n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "45882000000n",
+          "securitizationActivated": "35499071841n",
+          "treasuryPool": {
+            "externalCapital": "45882000000n",
+            "totalEarnings": "159269654n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "159269654n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "45882000000n",
           "securitizationActivated": "35499071841n",
@@ -75638,6 +76940,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "7000000000n",
+          "securitizationActivated": "6570012014n",
+          "treasuryPool": {
+            "externalCapital": "7000000000n",
+            "totalEarnings": "18273107n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "18273107n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "7000000000n",
+          "securitizationActivated": "6570012014n",
+          "treasuryPool": {
+            "externalCapital": "7000000000n",
+            "totalEarnings": "20210412n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "20210412n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "7000000000n",
+          "securitizationActivated": "6570012014n",
+          "treasuryPool": {
+            "externalCapital": "7000000000n",
+            "totalEarnings": "16582600n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "16582600n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -77467,6 +78826,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "5300000000n",
+          "securitizationActivated": "5298161677n",
+          "treasuryPool": {
+            "externalCapital": "200000000n",
+            "totalEarnings": "14309678n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "14309678n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.586531014445"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "5300000000n",
+          "securitizationActivated": "5298161677n",
+          "treasuryPool": {
+            "externalCapital": "200000000n",
+            "totalEarnings": "16121069n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "16121069n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.586531014445"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "5300000000n",
+          "securitizationActivated": "5298161677n",
+          "treasuryPool": {
+            "externalCapital": "200000000n",
+            "totalEarnings": "13031720n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "13031720n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.586531014445"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -79329,6 +80745,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2000000000n",
+          "securitizationActivated": "1999139737n",
+          "treasuryPool": {
+            "externalCapital": "1999000000n",
+            "totalEarnings": "5613716n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "5613716n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "200000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2000000000n",
+          "securitizationActivated": "1999139737n",
+          "treasuryPool": {
+            "externalCapital": "1999000000n",
+            "totalEarnings": "6340930n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "6340930n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "200000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2000000000n",
+          "securitizationActivated": "1999139737n",
+          "treasuryPool": {
+            "externalCapital": "1999000000n",
+            "totalEarnings": "5268764n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "5268764n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "200000000n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "2000000000n",
           "securitizationActivated": "1999139737n",
@@ -80945,6 +82418,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "10559221247n",
+          "securitizationActivated": "1052698425n",
+          "treasuryPool": {
+            "externalCapital": "8032000000n",
+            "totalEarnings": "12220112n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "12220112n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.65728"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "10559221247n",
+          "securitizationActivated": "1052698425n",
+          "treasuryPool": {
+            "externalCapital": "8032000000n",
+            "totalEarnings": "10789689n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "10789689n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.775"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "10559221247n",
+          "securitizationActivated": "1052698425n",
+          "treasuryPool": {
+            "externalCapital": "8032000000n",
+            "totalEarnings": "10289005n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "10289005n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.775"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "10559221247n",
           "securitizationActivated": "1052698425n",
@@ -82307,6 +83837,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "7008048743n",
+          "bitcoinFeeCouponValueUsed": "22650326n",
+          "bitcoinFeeRevenue": "22650326n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "12279843725n",
+          "securitizationActivated": "10934539565n",
+          "treasuryPool": {
+            "externalCapital": "10695000000n",
+            "totalEarnings": "31385466n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "31385466n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.568"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "1002160940n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "12279843725n",
+          "securitizationActivated": "10733780652n",
+          "treasuryPool": {
+            "externalCapital": "10695000000n",
+            "totalEarnings": "34279456n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "34279456n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.568"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "1002160940n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "12279843725n",
+          "securitizationActivated": "10733780652n",
+          "treasuryPool": {
+            "externalCapital": "10695000000n",
+            "totalEarnings": "28144239n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "28144239n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.568"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "1002160940n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -83903,6 +85490,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2000000000n",
+          "securitizationActivated": "1155906104n",
+          "treasuryPool": {
+            "externalCapital": "618000000n",
+            "totalEarnings": "4354995n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "4354995n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2000000000n",
+          "securitizationActivated": "1155906104n",
+          "treasuryPool": {
+            "externalCapital": "618000000n",
+            "totalEarnings": "4250991n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "4250991n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2000000000n",
+          "securitizationActivated": "1155906104n",
+          "treasuryPool": {
+            "externalCapital": "618000000n",
+            "totalEarnings": "3522869n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "3522869n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "2000000000n",
           "securitizationActivated": "1155906104n",
@@ -85287,6 +86931,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2643164705n",
+          "securitizationActivated": "2509791850n",
+          "treasuryPool": {
+            "externalCapital": "2515000000n",
+            "totalEarnings": "7052978n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "7052978n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2643164705n",
+          "securitizationActivated": "2509791850n",
+          "treasuryPool": {
+            "externalCapital": "2515000000n",
+            "totalEarnings": "7872014n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "7872014n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2643164705n",
+          "securitizationActivated": "2509791850n",
+          "treasuryPool": {
+            "externalCapital": "2515000000n",
+            "totalEarnings": "6464332n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "6464332n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -86753,6 +88454,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "5252926035n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "3273953n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "3273953n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.57700001926"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "5252926035n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "2539541n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "2539541n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.57700001926"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "5252926035n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "2701012n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "2701012n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.57700001926"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "5252926035n",
           "securitizationActivated": "0n",
@@ -87639,6 +89397,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2200000000n",
+          "securitizationActivated": "2173876665n",
+          "treasuryPool": {
+            "externalCapital": "2120000000n",
+            "totalEarnings": "6067131n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "6067131n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.588594234475"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2200000000n",
+          "securitizationActivated": "2173876665n",
+          "treasuryPool": {
+            "externalCapital": "2120000000n",
+            "totalEarnings": "8842905n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "8842905n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.783372812410842764"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2200000000n",
+          "securitizationActivated": "2173876665n",
+          "treasuryPool": {
+            "externalCapital": "2120000000n",
+            "totalEarnings": "7148023n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "7148023n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.783372812410842764"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -89006,6 +90821,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "4000000000n",
+          "securitizationActivated": "601382659n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "4119341n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "4119341n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "4000000000n",
+          "securitizationActivated": "601382659n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "19214240n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "19214240n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "4000000000n",
+          "securitizationActivated": "3981448599n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "15153543n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "15153543n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -90380,6 +92252,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2088993087n",
+          "securitizationActivated": "1944201703n",
+          "treasuryPool": {
+            "externalCapital": "2088000000n",
+            "totalEarnings": "5584123n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "5584123n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2088993087n",
+          "securitizationActivated": "1944201703n",
+          "treasuryPool": {
+            "externalCapital": "2088000000n",
+            "totalEarnings": "6237022n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "6237022n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2088993087n",
+          "securitizationActivated": "1944201703n",
+          "treasuryPool": {
+            "externalCapital": "2088000000n",
+            "totalEarnings": "5125619n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "5125619n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -91760,6 +93689,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "5636897590n",
+          "securitizationActivated": "5602506732n",
+          "treasuryPool": {
+            "externalCapital": "4830000000n",
+            "totalEarnings": "16088775n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "16088775n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.609431522005"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "5636897590n",
+          "securitizationActivated": "5602506732n",
+          "treasuryPool": {
+            "externalCapital": "4830000000n",
+            "totalEarnings": "28719814n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "28719814n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "5636897590n",
+          "securitizationActivated": "5602506732n",
+          "treasuryPool": {
+            "externalCapital": "4830000000n",
+            "totalEarnings": "23085697n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "23085697n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "5636897590n",
           "securitizationActivated": "5602506732n",
@@ -93099,6 +95085,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "7950000000n",
+          "securitizationActivated": "7853060062n",
+          "treasuryPool": {
+            "externalCapital": "7783000000n",
+            "totalEarnings": "21396673n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "21396673n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.55"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "7950000000n",
+          "securitizationActivated": "7853060062n",
+          "treasuryPool": {
+            "externalCapital": "7783000000n",
+            "totalEarnings": "40381113n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "40381113n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "7950000000n",
+          "securitizationActivated": "7853060062n",
+          "treasuryPool": {
+            "externalCapital": "7783000000n",
+            "totalEarnings": "32469194n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "32469194n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "7950000000n",
           "securitizationActivated": "7853060062n",
@@ -94432,6 +96475,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "12100000000n",
+          "securitizationActivated": "11099754372n",
+          "treasuryPool": {
+            "externalCapital": "8700000000n",
+            "totalEarnings": "31967651n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "31967651n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.587552023765"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "12100000000n",
+          "securitizationActivated": "11099754372n",
+          "treasuryPool": {
+            "externalCapital": "8700000000n",
+            "totalEarnings": "38398904n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "38398904n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.64069391592098284"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "12100000000n",
+          "securitizationActivated": "11099754372n",
+          "treasuryPool": {
+            "externalCapital": "8700000000n",
+            "totalEarnings": "31156868n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "31156868n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.64069391592098284"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "12100000000n",
           "securitizationActivated": "11099754372n",
@@ -95659,6 +97759,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2500000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "500000000n",
+            "totalEarnings": "1671688n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1671688n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.57553335451"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2500000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "500000000n",
+            "totalEarnings": "1302556n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1302556n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.613833386275"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2500000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "1285479n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1285479n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.613833386275"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "2500000000n",
           "securitizationActivated": "0n",
@@ -96461,6 +98618,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2000000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "1246525n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1246525n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.605575026685"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2000000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "966905n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "966905n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.605575026685"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2000000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "1028383n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1028383n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.605575026685"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -97273,6 +99487,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2000000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "1246525n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1246525n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.58842465562"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2000000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "966905n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "966905n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.58842465562"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2000000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "1028383n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1028383n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.58842465562"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "2000000000n",
           "securitizationActivated": "0n",
@@ -98075,6 +100346,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2764992381n",
+          "securitizationActivated": "2345398294n",
+          "treasuryPool": {
+            "externalCapital": "1300000000n",
+            "totalEarnings": "7352244n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "7352244n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.64312570117"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2764992381n",
+          "securitizationActivated": "2345398294n",
+          "treasuryPool": {
+            "externalCapital": "1300000000n",
+            "totalEarnings": "8259356n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "8259356n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.64312570117"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2764992381n",
+          "securitizationActivated": "2345398294n",
+          "treasuryPool": {
+            "externalCapital": "1300000000n",
+            "totalEarnings": "6691420n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "6691420n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.64312570117"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -98952,6 +101280,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "3117247796n",
+          "securitizationActivated": "1999999744n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "6761429n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "6761429n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.577062219655"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "3117247796n",
+          "securitizationActivated": "1999999744n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "10340401n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "10340401n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "3117247796n",
+          "securitizationActivated": "1999999744n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "8224559n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "8224559n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -99876,6 +102261,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2500000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "2000000000n",
+            "totalEarnings": "2102808n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "2102808n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.690261950395"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2500000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "2000000000n",
+            "totalEarnings": "1631107n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1631107n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.690261950395"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2500000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "2000000000n",
+            "totalEarnings": "1734817n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1734817n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.690261950395"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "2500000000n",
           "securitizationActivated": "0n",
@@ -100683,6 +103125,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2530805285n",
+          "securitizationActivated": "2411615742n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "6701595n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "6701595n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.586016886655"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2530805285n",
+          "securitizationActivated": "2411615742n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "7510090n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "7510090n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.586016886655"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2530805285n",
+          "securitizationActivated": "2411615742n",
+          "treasuryPool": {
+            "externalCapital": "0n",
+            "totalEarnings": "6041862n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "6041862n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.586016886655"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "2530805285n",
           "securitizationActivated": "2411615742n",
@@ -101485,6 +103984,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2602088274n",
+          "securitizationActivated": "1998711791n",
+          "treasuryPool": {
+            "externalCapital": "2271000000n",
+            "totalEarnings": "6404897n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "6404897n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.570835"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2602088274n",
+          "securitizationActivated": "1998711791n",
+          "treasuryPool": {
+            "externalCapital": "2271000000n",
+            "totalEarnings": "7103582n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "7103582n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.599892241379310344"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2602088274n",
+          "securitizationActivated": "1998711791n",
+          "treasuryPool": {
+            "externalCapital": "2271000000n",
+            "totalEarnings": "5850864n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "5850864n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "0.599892241379310344"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
@@ -102367,6 +104923,63 @@
           "bitcoinFeeCouponValueUsed": "0n",
           "bitcoinFeeRevenue": "0n",
           "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2571034255n",
+          "securitizationActivated": "2310641521n",
+          "treasuryPool": {
+            "externalCapital": "1755000000n",
+            "totalEarnings": "11339854n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "11339854n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2571034255n",
+          "securitizationActivated": "2310641521n",
+          "treasuryPool": {
+            "externalCapital": "1755000000n",
+            "totalEarnings": "15202929n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "15202929n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2571034255n",
+          "securitizationActivated": "2310641521n",
+          "treasuryPool": {
+            "externalCapital": "1755000000n",
+            "totalEarnings": "12730523n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "12730523n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
           "frameId": 639,
           "securitization": "2571034255n",
           "securitizationActivated": "2310641521n",
@@ -102960,6 +105573,63 @@
         "feeRevenue": "0n"
       },
       "changesByFrame": [
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 642,
+          "securitization": "2500000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "684000000n",
+            "totalEarnings": "1828012n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1828012n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 641,
+          "securitization": "2500000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "684000000n",
+            "totalEarnings": "1417953n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1417953n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
+        {
+          "argonotSecuritizationMicronots": "0n",
+          "bitcoinFeeCouponValueUsed": "0n",
+          "bitcoinFeeRevenue": "0n",
+          "bitcoinLocksCreated": 0,
+          "frameId": 640,
+          "securitization": "2500000000n",
+          "securitizationActivated": "0n",
+          "treasuryPool": {
+            "externalCapital": "684000000n",
+            "totalEarnings": "1508110n",
+            "vaultCapital": "0n",
+            "vaultEarnings": "1508110n"
+          },
+          "upstreamParticipation": {
+            "type": "BigNumber",
+            "value": "1"
+          }
+        },
         {
           "argonotSecuritizationMicronots": "0n",
           "bitcoinFeeCouponValueUsed": "0n",
