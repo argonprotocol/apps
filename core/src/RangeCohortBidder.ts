@@ -22,6 +22,12 @@ type RangeBid = ICohortBid & { maxMicrogons: bigint; fundedMaxMicrogons: bigint 
 type RangeBidPlan =
   | { kind: 'maximum'; bids: RangeBid[]; maxBid: bigint }
   | { kind: 'opening' | 'increase'; bid: NonNullable<CohortBidderBase['nextBid']>; maxBid: bigint };
+type BidPlanOutcome = {
+  plan?: RangeBidPlan;
+  reason?: IBidReductionReason;
+  availableBalance: bigint;
+  plannedSeatCount: number;
+};
 type RangeMaximumUpdateAttempt = Omit<Extract<ICohortBidAttempt, { kind: 'maximum' }>, 'bids'> & { bids: RangeBid[] };
 
 export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, RangeBid> {
@@ -288,194 +294,46 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
       .filter(wallet => wallet.fundingAddress !== fundingAddress)
       .flatMap(wallet => wallet.maxima)
       .sort((a, b) => (a === b ? 0 : a > b ? -1 : 1));
-    let plan: RangeBidPlan | undefined;
-    let reason: IBidReductionReason | undefined;
-    let availableBalance = spendable;
-    let plannedSeatCount = ownedBids.length;
     const belowFloor = ownedBids
       .filter(bid => bid.bidMicrogons < minBid)
       .sort((a, b) => (a.bidMicrogons === b.bidMicrogons ? 0 : a.bidMicrogons > b.bidMicrogons ? -1 : 1));
 
-    // A configured ceiling update changes willingness, not funded exposure. It needs only its fee.
     const changed = ownedBids.filter(bid => bid.maxMicrogons !== bigIntMax(maxBid, bid.bidMicrogons));
+    let outcome: BidPlanOutcome = { availableBalance: spendable, plannedSeatCount: ownedBids.length };
     if (changed.length) {
-      const maximum = bigIntMax(maxBid, changed[0].bidMicrogons);
-      let updating = changed.filter(bid => bigIntMax(maxBid, bid.bidMicrogons) === maximum);
-      while (updating.length) {
-        const update = await this.accountset.createMiningBidMaxTx({
-          bids: updating.map(({ address }) => ({ address, maxBid: maximum, salt: null })),
-          frameId: this.cohortStartingFrameId,
-        });
-        const fee = await update.feeEstimate(tip);
-        const cost = fee + tip;
-        if (cost <= spendable && (!this.accountset.isProxy || cost <= MINING_BID_PROXY_FEE_FLOAT)) {
-          plan = { kind: 'maximum', bids: updating, maxBid: maximum };
-          availableBalance -= cost;
-          break;
-        }
-        reason = 'insufficient-argon-balance';
-        updating = updating.slice(0, Math.floor(updating.length / 2));
-      }
+      outcome = await this.planMaximumUpdate({ changed, maxBid, tip, spendable, ownedSeatCount: ownedBids.length });
     } else if (belowFloor.length && minBid <= maxBid) {
-      // Existing automatic bids keep their maximum without a new commitment or collateral.
-      const increases = [0n];
-      for (const bid of belowFloor) increases.push(increases.at(-1)! + minBid - bid.bidMicrogons);
-      let lower = 1;
-      let upper = belowFloor.length;
-      reason = 'insufficient-argon-balance';
-      while (lower <= upper) {
-        const count = Math.ceil((lower + upper) / 2);
-        if (increases[count] > spendable) {
-          upper = count - 1;
-          continue;
-        }
-        const subaccounts = belowFloor.slice(0, count).map(({ address }) => ({ address }));
-        const update = await this.accountset.createMiningBidTx({
-          subaccounts,
-          bidAmount: minBid,
-          frameId: this.cohortStartingFrameId,
-        });
-        const transactionCost = (await update.feeEstimate(tip)) + tip;
-        const cost = increases[count] + transactionCost;
-        if (cost > spendable || (this.accountset.isProxy && transactionCost > MINING_BID_PROXY_FEE_FLOAT)) {
-          upper = count - 1;
-          continue;
-        }
-        plan = {
-          kind: 'increase',
-          maxBid,
-          bid: {
-            microgonsPerSeat: minBid,
-            maxMicrogonsPerSeat: maxBid,
-            subaccounts: subaccounts.map(account => account.address),
-            alreadyWinningSeats: ownedBids.length,
-            bidAtTick: header.tick,
-            tip,
-          },
-        };
-        availableBalance = spendable - cost;
-        reason = count < belowFloor.length ? 'insufficient-argon-balance' : undefined;
-        lower = count + 1;
-      }
+      outcome = await this.planFloorIncrease({
+        header,
+        belowFloor,
+        minBid,
+        maxBid,
+        tip,
+        spendable,
+        ownedSeatCount: ownedBids.length,
+      });
     }
 
-    if (!changed.length && !plan && ownedBids.length < goal) {
-      reason = 'insufficient-argon-balance';
-      if (availableSeats === 0) reason = 'insufficient-argonot-balance';
-      const quotes = new Map<string, { transactionCost: bigint; proxyFeeTooHigh: boolean; form: string }>();
-      const feeLimits = new Map<string, { count: number; limited: boolean }>();
-      const quoteBatch = async (count: number, openingBid: bigint) => {
-        const subaccounts = availableAccounts.slice(0, count);
-        const commitment = await this.accountset.createMiningBidTx({
-          subaccounts,
-          bidAmount: openingBid,
-          maxBid,
-          frameId: this.cohortStartingFrameId,
-        });
-        const transactions = [commitment];
-        if (maxBid > openingBid) {
-          const reveal = await this.accountset.createMiningBidMaxTx({
-            bids: subaccounts.map(({ address }) => ({
-              address,
-              maxBid,
-              salt: this.accountset.miningBidCommitment({
-                address,
-                bidAmount: openingBid,
-                maxBid,
-                frameId: this.cohortStartingFrameId,
-              }).salt,
-            })),
-            frameId: this.cohortStartingFrameId,
-          });
-          transactions.push(reveal);
-        }
-        // These calls have fixed per-call weights. At one header, equal call counts and
-        // native encoded lengths have the same fee, even when the public amount changes.
-        const form = transactions.map(transaction => transaction.tx.encodedLength).join(':');
-        const key = `${count}:${form}`;
-        const retained = quotes.get(key);
-        if (retained) return retained;
-        const fees = await Promise.all(transactions.map(transaction => transaction.feeEstimate(tip)));
-        const quote = {
-          form,
-          transactionCost: fees.reduce((sum, fee) => sum + fee + tip, 0n),
-          proxyFeeTooHigh: this.accountset.isProxy && fees.some(fee => fee + tip > MINING_BID_PROXY_FEE_FLOAT),
-        };
-        quotes.set(key, quote);
-        return quote;
-      };
-      const affordableBatchSize = async (count: number, openingBid: bigint) => {
-        const single = await quoteBatch(1, openingBid);
-        if (single.proxyFeeTooHigh || single.transactionCost > spendable) return 0;
-        const retained = feeLimits.get(single.form);
-        if (retained && (retained.limited || retained.count >= count)) return retained.count;
-        const largest = await quoteBatch(count, openingBid);
-        if (!largest.proxyFeeTooHigh && largest.transactionCost <= spendable) {
-          feeLimits.set(single.form, { count, limited: false });
-          return count;
-        }
-        let lower = retained?.count ?? 1;
-        let upper = count - 1;
-        while (lower < upper) {
-          const middle = Math.ceil((lower + upper) / 2);
-          const quote = await quoteBatch(middle, openingBid);
-          if (quote.proxyFeeTooHigh || quote.transactionCost > spendable) upper = middle - 1;
-          else lower = middle;
-        }
-        feeLimits.set(single.form, { count: lower, limited: true });
-        return lower;
-      };
-      for (let quantity = goal; quantity > ownedBids.length && !plan; quantity -= 1) {
-        const competingMaximum = rivals[this.nextCohortSize! - quantity];
-        const openingBid = bigIntMax(
-          minBid,
-          competingMaximum === undefined ? 0n : competingMaximum + this.minIncrement,
-        );
-        // For an uncompetitive ceiling, only the next admission needs a funding check.
-        if (openingBid > maxBid && quantity > ownedBids.length + 1) continue;
-        const existingCosts = ownedBids
-          .filter(bid => bid.maxMicrogons >= openingBid)
-          .map(bid => bigIntMax(bid.bidMicrogons, openingBid))
-          .sort((a, b) => (a === b ? 0 : a < b ? -1 : 1));
-        const minimumNewSeats = Math.max(quantity - existingCosts.length, 1);
-        for (let count = minimumNewSeats; count <= Math.min(quantity, availableSeats); count += 1) {
-          // Extra inexpensive miners can replace an expensive paid floor while increasing total seats.
-          const retained = quantity - count;
-          const needed =
-            BigInt(count) * openingBid + existingCosts.slice(0, retained).reduce((sum, cost) => sum + cost, 0n);
-          if (needed > budget) continue;
-          const feeCapacity = await affordableBatchSize(count, openingBid);
-          if (feeCapacity < count) continue;
-          const subaccounts = availableAccounts.slice(0, count);
-          const quote = await quoteBatch(count, openingBid);
-          if (needed > budget - quote.transactionCost) continue;
-          if (openingBid > maxBid) {
-            reason = 'max-bid-too-low';
-            break;
-          }
-          plan = {
-            kind: 'opening',
-            maxBid,
-            bid: {
-              microgonsPerSeat: openingBid,
-              maxMicrogonsPerSeat: maxBid,
-              subaccounts: subaccounts.map(account => account.address),
-              alreadyWinningSeats: ownedBids.length,
-              bidAtTick: header.tick,
-              tip,
-            },
-          };
-          plannedSeatCount = quantity;
-          availableBalance -= quote.transactionCost;
-          reason = quantity < goal ? 'insufficient-argon-balance' : undefined;
-          break;
-        }
-      }
+    if (!changed.length && !outcome.plan && ownedBids.length < goal) {
+      outcome = await this.planOpeningBid({
+        header,
+        minBid,
+        maxBid,
+        tip,
+        ownedBids,
+        availableAccounts,
+        availableSeats,
+        rivals,
+        goal,
+        budget,
+        spendable,
+      });
     }
 
     const canonical = await this.blockWatch.getHeader(header.blockNumber);
     if (this.isStopping || this.options !== options || canonical.blockHash !== header.blockHash) return;
     this.botCapital = botCapital;
+    const { plan, reason, availableBalance, plannedSeatCount } = outcome;
     this.nextBid = plan && plan.kind !== 'maximum' ? plan.bid : undefined;
     const capacity = {
       tick: header.tick,
@@ -500,6 +358,252 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
     }
     this.onUpdatedFn?.();
     return plan;
+  }
+
+  private async planMaximumUpdate({
+    changed,
+    maxBid,
+    tip,
+    spendable,
+    ownedSeatCount,
+  }: {
+    changed: RangeBid[];
+    maxBid: bigint;
+    tip: bigint;
+    spendable: bigint;
+    ownedSeatCount: number;
+  }): Promise<BidPlanOutcome> {
+    // A ceiling update changes willingness, not funded exposure. It needs only its fee.
+    const maximum = bigIntMax(maxBid, changed[0].bidMicrogons);
+    let updating = changed.filter(bid => bigIntMax(maxBid, bid.bidMicrogons) === maximum);
+    const requestedCount = updating.length;
+    while (updating.length) {
+      const update = await this.accountset.createMiningBidMaxTx({
+        bids: updating.map(({ address }) => ({ address, maxBid: maximum, salt: null })),
+        frameId: this.cohortStartingFrameId,
+      });
+      const cost = (await update.feeEstimate(tip)) + tip;
+      if (cost <= spendable && (!this.accountset.isProxy || cost <= MINING_BID_PROXY_FEE_FLOAT)) {
+        return {
+          plan: { kind: 'maximum', bids: updating, maxBid: maximum },
+          reason: updating.length < requestedCount ? 'insufficient-argon-balance' : undefined,
+          availableBalance: spendable - cost,
+          plannedSeatCount: ownedSeatCount,
+        };
+      }
+      updating = updating.slice(0, Math.floor(updating.length / 2));
+    }
+    return {
+      reason: 'insufficient-argon-balance',
+      availableBalance: spendable,
+      plannedSeatCount: ownedSeatCount,
+    };
+  }
+
+  private async planFloorIncrease({
+    header,
+    belowFloor,
+    minBid,
+    maxBid,
+    tip,
+    spendable,
+    ownedSeatCount,
+  }: {
+    header: IBlockHeaderInfo;
+    belowFloor: RangeBid[];
+    minBid: bigint;
+    maxBid: bigint;
+    tip: bigint;
+    spendable: bigint;
+    ownedSeatCount: number;
+  }): Promise<BidPlanOutcome> {
+    // Existing automatic bids keep their maximum without a new commitment or collateral.
+    const increases = [0n];
+    for (const bid of belowFloor) increases.push(increases.at(-1)! + minBid - bid.bidMicrogons);
+    let lower = 1;
+    let upper = belowFloor.length;
+    let outcome: BidPlanOutcome = {
+      reason: 'insufficient-argon-balance',
+      availableBalance: spendable,
+      plannedSeatCount: ownedSeatCount,
+    };
+    while (lower <= upper) {
+      const count = Math.ceil((lower + upper) / 2);
+      if (increases[count] > spendable) {
+        upper = count - 1;
+        continue;
+      }
+      const subaccounts = belowFloor.slice(0, count).map(({ address }) => ({ address }));
+      const update = await this.accountset.createMiningBidTx({
+        subaccounts,
+        bidAmount: minBid,
+        frameId: this.cohortStartingFrameId,
+      });
+      const transactionCost = (await update.feeEstimate(tip)) + tip;
+      const cost = increases[count] + transactionCost;
+      if (cost > spendable || (this.accountset.isProxy && transactionCost > MINING_BID_PROXY_FEE_FLOAT)) {
+        upper = count - 1;
+        continue;
+      }
+      outcome = {
+        plan: {
+          kind: 'increase',
+          maxBid,
+          bid: {
+            microgonsPerSeat: minBid,
+            maxMicrogonsPerSeat: maxBid,
+            subaccounts: subaccounts.map(account => account.address),
+            alreadyWinningSeats: ownedSeatCount,
+            bidAtTick: header.tick,
+            tip,
+          },
+        },
+        availableBalance: spendable - cost,
+        plannedSeatCount: ownedSeatCount,
+        reason: count < belowFloor.length ? 'insufficient-argon-balance' : undefined,
+      };
+      lower = count + 1;
+    }
+    return outcome;
+  }
+
+  private async planOpeningBid({
+    header,
+    minBid,
+    maxBid,
+    tip,
+    ownedBids,
+    availableAccounts,
+    availableSeats,
+    rivals,
+    goal,
+    budget,
+    spendable,
+  }: {
+    header: IBlockHeaderInfo;
+    minBid: bigint;
+    maxBid: bigint;
+    tip: bigint;
+    ownedBids: RangeBid[];
+    availableAccounts: RangeCohortBidder['subaccounts'];
+    availableSeats: number;
+    rivals: bigint[];
+    goal: number;
+    budget: bigint;
+    spendable: bigint;
+  }): Promise<BidPlanOutcome> {
+    let plan: RangeBidPlan | undefined;
+    let availableBalance = spendable;
+    let plannedSeatCount = ownedBids.length;
+    let reason: IBidReductionReason | undefined = 'insufficient-argon-balance';
+    if (availableSeats === 0) reason = 'insufficient-argonot-balance';
+    const quotes = new Map<string, { transactionCost: bigint; proxyFeeTooHigh: boolean; form: string }>();
+    const feeLimits = new Map<string, { count: number; limited: boolean }>();
+    const quoteBatch = async (count: number, openingBid: bigint) => {
+      const subaccounts = availableAccounts.slice(0, count);
+      const commitment = await this.accountset.createMiningBidTx({
+        subaccounts,
+        bidAmount: openingBid,
+        maxBid,
+        frameId: this.cohortStartingFrameId,
+      });
+      const transactions = [commitment];
+      if (maxBid > openingBid) {
+        const reveal = await this.accountset.createMiningBidMaxTx({
+          bids: subaccounts.map(({ address }) => ({
+            address,
+            maxBid,
+            salt: this.accountset.miningBidCommitment({
+              address,
+              bidAmount: openingBid,
+              maxBid,
+              frameId: this.cohortStartingFrameId,
+            }).salt,
+          })),
+          frameId: this.cohortStartingFrameId,
+        });
+        transactions.push(reveal);
+      }
+      // These calls have fixed per-call weights. At one header, equal call counts and
+      // native encoded lengths have the same fee, even when the public amount changes.
+      const form = transactions.map(transaction => transaction.tx.encodedLength).join(':');
+      const key = `${count}:${form}`;
+      const retained = quotes.get(key);
+      if (retained) return retained;
+      const fees = await Promise.all(transactions.map(transaction => transaction.feeEstimate(tip)));
+      const quote = {
+        form,
+        transactionCost: fees.reduce((sum, fee) => sum + fee + tip, 0n),
+        proxyFeeTooHigh: this.accountset.isProxy && fees.some(fee => fee + tip > MINING_BID_PROXY_FEE_FLOAT),
+      };
+      quotes.set(key, quote);
+      return quote;
+    };
+    const affordableBatchSize = async (count: number, openingBid: bigint) => {
+      const single = await quoteBatch(1, openingBid);
+      if (single.proxyFeeTooHigh || single.transactionCost > spendable) return 0;
+      const retained = feeLimits.get(single.form);
+      if (retained && (retained.limited || retained.count >= count)) return retained.count;
+      const largest = await quoteBatch(count, openingBid);
+      if (!largest.proxyFeeTooHigh && largest.transactionCost <= spendable) {
+        feeLimits.set(single.form, { count, limited: false });
+        return count;
+      }
+      let lower = retained?.count ?? 1;
+      let upper = count - 1;
+      while (lower < upper) {
+        const middle = Math.ceil((lower + upper) / 2);
+        const quote = await quoteBatch(middle, openingBid);
+        if (quote.proxyFeeTooHigh || quote.transactionCost > spendable) upper = middle - 1;
+        else lower = middle;
+      }
+      feeLimits.set(single.form, { count: lower, limited: true });
+      return lower;
+    };
+    for (let quantity = goal; quantity > ownedBids.length && !plan; quantity -= 1) {
+      const competingMaximum = rivals[this.nextCohortSize! - quantity];
+      const openingBid = bigIntMax(minBid, competingMaximum === undefined ? 0n : competingMaximum + this.minIncrement);
+      // For an uncompetitive ceiling, only the next admission needs a funding check.
+      if (openingBid > maxBid && quantity > ownedBids.length + 1) continue;
+      const existingCosts = ownedBids
+        .filter(bid => bid.maxMicrogons >= openingBid)
+        .map(bid => bigIntMax(bid.bidMicrogons, openingBid))
+        .sort((a, b) => (a === b ? 0 : a < b ? -1 : 1));
+      const minimumNewSeats = Math.max(quantity - existingCosts.length, 1);
+      for (let count = minimumNewSeats; count <= Math.min(quantity, availableSeats); count += 1) {
+        // Extra inexpensive miners can replace an expensive paid floor while increasing total seats.
+        const retained = quantity - count;
+        const needed =
+          BigInt(count) * openingBid + existingCosts.slice(0, retained).reduce((sum, cost) => sum + cost, 0n);
+        if (needed > budget) continue;
+        const feeCapacity = await affordableBatchSize(count, openingBid);
+        if (feeCapacity < count) continue;
+        const subaccounts = availableAccounts.slice(0, count);
+        const quote = await quoteBatch(count, openingBid);
+        if (needed > budget - quote.transactionCost) continue;
+        if (openingBid > maxBid) {
+          reason = 'max-bid-too-low';
+          break;
+        }
+        plan = {
+          kind: 'opening',
+          maxBid,
+          bid: {
+            microgonsPerSeat: openingBid,
+            maxMicrogonsPerSeat: maxBid,
+            subaccounts: subaccounts.map(account => account.address),
+            alreadyWinningSeats: ownedBids.length,
+            bidAtTick: header.tick,
+            tip,
+          },
+        };
+        plannedSeatCount = quantity;
+        availableBalance -= quote.transactionCost;
+        reason = quantity < goal ? 'insufficient-argon-balance' : undefined;
+        break;
+      }
+    }
+    return { plan, reason, availableBalance, plannedSeatCount };
   }
 
   private async submitBid(header: IBlockHeaderInfo, plan: RangeBidPlan) {

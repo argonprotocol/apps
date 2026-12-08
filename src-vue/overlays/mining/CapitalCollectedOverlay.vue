@@ -106,10 +106,10 @@
                 </template>
               </Tooltip>
               <td class="border-b border-slate-200 px-2 py-2 text-right font-mono">
-                <Returns :returns="{ percent: frame.tdr }" metric="RTD" :showLabel="false" />
+                <Returns :returns="{ percent: frame.returns?.percent }" metric="RTD" :showLabel="false" />
               </td>
               <td class="border-b border-slate-200 py-2 pr-5 pl-2 text-right font-mono">
-                <Returns :returns="{ apy: frame.apy }" metric="APY" :showLabel="false" />
+                <Returns :returns="{ apy: frame.returns?.apy }" metric="APY" :showLabel="false" />
               </td>
             </template>
             <td v-else colspan="4" class="border-b border-slate-200 py-2 pr-5 pl-2 text-right text-slate-500">
@@ -156,6 +156,8 @@ import TableLoadingRows from '../../components/TableLoadingRows.vue';
 import Tooltip from '../../components/Tooltip.vue';
 import Returns from '../../components/Returns.vue';
 import type { IDashboardFrameStats } from '../../interfaces/IMiningSeatStats.ts';
+import type { ICohortRecord } from '../../interfaces/db/ICohortRecord.ts';
+import { calculateMiningFrameReturns } from '../../lib/financials/MyMiningSeats.ts';
 import basicEmitter from '../../emitters/basicEmitter.ts';
 import numeral, { createNumeralHelpers } from '../../lib/numeral.ts';
 import { getCurrency } from '../../stores/currency.ts';
@@ -164,6 +166,7 @@ import { TICK_MILLIS } from '../../lib/Env.ts';
 const props = defineProps<{
   isOpen: boolean;
   frames: IDashboardFrameStats[];
+  cohorts: readonly ICohortRecord[];
   latestFrameId: number;
   isLoaded: boolean;
   isHistoricalMetricsPending: boolean;
@@ -177,7 +180,16 @@ const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency
 const completedFrames = Vue.computed(() =>
   props.frames
     .filter(frame => frame.id < props.latestFrameId && frame.seatCountActive > 0)
-    .toSorted((left, right) => right.id - left.id),
+    .toSorted((left, right) => right.id - left.id)
+    .map(frame => ({
+      ...frame,
+      returns: calculateMiningFrameReturns({
+        frame,
+        cohorts: props.cohorts,
+        latestFrameId: props.latestFrameId,
+        argonotRateMicrogons: frame.microgonToArgonot.at(-1) ?? 0n,
+      }),
+    })),
 );
 const hasUnavailableHistory = Vue.computed(() =>
   completedFrames.value.some(frame => !frame.isProcessed || frame.earningsToDateMicrogons === null),

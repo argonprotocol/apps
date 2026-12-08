@@ -3371,6 +3371,7 @@ it('finishes flexible assets without a panel, retries only the failed refresh, a
     await first.myVault.refreshFlexibleAssets();
     const observed = computed(() => first.myVault.data.flexibleAssets.locks[0]?.isFlexible);
     expect(observed.value).toBe(false);
+    expect(bonds.getVaultBonds(7).bondLots[0].isFlexible).toBe(false);
     const info = await first.myVault.setFlexibleAssets({
       bitcoinChanges: [{ lock: currentLock(), isFlexible: true }],
       bondChanges: [{ lot: makeBond(), isFlexible: true }],
@@ -3378,7 +3379,12 @@ it('finishes flexible assets without a panel, retries only the failed refresh, a
     });
     expect(signed).toHaveLength(1);
     chainFlexible = true;
-    getLocks.mockRejectedValueOnce(new Error('Synthetic snapshot outage'));
+    const releaseLockRead = createDeferred();
+    getLocks.mockImplementationOnce(async () => {
+      await releaseLockRead.promise;
+      throw new Error('Synthetic snapshot outage');
+    });
+    const bondReadsBeforeFailure = readBonds.mock.calls.length;
     await db.transactionsTable.recordInBlock(info.tx, {
       blockNumber: 100,
       blockHash: block.blockHash,
@@ -3391,8 +3397,12 @@ it('finishes flexible assets without a panel, retries only the failed refresh, a
     await db.transactionsTable.markFinalized(info.tx);
     Object.assign(info.txResult, { blockNumber: 100, blockHash: new Uint8Array(32).fill(100), extrinsicIndex: 0 });
     await info.txResult.setFinalized(client);
+    await vi.waitFor(() => expect(readBonds.mock.calls.length).toBeGreaterThan(bondReadsBeforeFailure));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    releaseLockRead.resolve();
     await expect(info.waitForPostProcessing).rejects.toThrow('Synthetic snapshot outage');
     expect(observed.value).toBe(false);
+    expect(bonds.getVaultBonds(7).bondLots[0].isFlexible).toBe(false);
     expect(info.tx.isFinalized).toBe(true);
     first.myVault.flexibleAssets.resume(info);
     await info.waitForPostProcessing;

@@ -367,7 +367,7 @@
 
       <RecentBlocks :frameSlots="frameSlots" />
     </div>
-    <CapitalCollectedOverlay v-if="showRevenueOverlay" :isOpen="true" :frames="myMiningSeats.frames" :latestFrameId="myMiningSeats.latestFrameId" :isLoaded="myMiningSeats.isLoaded" :isHistoricalMetricsPending="isHistoricalMetricsPending" :hasHistoryError="hasHistoricalMetricsError" @close="showRevenueOverlay = false" />
+    <CapitalCollectedOverlay v-if="showRevenueOverlay" :isOpen="true" :frames="myMiningSeats.frames" :cohorts="myMiningSeats.miningCohorts" :latestFrameId="myMiningSeats.latestFrameId" :isLoaded="myMiningSeats.isLoaded" :isHistoricalMetricsPending="isHistoricalMetricsPending" :hasHistoryError="hasHistoricalMetricsError" @close="showRevenueOverlay = false" />
     <MiningReturnsOverlay v-if="showReturnsOverlay" :isOpen="true" :chart="revenueChart" :hasHistoryError="hasHistoricalMetricsError" @inspectFrame="inspectedFrameId = $event" @close="showReturnsOverlay = false" />
     <MiningCapitalInvestedOverlay v-if="showCapitalInvestedOverlay" :isOpen="true" @close="showCapitalInvestedOverlay = false" />
     <MiningPriceHistoryOverlay v-if="showPriceHistoryOverlay" :isOpen="true" :frameId="currentFrame.id" :currentPrice="lowestWinningBid" @close="showPriceHistoryOverlay = false" />

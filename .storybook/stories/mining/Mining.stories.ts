@@ -621,7 +621,7 @@ export const RevenueHistoryLoading: Story = {
   render: () => ({
     components: { AppScreen, CapitalCollectedOverlay },
     template:
-      '<AppScreen scenarioLabel="Loading mining earnings · Fixed preview"><CapitalCollectedOverlay :isOpen="true" :frames="[]" :latestFrameId="120" :isLoaded="false" :isHistoricalMetricsPending="true" :hasHistoryError="false" inert /></AppScreen>',
+      '<AppScreen scenarioLabel="Loading mining earnings · Fixed preview"><CapitalCollectedOverlay :isOpen="true" :frames="[]" :cohorts="[]" :latestFrameId="120" :isLoaded="false" :isHistoricalMetricsPending="true" :hasHistoryError="false" inert /></AppScreen>',
   }),
 };
 

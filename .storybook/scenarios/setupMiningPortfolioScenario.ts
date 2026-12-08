@@ -19,11 +19,9 @@ import {
 import { fn, mocked } from 'storybook/test';
 import type { IWalletTransferRecord } from '../../src-vue/lib/db/WalletTransfersTable.ts';
 import type { IMiningCohortFinancialRecord } from '../../src-vue/interfaces/db/ICohortFrameRecord.ts';
+import type { ICohortRecord } from '../../src-vue/interfaces/db/ICohortRecord.ts';
 import type { IDashboardFrameStats } from '../../src-vue/interfaces/IMiningSeatStats.ts';
-import {
-  calculateMiningFrameReturns,
-  createMiningCohortFinancialPosition,
-} from '../../src-vue/lib/financials/MyMiningSeats.ts';
+import { createMiningCohortFinancialPosition } from '../../src-vue/lib/financials/MyMiningSeats.ts';
 import { reduceFinancialPositions } from '../../src-vue/lib/financials/index.ts';
 import { MiningSetupStatus, TopTab } from '../../src-vue/interfaces/IConfig.ts';
 import { getBot } from '../../src-vue/stores/startup.ts';
@@ -61,6 +59,20 @@ export function setupMiningPortfolioScenario({ blockTime }: { blockTime?: number
   config.serverDetails.ipAddress = '192.0.2.1';
 
   const frames = Array.from({ length: 12 }, (_, index) => createFrame(109 + index));
+  const miningCohorts: ICohortRecord[] = Array.from({ length: 8 }, (_, index) => ({
+    id: 113 + index,
+    progress: 100,
+    transactionFeesTotal: 0n,
+    micronotsStakedPerSeat: 1_000_000n,
+    // Each new seat adds the difference between consecutive frames' daily bid costs.
+    microgonsBidPerSeat: (44_000_000n - BigInt(index) * 2_000_000n) * BigInt(NetworkConfig.framesPerCohort),
+    seatCountWon: 1,
+    microgonsToBeMinedPerSeat: 140_000_000n,
+    micronotsToBeMinedPerSeat: 20_000_000n,
+    argonotPriceAtBid: 14_000_000n,
+    createdAt: '2026-08-08T00:00:00.000Z',
+    updatedAt: '2026-08-08T00:00:00.000Z',
+  }));
   let earningsToDateMicrogons = 0n;
   for (const frame of frames) {
     earningsToDateMicrogons += frame.microgonValueOfRewards;
@@ -98,7 +110,7 @@ export function setupMiningPortfolioScenario({ blockTime }: { blockTime?: number
       microgonsBidTotal: 120_000_000n,
       micronotsStakedTotal: 15_500_000n,
     },
-    miningCohorts: [],
+    miningCohorts,
     currency: getCurrency(),
     activeSeats: {
       seatCount: 6,
@@ -624,22 +636,6 @@ function createFrame(id: number): IDashboardFrameStats {
       microgonValueOfRewards: BigInt(activeSeatCount) * 17_000_000n,
     },
   };
-  const returns = calculateMiningFrameReturns({
-    frame,
-    cohorts: [
-      {
-        id: id - 1,
-        seatCountWon: activeSeatCount,
-        microgonsBidPerSeat:
-          (45_000_000n - BigInt(activeSeatCount) * 1_000_000n) * BigInt(NetworkConfig.framesPerCohort),
-        transactionFeesTotal: 0n,
-      },
-    ],
-    latestFrameId: 120,
-    argonotRateMicrogons: argonotPrice,
-  });
-  frame.tdr = returns?.percent;
-  frame.apy = returns?.apy;
   return frame;
 }
 
