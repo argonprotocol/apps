@@ -33,6 +33,7 @@ discord-verifier/.env
 tsconfig.*.tsbuildinfo
 *.pem
 .yarn/install-state.gz
+.yarn/local-mainchain/
 resources/server-*
 resources/SHASUM256
 /.eslintcache

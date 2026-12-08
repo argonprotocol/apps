@@ -42,11 +42,10 @@ yarn dev stop
 Pinning is managed by one entrypoint:
 
 ```bash
-yarn mainchain:pin <tag-or-commit|main>
-yarn install
+yarn mainchain:pin <dev|tag-or-commit|main>
 ```
 
-Pinning updates:
+Pinning installs dependencies, regenerates runtime types, and builds the server. It updates:
 
 - `e2e/argon/.env` (`VERSION`)
 - `server/.env.dev-docker` (`ARGON_VERSION`)
@@ -54,6 +53,32 @@ Pinning updates:
 
 `main` and commit pins resolve runtime package versions from published npm versions using
 `-dev.<first8-of-commit-hash>`, and write `sha-<first7-of-commit-hash>` to docker env versions.
+
+For uncommitted changes in the sibling mainchain checkout:
+
+```bash
+# From ../mainchain, build the JavaScript packages used by Apps.
+yarn workspace @argonprotocol/mainchain tsc
+yarn workspace @argonprotocol/testing tsc
+yarn workspace @argonprotocol/bitcoin tsc
+
+# Build local Rust images with the dev tag.
+VERSION=dev docker compose -f dev.docker-compose.yml --profile all \
+  build archive-node notary oracle-btc
+
+# From Apps, install the built packages and start a fresh local chain.
+yarn mainchain:pin dev
+yarn dev start
+```
+
+`dev` copies each package's manifest and declared package files into ignored
+`.yarn/local-mainchain/` directories and installs them through Yarn's `file:` protocol.
+This keeps the client and Apps on one Polkadot dependency installation; direct sibling
+links can load separate codec classes and fail runtime normalization. After rebuilding
+JavaScript packages, rerun `yarn mainchain:pin dev` to refresh the snapshots. Docker
+image builds remain separate, and startup still downloads the Compose definition from
+GitHub rather than reading local Compose edits. The default fresh-chain startup uses
+the rebuilt runtime; `--no-reset-data` preserves the chain's stored runtime.
 
 ## Run Flows
 

@@ -100,6 +100,12 @@ yarn mainchain:pin <tag-or-commit>
 yarn install
 ```
 
+To use built JavaScript packages from the sibling `../mainchain` checkout, run
+`yarn mainchain:pin dev`. This installs local package snapshots with Apps' dependencies,
+then regenerates runtime types and builds the server. Rebuild the changed packages in
+mainchain and rerun the pin command to refresh them. See [`e2e/README.md`](./e2e/README.md#runtime-pinning)
+for the local Docker image commands.
+
 Flows are the primary automation path and are documented in [`e2e/README.md`](./e2e/README.md).
 
 Common commands:
