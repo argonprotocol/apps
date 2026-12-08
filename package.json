@@ -38,6 +38,7 @@
     "storybook": "STORYBOOK=true storybook dev -p 6006",
     "storybook:build": "yarn generate:runtime-client && STORYBOOK=true storybook build --stats-json",
     "storybook:test": "yarn generate:runtime-client && STORYBOOK=true vitest --run --project=storybook",
+    "storybook:test:integration": "yarn generate:runtime-client && STORYBOOK=true vitest --run --project=storybook-integration",
     "tauri": "tauri",
     "lint": "prettier -w bot core src-vue e2e",
     "lint:check": "prettier --check bot core src-vue e2e && NODE_OPTIONS=--max-old-space-size=8192 eslint bot core src-vue e2e --ext .ts --cache --max-warnings=0 && yarn check:operation-rules",

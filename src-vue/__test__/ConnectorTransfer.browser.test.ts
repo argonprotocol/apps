@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright';
 
-describe('Ethereum connector transfer progress', { tags: ['no-argon-network'] }, () => {
+describe('Ethereum connector transfer progress', () => {
   let server: ChildProcess;
   let browser: Browser;
   let page: Page;

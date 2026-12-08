@@ -27,7 +27,7 @@ declare global {
   }
 }
 
-describe('Vault stabilization asset overlays', { tags: ['no-argon-network'] }, () => {
+describe('Vault stabilization asset overlays', () => {
   let server: ChildProcess | undefined;
   let browser: Browser;
   let page: Page;

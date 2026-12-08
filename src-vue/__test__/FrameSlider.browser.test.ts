@@ -15,7 +15,7 @@ declare global {
   }
 }
 
-describe('FrameSlider chart inspection', { tags: ['no-argon-network'] }, () => {
+describe('FrameSlider chart inspection', () => {
   let server: ViteDevServer;
   let browser: Browser;
   let page: Page;

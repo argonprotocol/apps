@@ -82,7 +82,7 @@ declare global {
   }
 }
 
-describe('Mining dashboard', { tags: ['no-argon-network'] }, () => {
+describe('Mining dashboard', () => {
   let server: ChildProcess;
   let browser: Browser;
   let page: Page;

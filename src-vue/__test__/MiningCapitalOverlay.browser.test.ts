@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type Page } from 'playwright';
 
-describe('Mining capital history', { tags: ['no-argon-network'] }, () => {
+describe('Mining capital history', () => {
   let server: ChildProcess;
   let browser: Browser;
   let page: Page;

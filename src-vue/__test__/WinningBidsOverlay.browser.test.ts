@@ -25,7 +25,7 @@ declare global {
   }
 }
 
-describe('Winning bids overlay', { tags: ['no-argon-network'] }, () => {
+describe('Winning bids overlay', () => {
   let server: ChildProcess;
   let browser: Browser;
   let page: Page;

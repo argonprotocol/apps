@@ -20,7 +20,7 @@ declare global {
   }
 }
 
-describe('Vault earnings overlay', { tags: ['no-argon-network'] }, () => {
+describe('Vault earnings overlay', () => {
   let server: ChildProcess | undefined;
   let browser: Browser;
   let page: Page;

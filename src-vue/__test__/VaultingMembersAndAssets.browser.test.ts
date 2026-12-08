@@ -15,7 +15,7 @@ declare global {
   }
 }
 
-describe('Vault members and assets', { tags: ['no-argon-network'] }, () => {
+describe('Vault members and assets', () => {
   let server: ChildProcess;
   let browser: Browser;
   let page: Page;
