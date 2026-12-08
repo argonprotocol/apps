@@ -100,15 +100,6 @@
                 <p class="mt-1 text-argon-600">
                   Your upstream approved operations access. Mining and Vaulting are now available in the sidebar.
                 </p>
-                <div class="mt-4 flex justify-end">
-                  <button
-                    type="button"
-                    class="bg-argon-button hover:bg-argon-button-hover rounded-lg px-4 py-2 text-sm font-semibold text-white"
-                    @click="openActivatedAction"
-                  >
-                    Show Mining &amp; Vaulting
-                  </button>
-                </div>
               </template>
 
               <template v-else-if="isShowingUpgradeTooltip">
@@ -345,11 +336,6 @@ function dismissUpgradeTooltip() {
 function dismissActivatedTooltip() {
   config.setCertificationDetails({ dismissedOperationsActivatedOverlay: true });
   void config.save();
-}
-
-function openActivatedAction() {
-  dismissActivatedTooltip();
-  basicEmitter.emit('highlightOperationsNavigation');
 }
 
 function openUpgradeToOperationsOverlay() {

@@ -9,10 +9,11 @@
         <div
           class="group pointer-events-auto flex h-[30px] cursor-pointer flex-row items-center rounded-md border border-slate-400/50 px-3 font-semibold hover:border-slate-400/50 hover:bg-slate-400/10 focus:outline-none"
         >
-          <div v-if="config.upstreamOperator" data-upstream-operator class="text-argon-600/70 whitespace-nowrap">
-            Sponsored<span class="TopBarOptionalLabel"> by {{ upstreamOperatorName }}</span>
+          <Clock class="w-4 mr-2" />
+          <div :data-upstream-operator="config.upstreamOperator ? '' : undefined" class="text-argon-600/70 whitespace-nowrap tabular-nums">
+            <template v-if="frameTimeRemaining.hours">{{ frameTimeRemaining.hours }}h, </template>
+            {{ frameTimeRemaining.minutes }}m, {{ frameTimeRemaining.seconds }}s
           </div>
-          <div v-else class="group-hover:text-argon-600 text-slate-900/70">Connect a Vault</div>
         </div>
       </NavigationMenuTrigger>
 
@@ -23,17 +24,17 @@
           <div class="p-4 font-light">
             The Treasury features of Argon require an invite from someone who is an operator
             of the network.
+            <template v-if="config.upstreamOperator">
+              <div class="mt-3 text-center font-light rounded-md bg-argon-100/20 py-3">
+                <div class="font-bold text-argon-700/50 mb-1 text-sm tracking-wider">YOU WERE INVITED BY</div>
+                <div class="font-bold">{{ upstreamOperatorName }}</div>
+                <div v-if="config.upstreamOperator.accountId">{{ abbreviateAddress(config.upstreamOperator.accountId) }}</div>
+              </div>
 
-
-            <div class="mt-3 text-center font-light rounded-md bg-argon-100/20 py-3">
-              <div class="font-bold text-argon-700/50 mb-1 text-sm tracking-wider">YOU WERE INVITED BY</div>
-              <div class="font-bold">{{ upstreamOperatorName }}</div>
-              <div>{{ abbreviateAddress(config.upstreamOperator?.accountId!) }}</div>
-            </div>
-
-            <button @click="openSponsorOverlay" class="w-full mt-3 cursor-pointer border border-argon-600 rounded px-3 py-1.5 text-argon-600 hover:bg-argon-100/20">
-              View Sponsor Details
-            </button>
+              <button @click="openSponsorOverlay" class="w-full mt-3 cursor-pointer border border-argon-600 rounded px-3 py-1.5 text-argon-600 hover:bg-argon-100/20">
+                View Sponsor Details
+              </button>
+            </template>
           </div>
         </div>
       </NavigationMenuContent>
@@ -43,14 +44,26 @@
 
 <script setup lang="ts">
 import * as Vue from 'vue';
+import Clock from '../assets/clock.svg';
+import { useTimestamp } from '@vueuse/core';
 import { NavigationMenuContent, NavigationMenuItem, NavigationMenuTrigger } from 'reka-ui';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import { getConfig } from '../stores/config.ts';
 import { abbreviateAddress } from '../lib/Utils.ts';
+import { getElapsedTime } from '../lib/ElapsedTime.ts';
+import { TICK_MILLIS } from '../lib/Env.ts';
+import { getMiningFrames } from '../stores/mainchain.ts';
 
 const config = getConfig();
 
 const rootRef = Vue.ref<HTMLElement>();
+
+const miningFrames = getMiningFrames();
+const now = useTimestamp({ interval: 1_000 });
+const frameTimeRemaining = Vue.computed(() => {
+  const frameEndTime = (miningFrames.getTickEnd(miningFrames.currentFrameId) + 1) * TICK_MILLIS;
+  return getElapsedTime(Math.floor((frameEndTime - now.value) / 1_000));
+});
 
 const upstreamOperatorName = Vue.computed(() => {
   const upstreamOperator = config.upstreamOperator;

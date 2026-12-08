@@ -2,50 +2,15 @@
 <template>
   <div v-if="serverApiClient.canAccessServer || config.isServerAdded" ref="rootRef">
     <NavigationMenuItem value="server" class="pointer-events-auto">
-      <NavigationMenuTrigger
-        Trigger
-        class="flex h-[30px] cursor-pointer flex-row items-center justify-center overflow-hidden rounded-md border border-slate-400/50 font-mono text-[16.4px] font-semibold text-argon-600/70 hover:border-slate-400/50 hover:bg-slate-400/10 focus:outline-none data-[state=open]:border-slate-400/60 data-[state=open]:bg-slate-400/10"
-      >
-        <div v-if="!serverApiClient.canAccessServer" data-server-unavailable class="relative -top-px px-3 pt-1">readonly</div>
-        <div v-else-if="!config.isServerAdded" class="relative flex flex-row items-center pl-2.5 pr-3 pt-px whitespace-nowrap" style="word-spacing: -6px">
-          <PluginSmallIcon class="h-3.5 relative mr-1.5" />
-          <span class="TopBarOptionalLabel">Add </span>Node
-        </div>
-        <div v-else-if="config.isServerInstalling" class="relative -top-px flex flex-row pl-2.5 pr-3 pt-1">
-          {{ serverInstallStatusLabel }}
-          <div v-if="!config.serverInstaller.errorType" class="relative ml-px">
-            <span class="text-white">...</span>
-            <span class="absolute top-0 left-0 h-full w-full text-left connecting-dots" aria-hidden="true">...</span>
-          </div>
-        </div>
-        <div v-else-if="lastUpdatedAt" class="pl-2.5 pr-3 pt-px flex flex-row items-center">
-          <CloudServerIcon class="h-4 relative mr-2" aria-hidden="true" />
-          <CountupClock
-            v-slot="{ hours, minutes, seconds, isNull }"
-            :time="lastUpdatedAt"
-            as="span"
-            class="relative -top-px whitespace-nowrap"
-            style="word-spacing: -5px"
-          >
-            <template v-if="hours">{{ hours }}h, </template>
-            <template v-if="minutes || hours">{{ minutes }}m{{ !isNull && !hours ? ', ' : '' }}</template>
-            <template v-if="!isNull && !hours">{{ seconds }}s ago</template>
-            <template v-else-if="isNull">-- ----</template>
-          </CountupClock>
-        </div>
-        <div v-else class="relative -top-px flex flex-row pl-2.5 pr-3 pt-1">
-          Connecting
-          <div class="relative ml-px">
-            <span class="text-white">...</span>
-            <span class="absolute top-0 left-0 h-full w-full text-left connecting-dots" aria-hidden="true">...</span>
-          </div>
-        </div>
+      <NavigationMenuTrigger class="-my-1 flex size-7 cursor-pointer items-center justify-center rounded text-argon-600/70 hover:bg-slate-400/10 focus-visible:outline-2 focus-visible:outline-slate-400 data-[state=open]:bg-slate-400/10">
+        <AlertIcon v-if="config.serverInstaller.errorType" class="h-4 w-4" aria-hidden="true" />
+        <Spinner v-else class="server-status-spinner" aria-hidden="true" />
       </NavigationMenuTrigger>
 
       <NavigationMenuContent
         class="data-[motion=from-start]:animate-enterFromLeft data-[motion=from-end]:animate-enterFromRight data-[motion=to-start]:animate-exitToLeft data-[motion=to-end]:animate-exitToRight absolute top-0 left-0 w-full sm:w-auto"
       >
-          <div class="w-fit bg-argon-menu-bg flex shrink flex-col rounded p-1 text-sm/6 font-semibold text-gray-900 shadow-lg ring-1 ring-gray-900/20">
+          <div class="max-h-[calc(100vh-10rem)] overflow-y-auto w-fit bg-argon-menu-bg flex shrink flex-col rounded p-1 text-sm/6 font-semibold text-gray-900 shadow-lg ring-1 ring-gray-900/20">
             <div v-if="!serverApiClient.canAccessServer" class="w-80 px-5 py-4 font-light">
               Server management is unavailable in readonly mode.
             </div>
@@ -66,7 +31,7 @@
               </NavigationMenuLink>
             </div>
 
-            <NavigationMenuLink v-else-if="config.isServerInstalling" class="px-3 py-1 w-120 text-black/30 cursor-default!">
+            <NavigationMenuLink v-else-if="config.isServerInstalling || config.serverInstaller.errorType" class="px-3 py-1 w-120 text-black/30 cursor-default!">
               <InstallProgress />
               <div class="border-t border-dashed border-slate-300 py-1">
                 <button @click="openServerOverlay" class="mt-2 text-base py-1.5 px-5 text-white bg-argon-600 border border-argon-700 hover:inner-button-shadow hover:bg-argon-700 rounded-md w-full cursor-pointer">
@@ -132,10 +97,8 @@
 <script setup lang="ts">
 import * as Vue from 'vue';
 import { NavigationMenuContent, NavigationMenuItem, NavigationMenuLink, NavigationMenuTrigger } from 'reka-ui';
-import CloudServerIcon from '../assets/cloud-server.svg?component';
 import CloudServerOutlineIcon from '../assets/cloud-server-outline.svg?component';
 import PluginIcon from '../assets/plugin.svg?component';
-import PluginSmallIcon from '../assets/plugin-small.svg?component';
 import DesktopIcon from '../assets/desktop.svg?component';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import CountupClock from '../components/CountupClock.vue';
@@ -146,6 +109,8 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import { getConfig } from '../stores/config.ts';
 import { getServerApiClient } from '../stores/server.ts';
 import InstallProgress from '../components/InstallProgress.vue';
+import Spinner from '../components/Spinner.vue';
+import AlertIcon from '../assets/alert.svg?component';
 
 dayjs.extend(relativeTime);
 dayjs.extend(utc);
@@ -195,6 +160,11 @@ function openServerConnectPanel() {
 
 <style scoped>
 @reference "../main.css";
+
+.server-status-spinner {
+  @apply left-0 mr-0 h-4 min-h-4 w-4 min-w-4;
+  border-width: 2px;
+}
 
 [data-reka-collection-item] {
   @apply cursor-pointer pr-3 text-right focus:outline-none;

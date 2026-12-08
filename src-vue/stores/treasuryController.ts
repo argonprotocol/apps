@@ -17,8 +17,6 @@ export const useTreasuryController = defineStore('treasuryController', () => {
   const walletKeys = getWalletKeys();
 
   const isImporting = Vue.ref(false);
-  const stopSuggestingBotTour = Vue.ref(false);
-  const stopSuggestingVaultTour = Vue.ref(false);
 
   async function load() {
     await config.isLoadedPromise;
@@ -44,8 +42,6 @@ export const useTreasuryController = defineStore('treasuryController', () => {
     isLoaded,
     isLoadedPromise,
     isImporting,
-    stopSuggestingBotTour,
-    stopSuggestingVaultTour,
     importFromMnemonic,
   };
 });

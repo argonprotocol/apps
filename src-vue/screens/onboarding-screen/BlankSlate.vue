@@ -5,7 +5,7 @@
       <section class="flex w-full -translate-y-4 flex-col items-center text-center">
         <header class="text-argon-600/70 text-2xl font-normal tracking-widest">MEMBER ONBOARDING</header>
         <h1 class="mt-2 text-4xl font-bold text-slate-800 opacity-80 xl:text-5xl">
-          Grow Your Vault. Grow the Network.
+          Grow the Network. Be Rewarded.
         </h1>
         <p class="mt-3 max-w-4xl text-xl leading-relaxed text-slate-900/60">
           Set up member onboarding to invite friends, guide them through certification, and earn referral rewards.

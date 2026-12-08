@@ -107,7 +107,6 @@ type IBasicEmitter = {
   openServerSettingsOverlay: void;
   openOperationalOverlay: OperationalStepId;
   openCertificationMenu: void;
-  highlightOperationsNavigation: void;
   openOperationalRewardsOverlay: { screen?: 'activate' | 'congratulations' | 'claim' } | undefined;
 
   openUpgradeToOperationsOverlay: void;
