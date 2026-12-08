@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -27,6 +27,7 @@ import {
   type Address,
   type Hash,
   type Hex,
+  type NetworkSync,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { sudoFundWallet } from '../core/__test__/helpers/sudoFundWallet.ts';
@@ -224,6 +225,7 @@ export async function startDevEthereum(
       const hitPortCollision =
         errorText.includes('port is already allocated') || errorText.includes('bind: address already in use');
 
+      logDevEthereumDiagnostics(ethereum);
       await ethereum.teardown().catch(() => undefined);
 
       if (attempt === DEV_ETHEREUM_LAUNCH_MAX_ATTEMPTS || !hitPortCollision) {
@@ -1221,21 +1223,67 @@ async function loadLocalGatewayCouncilFloorMicrogonsPerArgonot(archiveUrl: strin
   }
 }
 
+function logDevEthereumDiagnostics(ethereum: TestEthereum): void {
+  try {
+    const options = { encoding: 'utf8', timeout: 5_000, maxBuffer: 256 * 1024 } as const;
+    const containers = execFileSync(
+      'docker',
+      [
+        'ps',
+        '--all',
+        '--filter',
+        `label=com.kurtosistech.enclave-name=${ethereum.enclaveName}`,
+        '--filter',
+        'label=com.kurtosistech.container-type=user-service',
+        '--filter',
+        'label=com.kurtosistech.custom.ethereum-package.client',
+        '--format',
+        '{{.ID}}\t{{.Names}}',
+      ],
+      { ...options, stdio: 'pipe' },
+    ).trim();
+    if (!containers) {
+      console.warn(`[tauri-dev] No Ethereum client containers found for ${ethereum.enclaveName} before cleanup`);
+      return;
+    }
+
+    for (const container of containers.split('\n')) {
+      const [id, name] = container.split('\t');
+      const { stdout, stderr, error, status } = spawnSync(
+        'docker',
+        ['logs', '--tail', '50', '--timestamps', id],
+        options,
+      );
+      console.warn(`[tauri-dev] Ethereum client ${name} logs before cleanup:\n${stdout ?? ''}${stderr ?? ''}`);
+      if (error || status !== 0) {
+        console.warn(`[tauri-dev] Unable to collect ${name} logs: ${error?.message ?? `docker logs exited ${status}`}`);
+      }
+    }
+  } catch (error) {
+    console.warn(
+      `[tauri-dev] Unable to collect Ethereum enclave ${ethereum.enclaveName} logs before cleanup: ${(error as Error).message}`,
+    );
+  }
+}
+
 async function waitForStableExecutionRpc(
   rpcUrl: string,
   expectedChainId: string,
   options: { timeoutMs?: number; consecutiveSuccesses?: number } = {},
 ): Promise<void> {
   const { timeoutMs = 60_000, consecutiveSuccesses = 3 } = options;
-  const startedAt = Date.now();
+  const deadline = Date.now() + timeoutMs;
   let successes = 0;
+  let firstReadyBlock: bigint | undefined;
   let lastError: Error | undefined;
 
-  while (Date.now() - startedAt < timeoutMs) {
+  while (Date.now() < deadline) {
     try {
-      const [chainId, blockNumber] = await Promise.all([
-        rpcCall<string>(rpcUrl, 'eth_chainId', []),
-        rpcCall<string>(rpcUrl, 'eth_blockNumber', []),
+      const signal = AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - Date.now())));
+      const [chainId, blockNumber, syncing] = await Promise.all([
+        rpcCall<string>(rpcUrl, 'eth_chainId', [], signal),
+        rpcCall<Hex>(rpcUrl, 'eth_blockNumber', [], signal),
+        rpcCall<NetworkSync | false>(rpcUrl, 'eth_syncing', [], signal),
       ]);
       if (chainId !== expectedChainId) {
         throw new Error(`Execution RPC reported chainId ${chainId}, expected ${expectedChainId}`);
@@ -1243,14 +1291,23 @@ async function waitForStableExecutionRpc(
       if (typeof blockNumber !== 'string') {
         throw new Error('Execution RPC did not return a block number');
       }
+      if (syncing !== false) {
+        throw new Error('Ethereum execution node is still syncing, including transaction indexing');
+      }
 
+      const head = BigInt(blockNumber);
+      if (firstReadyBlock === undefined || head < firstReadyBlock) firstReadyBlock = head;
       successes += 1;
-      lastError = undefined;
-      if (successes >= consecutiveSuccesses) {
+      if (successes >= consecutiveSuccesses && head > firstReadyBlock) {
         return;
       }
+      lastError =
+        head === firstReadyBlock
+          ? new Error(`Ethereum execution chain has not advanced from block ${firstReadyBlock}`)
+          : undefined;
     } catch (error) {
       successes = 0;
+      firstReadyBlock = undefined;
       if (error instanceof Error) {
         lastError = error;
       } else {
@@ -1258,15 +1315,20 @@ async function waitForStableExecutionRpc(
       }
     }
 
-    await delay(1_000);
+    await delay(Math.max(0, Math.min(1_000, deadline - Date.now())));
   }
 
   throw new Error(
-    `Ethereum execution RPC at ${rpcUrl} did not stay ready for ${consecutiveSuccesses} consecutive probes within ${timeoutMs}ms${lastError ? `: ${lastError.message}` : ''}`,
+    `Ethereum execution RPC at ${rpcUrl} did not finish syncing and advance across ${consecutiveSuccesses} consecutive probes within ${timeoutMs}ms${lastError ? `: ${lastError.message}` : ''}`,
   );
 }
 
-async function rpcCall<TResult>(rpcUrl: string, method: string, params: unknown[]): Promise<TResult> {
+async function rpcCall<TResult>(
+  rpcUrl: string,
+  method: string,
+  params: unknown[],
+  signal = AbortSignal.timeout(10_000),
+): Promise<TResult> {
   const response = await fetch(rpcUrl, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -1276,7 +1338,7 @@ async function rpcCall<TResult>(rpcUrl: string, method: string, params: unknown[
       method,
       params,
     }),
-    signal: AbortSignal.timeout(10_000),
+    signal,
   });
 
   if (!response.ok) {

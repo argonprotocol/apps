@@ -38,6 +38,11 @@ Public networks: yarn testnet [--profile NAME], yarn mainnet [--profile NAME]`);
   const { run } = (await import(`./commands/${command}.ts`)) as Pick<typeof StartCommand, 'run'>;
   await run(args);
 } catch (error) {
-  console.error(`[dev] ${(error as Error).message.replaceAll('\n', '\n[dev] ')}`);
+  let message = error instanceof Error ? error.message : String(error);
+  if (error && typeof error === 'object' && 'err' in error && typeof error.err === 'string') {
+    message = error.err.trim() || message;
+  }
+
+  console.error(`[dev] ${message.replaceAll('\n', '\n[dev] ')}`);
   process.exitCode = 1;
 }

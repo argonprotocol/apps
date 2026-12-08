@@ -1,9 +1,33 @@
 import { TypeRegistry } from '@polkadot/types/create';
+import { getOfflineRegistry } from '@argonprotocol/mainchain';
 import BigNumber from 'bignumber.js';
 import { describe, expect, it } from 'vitest';
 import { toPlain } from '../src/toPlain.ts';
 
 describe('toPlain', () => {
+  it('normalizes Ethereum chain configuration from the installed mainchain client registry', () => {
+    const registry = getOfflineRegistry();
+    const config = registry.createType('Option<PalletCrosschainTransferChainConfig>', {
+      Evm: {
+        chainId: 31337,
+        gateway: `0x${'11'.repeat(20)}`,
+        argonToken: `0x${'22'.repeat(20)}`,
+        argonotToken: `0x${'33'.repeat(20)}`,
+      },
+    });
+
+    expect(toPlain(config)).toEqual({
+      type: 'Evm',
+      value: {
+        chainId: 31337n,
+        gateway: `0x${'11'.repeat(20)}`,
+        argonToken: `0x${'22'.repeat(20)}`,
+        argonotToken: `0x${'33'.repeat(20)}`,
+      },
+    });
+    expect(toPlain(registry.createType('Option<PalletCrosschainTransferChainConfig>', null))).toBeNull();
+  });
+
   it('normalizes a real metadata-style struct without losing integer precision', () => {
     const registry = new TypeRegistry();
     registry.register({
