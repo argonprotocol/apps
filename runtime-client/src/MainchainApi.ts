@@ -2,17 +2,16 @@ import { ApiPromise } from '@polkadot/api';
 import type { ApiOptions } from '@polkadot/api/types';
 import type { VersionedRegistry } from '@polkadot/api/base/types';
 import { Metadata, TypeRegistry } from '@polkadot/types';
-import type { RuntimeVersion, RuntimeVersionPartial } from '@polkadot/types/interfaces';
+import type { RuntimeVersion } from '@polkadot/types/interfaces';
 import { getSpecAlias, getSpecExtensions, getSpecHasher, getSpecTypes } from '@polkadot/types-known';
 import type { HexString } from '@polkadot/util/types';
 import { strFromU8, unzlibSync } from 'fflate';
 import { compressedRuntimeMetadata } from './RuntimeMetadata.generated.js';
 
 /**
- * ApiPromise's registry option initializes the current runtime, but api.at() does
- * not consult its metadata bundle for older runtimes. Use the public registry
- * lookup boundary to load our historical snapshots, retaining native lookup for
- * unknown chains, runtime names, and versions without an unambiguous snapshot.
+ * ApiPromise loads the connected runtime's metadata. Use the public registry lookup
+ * boundary to supply bundled snapshots only for older runtimes, retaining native
+ * lookup for unknown chains, runtime names, and versions without an unambiguous snapshot.
  */
 export class MainchainApi extends ApiPromise {
   private readonly registriesByRuntime = new Map<string, VersionedRegistry<'promise'>>();
@@ -24,10 +23,6 @@ export class MainchainApi extends ApiPromise {
     return client;
   }
 
-  constructor(options: ApiOptions = {}) {
-    super({ ...options, metadata: { ...getBundledMetadata(), ...options.metadata } });
-  }
-
   public override clone(): MainchainApi {
     return new MainchainApi({ ...this._options, source: this });
   }
@@ -36,22 +31,27 @@ export class MainchainApi extends ApiPromise {
     blockHash: Uint8Array,
     knownVersion?: RuntimeVersion,
   ): Promise<VersionedRegistry<'promise'>> {
-    let version: RuntimeVersionPartial | undefined = knownVersion;
+    let version = knownVersion;
     if (!version) {
       const parentHash = this.genesisHash.eq(blockHash)
         ? this.genesisHash
         : this.registry.createType('HeaderPartial', await this.rpc.chain.getHeader.raw(blockHash)).parentHash;
       if (parentHash.isEmpty) throw new Error('Unable to retrieve header and parent from supplied hash');
       // Decoded historic RPC calls request a registry themselves; raw calls avoid that recursion.
-      version = this.registry.createType(
-        'RuntimeVersionPartial',
-        await this.rpc.state.getRuntimeVersion.raw(parentHash),
-      );
+      version = this.registry.createType('RuntimeVersion', await this.rpc.state.getRuntimeVersion.raw(parentHash));
     }
 
-    const metadataBytes = this._options.metadata?.[`${this.genesisHash.toHex()}-${version.specVersion.toString()}`];
-    if (!metadataBytes || !version.specName.eq(this.runtimeVersion.specName)) {
-      return await super.getBlockRegistry(blockHash, knownVersion);
+    if (
+      !version.specName.eq(this.runtimeVersion.specName) ||
+      version.specVersion.gte(this.runtimeVersion.specVersion)
+    ) {
+      return await super.getBlockRegistry(blockHash, version);
+    }
+
+    const metadataKey = `${this.genesisHash.toHex()}-${version.specVersion.toString()}`;
+    const metadataBytes = this._options.metadata?.[metadataKey] ?? getBundledMetadata()[metadataKey];
+    if (!metadataBytes) {
+      return await super.getBlockRegistry(blockHash, version);
     }
 
     const runtimeKey = `${version.specName.toString()}-${version.specVersion.toString()}`;
