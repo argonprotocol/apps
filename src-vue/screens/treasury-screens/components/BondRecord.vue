@@ -178,7 +178,7 @@ const vaultLabel = Vue.computed(() => {
   }
 
   [MainIcon] {
-    @apply w-20 text-slate-400;
+    @apply text-argon-600/60 w-20;
   }
   /* relative top-px mr-7 inline-block w-18 -rotate-24 opacity-60 */
 

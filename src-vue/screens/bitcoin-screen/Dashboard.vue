@@ -4,7 +4,11 @@
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 inline-flex text-5xl font-bold">
           <span>{{ currency.symbol }}</span>
-          <FormattedMoney :value="totalLiquidSatoshis" :unitOfMeasurement="UnitOfMeasurement.Satoshi" />
+          <FormattedMoney
+            :value="totalLiquidSatoshis"
+            :unitOfMeasurement="UnitOfMeasurement.Satoshi"
+            :hideDecimalsAt="1_000"
+          />
         </div>
         <div>Market Value of Liquid BTC</div>
       </div>
@@ -24,7 +28,12 @@
       <div class="h-full w-px bg-slate-400/30" />
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 text-5xl font-bold">
-          <Returns :returns="bitcoinSummary.returnSummary" :showLabel="false" />
+          <Returns
+            :returns="bitcoinSummary.returnSummary"
+            :showLabel="false"
+            :hideDecimalsAt="1_000"
+            decimalFormat="0,0.00"
+          />
         </div>
         <div>
           {{ config.returnMetric }}
@@ -38,7 +47,7 @@
       <div class="flex min-h-0 grow flex-col overflow-y-auto pt-10">
         <div class="flex flex-row items-center px-9 text-slate-800/70">
           <span class="grow">
-            You have {{ activeLiquidRows.length }} active Bitcoin Liquid{{ activeLiquidRows.length === 1 ? '' : 's' }}
+            You have {{ activeLiquidRows.length }} active liquid{{ activeLiquidRows.length === 1 ? '' : 's' }}...
             <template v-if="pendingLiquidRows.length">· {{ pendingLiquidRows.length }} creating</template>
           </span>
           <div class="flex flex-row items-stretch gap-x-3">
@@ -76,7 +85,7 @@
             class="flex cursor-pointer flex-row items-center gap-2.5 rounded border-[1.5px] border-dashed border-slate-900/30 bg-white px-3.5 py-2 hover:bg-slate-50/50"
             @click="openPendingLiquidDetails(liquid)"
           >
-            <BitcoinIcon class="text-argon-600/60 w-20 animate-spin opacity-50" />
+            <BitcoinLiquidIcon class="text-argon-600/60 size-20 animate-spin opacity-50" />
             <div class="grow pl-2">
               <div class="flex flex-row items-center gap-2 pt-3 pb-2 text-slate-800">
                 <span class="grow text-lg font-semibold" :class="liquid.error ? 'text-amber-700' : ''">
@@ -115,7 +124,7 @@
             class="flex cursor-pointer flex-row items-center gap-2.5 rounded border border-slate-900/30 bg-white px-3.5 py-2 shadow hover:bg-slate-50"
             @click="openLiquidDetails(liquid)"
           >
-            <BitcoinIcon class="text-argon-600/60 w-20" />
+            <BitcoinLiquidIcon class="text-argon-600/60 size-20" />
             <div
               :data-testid="`BitcoinLiquid.active-${liquid.model.liquidId}`"
               class="liquid-row-content min-w-0 grow pl-2"
@@ -203,7 +212,7 @@
               class="mt-3 flex cursor-pointer flex-row items-center gap-2.5 rounded border border-slate-900/20 bg-slate-50 px-3.5 py-2 opacity-60 hover:opacity-80"
               @click="openLiquidDetails(liquid)"
             >
-              <BitcoinIcon class="text-argon-600/60 w-20" />
+              <BitcoinLiquidIcon class="text-argon-600/60 size-20" />
               <div
                 :data-testid="`BitcoinLiquid.archived-${liquid.model.liquidId}`"
                 class="liquid-row-content min-w-0 grow pl-2"
@@ -301,7 +310,7 @@ import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { bigIntMax, NetworkConfig, SATOSHIS_PER_BITCOIN, UnitOfMeasurement } from '@argonprotocol/apps-core';
 
-import BitcoinIcon from '../../assets/wallets/bitcoin.svg?component';
+import BitcoinLiquidIcon from '../../assets/bitcoin-liquid.svg?component';
 import FormattedMoney from '../../components/FormattedMoney.vue';
 import ArrowCalloutButton from '../../components/ArrowCalloutButton.vue';
 import WalletGuideAnchor from '../../wallets/components/WalletGuideAnchor.vue';

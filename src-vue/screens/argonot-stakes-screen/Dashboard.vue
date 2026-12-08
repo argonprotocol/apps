@@ -4,7 +4,11 @@
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 inline-flex text-5xl font-bold">
           <span>{{ currency.symbol }}</span>
-          <FormattedMoney :isLoaded="isSummaryReady" :value="stakesSummary?.currentValue ?? 0n" />
+          <FormattedMoney
+            :isLoaded="isSummaryReady"
+            :value="stakesSummary?.currentValue ?? 0n"
+            :hideDecimalsAt="1_000"
+          />
         </div>
         <div>Current Staking Value</div>
       </div>
@@ -16,6 +20,7 @@
             v-if="!isSummaryReady || stakesSummary?.returnSummary.paidIncome !== undefined"
             :isLoaded="isSummaryReady"
             :value="stakesSummary?.returnSummary.paidIncome ?? 0n"
+            :hideDecimalsAt="1_000"
           />
           <span v-else>&mdash;</span>
         </div>
@@ -24,7 +29,12 @@
       <div class="h-full w-px bg-slate-400/30" />
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 text-5xl font-bold">
-          <Returns :returns="stakesSummary?.returnSummary" :showLabel="false" />
+          <Returns
+            :returns="stakesSummary?.returnSummary"
+            :showLabel="false"
+            :hideDecimalsAt="1_000"
+            decimalFormat="0,0.00"
+          />
         </div>
         <div>
           {{ config.returnMetric }}

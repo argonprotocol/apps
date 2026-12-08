@@ -9,7 +9,7 @@
         {{
           numeral(percent).formatIfElseCapped(
             Math.abs(percent) < hideDecimalsAt,
-            Math.abs(percent) < 10 ? '0,0.[00]' : '0,0.[0]',
+            decimalFormat ?? (Math.abs(percent) < 10 ? '0,0.[00]' : '0,0.[0]'),
             '0,0',
             9_999,
           )
@@ -36,6 +36,7 @@ const props = withDefaults(
     hideDecimalsAt?: number;
     partial?: boolean;
     stale?: boolean;
+    decimalFormat?: string;
   }>(),
   { showLabel: true, hideDecimalsAt: 100 },
 );

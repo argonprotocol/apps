@@ -1,6 +1,6 @@
 <!-- prettier-ignore -->
 <template>
-  <div :class="[roundedClass]" class="absolute top-0 left-0 w-full h-full pointer-events-none">
+  <div :class="[roundedClass]" class="absolute top-0 left-0 w-full h-full overflow-hidden pointer-events-none">
     <div
       v-if="enableTopBar || blurContent"
       :class="[
