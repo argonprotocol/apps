@@ -5,13 +5,14 @@ import {
   MICROGONS_PER_ARGON,
   MICRONOTS_PER_ARGONOT,
   NetworkConfig,
+  TreasuryBonds,
   TreasuryRewards,
   type IFrameBondLot,
   type IVaultStats,
 } from '@argonprotocol/apps-core';
 import type { CurrentRuntimeQueries, RuntimeQueryResult } from '@argonprotocol/runtime-client';
 import type { IMemberInvite } from '@argonprotocol/apps-router';
-import { fn, mocked } from 'storybook/test';
+import { fn, mocked, spyOn } from 'storybook/test';
 import { BitcoinLockStatus, type IBitcoinLockRecord } from '../../src-vue/interfaces/IBitcoinLockRecord.ts';
 import { TopTab, VaultingSetupStatus } from '../../src-vue/interfaces/IConfig.ts';
 import { ArgonBonds } from '../../src-vue/lib/ArgonBonds.ts';
@@ -23,12 +24,15 @@ import { reduceFinancialPositions } from '../../src-vue/lib/financials/index.ts'
 import { getArgonBonds } from '../../src-vue/stores/argonBonds.ts';
 import { getBitcoinLocks } from '../../src-vue/stores/bitcoin.ts';
 import { getCurrency } from '../../src-vue/stores/currency.ts';
+import { getConfig } from '../../src-vue/stores/config.ts';
+import { getDbPromise } from '../../src-vue/stores/helpers/dbPromise.ts';
 import { useCertificationController } from '../../src-vue/stores/certificationController.ts';
 import { useFinancials } from '../../src-vue/stores/financials.ts';
 import { getMainchainClient, getMiningFrames } from '../../src-vue/stores/mainchain.ts';
 import { useMiningStats } from '../../src-vue/stores/miningStats.ts';
 import { useVaultingAssetBreakdown } from '../../src-vue/stores/vaultingAssetBreakdown.ts';
 import { getMyVault, getVaults } from '../../src-vue/stores/vaults.ts';
+import { getWalletKeys } from '../../src-vue/stores/wallets.ts';
 import { createScenarioVault } from './createScenarioVault.ts';
 import { createExternalBitcoinLock } from './setupBitcoinOverlayScenario.ts';
 import { setupAppScenario } from './setupAppScenario.ts';
@@ -280,39 +284,35 @@ export function setupVaultingPortfolioScenario() {
     },
   } as unknown as ReturnType<typeof getBitcoinLocks>);
 
-  mocked(getArgonBonds).mockReturnValue({
-    data: Vue.reactive({
-      bondLots: [operatorBond],
-      bondHistory: [],
-      dailyEarnings: vaultStats.changesByFrame.map(frame => ({
-        accountId: operatorBond.owner,
-        programType: 'Vault',
-        bondLotId: operatorBond.id,
-        frameId: frame.frameId,
-        earningsMicrogons: 1n * microgonsPerArgon,
-        earningsDestination: 'Owner',
-        payoutBlockNumber: frame.frameId * 10,
-        payoutBlockHash: `0x${frame.frameId.toString(16)}`,
-      })),
-      financialRevision: 0,
-      isLoaded: true,
-      vaultId: createdVault.vaultId,
-      currentFrameId,
-      distributableBidPool: 600n * microgonsPerArgon,
-      bondPoolPercent: 0.1,
-      totalActiveBonds: 8_400,
-      vaultsById: { [createdVault.vaultId]: vaultBondState },
-    }),
-    bondTotals: BondLot.getTotals(bondLots),
-    // These production methods intentionally use the mocked store's data as `this`.
-    /* eslint-disable @typescript-eslint/unbound-method */
-    getEarningsHistory: ArgonBonds.prototype.getEarningsHistory,
-    getFlexibleBondDisplacementPercent: ArgonBonds.prototype.getFlexibleBondDisplacementPercent,
-    /* eslint-enable @typescript-eslint/unbound-method */
-    availableBondSpace: fn(() => 1_360n * microgonsPerArgon),
-    subscribeGlobal: fn(async () => undefined),
-    refreshVault: fn(async () => undefined),
-  } as unknown as ReturnType<typeof getArgonBonds>);
+  const assetBonds = new ArgonBonds(getDbPromise(), getConfig(), getCurrency(), getMiningFrames(), getWalletKeys());
+  assetBonds.data = Vue.reactive(assetBonds.data) as ArgonBonds['data'];
+  Object.assign(assetBonds.data, {
+    bondLots: [operatorBond],
+    bondHistory: [],
+    dailyEarnings: vaultStats.changesByFrame.map(frame => ({
+      accountId: operatorBond.owner,
+      programType: 'Vault',
+      bondLotId: operatorBond.id,
+      frameId: frame.frameId,
+      earningsMicrogons: 1n * microgonsPerArgon,
+      earningsDestination: 'Owner',
+      payoutBlockNumber: frame.frameId * 10,
+      payoutBlockHash: `0x${frame.frameId.toString(16)}`,
+    })),
+    financialRevision: 0,
+    isLoaded: true,
+    vaultId: createdVault.vaultId,
+    currentFrameId,
+    distributableBidPool: 600n * microgonsPerArgon,
+    bondPoolPercent: 0.1,
+    totalActiveBonds: 8_400,
+    vaultsById: { [createdVault.vaultId]: vaultBondState },
+  });
+  assetBonds.availableBondSpace = fn(() => 1_360n * microgonsPerArgon);
+  assetBonds.subscribeGlobal = fn(async () => undefined);
+  assetBonds.refreshVault = fn(async () => undefined);
+  spyOn(TreasuryBonds, 'getVaultBondState').mockResolvedValue(vaultBondState);
+  mocked(getArgonBonds).mockReturnValue(assetBonds);
 
   setupVaultSettingsDomain();
 
