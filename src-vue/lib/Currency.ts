@@ -9,6 +9,7 @@ import {
   createDeferred,
   type ICurrencyRecord,
   type ICurrencyKey,
+  MiningFrames,
 } from '@argonprotocol/apps-core';
 import BigNumber from 'bignumber.js';
 import { Config } from './Config';
@@ -39,6 +40,24 @@ export class Currency extends CurrencyBase {
   public get key(): UnitOfMeasurement {
     if (!this._key) throw new Error('Currency not loaded');
     return this._key;
+  }
+
+  public get tokenPrices() {
+    const argonTargetUsdPrice = this.isLoaded ? this.priceIndex.argonUsdTargetPrice : undefined;
+    const argonUsdPrice = this.isLoaded ? this.priceIndex.argonUsdPrice : undefined;
+    const argonotUsdPrice = this.isLoaded ? this.priceIndex.argonotUsdPrice : undefined;
+    const updatedAtTick = this.isLoaded ? this.priceIndex.lastUpdatedTick : undefined;
+    const argonTargetOffsetPercent =
+      argonUsdPrice !== undefined && argonTargetUsdPrice?.gt(0)
+        ? argonUsdPrice.minus(argonTargetUsdPrice).dividedBy(argonTargetUsdPrice).times(100).toNumber()
+        : undefined;
+
+    return {
+      argonTargetUsdPrice,
+      argonMarketUsdPrice: argonUsdPrice,
+      indexUpdatedAt: updatedAtTick === undefined ? undefined : MiningFrames.getTickDate(updatedAtTick),
+      markets: [{ network: 'Ethereum', argonUsdPrice, argonotUsdPrice, argonTargetOffsetPercent }],
+    };
   }
 
   public async load(skipCache = false) {

@@ -144,6 +144,7 @@ export function setupBondPortfolioScenario(
     subscribeVault: fn(async () => fn()),
   } as unknown as ReturnType<typeof getArgonBonds>);
   mocked(getMiningFrames, { partial: true }).mockReturnValue({
+    ...getMiningFrames(),
     getFrameDate: fn((frameId: number) => new Date(Date.UTC(2026, 7, 15 + frameId - 10_005, 12))),
   });
   mocked(getVaults).mockReturnValue({

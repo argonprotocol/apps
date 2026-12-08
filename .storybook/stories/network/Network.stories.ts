@@ -8,6 +8,8 @@ import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
 import { useMiningStats } from '../../../src-vue/stores/miningStats.ts';
 import { useVaultingStats } from '../../../src-vue/stores/vaultingStats.ts';
+import { NetworkConfig, UnitOfMeasurement } from '@argonprotocol/apps-core';
+import BigNumber from 'bignumber.js';
 
 const meta = {
   title: 'Network/Economics',
@@ -18,7 +20,22 @@ const meta = {
   }),
   beforeEach: () => {
     setupAppScenario({ selectedTab: TopTab.Network });
-    getCurrency().isLoaded = true;
+    const currency = getCurrency();
+    currency.isLoaded = true;
+    currency.setKey(UnitOfMeasurement.USD, false);
+    Object.assign(currency.microgonsPer, {
+      USD: 800_000n,
+      EUR: 1_000_000n,
+      GBP: 1_250_000n,
+      INR: 10_000n,
+      ARGNOT: 2_000_000n,
+    });
+    Object.assign(currency.priceIndex, {
+      argonUsdTargetPrice: BigNumber(1.25),
+      argonUsdPrice: BigNumber(1.2),
+      argonotUsdPrice: BigNumber(2.5),
+      lastUpdatedTick: Math.floor(Date.UTC(2026, 7, 16, 14) / NetworkConfig.tickMillis),
+    });
     mocked(useMiningStats, { partial: true }).mockReturnValue(
       Vue.reactive({
         hasCurrentStats: true,
@@ -40,8 +57,12 @@ const meta = {
       microgonValueInVaults: 0n,
       argonBurnCapacity: 0,
       averageAPR: 0,
+      averageAPY: 0,
+      bitcoinAPY: 11.4,
       argonBondsAPR: 0,
+      argonBondsAPY: 0,
       argonotStakingAPR: 0,
+      argonotStakingAPY: 0,
     });
   },
 } satisfies Meta<typeof Network>;
@@ -49,10 +70,25 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const LoadedZeros: Story = {};
+export const MarketPrices: Story = {
+  play: async ({ canvasElement }) => {
+    canvasElement.querySelector('[aria-label="Token market prices"]')?.scrollIntoView({ block: 'start' });
+  },
+};
+
+export const LoadedZeros: Story = {
+  beforeEach: () => {
+    Object.assign(getCurrency().priceIndex, {
+      argonUsdTargetPrice: BigNumber(0),
+      argonUsdPrice: BigNumber(0),
+      argonotUsdPrice: BigNumber(0),
+    });
+  },
+};
 
 export const Loading: Story = {
   beforeEach: () => {
+    getCurrency().isLoaded = false;
     Object.assign(useMiningStats(), {
       hasCurrentStats: false,
       isUpdating: true,
@@ -62,6 +98,13 @@ export const Loading: Story = {
     });
     useVaultingStats().isLoaded = false;
   },
+};
+
+export const UnavailableTokenPrice: Story = {
+  beforeEach: () => {
+    getCurrency().priceIndex.argonotUsdPrice = undefined;
+  },
+  play: MarketPrices.play,
 };
 
 export const Refreshing: Story = {

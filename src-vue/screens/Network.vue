@@ -4,54 +4,42 @@
     <section box class="grow flex flex-col p-3  overflow-y-scroll">
 
       <div StatWrapper class="w-full flex flex-col h-full border-b border-slate-400/50">
-        <span>${{ data.totalMarketValueUsd !== undefined ? numeral(data.totalMarketValueUsd).format('0,0') : '---' }}</span>
+        <span>{{ currency.symbol }}{{ data.totalMarketValueMicrogons !== undefined ? microgonToMoneyNm(data.totalMarketValueMicrogons).format('0,0') : '---' }}</span>
         <label>Current Global Market Value of Network</label>
       </div>
 
-      <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 w-full grow gap-2 divide-x divide-slate-500/30">
+      <div StatsGrid class="mt-2 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 w-full grow gap-2">
 
-        <div StatWrapper class="col-span-1 xl:col-span-2 flex flex-col h-full border-b border-slate-400/50">
-          <Returns metric="APY" :returns="{ apy: data.miningAPY }" :showLabel="false" />
-          <label v-if="miningStats.isUpdating" class="whitespace-nowrap">
-            Calculating Mining APY<template v-if="miningStats.frameProgress.total > 0"> ({{ miningStats.frameProgress.completed }}/{{ miningStats.frameProgress.total }})</template>
+        <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
+          <Returns :metric="returnMetric" :returns="data.miningReturns" :showLabel="false" />
+          <label v-if="miningStats.isUpdating">
+            Calculating Mining {{ returnMetric }}<template v-if="miningStats.frameProgress.total > 0"> ({{ miningStats.frameProgress.completed }}/{{ miningStats.frameProgress.total }})</template>
           </label>
-          <label v-else>Mining APY</label>
+          <label v-else>Mining {{ returnMetric }}</label>
           <p v-if="!miningStats.isUpdating && miningStats.error" class="mt-2 text-sm font-light">
             Calculation interrupted.
             <button class="cursor-pointer underline" @click="retryMiningReturns">Retry</button>
           </p>
         </div>
 
-        <div StatWrapper class="col-span-1 xl:col-span-2 flex flex-col h-full border-b border-slate-400/50">
-          <Returns metric="APR" :returns="{ apr: data.vaultingAPR }" :showLabel="false" />
-          <label>Vaulting APR</label>
+        <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
+          <Returns :metric="returnMetric" :returns="data.vaultingReturns" :showLabel="false" />
+          <label>Vaulting {{ returnMetric }}</label>
         </div>
 
         <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
-            <span class="relative">
-              ${{ data.usdTargetForArgon !== undefined ? numeral(data.usdTargetForArgon).format('0,0.00') : '---.--' }}
-            </span>
-          <label>Price Per Argon</label>
+          <Returns :metric="returnMetric" :returns="data.bitcoinReturns" :showLabel="false" />
+          <label>Bitcoin Liquid {{ returnMetric }}</label>
         </div>
 
         <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
-          <span>${{ data.usdForArgonot !== undefined ? numeral(data.usdForArgonot).format('0,0.00') : '---.--' }}</span>
-          <label>Price Per Argonot</label>
+          <Returns :metric="returnMetric" :returns="data.argonBondsReturns" :showLabel="false" />
+          <label>Argon Bonds {{ returnMetric }}</label>
         </div>
 
         <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
-          <Returns metric="APR" :returns="{ apr: data.bitcoinAPR }" :showLabel="false" />
-          <label>Bitcoin Liquid APR</label>
-        </div>
-
-        <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
-          <Returns metric="APR" :returns="{ apr: data.argonBondsAPR }" :showLabel="false" />
-          <label>Argon Bond APR</label>
-        </div>
-
-        <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
-          <Returns metric="APR" :returns="{ apr: data.argonotStakingAPR }" :showLabel="false" />
-          <label>Argonot Staking APR</label>
+          <Returns :metric="returnMetric" :returns="data.argonotStakingReturns" :showLabel="false" />
+          <label>Argonot Stakes {{ returnMetric }}</label>
         </div>
 
         <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
@@ -71,15 +59,15 @@
 
         <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
           <span>
-            ${{ data.mining.activeBidCostsUsd !== undefined ? numeral(data.mining.activeBidCostsUsd).format('0,0.00') : '---' }}
+            {{ currency.symbol }}{{ data.mining.activeBidCosts !== undefined ? microgonToMoneyNm(data.mining.activeBidCosts).format('0,0.00') : '---' }}
           </span>
           <label>Mining Expenses</label>
         </div>
 
         <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
           <span>
-            ${{
-              data.mining.activeBlockRewardsUsd !== undefined ? numeral(data.mining.activeBlockRewardsUsd).format('0,0.00') : '---'
+            {{ currency.symbol }}{{
+              data.mining.activeBlockRewards !== undefined ? microgonToMoneyNm(data.mining.activeBlockRewards).format('0,0.00') : '---'
             }}
           </span>
           <label class="whitespace-nowrap">
@@ -93,8 +81,8 @@
         </div>
 
         <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
-          <span class="block md:hidden">${{ data.usdForBtc !== undefined ? numeral(data.usdForBtc).format('0,0') : '---'}}</span>
-          <span class="hidden md:block">${{ data.usdForBtc !== undefined ? numeral(data.usdForBtc).formatIfElse('<1_000', '0,0.00', '0,0') : '---.--'}}</span>
+          <span class="block md:hidden">{{ currency.symbol }}{{ data.pricePerBitcoin !== undefined ? numeral(data.pricePerBitcoin).format('0,0') : '---'}}</span>
+          <span class="hidden md:block">{{ currency.symbol }}{{ data.pricePerBitcoin !== undefined ? numeral(data.pricePerBitcoin).formatIfElse('<1_000', '0,0.00', '0,0') : '---.--'}}</span>
           <label>Price Per Bitcoin</label>
         </div>
 
@@ -112,7 +100,7 @@
 
         <div StatWrapper class="flex flex-col h-full border-b border-slate-400/50">
             <span>
-              ${{ data.vaulting.valueInVaults !== undefined ? numeral(data.vaulting.valueInVaults).format('0,0.00') : '---' }}
+              {{ currency.symbol }}{{ data.vaulting.microgonValueInVaults !== undefined ? microgonToMoneyNm(data.vaulting.microgonValueInVaults).format('0,0.00') : '---' }}
             </span>
           <label>Total Value In Vaults</label>
         </div>
@@ -122,6 +110,8 @@
           <label>Active Mining Seats</label>
         </div>
       </div>
+
+      <TokenPrices />
     </section>
   </div>
 </template>
@@ -129,6 +119,7 @@
 <script setup lang="ts">
 import * as Vue from 'vue';
 import Returns from '../components/Returns.vue';
+import TokenPrices from './network-screen/TokenPrices.vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc.js';
 import { calculateRestabilizationLeverage } from '@argonprotocol/apps-core';
@@ -137,16 +128,20 @@ import { getMainchainClient } from '../stores/mainchain.ts';
 import { useMiningStats } from '../stores/miningStats.ts';
 import { useVaultingStats } from '../stores/vaultingStats.ts';
 import { getVaults } from '../stores/vaults.ts';
+import { getConfig } from '../stores/config.ts';
 import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
 import { UnitOfMeasurement } from '../lib/Currency.ts';
 
 dayjs.extend(utc);
 
+const config = getConfig();
+const returnMetric = Vue.computed(() => (config.returnMetric === 'RTD' ? 'APR' : config.returnMetric));
+
 const miningStats = useMiningStats();
 const vaultingStats = useVaultingStats();
 const currency = getCurrency();
 
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 
 const currentBlockNumber = Vue.ref<number>();
 const microgonsInCirculation = Vue.ref<bigint>();
@@ -158,6 +153,7 @@ const data = Vue.computed(() => {
     UnitOfMeasurement.Microgon,
   );
   const totalEconomicValue = (microgonsInCirculation.value ?? 0n) + microgonValueOfArgonots;
+  const currencyPerUsd = currency.isLoaded ? currency.convertMicrogonTo(currency.microgonsPer.USD, currency.key) : 0;
   const restabilizationLeverage = calculateRestabilizationLeverage({
     argonBurnCapacity: vaultingStats.argonBurnCapacity,
     microgonsInCirculation: microgonsInCirculation.value ?? 0n,
@@ -166,37 +162,33 @@ const data = Vue.computed(() => {
   if (miningStats.averageAPY !== undefined) miningRevenue = miningStats.activeBlockRewards;
 
   return {
-    totalMarketValueUsd:
+    totalMarketValueMicrogons:
       currency.isLoaded && microgonsInCirculation.value !== undefined && micronotsInCirculation.value !== undefined
-        ? currency.convertMicrogonTo(totalEconomicValue, UnitOfMeasurement.USD)
+        ? totalEconomicValue
         : undefined,
-    miningAPY: miningStats.averageAPY,
-    vaultingAPR: vaultingStats.isLoaded ? vaultingStats.averageAPR : undefined,
-    bitcoinAPR: vaultingStats.bitcoinAPR,
-    argonBondsAPR: vaultingStats.argonBondsAPR,
-    argonotStakingAPR: vaultingStats.isLoaded ? vaultingStats.argonotStakingAPR : undefined,
-    usdTargetForArgon: currency.isLoaded ? currency.priceIndex.argonUsdTargetPrice?.toNumber() : undefined,
-    usdForArgonot: currency.isLoaded ? currency.priceIndex.argonotUsdPrice?.toNumber() : undefined,
-    usdForBtc: currency.isLoaded ? currency.priceIndex.btcUsdPrice?.toNumber() : undefined,
+    miningReturns: { apr: miningStats.averageAPR, apy: miningStats.averageAPY },
+    vaultingReturns: vaultingStats.isLoaded
+      ? { apr: vaultingStats.averageAPR, apy: vaultingStats.averageAPY }
+      : undefined,
+    bitcoinReturns: { apr: vaultingStats.bitcoinAPR, apy: vaultingStats.bitcoinAPY },
+    argonBondsReturns: { apr: vaultingStats.argonBondsAPR, apy: vaultingStats.argonBondsAPY },
+    argonotStakingReturns: vaultingStats.isLoaded
+      ? { apr: vaultingStats.argonotStakingAPR, apy: vaultingStats.argonotStakingAPY }
+      : undefined,
+    pricePerBitcoin: currency.isLoaded
+      ? currency.priceIndex.btcUsdPrice?.multipliedBy(currencyPerUsd).toNumber()
+      : undefined,
     restabilizationLeverage:
       vaultingStats.isLoaded && microgonsInCirculation.value !== undefined ? restabilizationLeverage : undefined,
     mining: {
       activeSeatCount: miningStats.hasCurrentStats ? miningStats.activeMiningSeatCount : undefined,
-      activeBidCostsUsd:
-        currency.isLoaded && miningStats.hasCurrentStats
-          ? currency.convertMicrogonTo(miningStats.activeBidCosts, UnitOfMeasurement.USD)
-          : undefined,
-      activeBlockRewardsUsd:
-        currency.isLoaded && miningRevenue !== undefined
-          ? currency.convertMicrogonTo(miningRevenue, UnitOfMeasurement.USD)
-          : undefined,
+      activeBidCosts: currency.isLoaded && miningStats.hasCurrentStats ? miningStats.activeBidCosts : undefined,
+      activeBlockRewards: currency.isLoaded ? miningRevenue : undefined,
     },
     vaulting: {
       count: vaultingStats.isLoaded ? vaultingStats.vaultCount : undefined,
-      valueInVaults:
-        currency.isLoaded && vaultingStats.isLoaded
-          ? currency.convertMicrogonTo(vaultingStats.microgonValueInVaults, UnitOfMeasurement.USD)
-          : undefined,
+      microgonValueInVaults:
+        currency.isLoaded && vaultingStats.isLoaded ? vaultingStats.microgonValueInVaults : undefined,
       bitcoinLocked: vaultingStats.isLoaded ? vaultingStats.bitcoinLocked : undefined,
     },
   };
@@ -239,6 +231,14 @@ Vue.onMounted(loadData);
 
 [box] {
   @apply h-full rounded border-[1px] border-slate-400/30 bg-white shadow;
+}
+
+[StatsGrid] > [StatWrapper] {
+  @apply sm:border-r-slate-500/30 sm:odd:border-r xl:border-r;
+
+  &:nth-child(4n) {
+    @apply xl:border-r-0;
+  }
 }
 
 [StatWrapper] {

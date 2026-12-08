@@ -145,7 +145,7 @@
               <th class="py-2 text-left font-medium">Date</th>
               <th v-if="showDisplacedBonds" class="py-2 text-right font-medium">
                 <span class="inline-flex items-center gap-1">
-                  Displaced Bonds
+                  Displaced
                   <Tooltip
                     :asChild="true"
                     content="Flexible bonds displaced by other bonds during this frame. Displaced bonds do not earn for that frame."
@@ -158,7 +158,8 @@
                 </span>
               </th>
               <th class="py-2 text-right font-medium">Daily Earnings</th>
-              <th class="py-2 text-right font-medium">Aggregate Earnings</th>
+              <th class="py-2 text-right font-medium">APY</th>
+              <th class="py-2 text-right font-medium">Lifetime</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 text-slate-600">
@@ -180,6 +181,9 @@
                   }}{{ microgonToMoneyNm(record.earningsMicrogons).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00') }}
                 </template>
                 <template v-else>Unavailable</template>
+              </td>
+              <td class="py-2 text-right">
+                <Returns :returns="{ apy: record.apy }" metric="APY" :showLabel="false" />
               </td>
               <td class="py-2 text-right">
                 <template v-if="record.cumulativeEarningsMicrogons !== undefined">
@@ -254,7 +258,7 @@ import ProgressBar from '../components/ProgressBar.vue';
 import { getCurrency } from '../stores/currency.ts';
 import { getMiningFrames } from '../stores/mainchain.ts';
 import { getMyVault, getVaults } from '../stores/vaults.ts';
-import { BondLot, getPercent, MICRONOTS_PER_ARGONOT } from '@argonprotocol/apps-core';
+import { BondLot, calculateAnnualPercentageYield, getPercent, MICRONOTS_PER_ARGONOT } from '@argonprotocol/apps-core';
 import Returns from '../components/Returns.vue';
 import { getConfig } from '../stores/config.ts';
 import { getWalletKeys } from '../stores/wallets.ts';
@@ -350,6 +354,7 @@ const bondCount = Vue.computed(() => {
 const earningsHistory = Vue.computed(() => argonBonds.getEarningsHistory(lotId.value));
 const dailyEarnings = Vue.computed(() => {
   const rows = [];
+  const startingValue = costBasis.value;
   let cumulativeEarningsMicrogons: bigint | undefined = 0n;
 
   for (const record of earningsHistory.value.records) {
@@ -358,7 +363,16 @@ const dailyEarnings = Vue.computed(() => {
     } else if (cumulativeEarningsMicrogons !== undefined) {
       cumulativeEarningsMicrogons += record.earningsMicrogons;
     }
-    rows.push({ ...record, cumulativeEarningsMicrogons });
+
+    let apy: number | undefined;
+    if (startingValue !== undefined && startingValue > 0n && record.earningsMicrogons != null) {
+      apy = calculateAnnualPercentageYield({
+        startingValue,
+        endingValue: startingValue + record.earningsMicrogons,
+        periodDays: 1,
+      });
+    }
+    rows.push({ ...record, cumulativeEarningsMicrogons, apy });
   }
 
   return rows.reverse();

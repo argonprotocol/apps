@@ -13,7 +13,9 @@ export class GlobalVaultingStats {
   public activeAPY: number = 0;
 
   public argonBondsAPR: number | undefined;
+  public argonBondsAPY: number | undefined;
   public argonotStakingAPR: number = 0;
+  public argonotStakingAPY: number = 0;
 
   public bitcoinLocked: number = 0;
   public argonBurnCapacity: number = 0;
@@ -55,7 +57,9 @@ export class GlobalVaultingStats {
     this.activeAPY = this.vaults.calculateApy();
 
     this.argonBondsAPR = this.vaults.calculateArgonBondsApr();
+    this.argonBondsAPY = this.vaults.calculateArgonBondsApy();
     this.argonotStakingAPR = this.vaults.calculateArgonotStakingApr();
+    this.argonotStakingAPY = this.vaults.calculateArgonotStakingApy();
 
     const dollarValueOfVaultedBitcoin = this.currency.convertMicrogonTo(
       this.microgonValueOfVaultedBitcoins,
