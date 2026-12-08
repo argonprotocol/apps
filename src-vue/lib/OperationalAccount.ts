@@ -1,5 +1,6 @@
 import { type SubmittableExtrinsic } from '@argonprotocol/mainchain';
 import {
+  TreasuryRewards,
   buildOperationalRegistration,
   type ArgonClient,
   createDeferred,
@@ -371,7 +372,7 @@ export async function getOperationalRewardsClaimAvailability(
   const accountRaw = await loadOperationalAccount(walletKeys, client);
   const rawPendingRewards = accountRaw ? accountRaw.rewardsEarnedAmount - accountRaw.rewardsCollectedAmount : 0n;
   const pendingRewards = rawPendingRewards > 0n ? rawPendingRewards : 0n;
-  const treasuryReserves = await getTreasuryReserveBalance(client);
+  const treasuryReserves = await TreasuryRewards.readOperationalRewardFunds(client);
   const availableRewards =
     treasuryReserves === undefined || treasuryReserves > pendingRewards ? pendingRewards : treasuryReserves;
   const wholeArgon = BigInt(MICROGONS_PER_ARGON);
@@ -535,13 +536,4 @@ export function getOperationalChainProgressFromAccount(
     isOperational: certificationProgress.isOperationallyCertified,
     hasUpstreamAccount: !!account.upstreamAccount,
   };
-}
-
-async function getTreasuryReserveBalance(client: ArgonClient): Promise<bigint | undefined> {
-  const treasuryReservesAccount =
-    'treasuryReservesAccount' in client.consts.treasury ? client.consts.treasury.treasuryReservesAccount : undefined;
-  if (!treasuryReservesAccount) return;
-
-  const account = await client.query.system.account(treasuryReservesAccount.toString());
-  return account.data.free;
 }

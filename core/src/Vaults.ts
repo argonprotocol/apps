@@ -61,6 +61,7 @@ export class Vaults {
     upstreamBitcoinTarget?: bigint;
     upstreamBondTarget?: bigint;
     upstreamParticipationFactor?: BigNumber;
+    argonotParticipationFactor?: BigNumber;
     rewards?: TreasuryRewards;
   } = {
     isLoaded: false,
@@ -196,8 +197,18 @@ export class Vaults {
         this.updateRewardConfigOnFinalization(client);
         return false;
       }
-      const [factor, blockNumber, rewards] = await Promise.all([
+
+      if (
+        !('argonotParticipationFactor' in api.query.treasury) &&
+        'argonotParticipationFactor' in client.query.treasury
+      ) {
+        this.updateRewardConfigOnFinalization(client);
+        return false;
+      }
+
+      const [factor, argonotFactor, blockNumber, rewards] = await Promise.all([
         api.query.treasury.upstreamParticipationFactor?.(),
+        api.query.treasury.argonotParticipationFactor?.(),
         api.query.system.number(),
         TreasuryRewards.read(api),
       ]);
@@ -212,7 +223,10 @@ export class Vaults {
         upstreamBondTarget: rewardConstants?.upstreamBondTarget,
         rewards,
       });
-      this.setUpstreamParticipation(factor ?? undefined, blockNumber);
+      this.setParticipationFactors(
+        { upstreamParticipationFactor: factor ?? undefined, argonotParticipationFactor: argonotFactor ?? undefined },
+        blockNumber,
+      );
       return true;
     } catch (error) {
       if (revision !== this.rewardConfigRevision) return false;
@@ -228,7 +242,14 @@ export class Vaults {
     for (const { event } of events) {
       if (event.section !== 'treasury' || event.method !== 'RewardEconomicsConfigured') continue;
       if (!('upstreamParticipationFactor' in event.data)) continue;
-      this.setUpstreamParticipation(event.data.upstreamParticipationFactor, block.blockNumber);
+      this.setParticipationFactors(
+        {
+          upstreamParticipationFactor: event.data.upstreamParticipationFactor,
+          argonotParticipationFactor:
+            'argonotParticipationFactor' in event.data ? event.data.argonotParticipationFactor : undefined,
+        },
+        block.blockNumber,
+      );
     }
   }
 
@@ -1034,10 +1055,17 @@ export class Vaults {
     });
   }
 
-  private setUpstreamParticipation(factor: BigNumber | undefined, blockNumber: number): void {
+  private setParticipationFactors(
+    {
+      upstreamParticipationFactor,
+      argonotParticipationFactor,
+    }: Pick<Vaults['currentState'], 'upstreamParticipationFactor' | 'argonotParticipationFactor'>,
+    blockNumber: number,
+  ): void {
     if (blockNumber < this.rewardConfigBlockNumber) return;
     this.rewardConfigBlockNumber = blockNumber;
-    this.currentState.upstreamParticipationFactor = factor;
+    this.currentState.upstreamParticipationFactor = upstreamParticipationFactor;
+    this.currentState.argonotParticipationFactor = argonotParticipationFactor;
   }
 
   protected async loadStatsFromFile(): Promise<IAllVaultStats | void> {

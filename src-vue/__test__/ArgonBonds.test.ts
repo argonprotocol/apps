@@ -119,37 +119,68 @@ describe('ArgonBonds', () => {
     await vi.waitFor(() => expect(bonds.data.bondLots[0].bonds).toBe(300));
   });
 
-  it('refreshes the subscribed bid pool when standing bids increase automatically', async () => {
-    let poolBalance = 100n;
-    const events = createTypedEventEmitter<{ 'best-blocks': (blocks: IBlockHeaderInfo[]) => void }>();
-    const client = {
-      registry,
-      consts: { treasury: { palletId: new Uint8Array(8), percentForArgonBondPool: new BigNumber(0.8) } },
-      query: { system: { account: async () => ({ data: { free: poolBalance } }) } },
-    };
-    const miningFrames = {
-      blockWatch: {
-        bestBlockHeader: { frameId: 10 },
-        start: async () => undefined,
-        events,
-        getApi: async () => client,
-        getEvents: async () => [
-          {
-            event: { section: 'miningSlot', method: 'WinningBidPriceChanged', data: { accountId, bidAmount: 200n } },
+  it.each(['FrameEarningsDistributed', 'FrameEarningsAllocated'] as const)(
+    'refreshes the subscribed bid pool after standing bids and zero-payment %s',
+    async frameEarningsEvent => {
+      let poolBalance = 100n;
+      let poolEvents = [
+        {
+          event: {
+            section: 'miningSlot',
+            method: 'WinningBidPriceChanged',
+            data: { accountId, bidAmount: 200n },
           },
-        ],
-      },
-    } as unknown as MiningFrames;
-    const bonds = new ArgonBonds(Promise.resolve(null!), null!, null!, miningFrames, {
-      defaultArgonAddress: accountId,
-    } as any);
-    await bonds.subscribeGlobal(client as any);
-    expect(bonds.data.distributableBidPool).toBe(80n);
+        },
+      ] as RuntimeSystemEventRecord[];
+      const events = createTypedEventEmitter<{ 'best-blocks': (blocks: IBlockHeaderInfo[]) => void }>();
+      const client = {
+        registry,
+        consts: { treasury: { palletId: new Uint8Array(8), percentForArgonBondPool: new BigNumber(0.8) } },
+        query: { system: { account: async () => ({ data: { free: poolBalance } }) } },
+      };
+      const miningFrames = {
+        blockWatch: {
+          bestBlockHeader: { frameId: 10 },
+          start: async () => undefined,
+          events,
+          getApi: async () => client,
+          getEvents: async () => poolEvents,
+        },
+      } as unknown as MiningFrames;
+      const bonds = new ArgonBonds(Promise.resolve(null!), null!, null!, miningFrames, {
+        defaultArgonAddress: accountId,
+      } as any);
+      await bonds.subscribeGlobal(client as any);
+      expect(bonds.data.distributableBidPool).toBe(80n);
+      expect(bonds.data.fullBidPool).toBe(100n);
 
-    poolBalance = 200n;
-    events.emit('best-blocks', [{ blockNumber: 101, blockHash: '0x101', frameId: 10 } as IBlockHeaderInfo]);
-    await vi.waitFor(() => expect(bonds.data.distributableBidPool).toBe(160n));
-  });
+      poolBalance = 200n;
+      events.emit('best-blocks', [{ blockNumber: 101, blockHash: '0x101', frameId: 10 } as IBlockHeaderInfo]);
+      await vi.waitFor(() => expect(bonds.data.distributableBidPool).toBe(160n));
+      expect(bonds.data.fullBidPool).toBe(200n);
+
+      //162 can remove the entire pool into reserves without paying any participant.
+      poolBalance = 0n;
+      poolEvents = [
+        {
+          event: {
+            section: 'treasury',
+            method: frameEarningsEvent,
+            data: {
+              frameId: 10,
+              ...(frameEarningsEvent === 'FrameEarningsAllocated'
+                ? { bidPoolAllocated: 0n }
+                : { bidPoolDistributed: 0n }),
+              reservedFromCirculation: 200n,
+            },
+          },
+        },
+      ] as RuntimeSystemEventRecord[];
+      events.emit('best-blocks', [{ blockNumber: 102, blockHash: '0x102', frameId: 11 } as IBlockHeaderInfo]);
+      await vi.waitFor(() => expect(bonds.data.fullBidPool).toBe(0n));
+      expect(bonds.data.distributableBidPool).toBe(0n);
+    },
+  );
 
   it('compares current Bitcoin backing at market prices and updates after funding', () => {
     vi.spyOn(vaultStore, 'getVaults').mockReturnValue({ rewards: undefined } as ReturnType<

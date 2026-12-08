@@ -130,20 +130,33 @@ it.each([161, 162])('preserves visible rewards across a failed frame read and re
           },
         });
       },
+      currentFrameVaultBitcoin: async () => {
+        if (frameId === 10) return registry.createType('Option<PalletTreasuryFrameVaultBitcoin>');
+        return registry.createType('Option<PalletTreasuryFrameVaultBitcoin>', {
+          frameId,
+          totalNetworkSecuritizedSatoshis: 1_000n,
+          targetSecuritizedSatoshis: 1_000n,
+          vaultSecuritizedSatoshis: { 4: 1_000n },
+        });
+      },
     };
     if (spec === 162) {
       Object.assign(treasury, {
         currentFrameArgonotParticipation: async () =>
           registry.createType('Option<PalletTreasuryFrameArgonotParticipation>', { frameId, factor: 0 }),
-        currentFrameVaultBitcoin: async () => {
-          if (frameId === 11 && frameUnavailable) throw new Error('Bitcoin snapshot temporarily unavailable');
-          if (frameId === 10) return registry.createType('Option<PalletTreasuryFrameVaultBitcoin>');
-          return registry.createType('Option<PalletTreasuryFrameVaultBitcoin>', {
-            frameId,
-            totalNetworkSecuritizedSatoshis: 1_000n,
-            targetSecuritizedSatoshis: 1_000n,
-            vaultSecuritizedSatoshis: { 4: 1_000n },
-          });
+        currentFrameRewardTaperingPolicy: async () => {
+          if (frameId === 11 && frameUnavailable) throw new Error('Reward policy temporarily unavailable');
+          return registry.createType(
+            'Option<PalletTreasuryFrameRewardTaperingPolicy>',
+            frameId === 10
+              ? null
+              : {
+                  frameId,
+                  policy: {
+                    vaultRevenue: { targetDailyReturn: 4_920_998_589_597_458n, excessRewardPayoutPercent: 50 },
+                  },
+                },
+          );
         },
       });
     }
@@ -177,9 +190,10 @@ it.each([161, 162])('preserves visible rewards across a failed frame read and re
   const vaults = new Vaults('dev-docker', currency as any, { blockWatch } as any);
   vaults.currentState = shallowReactive(vaults.currentState);
   const visibleEarnings = computed(() => vaults.rewards?.vaultRevenuePotential(4)?.actualEarnings);
-  const firstEarnings = 5_000n;
-  // Runtime 161: (5% + 42.835% * 80% * 95%) of 110,000, with fixed-point rounding.
-  const nextEarnings = spec === 161 ? 5_500n : 41_310n;
+  // Frames frozen before the Bitcoin snapshot retain their original 1% floor.
+  const firstEarnings = 1_000n;
+  // Runtime 162 applies its frozen taper to the 41,310 proposed payout.
+  const nextEarnings = spec === 161 ? 41_310n : 20_657n;
   await vaults.loadCurrentState();
   await vi.waitFor(() => expect(visibleEarnings.value).toBe(firstEarnings));
 
@@ -222,16 +236,11 @@ describe('Vaults stats storage', () => {
   ])(
     'reconstructs the pre-payout pool from runtime $spec metadata',
     async ({ spec, rewardsBeforePayout, expectedPool }) => {
-      const registry = spec === 161 ? getOfflineRegistry() : new TypeRegistry();
-      let metadata: Metadata;
-      if (spec === 161) {
-        metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
-      } else {
-        metadata = new Metadata(
-          registry,
-          Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1],
-        );
-      }
+      const registry = new TypeRegistry();
+      const metadata = new Metadata(
+        registry,
+        Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1],
+      );
       registry.setMetadata(metadata);
       const constants = decorateConstants(registry, metadata.asLatest, metadata.version);
       const poolAddress = registry.createType('AccountId32', `0x6d6f646c6c7164506f6f6c73${'00'.repeat(20)}`).toString();

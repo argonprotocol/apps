@@ -9,6 +9,7 @@ import {
   activateOperationalAccountSetup,
   ensureOperationalAccountRegistered,
   getOnboardingSetupStatus,
+  getOperationalRewardsClaimAvailability,
   type IOperationalChainProgress,
   type IOperationalRewardConfig,
   isValidOperatorName,
@@ -24,6 +25,53 @@ import { normalizeOperatorNameInput } from '../lib/Utils.ts';
 const appsCoreMocks = vi.hoisted(() => ({
   getVaultByOperator: vi.fn(),
 }));
+
+it.each([161, 162])('limits claimable operational rewards to runtime %s marketing funds', async spec => {
+  const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
+  const metadata = new Metadata(
+    registry,
+    spec === 162
+      ? { metadata: { V16: registry.metadata } }
+      : Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-161'))![1],
+  );
+  registry.setMetadata(metadata);
+  let available = 2_500_000n;
+  const treasury = {
+    rewardReserves: async () =>
+      registry.createType('PalletTreasuryRewardReserveBalances', {
+        // Both versions expose this ledger;161 claims still use the bank account.
+        marketing: spec === 162 ? available : 99_000_000n,
+        liquidityBuys: 99_000_000n,
+      }),
+  };
+  const client = runtimeClient({
+    registry,
+    consts: decorateConstants(registry, metadata.asLatest, metadata.version),
+    query: {
+      treasury,
+      system: { account: async () => registry.createType('FrameSystemAccountInfo', { data: { free: available } }) },
+      operationalAccounts: {
+        operationalAccounts: async () =>
+          registry.createType('Option<PalletOperationalAccountsOperationalAccount>', {
+            rewardsEarnedAmount: 8_000_000n,
+            rewardsCollectedAmount: 1_000_000n,
+          }),
+      },
+    },
+  }) as unknown as ArgonClient;
+  const walletKeys = {
+    operationalAddress: registry.createType('AccountId32', new Uint8Array(32).fill(7)).toString(),
+  } as WalletKeys;
+  expect(await getOperationalRewardsClaimAvailability(walletKeys, client)).toMatchObject({
+    pendingRewards: 7_000_000n,
+    treasuryReserves: 2_500_000n,
+    claimableNow: 2_000_000n,
+  });
+  available = 0n;
+  expect((await getOperationalRewardsClaimAvailability(walletKeys, client)).claimableNow).toBe(0n);
+  available = 9_000_000n;
+  expect((await getOperationalRewardsClaimAvailability(walletKeys, client)).claimableNow).toBe(7_000_000n);
+});
 
 vi.mock('@argonprotocol/apps-core', async importOriginal => ({
   ...(await importOriginal()),

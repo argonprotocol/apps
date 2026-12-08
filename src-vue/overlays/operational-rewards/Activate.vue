@@ -5,11 +5,11 @@
         <div class="text-base leading-6 text-slate-700">
           Your completed Argon Operational Certification has earned you {{ currency.symbol
           }}{{ microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]') }}
-          ready to claim from the Argon Treasury.*
+          ready to claim.
           <template v-if="hasTreasuryReserveShortfall && claimableNow !== undefined">
             The Argon Treasury currently has {{ currency.symbol
             }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }}
-            available to claim. More funds will be available after the next Mining Auction completes
+            available. More funds will be available after the next Mining Auction completes
             <template v-if="nextReserveRefreshAt">
               <CountdownClock :time="nextReserveRefreshAt" v-slot="{ days, hours, minutes, seconds, isFinished }">
                 <template v-if="isFinished">soon.</template>
@@ -27,7 +27,7 @@
       </div>
 
       <div class="px-5">
-        <div class="text-base font-semibold text-slate-800">Your reward will be sent to your Internal App Wallet.</div>
+        <div class="text-base text-slate-800">Your reward will be sent to your Internal App Wallet.</div>
         <div
           v-if="hasRewardAccountFeeShortfall"
           class="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs leading-5 text-amber-800"
@@ -37,12 +37,6 @@
         </div>
       </div>
 
-      <div class="mt-5 border-t border-slate-300 p-5 text-sm text-slate-500">
-        *By accepting this reward, you commit to the future of Argon by locking in a minimum of ₳{{
-          microgonToArgonNm(controller.rewardConfig.operationalMinimumVaultSecuritization).format('0,0.[00]')
-        }}
-        to your Vault's Bitcoin Security for one year.
-      </div>
       <div
         v-if="runtimeNotice"
         class="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm leading-6 text-amber-800"
@@ -54,7 +48,7 @@
         {{ transactionError }}
       </div>
 
-      <div class="flex items-center justify-end gap-3">
+      <div class="mt-5 flex items-center justify-end gap-3 border-t border-slate-300 pt-5">
         <button
           type="button"
           class="rounded-lg px-4 py-2 text-sm font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-700"
