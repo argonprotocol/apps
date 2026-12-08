@@ -284,6 +284,26 @@ export function setupVaultingPortfolioScenario() {
     },
   } as unknown as ReturnType<typeof getBitcoinLocks>);
 
+  const frameStartTick = Math.floor(Date.UTC(2026, 7, 15, 12, 0, 0) / NetworkConfig.tickMillis);
+  const ticksPerDay = 86_400_000 / NetworkConfig.tickMillis;
+  const getTickStart = (frameId: number) => {
+    return frameStartTick - (currentFrameId - frameId) * ticksPerDay;
+  };
+  const frameRewardTicksRemaining = Math.round(NetworkConfig.rewardTicksPerFrame * 0.57);
+  mocked(getMiningFrames).mockReturnValue({
+    currentFrameId,
+    currentTick: frameStartTick + NetworkConfig.rewardTicksPerFrame - frameRewardTicksRemaining,
+    blockWatch: { finalizedBlockHeader: { frameId: currentFrameId } },
+    load: fn(async () => undefined),
+    getFrameDate: fn((frameId: number) => new Date(Date.UTC(2026, 7, 15 - (currentFrameId - frameId), 12))),
+    getTickStart: fn(getTickStart),
+    getTickEnd: fn((frameId: number) => getTickStart(frameId) + ticksPerDay - 1),
+    getCurrentFrameProgress: fn(() => 43),
+    getFrameRewardTicksRemaining: fn(() => frameRewardTicksRemaining),
+    onFrameId: fn(() => ({ unsubscribe: fn() })),
+    onTick: fn(() => ({ unsubscribe: fn() })),
+  } as unknown as ReturnType<typeof getMiningFrames>);
+
   const assetBonds = new ArgonBonds(getDbPromise(), getConfig(), getCurrency(), getMiningFrames(), getWalletKeys());
   assetBonds.data = Vue.reactive(assetBonds.data) as ArgonBonds['data'];
   Object.assign(assetBonds.data, {
@@ -343,25 +363,6 @@ export function setupVaultingPortfolioScenario() {
     percent: 12.64,
     paidIncome: 182_300_000n,
   });
-
-  const frameStartTick = Math.floor(Date.UTC(2026, 7, 15, 12, 0, 0) / NetworkConfig.tickMillis);
-  const ticksPerDay = 86_400_000 / NetworkConfig.tickMillis;
-  const getTickStart = (frameId: number) => {
-    return frameStartTick - (currentFrameId - frameId) * ticksPerDay;
-  };
-  const frameRewardTicksRemaining = Math.round(NetworkConfig.rewardTicksPerFrame * 0.57);
-  mocked(getMiningFrames).mockReturnValue({
-    currentFrameId,
-    currentTick: frameStartTick + NetworkConfig.rewardTicksPerFrame - frameRewardTicksRemaining,
-    load: fn(async () => undefined),
-    getFrameDate: fn((frameId: number) => new Date(Date.UTC(2026, 7, 15 - (currentFrameId - frameId), 12))),
-    getTickStart: fn(getTickStart),
-    getTickEnd: fn((frameId: number) => getTickStart(frameId) + ticksPerDay - 1),
-    getCurrentFrameProgress: fn(() => 43),
-    getFrameRewardTicksRemaining: fn(() => frameRewardTicksRemaining),
-    onFrameId: fn(() => ({ unsubscribe: fn() })),
-    onTick: fn(() => ({ unsubscribe: fn() })),
-  } as unknown as ReturnType<typeof getMiningFrames>);
 
   mocked(getMainchainClient).mockResolvedValue(createMainchainClient(frameCapital));
 }
