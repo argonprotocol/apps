@@ -31,6 +31,7 @@ import { createMockWalletKeys } from './helpers/wallet.ts';
 import { bigintCodec, numberCodec, optionCodec } from '../../core/__test__/helpers/codecs.ts';
 import {
   getOfflineRegistry,
+  type ApiDecoration,
   type ArgonPrimitivesVault,
   type SubmittableExtrinsic,
   type ArgonPrimitivesVaultVaultTerms,
@@ -167,6 +168,8 @@ it('publishes coherent upstream amounts, retains valid data on failure, and reje
   }) {
     return runtimeClient({
       consts,
+      queryMulti: async (calls: Parameters<ApiDecoration<'promise'>['queryMulti']>[0]) =>
+        Promise.all(calls.map(call => (Array.isArray(call) ? call[0](...call.slice(1)) : call()))),
       query: {
         system: { number: async () => registry.createType('u32', blockNumber) },
         operationalAccounts: {

@@ -1,5 +1,5 @@
 import BigNumber from 'bignumber.js';
-import { getOfflineRegistry, PriceIndex } from '@argonprotocol/mainchain';
+import { getOfflineRegistry, PriceIndex, type ApiDecoration } from '@argonprotocol/mainchain';
 import {
   getBundledMetadata,
   runtimeClient,
@@ -222,6 +222,8 @@ describe('Treasury rewards', () => {
     const vaultAccount = chain.createType('AccountId32', new Uint8Array(32).fill(0x11)).toString();
     const rawClient = {
       consts,
+      queryMulti: async (calls: Parameters<ApiDecoration<'promise'>['queryMulti']>[0]) =>
+        Promise.all(calls.map(call => (Array.isArray(call) ? call[0](...call.slice(1)) : call()))),
       query: {
         operationalAccounts: {
           operationalAccountBySubAccount: async () => chain.createType('Option<AccountId32>', owner),

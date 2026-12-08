@@ -158,10 +158,10 @@ export class TreasuryRewards {
       bitcoinMicrogons: 0n,
     };
 
-    const [position, factor, owner] = await Promise.all([
-      client.query.treasuryPositions.positionsByAccount(vaultAccount),
-      client.query.treasury.upstreamParticipationFactor(),
-      client.query.operationalAccounts.operationalAccountBySubAccount(vaultAccount),
+    const [position, factor, owner] = await client.queryMulti([
+      [client.query.treasuryPositions.positionsByAccount, vaultAccount],
+      client.query.treasury.upstreamParticipationFactor,
+      [client.query.operationalAccounts.operationalAccountBySubAccount, vaultAccount],
     ]);
     // The relationship can exist before its maintained holdings subset has bound to a vault.
     const account = await client.query.operationalAccounts.operationalAccounts(owner ?? vaultAccount);
