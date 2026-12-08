@@ -14,12 +14,37 @@
         <RupeeSign v-else-if="currency?.record?.key === 'INR'" class="h-[15px]" />
         <div v-else class="h-[18px] w-[13px]" />
         <div class="relative top-px -mr-0.5 ml-[3px]">
-          {{ totalNetWorth[0] }}.<span class="opacity-50">{{ totalNetWorth[1] }}</span>
+          <template v-if="currency.isLoaded && accountValue !== undefined">
+            <template v-if="pendingCollectMicrogons > 0n && (microgonToMoneyNm(accountValue).value() ?? 0) >= 10_000">
+              {{ microgonToMoneyNm(accountValue).format('0,0', Math.floor) }}
+            </template>
+            <FormattedMoney v-else :value="accountValue" />
+          </template>
+          <template v-else>--.<span class="opacity-50">--</span></template>
         </div>
       </NavigationMenuTrigger>
 
       <NavigationMenuContent class="absolute top-0 left-0 w-full data-[motion=from-start]:animate-enterFromLeft data-[motion=from-end]:animate-enterFromRight data-[motion=to-start]:animate-exitToLeft data-[motion=to-end]:animate-exitToRight sm:w-auto">
         <ul class="bg-argon-menu-bg w-96 rounded p-1 text-md text-gray-900 shadow-lg ring-1 ring-gray-900/20">
+          <li
+            v-if="currency.isLoaded && pendingCollectMicrogons > 0n"
+            aria-label="Earnings ready to collect"
+            class="mb-1"
+          >
+            <NavigationMenuLink
+              as="button"
+              type="button"
+              class="relative block w-full cursor-pointer overflow-hidden rounded bg-gradient-to-br from-argon-50 via-fuchsia-50 to-pink-50 px-5 py-4 text-center ring-1 ring-inset ring-argon-200/70 hover:ring-argon-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-argon-500"
+              @select="basicEmitter.emit('openVaultCollect')"
+            >
+              <SparklesIcon aria-hidden="true" class="pointer-events-none absolute -top-2 -right-2 size-16 text-argon-300/25" />
+              <SparklesIcon aria-hidden="true" class="pointer-events-none absolute -bottom-2 -left-2 size-12 text-argon-300/25" />
+              <span class="relative text-base text-argon-700">
+                {{ currency.symbol }}<FormattedMoney :value="pendingCollectMicrogons" /> is ready to collect
+              </span>
+            </NavigationMenuLink>
+          </li>
+
           <li v-if="aggregate.readiness !== 'ready'" class="flex text-sm items-center justify-between gap-6 px-3 py-2.5">
             <div v-if="aggregate.isStale" class="font-normal text-slate-500">Updating</div>
             <div v-else-if="aggregate.readiness === 'loading'" class="font-normal text-slate-500">Loading</div>
@@ -330,8 +355,8 @@
 import * as Vue from 'vue';
 import { MICROGONS_PER_ARGON, MICRONOTS_PER_ARGONOT, UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { storeToRefs } from 'pinia';
-import { NavigationMenuContent, NavigationMenuItem, NavigationMenuTrigger } from 'reka-ui';
-import { InformationCircleIcon, MinusIcon, PlusIcon } from '@heroicons/vue/20/solid';
+import { NavigationMenuContent, NavigationMenuItem, NavigationMenuLink, NavigationMenuTrigger } from 'reka-ui';
+import { InformationCircleIcon, MinusIcon, PlusIcon, SparklesIcon } from '@heroicons/vue/20/solid';
 import { getCurrency } from '../stores/currency.ts';
 import { getConfig } from '../stores/config.ts';
 import ArgonSign from '../assets/currencies/argon.svg?component';
@@ -341,10 +366,14 @@ import PoundSign from '../assets/currencies/pound.svg?component';
 import RupeeSign from '../assets/currencies/rupee.svg?component';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import Tooltip from '../components/Tooltip.vue';
+import FormattedMoney from '../components/FormattedMoney.vue';
 import { createNumeralHelpers } from '../lib/numeral.ts';
 import { getEthereumWalletDisplayName, getWalletTotalValue } from '../lib/Wallet.ts';
 import { useFinancials } from '../stores/financials.ts';
 import { useWallets } from '../stores/wallets.ts';
+import { useEarnings } from '../stores/earnings.ts';
+import { getMyVault } from '../stores/vaults.ts';
+import { getCollectAlertNotice } from '../lib/Alerts.ts';
 import { financialMenuGroupOrder, financialMenuLabels } from './financialMenuLabels.ts';
 
 const rootRef = Vue.ref<HTMLElement>();
@@ -357,6 +386,8 @@ const currency = getCurrency();
 const config = getConfig();
 const financials = useFinancials();
 const wallets = useWallets();
+const earnings = useEarnings();
+const myVault = getMyVault();
 const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm, satToBtcNm } = createNumeralHelpers(currency);
 const ethereumWalletsAreExpanded = Vue.ref(false);
 const internalWalletIsExpanded = Vue.ref(false);
@@ -478,14 +509,17 @@ const bitcoinPositionBreakdown = Vue.computed(() => {
     netValue: lockedBitcoin - debt,
   };
 });
-const formattedNetWorth = Vue.computed(() => {
-  if (!currency.isLoaded || aggregate.value.netWorth === undefined) return '--';
-  return formatValue(aggregate.value.netWorth);
-});
-const totalNetWorth = Vue.computed(() => {
-  if (formattedNetWorth.value === '--') return ['--', '--'];
-  return formattedNetWorth.value.split('.');
-});
+const pendingCollectMicrogons = Vue.computed(
+  () =>
+    getCollectAlertNotice({
+      vault: myVault.collectBuilder.getNotice(),
+      earnings: earnings.isSupported ? earnings : undefined,
+      argonotPriceMicrogons: earnings.argonotPriceMicrogons,
+      isCollecting: earnings.pendingCollections.length > 0,
+      hasFailedPostProcessing: earnings.failedCollections.length > 0,
+    })?.earningsValueMicrogons ?? 0n,
+);
+const accountValue = Vue.computed(() => aggregate.value.netWorth);
 
 function formatValue(value: bigint): string {
   return microgonToMoneyNm(value).format('0,0.00');
