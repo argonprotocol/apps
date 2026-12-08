@@ -2258,7 +2258,7 @@ describe('financial position accounting', () => {
       },
     ]);
     let group = reduceFinancialPositions(book.snapshots).groupSummaries.bitcoin;
-    expect(calculatePositionReturn([positions[0]], group).apy).toBeCloseTo((0.95 ** (365 / 10) - 1) * 100);
+    expect(calculatePositionReturn([positions[0]], group).apy).toBeCloseTo(-5);
     const payment = {
       account: '5owner',
       amounts: { ...emptyCollectAmounts(), bitcoinEarnings: 5n },

@@ -256,9 +256,11 @@ export function annualizeSimpleReturn(periodReturn: number, periodDays: number):
   return periodReturn * (DAYS_PER_YEAR / periodDays) * 100;
 }
 
+/** Compound positive returns; retain losses at their observed-period percentage. */
 export function annualizeCompoundedReturn(periodReturn: number, periodDays: number): number {
   if (periodDays <= 0) return 0;
   if (periodReturn <= -1) return -100;
+  if (periodReturn < 0) return periodReturn * 100;
 
   return (Math.pow(1 + periodReturn, DAYS_PER_YEAR / periodDays) - 1) * 100;
 }
