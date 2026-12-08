@@ -48,7 +48,8 @@
       <TransactionsOverlay />
       <CrosschainHistoryOverlay />
       <VaultSettingsPanel />
-      <FlexibleAssetsOverlay />
+      <VaultingArgonCapitalOverlay />
+      <VaultingArgonotCapitalOverlay />
       <MintingAuthorityRequestOverlay />
       <GatewayRelayOverlay />
       <ServerSettingsOverlay />
@@ -121,7 +122,8 @@ import AlertBars from './navigation/AlertBars.vue';
 import WelcomeTour from './overlays/WelcomeTour.vue';
 import BotEditOverlay from './overlays/BotEditOverlay.vue';
 import VaultSettingsPanel from './panels/VaultSettingsPanel.vue';
-import FlexibleAssetsOverlay from './overlays/FlexibleAssetsOverlay.vue';
+import VaultingArgonCapitalOverlay from './overlays/VaultingArgonCapitalOverlay.vue';
+import VaultingArgonotCapitalOverlay from './overlays/VaultingArgonotCapitalOverlay.vue';
 import MintingAuthorityRequestOverlay from './overlays/MintingAuthorityRequestOverlay.vue';
 import GatewayRelayOverlay from './overlays/GatewayRelayOverlay.vue';
 import ServerSettingsOverlay from './overlays/ServerSettingsOverlay.vue';

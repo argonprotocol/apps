@@ -28,7 +28,7 @@ export default new Operation<IVaultingFlowContext, ICompleteChecklistState>(impo
         }),
         { timeoutMs: 10_000 },
       ),
-      flow.isVisible('SetupChecklist.openVaultCreateOverlay()'),
+      flow.isVisible('SetupChecklist.openVaultSettingsOverlay()'),
       flow.isVisible('SetupChecklist.openFundVaultingAccountOverlay()'),
       flow.isVisible('VaultingDashboard'),
     ]);
@@ -78,23 +78,29 @@ export default new Operation<IVaultingFlowContext, ICompleteChecklistState>(impo
       return;
     }
 
-    if (!state.chainState.hasSavedVaultSetup || !state.chainState.matchesRequestedCapital) {
-      await flow.click('SetupChecklist.openVaultCreateOverlay()');
+    if (!state.chainState.hasSavedVaultSetup) {
+      await flow.click('SetupChecklist.openVaultSettingsOverlay()');
+      await flow.click('VaultSettingsPanel.confirmSettings()');
+      await flow.waitFor('SetupChecklist.openFundVaultingAccountOverlay()', { timeoutMs: 15_000 });
+    }
+
+    if (!state.chainState.matchesRequestedCapital) {
+      await flow.click('SetupChecklist.openFundVaultingAccountOverlay()');
       if (input.securitizationArgons !== null) {
         await flow.type(
-          { selector: '[data-testid="vault-create-argn"] [data-testid="input-number"]' },
+          { selector: '[data-testid="VaultingArgonCapitalOverlay.target"] [data-testid="input-number"]' },
           input.securitizationArgons,
           { clear: true },
         );
       }
       if (input.securitizationArgonots !== null) {
         await flow.type(
-          { selector: '[data-testid="vault-create-argnot"] [data-testid="input-number"]' },
+          { selector: '[data-testid="VaultingArgonCapitalOverlay.setupArgonots"] [data-testid="input-number"]' },
           input.securitizationArgonots,
           { clear: true },
         );
       }
-      await flow.click('VaultCreatePanel.saveSettings()');
+      await flow.click('VaultingArgonCapitalOverlay.submitChange()');
       await flow.waitFor('SetupChecklist.openFundVaultingAccountOverlay()', { timeoutMs: 15_000 });
     }
   },

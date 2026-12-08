@@ -25,6 +25,7 @@ import { AdvancedRestartOption } from '../interfaces/IAdvancedRestartOption.ts';
 import { invokeWithTimeout } from '../lib/tauriApi.ts';
 import { ServerAdmin } from '../lib/ServerAdmin.ts';
 import { MiningMachine } from '../lib/MiningMachine.ts';
+import { MyVault } from '../lib/MyVault.ts';
 
 const getStartupClient = vi.fn();
 const startupClients = { get: getStartupClient } as unknown as MainchainClients;
@@ -333,6 +334,45 @@ it('confirms bidding rules only after the local commit and retries pending confi
     expect(restarted.hasSavedBiddingRules).toBe(true);
     expect(restarted.miningSetupStatus).toBe(MiningSetupStatus.Checklist);
     expect(restarted.biddingRules.minimumTenDayReturnPct).toBe(75);
+  } finally {
+    await db.close();
+  }
+});
+
+it('commits vault capital goals before publishing them and preserves the saved goals after a failed edit', async () => {
+  const db = await createTestDb();
+  instanceChecks.delete(Config.prototype.constructor);
+  const config = new Config(Promise.resolve(db));
+  await config.load();
+  try {
+    config.vaultingSetupStatus = VaultingSetupStatus.Checklist;
+    const saved = { ...config.vaultSetup, securitizationMicrogons: 2_400_000_000n, committedMicronots: 50_000_000n };
+    await config.saveVaultSetup(saved);
+    const proposed = { ...saved, securitizationMicrogons: 3_000_000_000n, committedMicronots: 80_000_000n };
+    const wallet = { availableMicrogons: 0n, availableMicronots: 0n };
+    await db.sql.execute(
+      "CREATE TRIGGER RejectVaultSetupSave BEFORE INSERT ON Config BEGIN SELECT RAISE(ABORT, 'Interrupted vault setup save'); END",
+    );
+    const saving = config.saveVaultSetup(proposed);
+    expect(config.vaultSetup).toEqual(saved);
+    await expect(saving).rejects.toThrow('Interrupted vault setup save');
+    expect(config.vaultSetup).toEqual(saved);
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).vaultSetup!)).toEqual(saved);
+    expect(MyVault.getFundingState(config, wallet).requiredMicrogons).toBe(2_402_000_000n);
+
+    await db.sql.execute('DROP TRIGGER RejectVaultSetupSave');
+    await config.saveVaultSetup(proposed);
+    expect(config.vaultSetup).toEqual(proposed);
+    expect(MyVault.getFundingState(config, wallet)).toMatchObject({
+      requiredMicrogons: 3_002_000_000n,
+      requiredMicronots: 80_000_000n,
+      isFullyFunded: false,
+    });
+    instanceChecks.delete(Config.prototype.constructor);
+    const restarted = new Config(Promise.resolve(db));
+    await restarted.load();
+    expect(restarted.vaultSetup).toEqual(proposed);
+    expect(restarted.hasSavedVaultSetup).toBe(true);
   } finally {
     await db.close();
   }

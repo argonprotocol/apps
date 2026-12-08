@@ -509,7 +509,7 @@ export class ArgonBonds {
   }
 
   public getVaultBonds(vaultId: number): IVaultArgonBondState {
-    return (this.data.vaultsById[vaultId] ??= {
+    this.data.vaultsById[vaultId] ??= {
       bondLots: [],
       regularBonds: 0,
       flexibleBonds: 0,
@@ -525,7 +525,8 @@ export class ArgonBonds {
         bondLots: [],
       },
       isLoaded: false,
-    });
+    };
+    return this.data.vaultsById[vaultId];
   }
 
   public async importHistoryBlock(block: IBlockHeaderInfo, events: readonly RuntimeSystemEventRecord[]): Promise<void> {

@@ -12,6 +12,7 @@ import type { IStabilizerBuyOpportunity } from '../interfaces/IStabilizerBuyPurc
 
 export type IWalletGuidanceContext = 'mining' | 'vaulting';
 export type SecuritySettingsScreen = 'overview' | 'mnemonics' | 'accountSecurity';
+export type VaultingAssetSection = 'all' | 'upstream' | 'argonots' | 'bonds' | 'bitcoin';
 
 export interface IAccountAuthenticationRequest extends AccountAuthenticationPrompt {
   resolve: VoidFunction;
@@ -41,7 +42,11 @@ type IBasicEmitter = {
   openWalletDisconnectOverlay: { wallet: WalletForEthereum };
   ethereumWalletDisconnected: { wallet: WalletForEthereum };
   openWalletOverlayAddConnector: 'choice' | 'external';
-  openVaultSettingsOverlay: { returnToInvite?: boolean; fundingAsset?: 'ARGN' | 'ARGNOT' } | undefined;
+  openVaultSettingsOverlay: void;
+  openVaultingMembersOverlay: void;
+  openVaultingAssetsOverlay: { section: VaultingAssetSection } | undefined;
+  openVaultingArgonCapitalOverlay: { returnToInvite?: boolean } | undefined;
+  openVaultingArgonotCapitalOverlay: void;
   openBotEditOverlay: void;
   openMiningCapitalOverlay: void;
   openMiningGoalsOverlay: void;
@@ -93,9 +98,9 @@ type IBasicEmitter = {
       }
     | undefined;
   openBitcoinUnlock: IBitcoinLockRecord;
-  openBitcoinLiquidCreationOverlay: { liquidId: number } | undefined;
+  openBitcoinLiquidCreationOverlay: { liquidId: number } | { vaultId: number } | undefined;
 
-  openBondPurchaseOverlay: void;
+  openBondPurchaseOverlay: { vaultId: number } | undefined;
   openStakePurchaseOverlay: void;
 
   openServerOverlay: void;

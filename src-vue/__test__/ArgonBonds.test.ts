@@ -48,6 +48,9 @@ import * as currencyStore from '../stores/currency.ts';
 import { allocateBitcoinVaultSpace, useVaultingAssetBreakdown } from '../stores/vaultingAssetBreakdown.ts';
 import * as indexerClient from '../lib/IndexerClient.ts';
 import { restoreFinancialHistory } from '../lib/recovery/index.ts';
+import { createCurrentLock, createLock, createStore as createBitcoinLocks } from './helpers/bitcoin.ts';
+import { BitcoinLockStatus } from '../interfaces/IBitcoinLockRecord.ts';
+import type { IExternalBitcoinLock } from '../lib/MyVault.ts';
 
 const registry = getOfflineRegistry();
 const accountId = encodeAddress(new Uint8Array(32).fill(0x22));
@@ -228,16 +231,444 @@ describe('ArgonBonds', () => {
       currency.priceIndex.btcUsdPrice = BigNumber(105.04);
       expect(breakdown.bitcoinUndersecuritized).toBe(true);
 
+      // Excess securitization expands the unused band, rather than disappearing above a fixed buffer.
+      currency.priceIndex.btcUsdPrice = BigNumber(100);
+      vault.securitization = 150n * oneArgon;
+      expect(breakdown.collateralChart.bitcoinPercent).toBeCloseTo(66.666667);
+      expect(breakdown.collateralChart.bufferPercent).toBeCloseTo(33.333333);
+      expect(breakdown.collateralChart.bufferMicrogons).toBe(50n * oneArgon);
+      expect(breakdown.collateralChart.shortfallMicrogons).toBe(0n);
+      expect(breakdown.collateralChart.bitcoinFundedPercent).toBe(100);
+      expect(breakdown.collateralChart.bufferFundedPercent).toBe(100);
+
+      // All BTC counts even with no guarantee; guarantee changes cannot change the chart.
+      vault.securitizationLocked = 0n;
+      vault.securitizedSatoshis = 0n;
+      expect(breakdown.collateralChart.bitcoinPercent).toBeCloseTo(66.666667);
+      vault.securitizationLocked = 150n * oneArgon;
+      expect(breakdown.collateralChart.bitcoinPercent).toBeCloseTo(66.666667);
+
+      // At full use, retain the required 20% buffer and expose the unfunded amount.
+      vault.securitization = 100n * oneArgon;
+      expect(breakdown.collateralChart.bitcoinPercent).toBeCloseTo(83.333333);
+      expect(breakdown.collateralChart.bufferPercent).toBeCloseTo(16.666667);
+      expect(breakdown.collateralChart.bufferMicrogons).toBe(20n * oneArgon);
+      expect(breakdown.collateralChart.shortfallMicrogons).toBe(20n * oneArgon);
+      expect(breakdown.collateralChart.bitcoinFundedPercent).toBe(100);
+      expect(breakdown.collateralChart.bufferFundedPercent).toBe(0);
+      vault.securitization = 110n * oneArgon;
+      expect(breakdown.collateralChart.bufferFundedPercent).toBe(50);
+      vault.securitization = 120n * oneArgon;
+      expect(breakdown.collateralChart.shortfallMicrogons).toBe(0n);
+      expect(breakdown.collateralChart.bufferFundedPercent).toBe(100);
+      vault.securitization = 60n * oneArgon;
+      expect(breakdown.collateralChart.bitcoinFundedPercent).toBe(60);
+      expect(breakdown.collateralChart.shortfallMicrogons).toBe(60n * oneArgon);
+
+      // The mounted store recomputes from prices and funding, including unavailable prices and zero BTC.
+      vault.securitization = 150n * oneArgon;
+      currency.priceIndex.btcUsdPrice = BigNumber(200);
+      expect(breakdown.collateralChart.bufferMicrogons).toBe(40n * oneArgon);
+      expect(breakdown.collateralChart.bitcoinFundedPercent).toBe(75);
+      expect(breakdown.collateralChart.shortfallMicrogons).toBe(90n * oneArgon);
+      currency.priceIndex.btcUsdPrice = BigNumber(0);
+      expect(breakdown.collateralChart.bitcoinPercent).toBeUndefined();
+      expect(breakdown.collateralChart.bufferMicrogons).toBeUndefined();
+      expect(breakdown.collateralChart.shortfallMicrogons).toBeUndefined();
+      expect(breakdown.securityMicrogons).toBe(150n * oneArgon);
+      currency.priceIndex.btcUsdPrice = BigNumber(100);
+      expect(breakdown.collateralChart.bitcoinPercent).toBeCloseTo(66.666667);
+
       vault.totalSatoshis = 0n;
+      vault.securitization = 0n;
+      currency.priceIndex.argonUsdPrice = BigNumber(0);
       expect(breakdown.bitcoinRequiredSecuritizationMicrogons).toBe(0n);
       expect(breakdown.bitcoinUndersecuritized).toBe(false);
-      currency.priceIndex.argonUsdPrice = BigNumber(0);
-      expect(breakdown.bitcoinRequiredSecuritizationMicrogons).toBeUndefined();
-      expect(breakdown.bitcoinUndersecuritized).toBe(false);
+      expect(breakdown.collateralChart.bitcoinPercent).toBe(0);
+      expect(breakdown.collateralChart.bufferPercent).toBe(0);
+      expect(breakdown.collateralChart.bufferMicrogons).toBe(0n);
+      expect(breakdown.collateralChart.shortfallMicrogons).toBe(0n);
+      expect(breakdown.collateralChart.bitcoinFundedPercent).toBe(0);
+      expect(breakdown.collateralChart.bufferFundedPercent).toBe(0);
+      vault.securitization = 50n * oneArgon;
+      expect(breakdown.collateralChart.bitcoinPercent).toBe(0);
+      expect(breakdown.collateralChart.bufferPercent).toBe(100);
+      expect(breakdown.collateralChart.bufferMicrogons).toBe(50n * oneArgon);
+      expect(breakdown.collateralChart.bufferFundedPercent).toBe(100);
     } finally {
       useVaultingAssetBreakdown().$dispose();
       vaultAccessor.mockRestore();
       bondAccessor.mockRestore();
+      currencyAccessor.mockRestore();
+    }
+  });
+
+  it('publishes first-load bond overflow and values stabilization assets against their capacity', async () => {
+    setActivePinia(createPinia());
+    const oneArgon = BigInt(MICROGONS_PER_ARGON);
+    const vault = reactive(createScenarioVault({ securitization: 100n * oneArgon }));
+    const bitcoinLocks = createBitcoinLocks();
+    bitcoinLocks.data = reactive(bitcoinLocks.data);
+    const bonds = new ArgonBonds(Promise.resolve(null!), null!, null!, null!, {
+      defaultArgonAddress: accountId,
+    } as WalletKeys);
+    bonds.data = reactive(bonds.data) as ArgonBonds['data'];
+    bonds.data.currentFrameId = 10;
+    const data = reactive({
+      externalLocks: {} as Record<number, IExternalBitcoinLock>,
+      bitcoinLiquidSecuredValueMicrogons: 0n,
+      argonotCommitment: { heldMicronots: 0n, committedMicronots: 0n, encumberedMicronots: 0n },
+    });
+    const currency = reactive(new AppCurrency({ events: { on: vi.fn() } } as any, {} as any));
+    currency.priceIndex.argonUsdTargetPrice = BigNumber(1);
+    currency.priceIndex.argonotUsdPrice = BigNumber(2);
+    currency.priceIndex.btcUsdPrice = BigNumber(100);
+    currency.microgonsPer = { ...currency.microgonsPer, ARGNOT: 2n * oneArgon, BTC: 100n * oneArgon };
+    const vaultAccessor = vi.spyOn(vaultStore, 'getMyVault').mockReturnValue({
+      vaultId: vault.vaultId,
+      createdVault: vault,
+      bitcoinLocks,
+      data,
+    } as ReturnType<typeof vaultStore.getMyVault>);
+    const bondAccessor = vi.spyOn(bondStore, 'getArgonBonds').mockReturnValue(bonds);
+    const vaultsAccessor = vi
+      .spyOn(vaultStore, 'getVaults')
+      .mockReturnValue({} as ReturnType<typeof vaultStore.getVaults>);
+    const currencyAccessor = vi.spyOn(currencyStore, 'getCurrency').mockReturnValue(currency as AppCurrency);
+
+    try {
+      const breakdown = useVaultingAssetBreakdown();
+      expect(breakdown.argonotStakeMicrogons).toBe(0n);
+      expect(breakdown.argonotStakePercent).toBe(0);
+      expect(breakdown.treasuryBondCapacityUsedPct).toBe(0);
+      expect(breakdown.bitcoinLiquidMicrogons).toBe(0n);
+      expect(breakdown.bitcoinLiquidPercent).toBe(0);
+
+      const lots = [false, true].map(isFlexible =>
+        toPlain(
+          createRuntimeBondLot({
+            owner: accountId,
+            program: { Vault: { vaultId: vault.vaultId } },
+            bonds: 100,
+            isFlexible,
+            createdFrameId: 9,
+          }),
+        ),
+      );
+      const client = {
+        consts: { treasury: { minimumArgonsPerContributor: 100n * oneArgon } },
+        query: {
+          treasury: {
+            currentFrameVaultCapital: async () =>
+              toPlain(
+                registry.createType('PalletTreasuryFrameVaultCapital', {
+                  frameId: 10,
+                  totalActiveBonds: 100,
+                  targetSecuritization: 100n * oneArgon,
+                  totalSecuritization: 100n * oneArgon,
+                }),
+              ),
+            bondLotsByVault: async () =>
+              toPlain(
+                registry.createType('PalletTreasuryVaultBondState', {
+                  regularBonds: 100,
+                  flexibleBonds: 100,
+                  displacedFlexibleBonds: 100,
+                }),
+              ),
+            bondLotIdsByVault: { keys: async () => lots.map((_, index) => ({ args: [vault.vaultId, index + 1] })) },
+            bondLotIdsByAccount: { keys: async () => lots.map((_, index) => ({ args: [accountId, index + 1] })) },
+            bondLotById: { multi: async (ids: number[]) => ids.map(id => lots[id - 1]) },
+          },
+        },
+      };
+      // Observe the new entry during the first real asynchronous publication,
+      // before its readiness gate opens. The same selector must then converge.
+      const firstLoad = bonds.refreshVault({ vaultId: vault.vaultId, operatorAddress: accountId }, client as any);
+      expect(breakdown.treasuryBondSpace).toBeUndefined();
+      await firstLoad;
+      const vaultBonds = bonds.data.vaultsById[vault.vaultId];
+      expect(vaultBonds.isLoaded).toBe(true);
+      expect(bonds.getFlexibleBondDisplacementPercent(vault.vaultId)).toBe(100);
+      expect(breakdown.treasuryBondMicrogons).toBe(200n * oneArgon);
+      expect(breakdown.treasuryBondSpace).toEqual({
+        state: 'overflow',
+        remainingMicrogons: 0n,
+        overflowMicrogons: 100n * oneArgon,
+      });
+
+      data.argonotCommitment.heldMicronots = 50_000_000n;
+      const localLock = {
+        ...createLock({ uuid: 'liquid-lock', status: BitcoinLockStatus.LockFunded, createdAt: '2026-11-01' }),
+        lockId: 1,
+        vaultId: vault.vaultId,
+        fundedSatoshis: 100_000_000n,
+        fissionedSatoshis: 25_000_000n,
+      };
+      bitcoinLocks.data.locksByLockId = {
+        1: localLock,
+        2: { ...localLock, lockId: 2, fissionedSatoshis: 0n },
+        3: { ...localLock, lockId: 3, vaultId: vault.vaultId + 1 },
+        4: { ...localLock, lockId: 4, status: BitcoinLockStatus.Released },
+      };
+      const externalLock = createCurrentLock({
+        lockId: 10,
+        vaultId: vault.vaultId,
+        fundedSatoshis: 100_000_000n,
+        fissionedSatoshis: 50_000_000n,
+      });
+      data.externalLocks[10] = {
+        lockId: 10,
+        satoshis: externalLock.fundedSatoshis,
+        securitizationCoverageMicrogons: externalLock.securitizationCoverageMicrogons,
+        isPending: false,
+        isReleasing: false,
+        lockDetails: externalLock,
+      };
+      vaultBonds.bondLots = [
+        BondLot.fromRuntime(
+          1,
+          createRuntimeBondLot({ program: { Vault: { vaultId: vault.vaultId } }, bonds: 60 }),
+          accountId,
+        ),
+      ];
+
+      // 50 ARGNOT at 2 ARGN uses half of the 200 ARGN stake maximum.
+      expect(breakdown.argonotStakeMicrogons).toBe(100n * oneArgon);
+      expect(breakdown.argonotStakePercent).toBe(50);
+      expect(breakdown.treasuryBondCapacityUsedPct).toBe(60);
+      // The vault publishes the liquid value at its recorded secured prices.
+      data.bitcoinLiquidSecuredValueMicrogons = 75n * oneArgon;
+      expect(breakdown.bitcoinLiquidMicrogons).toBe(75n * oneArgon);
+      expect(breakdown.bitcoinLiquidPercent).toBe(75);
+
+      data.argonotCommitment.heldMicronots = 250_000_000n;
+      vault.securitization = 50n * oneArgon;
+      expect(breakdown.argonotStakeMicrogons).toBe(500n * oneArgon);
+      expect(breakdown.argonotStakePercent).toBe(100);
+      expect(breakdown.treasuryBondCapacityUsedPct).toBe(100);
+      expect(breakdown.bitcoinLiquidMicrogons).toBe(75n * oneArgon);
+      expect(breakdown.bitcoinLiquidPercent).toBe(100);
+
+      vault.securitization = 0n;
+      expect(breakdown.argonotStakePercent).toBe(0);
+      expect(breakdown.treasuryBondCapacityUsedPct).toBe(0);
+      expect(breakdown.bitcoinLiquidPercent).toBe(0);
+
+      vault.securitization = 100n * oneArgon;
+      currency.priceIndex.argonotUsdPrice = BigNumber(0);
+      currency.priceIndex.btcUsdPrice = BigNumber(0);
+      expect(breakdown.argonotStakeMicrogons).toBeUndefined();
+      expect(breakdown.argonotStakePercent).toBeUndefined();
+      expect(breakdown.bitcoinLiquidMicrogons).toBe(75n * oneArgon);
+      expect(breakdown.bitcoinLiquidPercent).toBe(75);
+
+      currency.priceIndex.argonotUsdPrice = BigNumber(1);
+      currency.priceIndex.btcUsdPrice = BigNumber(40);
+      currency.microgonsPer = { ...currency.microgonsPer, ARGNOT: oneArgon, BTC: 40n * oneArgon };
+      data.argonotCommitment.heldMicronots = 50_000_000n;
+      expect(breakdown.argonotStakeMicrogons).toBe(50n * oneArgon);
+      expect(breakdown.argonotStakePercent).toBe(25);
+      expect(breakdown.bitcoinLiquidMicrogons).toBe(75n * oneArgon);
+      expect(breakdown.bitcoinLiquidPercent).toBe(75);
+    } finally {
+      useVaultingAssetBreakdown().$dispose();
+      vaultAccessor.mockRestore();
+      bondAccessor.mockRestore();
+      vaultsAccessor.mockRestore();
+      currencyAccessor.mockRestore();
+    }
+  });
+
+  it('counts current vault members and stabilization assets and updates with holdings', () => {
+    setActivePinia(createPinia());
+    const [operator, sharedOwner, bitcoinOwner, bondOwner, pendingOwner, formerOwner, foreignOwner] = Array.from(
+      { length: 7 },
+      (_, index) => encodeAddress(new Uint8Array(32).fill(0x30 + index)),
+    );
+    const bitcoinLocks = createBitcoinLocks();
+    bitcoinLocks.data = reactive(bitcoinLocks.data);
+    const bonds = new ArgonBonds(Promise.resolve(null!), null!, null!, null!, {
+      defaultArgonAddress: operator,
+    } as WalletKeys);
+    bonds.data = reactive(bonds.data) as ArgonBonds['data'];
+    bonds.getVaultBonds(7);
+    const vaultBonds = bonds.data.vaultsById[7];
+    const data = reactive({
+      externalLocks: {} as Record<number, IExternalBitcoinLock>,
+      argonotCommitment: { heldMicronots: 0n, committedMicronots: 0n, encumberedMicronots: 0n },
+    });
+    const vaultAccessor = vi.spyOn(vaultStore, 'getMyVault').mockReturnValue({
+      vaultId: 7,
+      walletKeys: { vaultingAddress: operator },
+      bitcoinLocks,
+      data,
+    } as ReturnType<typeof vaultStore.getMyVault>);
+    const bondAccessor = vi.spyOn(bondStore, 'getArgonBonds').mockReturnValue(bonds);
+    const vaultsAccessor = vi
+      .spyOn(vaultStore, 'getVaults')
+      .mockReturnValue({} as ReturnType<typeof vaultStore.getVaults>);
+    const currencyAccessor = vi.spyOn(currencyStore, 'getCurrency').mockReturnValue({} as AppCurrency);
+
+    try {
+      const breakdown = useVaultingAssetBreakdown();
+      expect(breakdown.memberCount).toBe(1);
+      expect(breakdown.members).toEqual([{ accountId: operator, bondCount: 0, liquidCount: 0, liquidSatoshis: 0n }]);
+      expect(breakdown.stabilizationAssets).toEqual([]);
+      expect(breakdown.stabilizationAssetCount).toBe(0);
+
+      const operatorLock = {
+        ...createLock({ uuid: 'operator-lock', status: BitcoinLockStatus.LockFunded, createdAt: '2026-11-01' }),
+        vaultId: 7,
+        ownerAccount: operator,
+        fundedSatoshis: 1_000n,
+        fissionedSatoshis: 1_000n,
+        isHistoryRecoveryPending: true,
+      };
+      const sharedLock = createCurrentLock({
+        lockId: 10,
+        vaultId: 7,
+        ownerAccount: sharedOwner,
+        fissionedSatoshis: 1_000n,
+      });
+      const externalLock = {
+        lockId: 10,
+        satoshis: sharedLock.fundedSatoshis,
+        securitizationCoverageMicrogons: sharedLock.securitizationCoverageMicrogons,
+        isPending: false,
+        isReleasing: false,
+        lockDetails: sharedLock,
+      } satisfies IExternalBitcoinLock;
+      data.externalLocks = {
+        10: externalLock,
+        11: {
+          ...externalLock,
+          lockId: 11,
+          isReleasing: true,
+          lockDetails: createCurrentLock({ lockId: 11, vaultId: 7, ownerAccount: bitcoinOwner }),
+        },
+        12: {
+          ...externalLock,
+          lockId: 12,
+          isPending: true,
+          lockDetails: createCurrentLock({ lockId: 12, vaultId: 7, ownerAccount: pendingOwner, fundedSatoshis: 0n }),
+        },
+      };
+      // The vault remains a member when only other accounts hold assets.
+      expect(breakdown.memberCount).toBe(3);
+
+      bitcoinLocks.data.locksByLockId = {
+        1: { ...operatorLock, lockId: 1 },
+        2: { ...operatorLock, uuid: 'second-operator-lock', lockId: 2, fissionedSatoshis: 0n },
+        3: { ...operatorLock, lockId: 3, ownerAccount: foreignOwner, vaultId: 8 },
+        4: { ...operatorLock, lockId: 4, ownerAccount: formerOwner, status: BitcoinLockStatus.Released },
+        10: { ...operatorLock, uuid: 'shared-lock', lockId: 10, ownerAccount: sharedOwner },
+      };
+      vaultBonds.bondLots = [operator, sharedOwner, bondOwner, formerOwner].map((owner, index) =>
+        BondLot.fromRuntime(
+          index + 1,
+          createRuntimeBondLot({
+            owner,
+            program: { Vault: { vaultId: 7 } },
+            bonds: 10,
+            isFlexible: owner === bondOwner,
+            releaseReason: owner === formerOwner ? 'UserLiquidation' : null,
+          }),
+          operator,
+        ),
+      );
+
+      // Two operator locks and an account holding both assets each count as one member.
+      expect(breakdown.memberCount).toBe(4);
+      expect(breakdown.members).toEqual([
+        { accountId: operator, bondCount: 10, liquidCount: 1, liquidSatoshis: 1_000n },
+        { accountId: sharedOwner, bondCount: 10, liquidCount: 1, liquidSatoshis: 1_000n },
+        { accountId: bitcoinOwner, bondCount: 0, liquidCount: 0, liquidSatoshis: 0n },
+        { accountId: bondOwner, bondCount: 10, liquidCount: 0, liquidSatoshis: 0n },
+      ]);
+
+      bitcoinLocks.data.locksByLockId[2].fissionedSatoshis = 500n;
+      expect(breakdown.members.find(member => member.accountId === operator)).toMatchObject({
+        liquidCount: 2,
+        liquidSatoshis: 1_500n,
+      });
+      bitcoinLocks.data.locksByLockId[2].fissionedSatoshis = 0n;
+      expect(breakdown.members.find(member => member.accountId === operator)).toMatchObject({
+        liquidCount: 1,
+        liquidSatoshis: 1_000n,
+      });
+
+      // Three active lots (including the operator's) and two liquids; ordinary, foreign, and released locks do not count.
+      expect(breakdown.stabilizationAssetCount).toBe(5);
+      expect(breakdown.stabilizationAssets.map(asset => [asset.id, asset.ownerAccount])).toEqual([
+        [`bond:1:${operator}`, operator],
+        [`bond:2:${sharedOwner}`, sharedOwner],
+        [`bond:3:${bondOwner}`, bondOwner],
+        ['liquid:1', operator],
+        ['liquid:10', sharedOwner],
+      ]);
+
+      const additionalLot = BondLot.fromRuntime(
+        5,
+        createRuntimeBondLot({ owner: sharedOwner, program: { Vault: { vaultId: 7 } }, bonds: 7 }),
+        operator,
+      );
+      vaultBonds.bondLots.push(additionalLot);
+      expect(breakdown.members.find(member => member.accountId === sharedOwner)?.bondCount).toBe(17);
+      expect(breakdown.stabilizationAssets.find(asset => asset.id === `bond:5:${sharedOwner}`)).toMatchObject({
+        kind: 'bond',
+        bondLot: { activeBonds: 7 },
+      });
+      expect(breakdown.stabilizationAssetCount).toBe(6);
+      vaultBonds.bondLots.pop();
+
+      data.argonotCommitment.heldMicronots = 1n;
+      expect(breakdown.stabilizationAssetCount).toBe(6);
+      expect(breakdown.stabilizationAssets[0]).toEqual({
+        id: 'argonot',
+        kind: 'argonot',
+        ownerAccount: operator,
+        micronots: 1n,
+      });
+      data.argonotCommitment.heldMicronots = 10_000_000n;
+      expect(breakdown.stabilizationAssetCount).toBe(6);
+      expect(breakdown.stabilizationAssets[0]).toMatchObject({ kind: 'argonot', micronots: 10_000_000n });
+      data.argonotCommitment.heldMicronots = 0n;
+      expect(breakdown.stabilizationAssetCount).toBe(5);
+
+      // An unfunded reservation becomes a member only after Bitcoin arrives.
+      data.externalLocks[12].lockDetails.fundedSatoshis = 1_000n;
+      expect(breakdown.memberCount).toBe(5);
+      expect(breakdown.stabilizationAssetCount).toBe(5);
+
+      // The existing store observes removal without rebuilding the dashboard.
+      delete data.externalLocks[11];
+      expect(breakdown.memberCount).toBe(4);
+      vaultBonds.bondLots = vaultBonds.bondLots.filter(lot => lot.owner !== bondOwner);
+      expect(breakdown.memberCount).toBe(3);
+      expect(breakdown.members.some(member => member.accountId === bondOwner)).toBe(false);
+      expect(breakdown.stabilizationAssetCount).toBe(4);
+      expect(breakdown.stabilizationAssets.some(asset => asset.id === `bond:3:${bondOwner}`)).toBe(false);
+
+      delete data.externalLocks[10];
+      delete bitcoinLocks.data.locksByLockId[10];
+      expect(breakdown.stabilizationAssetCount).toBe(3);
+      bitcoinLocks.data.locksByLockId[1].status = BitcoinLockStatus.Released;
+      expect(breakdown.stabilizationAssetCount).toBe(2);
+      expect(breakdown.stabilizationAssets.some(asset => asset.id === 'liquid:1')).toBe(false);
+
+      bitcoinLocks.data.locksByLockId = {};
+      data.externalLocks = {};
+      vaultBonds.bondLots = [];
+      expect(breakdown.memberCount).toBe(1);
+      expect(breakdown.members).toEqual([{ accountId: operator, bondCount: 0, liquidCount: 0, liquidSatoshis: 0n }]);
+      expect(breakdown.stabilizationAssets).toEqual([]);
+      expect(breakdown.stabilizationAssetCount).toBe(0);
+    } finally {
+      useVaultingAssetBreakdown().$dispose();
+      vaultAccessor.mockRestore();
+      bondAccessor.mockRestore();
+      vaultsAccessor.mockRestore();
       currencyAccessor.mockRestore();
     }
   });

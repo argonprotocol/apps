@@ -286,7 +286,9 @@ export function setupAppScenario({
     pendingCollectTxInfo: null,
     externalLocks: {},
     bitcoinCollateralByLockId: {},
+    bitcoinLiquidSecuredValueMicrogons: 0n,
     pendingAllocateTxInfo: null,
+    flexibleAssets: { locks: [], bondLots: [], revision: 0 },
   };
   const reactiveMyVaultData = Vue.shallowReactive(myVaultData);
 

@@ -231,17 +231,24 @@
                 <div class="grow">Vaulting</div>
                 <div class="opacity-60">{{ currency.symbol }}{{ formatFinancialGroupValue('vaulting') }}</div>
               </div>
-              <div v-if="controller.selectedTab === TopTab.Vaulting" class="text-md -mb-1.5">
+              <div
+                v-if="
+                  controller.selectedTab === TopTab.Vaulting &&
+                  config.vaultingSetupStatus === VaultingSetupStatus.Finished
+                "
+                class="text-md -mb-1.5"
+              >
                 <div class="flex flex-row">
                   <button
                     type="button"
-                    @click.stop="openSecuritization"
+                    @click.stop="basicEmitter.emit('openVaultingMembersOverlay')"
                     class="NestedAction mt-0.5 flex grow cursor-pointer flex-row items-center text-left"
                   >
                     <div class="Connector" />
                     <div class="flex grow flex-row items-center border-t border-slate-400/30">
                       <div class="NestedActionLabel grow py-1 text-slate-600/80">
-                        {{ microgonToArgonNm(vaultingAssets.securityMicrogons).format('0,0.[00]') }} ARGN Securitization
+                        {{ numeral(vaultingBreakdown.memberCount).format('0,0') }}
+                        Member{{ vaultingBreakdown.memberCount === 1 ? '' : 's' }}
                       </div>
                       <ExternalIcon class="w-3.5 opacity-50" />
                     </div>
@@ -250,14 +257,15 @@
                 <div class="flex flex-row">
                   <button
                     type="button"
-                    @click.stop="openSecuritization"
+                    @click.stop="basicEmitter.emit('openVaultingAssetsOverlay')"
                     class="NestedAction flex grow cursor-pointer flex-row items-center text-left"
                   >
                     <div class="Connector" />
                     <div class="flex grow flex-row items-center border-t border-slate-400/30">
                       <div class="NestedActionLabel grow py-1 text-slate-600/80">
-                        {{ micronotToArgonotNm(vaultingAssets.securityMicronots).format('0,0.[00]') }} ARGNOT
-                        Securitization
+                        {{ numeral(vaultingBreakdown.stabilizationAssetCount).format('0,0') }} Stabilization Asset{{
+                          vaultingBreakdown.stabilizationAssetCount === 1 ? '' : 's'
+                        }}
                       </div>
                       <ExternalIcon class="w-3.5 opacity-50" />
                     </div>
@@ -524,7 +532,7 @@
 <script setup lang="ts">
 import * as Vue from 'vue';
 import { NetworkConfig } from '@argonprotocol/apps-core';
-import { MiningSetupStatus, TopTab } from '../interfaces/IConfig.ts';
+import { MiningSetupStatus, TopTab, VaultingSetupStatus } from '../interfaces/IConfig.ts';
 import {
   OperationalStepId,
   useCertificationController,
@@ -577,11 +585,10 @@ const wallets = useWallets();
 const currency = getCurrency();
 const financials = useFinancials();
 const miningBreakdown = useMiningAssetBreakdown();
-const vaultingAssets = useVaultingAssetBreakdown();
+const vaultingBreakdown = useVaultingAssetBreakdown();
 const myVault = getMyVault();
 const crosschainHistory = getCrosschainHistory();
-const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm, micronotToMoneyNm, satToMoneyNm } =
-  createNumeralHelpers(currency);
+const { microgonToArgonNm, microgonToMoneyNm, micronotToMoneyNm, satToMoneyNm } = createNumeralHelpers(currency);
 
 const showOperationsNavigationCallouts = Vue.ref(false);
 const now = Vue.ref(Date.now());
@@ -658,10 +665,6 @@ function formatBondValue(asset: 'ARGN' | 'ARGNOT'): string {
   const summary = financials.financialPositionAggregate.groupSummaries.bonds;
   if (summary.state !== 'ready' && !(summary.state === 'stale' && summary.positions.length)) return '--';
   return microgonToMoneyNm(financials.bondSummariesByAsset[asset].currentValue).format('0,0.00');
-}
-
-function openSecuritization() {
-  basicEmitter.emit('openVaultSettingsOverlay');
 }
 
 function openLink(url: string) {

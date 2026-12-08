@@ -21,6 +21,7 @@ import {
   type IAllVaultStats,
   type Vault,
   type IVaultFrameStats,
+  type IVaultCapitalEvent,
 } from '@argonprotocol/apps-core';
 import type { IBitcoinLockRecord } from '../interfaces/IBitcoinLockRecord.ts';
 import type { IBitcoinFissionRecord } from '../interfaces/IBitcoinFissionRecord.ts';
@@ -40,6 +41,7 @@ import type { IBondLotHistoryRecord } from '../lib/db/BondLotHistoryTable.ts';
 import type { Currency } from '../lib/Currency.ts';
 import type { IWalletTransferRecord } from '../lib/db/WalletTransfersTable.ts';
 import type { IAccountCollectionRecord } from '../lib/db/AccountCollectionsTable.ts';
+import type { IVaultCapitalHistoryRecord } from '../lib/db/VaultCapitalHistoryTable.ts';
 import { type IArgonAccountBalance, WalletsForArgon } from '../lib/WalletsForArgon.ts';
 import type {
   IMiningCohortFinancialRecord,
@@ -163,6 +165,61 @@ function readySnapshots(positions: IFinancialPosition[] = []): IFinancialObserve
 }
 
 describe('financial position accounting', () => {
+  it('shows vault principal returned by releases, funding reductions and closure without counting capacity or losses', () => {
+    const events: IVaultCapitalEvent[] = [
+      { eventType: 'created', vaultId: 1, securitization: 100n },
+      { eventType: 'released', vaultId: 1, securitization: 40n },
+      { eventType: 'modified', vaultId: 1, securitization: 100n, securitizationTarget: 80n },
+      { eventType: 'releaseScheduled', vaultId: 1, securitization: 20n, releaseHeight: 100n },
+      { eventType: 'released', vaultId: 1, securitization: 20n },
+      { eventType: 'capitalLost', vaultId: 1, amount: 10n },
+      { eventType: 'modified', vaultId: 1, securitization: 60n, securitizationTarget: 50n },
+      { eventType: 'closed', vaultId: 1, securitizationRemaining: 20n, securitizationReleased: 40n },
+      { eventType: 'released', vaultId: 1, securitization: 20n },
+    ];
+    const capitalHistory: IVaultCapitalHistoryRecord[] = events.map((event, index) => ({
+      ...event,
+      id: index + 1,
+      walletAddress: '5SyntheticVaultOperator',
+      blockNumber: index + 1,
+      blockHash: `0xsynthetic${index + 1}`,
+      createdAt: new Date('2026-08-01T12:00:00Z'),
+    }));
+    const history = VaultFinancials.getCapitalHistory({ securitization: 0n, capitalHistory });
+    expect(history.hasCompleteCapitalHistory).toBe(true);
+    expect(history.transfers.map(({ record, amount }) => [record.id, amount])).toEqual([
+      [9, -20n],
+      [8, -40n],
+      [7, -10n],
+      [5, -20n],
+      [1, 100n],
+    ]);
+
+    // Missing creation turns the first observed balance into a baseline, not a deposit.
+    const partial = VaultFinancials.getCapitalHistory({ securitization: 0n, capitalHistory: capitalHistory.slice(2) });
+    expect(partial.hasCompleteCapitalHistory).toBe(false);
+    expect(partial.transfers.map(transfer => transfer.amount)).toEqual([-20n, -40n, -10n, -20n]);
+  });
+
+  it('shows the explicit vault closure payout even when earlier balances are missing', () => {
+    const capitalHistory: IVaultCapitalHistoryRecord[] = [
+      {
+        id: 1,
+        vaultId: 1,
+        walletAddress: '5SyntheticVaultOperator',
+        eventType: 'closed',
+        securitizationRemaining: 20n,
+        securitizationReleased: 40n,
+        blockNumber: 10,
+        blockHash: '0xsynthetic10',
+        createdAt: new Date('2026-08-01T12:00:00Z'),
+      },
+    ];
+    const history = VaultFinancials.getCapitalHistory({ securitization: 20n, capitalHistory });
+    expect(history.hasCompleteCapitalHistory).toBe(false);
+    expect(history.transfers.map(transfer => transfer.amount)).toEqual([-40n]);
+  });
+
   it('waits for liquid balances before exposing net worth', () => {
     const snapshots: IFinancialGroupSnapshot[] = readySnapshots();
     const liquid = snapshots.find(snapshot => snapshot.group === 'liquid')!;
@@ -1178,10 +1235,11 @@ describe('financial position accounting', () => {
         },
       },
     };
+    const miningFrames = financialFrames([0, 1, 2, 3, 4, 5]);
     const vault = {
       vaults: {
         operatorNamesByVaultId: {},
-        miningFrames: { getForTick: () => 0, frames: financialFrames([0, 1, 2, 3, 4, 5]).frames },
+        miningFrames: { getForTick: () => 0, frames: miningFrames.frames, framesById: miningFrames.framesById },
         stats,
       },
       get createdVault() {

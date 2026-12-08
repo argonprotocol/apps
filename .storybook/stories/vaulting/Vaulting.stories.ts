@@ -19,12 +19,11 @@ import { VaultCollectBuilder } from '../../../src-vue/lib/VaultCollectBuilder.ts
 import CollectOverlay from '../../../src-vue/overlays/CollectOverlay.vue';
 import CollectAlert from '../../../src-vue/alerts/CollectAlert.vue';
 import { getCollectAlertNotice } from '../../../src-vue/lib/Alerts.ts';
-import VaultSettingsPanel from '../../../src-vue/panels/VaultSettingsPanel.vue';
+import VaultingArgonCapitalOverlay from '../../../src-vue/overlays/VaultingArgonCapitalOverlay.vue';
 import { useFinancials } from '../../../src-vue/stores/financials.ts';
 import { useWallets } from '../../../src-vue/stores/wallets.ts';
 import { getConfig } from '../../../src-vue/stores/config.ts';
 import { getMyVault, getVaults } from '../../../src-vue/stores/vaults.ts';
-import { useMiningStats } from '../../../src-vue/stores/miningStats.ts';
 import { getArgonBonds } from '../../../src-vue/stores/argonBonds.ts';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
 import { getBitcoinLocks } from '../../../src-vue/stores/bitcoin.ts';
@@ -34,17 +33,26 @@ import { getMiningFrames } from '../../../src-vue/stores/mainchain.ts';
 import Vaulting from '../../../src-vue/screens/Vaulting.vue';
 
 const vaultSetup = Config.getDefault('vaultSetup') as IConfig['vaultSetup'];
+const assetPreviewIsFixed = Vue.ref(false);
+let assetPreviewInteractionsEnabled = false;
 
 const meta = {
   title: 'Vaulting/Overview',
   component: Vaulting,
   beforeEach: () => {
+    assetPreviewIsFixed.value = false;
+    assetPreviewInteractionsEnabled = true;
     const interactions = new AbortController();
     window.addEventListener(
       'click',
       event => {
         if (!(event.target instanceof Element)) return;
-        if (!event.target.closest('[data-revenue-capture], [aria-label="Maximizing Daily Revenue"]')) return;
+        if (
+          !event.target.closest(
+            '[data-revenue-capture], [aria-label="Maximizing Daily Revenue"], [data-stabilization-alert] button',
+          )
+        )
+          return;
         event.preventDefault();
         event.stopImmediatePropagation();
       },
@@ -52,23 +60,34 @@ const meta = {
     );
     return () => interactions.abort();
   },
+  afterEach: () => {
+    assetPreviewInteractionsEnabled = false;
+    if (!document.querySelector('[data-testid="VaultingAssetsOverlay"], [data-testid="VaultingReturnsOverlay"]'))
+      return;
+    assetPreviewIsFixed.value = true;
+    document.querySelectorAll('[role="dialog"]').forEach(dialog => dialog.setAttribute('inert', ''));
+  },
   render: () => ({
     components: { AppScreen, Vaulting },
     setup() {
       function preventCommands(event: Event) {
+        if (!(event.target instanceof Element)) return;
+        if (event.target.closest('[data-chart-history]')) return;
         if (
-          event.target instanceof Element &&
-          event.target.closest('[data-chart-history], [data-treemap-key="lot:72"]')
+          assetPreviewInteractionsEnabled &&
+          event.target.closest(
+            '[aria-label="View Bitcoin Liquids"], [aria-label="View Argon Bonds"], [aria-label$="below target"], [aria-label="View earnings by frame"], [aria-label="View vaulting returns history"]',
+          )
         ) {
           return;
         }
         event.preventDefault();
         event.stopPropagation();
       }
-      return { preventCommands };
+      return { preventCommands, assetPreviewIsFixed };
     },
     template:
-      '<AppScreen interactive scenarioLabel="Synthetic dashboard preview"><div class="h-full" @click.capture="preventCommands"><Vaulting /></div></AppScreen>',
+      '<AppScreen :interactive="!assetPreviewIsFixed" :scenarioLabel="assetPreviewIsFixed ? \'Fixed dashboard preview\' : \'Synthetic dashboard preview\'"><div class="h-full" @click.capture="preventCommands"><Vaulting /></div></AppScreen>',
   }),
 } satisfies Meta<typeof Vaulting>;
 
@@ -179,10 +198,101 @@ export const ReadyToLaunch: Story = {
 };
 
 export const Portfolio: Story = {
-  name: 'Portfolio with securitization shortfall',
+  name: 'Portfolio with securitization buffer shortfall',
   beforeEach: () => {
     setupVaultingPortfolioScenario();
     Object.assign(getConfig(), { hasSavedVaultSetup: false });
+  },
+};
+
+export const StabilizationAssetLevels: Story = {
+  name: 'Stabilization assets with full, empty, partial and excess values',
+  beforeEach: () => {
+    setupVaultingPortfolioScenario();
+    assetPreviewIsFixed.value = true;
+    const myVault = getMyVault();
+    myVault.data.upstreamContribution = {
+      ...myVault.data.upstreamContribution!,
+      bondMicrogons: 5_000_000_000n,
+      bitcoinMicrogons: 5_000_000_000n,
+      targetMicrogons: 10_000_000_000n,
+      requiredMicrogons: 5_000_000_000n,
+      contributedMicrogons: 10_000_000_000n,
+    };
+    myVault.data.argonotCommitment = { heldMicronots: 0n, committedMicronots: 0n, encumberedMicronots: 0n };
+    const liquid = getBitcoinLocks().getAllLocks()[0];
+    Object.assign(liquid, {
+      fundedSatoshis: 20_400_000n,
+      securitizedSatoshis: 20_400_000n,
+      fissionedSatoshis: 20_400_000n,
+      microgonsAtTargetPerBtc: 12_000_000_000n,
+    });
+    getBitcoinLocks().getAllLocks = fn(() => [liquid]);
+    myVault.data.externalLocks = {};
+    myVault.data.bitcoinLiquidSecuredValueMicrogons = 2_448_000_000n;
+  },
+};
+
+export const StabilizationAssetShortfall: Story = {
+  name: 'Stabilization asset earnings estimate',
+  beforeEach: setupVaultingPortfolioScenario,
+  play: async ({ canvasElement }) => {
+    await userEvent.hover(within(canvasElement).getByRole('button', { name: 'Argonots below target' }));
+    await within(canvasElement.ownerDocument.body).findByRole('tooltip');
+    assetPreviewIsFixed.value = true;
+  },
+};
+
+export const UnusedSecuritization: Story = {
+  beforeEach: () => {
+    setupVaultingPortfolioScenario();
+    const myVault = getMyVault();
+    Object.assign(myVault.createdVault!, {
+      securitization: 2_500_000_000n,
+      securitizationTarget: 2_500_000_000n,
+      securitizationLocked: 0n,
+      flexibleSecuritizationLocked: 0n,
+      securitizationPendingActivation: 0n,
+      totalSatoshis: 0n,
+      securitizedSatoshis: 0n,
+    });
+    mocked(getBitcoinLocks(), true).getAllLocks.mockReturnValue([]);
+    myVault.data.externalLocks = {};
+    myVault.data.bitcoinCollateralByLockId = {};
+    myVault.data.bitcoinLiquidSecuredValueMicrogons = 0n;
+  },
+};
+
+export const SecuritizationInUse: Story = {
+  name: 'Securitization with guarantees, awaiting coverage and free capacity',
+  beforeEach: async () => {
+    await setupBitcoinHoverScenario();
+    const myVault = getMyVault();
+    const currency = getCurrency();
+    currency.priceIndex.btcUsdPrice = BigNumber(12_500);
+    currency.priceIndex.argonUsdPrice = BigNumber(1);
+    currency.microgonsPer.BTC = 12_500_000_000n;
+    const liquid = getBitcoinLocks().getAllLocks()[0];
+    Object.assign(liquid, {
+      fundedSatoshis: 3_500_000n,
+      securitizedSatoshis: 3_500_000n,
+      fissionedSatoshis: 3_500_000n,
+      microgonsAtTargetPerBtc: 12_500_000_000n,
+      securitizationCoverageMicrogons: 437_500_000n,
+    });
+    const pending = myVault.data.externalLocks[2_101];
+    pending.satoshis = 10_900_000n;
+    pending.lockDetails.fundedSatoshis = pending.satoshis;
+    myVault.data.bitcoinCollateralByLockId = { [liquid.lockId!]: 437_500_000n };
+    myVault.data.bitcoinLiquidSecuredValueMicrogons = 437_500_000n;
+    Object.assign(myVault.createdVault!, {
+      securitization: 2_500_000_000n,
+      securitizationTarget: 2_500_000_000n,
+      securitizationLocked: 437_500_000n,
+      flexibleSecuritizationLocked: 437_500_000n,
+      totalSatoshis: 14_400_000n,
+      securitizedSatoshis: 3_500_000n,
+    });
   },
 };
 
@@ -197,6 +307,7 @@ export const BitcoinLocksFillRemainingSpace: Story = {
     liquid.securitizedSatoshis = liquid.fundedSatoshis;
     liquid.microgonsAtTargetPerBtc = 12_000_000_000n;
     liquid.securitizationCoverageMicrogons = 600_000_000n;
+    myVault.data.bitcoinLiquidSecuredValueMicrogons = 600_000_000n;
     liquid.fissionedSatoshis = liquid.fundedSatoshis;
     const lock = locks[1];
     lock.status = BitcoinLockStatus.LockFunded;
@@ -244,7 +355,8 @@ export const BitcoinSecuritizationHover: Story = {
   name: 'Bitcoin securitization details',
   beforeEach: setupBitcoinHoverScenario,
   play: async ({ canvasElement }) => {
-    await userEvent.hover(canvasElement.querySelector('[data-treemap-key="synthetic-vault-lock-1"]')!);
+    const overlay = await openAssetMap(canvasElement, 'Bitcoin Liquids');
+    await userEvent.hover(overlay.querySelector('[data-treemap-key="synthetic-vault-lock-1"]')!);
     await within(canvasElement.ownerDocument.body).findByRole('tooltip');
   },
 };
@@ -253,7 +365,8 @@ export const BitcoinPendingSecuritizationHover: Story = {
   name: 'Bitcoin awaiting securitization details',
   beforeEach: setupBitcoinHoverScenario,
   play: async ({ canvasElement }) => {
-    await userEvent.hover(canvasElement.querySelector('[data-treemap-key="chain:2101"]')!);
+    const overlay = await openAssetMap(canvasElement, 'Bitcoin Liquids');
+    await userEvent.hover(overlay.querySelector('[data-treemap-key="chain:2101"]')!);
     await within(canvasElement.ownerDocument.body).findByRole('tooltip');
   },
 };
@@ -261,6 +374,7 @@ export const BitcoinPendingSecuritizationHover: Story = {
 export const ChartHistory: Story = {
   beforeEach: setupVaultingPortfolioScenario,
   play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'View vaulting returns history' }));
     const canvas = await within(canvasElement.ownerDocument.body).findByLabelText('Earnings history');
     const bounds = canvas.getBoundingClientRect();
     const point = Chart.getChart(canvas as HTMLCanvasElement)!
@@ -270,6 +384,14 @@ export const ChartHistory: Story = {
       target: canvas,
       coords: { clientX: bounds.left + point.x, clientY: bounds.top + point.y },
     });
+  },
+};
+
+export const ReturnsHistory: Story = {
+  beforeEach: setupVaultingPortfolioScenario,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'View vaulting returns history' }));
+    await within(canvasElement.ownerDocument.body).findByTestId('VaultingReturnsOverlay');
   },
 };
 
@@ -302,6 +424,7 @@ export const LocalChainHistory: Story = {
     return () => NetworkConfig.setNetwork(network);
   },
   play: async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'View vaulting returns history' }));
     const canvas = await within(canvasElement.ownerDocument.body).findByLabelText('Earnings history');
     const marker = await within(canvasElement.ownerDocument.body).findByLabelText('Latest earnings');
     const endpoint = marker.getBoundingClientRect();
@@ -312,30 +435,10 @@ export const LocalChainHistory: Story = {
   },
 };
 
-export const PotentialRevenue: Story = {
-  name: 'Potential revenue from trailing history',
-  beforeEach: setupVaultingPortfolioScenario,
-  play: async ({ canvasElement }) => {
-    await userEvent.hover(within(canvasElement).getByText(/Potential Daily Revenue/));
-    await within(canvasElement.ownerDocument.body).findAllByText(
-      /Your vault's estimated daily rewards at full participation/,
-    );
-  },
-};
-
-export const ZeroNetworkRevenue: Story = {
-  beforeEach: () => {
-    setupVaultingPortfolioScenario();
-    useMiningStats().aggregatedBidCosts = 0n;
-  },
-  play: PotentialRevenue.play,
-};
-
 export const SmallEarnings: Story = {
   beforeEach: () => {
     setupVaultingPortfolioScenario();
     useFinancials().financialPositionAggregate.groupSummaries.vaulting.returnSummary.paidIncome = 4_321n;
-    useMiningStats().aggregatedBidCosts = 100_000n;
   },
 };
 
@@ -365,7 +468,6 @@ export const ArgonotRewardShortfall: Story = {
   beforeEach: () => {
     setupVaultingPortfolioScenario();
     getVaults().currentState.argonotSecuritizationRewardRatio = 2;
-    // Only ARGNOT needs attention.
     getCurrency().microgonsPer.BTC = 6_000_000_000n;
     getCurrency().priceIndex.btcUsdPrice = BigNumber(6_000);
     getMyVault().data.argonotCommitment = {
@@ -374,28 +476,21 @@ export const ArgonotRewardShortfall: Story = {
     };
   },
   play: async ({ canvasElement }) => {
-    await userEvent.hover(within(canvasElement).getByRole('button', { name: /of Revenue Captured/ }));
-    within(canvasElement.ownerDocument.body).queryByRole('button', { name: 'Edit vault settings' })?.focus();
+    await userEvent.hover(within(canvasElement).getByRole('button', { name: 'Argonots below target' }));
   },
 };
 
 export const BitcoinCaptureDefinition: Story = {
   beforeEach: ArgonotRewardShortfall.beforeEach,
-  play: async context => {
-    await ArgonotRewardShortfall.play!(context);
-    await userEvent.hover(
-      (await within(document.body).findAllByRole('button', { name: 'Bitcoin locked percentage' }))[0],
-    );
+  play: async ({ canvasElement }) => {
+    await userEvent.hover(within(canvasElement).getByRole('button', { name: 'Bitcoin Liquids below target' }));
   },
 };
 
 export const BondCaptureDefinition: Story = {
   beforeEach: ArgonotRewardShortfall.beforeEach,
-  play: async context => {
-    await ArgonotRewardShortfall.play!(context);
-    await userEvent.hover(
-      (await within(document.body).findAllByRole('button', { name: 'Argon bond capacity percentage' }))[0],
-    );
+  play: async ({ canvasElement }) => {
+    await userEvent.hover(within(canvasElement).getByRole('button', { name: 'Argon Bonds below target' }));
   },
 };
 
@@ -407,11 +502,8 @@ export const ArgonotCaptureDefinition: Story = {
     getCurrency().priceIndex.btcUsdPrice = BigNumber(6_000);
     getVaults().currentState.rewards!.averageMicrogonsPerArgonot = 7_000_000n;
   },
-  play: async context => {
-    await ArgonotRewardShortfall.play!(context);
-    await userEvent.hover(
-      (await within(document.body).findAllByRole('button', { name: 'Argonot securitization percentage' }))[0],
-    );
+  play: async ({ canvasElement }) => {
+    await userEvent.hover(within(canvasElement).getByRole('button', { name: 'Argonots below target' }));
   },
 };
 
@@ -428,12 +520,8 @@ export const UpstreamParticipationDefinition: Story = {
       },
     };
   },
-  play: async context => {
-    await ArgonotRewardShortfall.play!(context);
-    await userEvent.hover(
-      (await within(document.body).findAllByRole('button', { name: 'Upstream participation percentage' }))[0],
-    );
-    await within(document.body).findAllByRole('tooltip');
+  play: async ({ canvasElement }) => {
+    await userEvent.hover(within(canvasElement).getByRole('button', { name: 'Upstream below target' }));
   },
 };
 
@@ -455,7 +543,6 @@ export const ArgonotFundedAwaitingFrame: Story = {
     getCurrency().priceIndex.btcUsdPrice = BigNumber(6_000);
     getMyVault().data.argonotCommitment = { ...getMyVault().data.argonotCommitment, heldMicronots: 2_400_000_000n };
   },
-  play: ArgonotRewardShortfall.play,
 };
 
 export const SmallNetworkSecuritizationShare: Story = {
@@ -464,7 +551,6 @@ export const SmallNetworkSecuritizationShare: Story = {
     const capital = getVaults().currentState.rewards!.capital;
     getVaults().currentState.rewards!.capital = { ...capital, targetSecuritization: 1_000_000_123_456_789n };
   },
-  play: ArgonotRewardShortfall.play,
 };
 
 export const FullBitcoinSpaceUndersecuritized: Story = {
@@ -473,17 +559,10 @@ export const FullBitcoinSpaceUndersecuritized: Story = {
     const vault = getMyVault().createdVault!;
     vault.securitizationPendingActivation = 0n;
   },
-  play: ArgonotRewardShortfall.play,
 };
 
 export const BitcoinSecuritizationWarning: Story = {
   beforeEach: FullBitcoinSpaceUndersecuritized.beforeEach,
-  play: async context => {
-    await ArgonotRewardShortfall.play!(context);
-    await userEvent.hover(
-      (await within(document.body).findAllByRole('button', { name: 'Bitcoin is undersecuritized' }))[0],
-    );
-  },
 };
 
 export const WithinBitcoinSecuritizationTolerance: Story = {
@@ -504,7 +583,6 @@ export const WithinBitcoinSecuritizationTolerance: Story = {
       },
     };
   },
-  play: ArgonotRewardShortfall.play,
 };
 
 export const BitcoinFundedAwaitingFrame: Story = {
@@ -513,7 +591,6 @@ export const BitcoinFundedAwaitingFrame: Story = {
     getMyVault().createdVault!.securitizationPendingActivation = 0n;
     getMyVault().createdVault!.securitization = 3_000_000_000n;
   },
-  play: BitcoinSecuritizationWarning.play,
 };
 
 export const SmallArgonotShortfall: Story = {
@@ -524,7 +601,6 @@ export const SmallArgonotShortfall: Story = {
       heldMicronots: 2_399_990_000n,
     };
   },
-  play: ArgonotRewardShortfall.play,
 };
 
 export const ArgonotBackingWithPartialUtilization: Story = {
@@ -544,7 +620,6 @@ export const ArgonotBackingWithPartialUtilization: Story = {
       },
     };
   },
-  play: ArgonotRewardShortfall.play,
 };
 
 export const RevenueCaptureWithoutBitcoin: Story = {
@@ -578,7 +653,6 @@ export const RevenueCaptureWithoutBitcoin: Story = {
       securityMicrogonsActivated: 0n,
     });
   },
-  play: ArgonotRewardShortfall.play,
 };
 
 export const RevenueCaptureUnavailable: Story = {
@@ -589,9 +663,7 @@ export const RevenueCaptureUnavailable: Story = {
       vaultSecuritizationPositions: {},
     };
   },
-  play: async ({ canvasElement }) => {
-    await userEvent.hover(within(canvasElement).getByRole('button', { name: /Daily Revenue Capture Unavailable/ }));
-  },
+  play: ArgonotCaptureDefinition.play,
 };
 
 export const ArgonotPendingWithdrawal: Story = {
@@ -605,7 +677,6 @@ export const ArgonotPendingWithdrawal: Story = {
       argonotWithdrawals: 400_000_000n,
     });
   },
-  play: ArgonotRewardShortfall.play,
 };
 
 export const ArgonotGuidanceUnavailable: Story = {
@@ -614,12 +685,11 @@ export const ArgonotGuidanceUnavailable: Story = {
     getVaults().currentState.argonotSecuritizationRewardRatio = 2;
     getVaults().currentState.rewards!.averageMicrogonsPerArgonot = undefined;
   },
-  play: ArgonotRewardShortfall.play,
 };
 
 export const ArgonotInstructionUnavailable: Story = {
-  beforeEach: ArgonotGuidanceUnavailable.beforeEach,
-  play: ArgonotCaptureDefinition.play,
+  beforeEach: RevenueCaptureUnavailable.beforeEach,
+  play: StabilizationAssetShortfall.play,
 };
 
 export const ExistingVaultWithCertificationGuide: Story = {
@@ -634,7 +704,8 @@ export const ExternalBondDetails: Story = {
   beforeEach: setupVaultingPortfolioScenario,
   play: async ({ canvasElement }) => {
     useCertificationController().setOperationalInvites([onboardingMemberInvite]);
-    await userEvent.click(canvasElement.querySelector('[data-treemap-key="lot:72"]')!);
+    const overlay = await openAssetMap(canvasElement, 'Argon Bonds');
+    await userEvent.click(overlay.querySelector('[data-treemap-key="lot:72"]')!);
   },
 };
 
@@ -648,6 +719,7 @@ export const UnderSecuritized: Story = {
     liquid.microgonsAtTargetPerBtc = 12_000_000_000n;
     liquid.fissionedSatoshis = liquid.fundedSatoshis;
     liquid.securitizationCoverageMicrogons = 2_376_000_000n;
+    myVault.data.bitcoinLiquidSecuredValueMicrogons = 2_376_000_000n;
     lock.fundedSatoshis = 1_000_000n;
     lock.status = BitcoinLockStatus.LockFunded;
     lock.securitizedSatoshis = lock.fundedSatoshis;
@@ -687,7 +759,8 @@ export const UnderSecuritized: Story = {
     };
   },
   play: async ({ canvasElement }) => {
-    await userEvent.hover(within(canvasElement).getByLabelText('Bitcoin exceeds vault capacity'));
+    const overlay = await openAssetMap(canvasElement, 'Bitcoin Liquids');
+    await userEvent.hover(within(overlay).getByLabelText('Bitcoin exceeds vault capacity'));
     await within(document.body).findAllByRole('tooltip', { hidden: true });
   },
 };
@@ -695,11 +768,12 @@ export const UnderSecuritized: Story = {
 export const SecuritizationShortfall: Story = {
   beforeEach: setupVaultingPortfolioScenario,
   render: () => ({
-    components: { AppScreen, Vaulting, VaultSettingsPanel },
+    components: { AppScreen, Vaulting, VaultingArgonCapitalOverlay },
     setup() {
-      Vue.onMounted(() => basicEmitter.emit('openVaultSettingsOverlay'));
+      Vue.onMounted(() => basicEmitter.emit('openVaultingArgonCapitalOverlay'));
     },
-    template: '<AppScreen><Vaulting /></AppScreen><VaultSettingsPanel />',
+    template:
+      '<AppScreen scenarioLabel="Fixed vault capital preview"><Vaulting /><VaultingArgonCapitalOverlay inert /></AppScreen>',
   }),
 };
 
@@ -793,7 +867,8 @@ export const TinyFlexibleBond: Story = {
 export const FlexibleBondBreakdown: Story = {
   ...FlexibleBondsPartiallyDisplaced,
   play: async ({ canvasElement }) => {
-    await userEvent.hover(await within(canvasElement).findByLabelText('Flexible bonds'));
+    const overlay = await openAssetMap(canvasElement, 'Argon Bonds');
+    await userEvent.hover(await within(overlay).findByLabelText('Flexible bonds'));
     await within(canvasElement.ownerDocument.body).findByRole('tooltip');
   },
 };
@@ -801,7 +876,8 @@ export const FlexibleBondBreakdown: Story = {
 export const RegularBondBreakdown: Story = {
   ...FlexibleBondsPartiallyDisplaced,
   play: async ({ canvasElement }) => {
-    await userEvent.hover(canvasElement.querySelector('[data-treemap-key="lot:72"]')!);
+    const overlay = await openAssetMap(canvasElement, 'Argon Bonds');
+    await userEvent.hover(overlay.querySelector('[data-treemap-key="lot:72"]')!);
     await within(canvasElement.ownerDocument.body).findByRole('tooltip');
   },
 };
@@ -809,10 +885,16 @@ export const RegularBondBreakdown: Story = {
 export const PendingBondBreakdown: Story = {
   beforeEach: setupVaultingPortfolioScenario,
   play: async ({ canvasElement }) => {
-    await userEvent.hover(canvasElement.querySelector('[data-treemap-key="lot:73"]')!);
+    const overlay = await openAssetMap(canvasElement, 'Argon Bonds');
+    await userEvent.hover(overlay.querySelector('[data-treemap-key="lot:73"]')!);
     await within(canvasElement.ownerDocument.body).findByRole('tooltip');
   },
 };
+
+async function openAssetMap(canvasElement: HTMLElement, asset: 'Bitcoin Liquids' | 'Argon Bonds') {
+  await userEvent.click(within(canvasElement).getByRole('button', { name: `View ${asset}` }));
+  return within(canvasElement.ownerDocument.body).findByTestId('VaultingAssetsOverlay');
+}
 
 async function setupFlexibleBonds(regularBonds: number) {
   setupVaultingPortfolioScenario();
@@ -903,6 +985,8 @@ async function setupBitcoinHoverScenario() {
   securedLock.securitizedSatoshis = securedLock.fundedSatoshis;
   securedLock.fissionedSatoshis = securedLock.fundedSatoshis;
   securedLock.microgonsAtTargetPerBtc = currency.priceIndex.getSatoshiPriceInTargetMicrogons(100_000_000n);
+  myVault.data.bitcoinLiquidSecuredValueMicrogons =
+    (securedLock.fissionedSatoshis * securedLock.microgonsAtTargetPerBtc) / 100_000_000n;
   securedLock.securitizationCoverageMicrogons = currency.priceIndex.getSatoshiPriceInMarketMicrogons(
     securedLock.fundedSatoshis,
   );

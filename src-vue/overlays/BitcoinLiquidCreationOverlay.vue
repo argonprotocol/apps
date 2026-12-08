@@ -195,7 +195,7 @@
         <div class="mt-5 flex flex-col">
           <div class="flex items-center">
             <label class="mb-2 grow font-bold text-gray-600/60">Liquid Amount</label>
-            <span v-if="selectedSatoshis === minimumLiquidSatoshis" class="text-sm text-gray-600/60">
+            <span v-if="selectedSatoshis === BitcoinLiquid.minimumSatoshis" class="text-sm text-gray-600/60">
               You're At Min Amount
             </span>
             <button
@@ -203,7 +203,7 @@
               type="button"
               class="text-argon-600 hover:text-argon-700 cursor-pointer text-sm"
               @click="
-                selectSatoshis(minimumLiquidSatoshis);
+                selectSatoshis(BitcoinLiquid.minimumSatoshis);
                 hasReviewedAmount = true;
               "
             >
@@ -256,7 +256,7 @@
           <div class="relative">
             <InputNumber
               v-model="selectedBitcoin"
-              :min="currency.convertSatToBtc(bigIntMin(minimumLiquidSatoshis, maximumLiquidSatoshis))"
+              :min="currency.convertSatToBtc(bigIntMin(BitcoinLiquid.minimumSatoshis, maximumLiquidSatoshis))"
               :max="currency.convertSatToBtc(maximumLiquidSatoshis)"
               :dragBy="0.001"
               :dragByMin="0.00000001"
@@ -478,7 +478,7 @@ import StepsHeader, { type IStepHeaderItem } from '../components/StepsHeader.vue
 import Tooltip from '../components/Tooltip.vue';
 import WalletFundingCallout from '../components/WalletFundingCallout.vue';
 import basicEmitter from '../emitters/basicEmitter.ts';
-import type { BitcoinLiquid } from '../lib/BitcoinLiquid.ts';
+import { BitcoinLiquid } from '../lib/BitcoinLiquid.ts';
 import { createNumeralHelpers } from '../lib/numeral.ts';
 import { getBitcoinFissions } from '../stores/bitcoin.ts';
 import { OperationalStepId, useCertificationController } from '../stores/certificationController.ts';
@@ -564,7 +564,6 @@ const selectedVaults = Vue.computed(() => {
   };
 });
 
-const minimumLiquidSatoshis = 100_000n;
 const hasReviewedAmount = Vue.ref(false);
 const selectedBitcoin = Vue.ref(
   currency.convertSatToBtc(props.state.sources.reduce((total, source) => total + source.selectedSatoshis, 0n)),
@@ -606,7 +605,7 @@ const isGuideActive = Vue.computed(
 );
 const certificationSelectionSatoshis = Vue.computed(() => {
   return bigIntMin(
-    bigIntMax(props.state.treasuryCertificationRequiredSatoshis, minimumLiquidSatoshis),
+    bigIntMax(props.state.treasuryCertificationRequiredSatoshis, BitcoinLiquid.minimumSatoshis),
     maximumLiquidSatoshis.value,
   );
 });

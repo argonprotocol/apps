@@ -1,10 +1,13 @@
 import {
+  calculateAnnualPercentageYield,
   calculateVaultPositionValue,
   Currency,
   getPercent,
   type IAggregateReturnInput,
+  type IAllVaultStats,
   type ICapitalFlow,
   type IVaultFrameStats,
+  type MiningFrames,
   type Vault,
 } from '@argonprotocol/apps-core';
 import {
@@ -13,6 +16,7 @@ import {
   type IVaultBalanceFinancialPosition,
   type IVaultFinancialPosition,
   type IFinancialCollectionReturn,
+  type IVaultFrameEarnings,
 } from '../../interfaces/IFinancialPosition.ts';
 import type { IArgonAccountBalance } from '../WalletsForArgon.ts';
 import type { IVaultCapitalHistoryRecord } from '../db/VaultCapitalHistoryTable.ts';
@@ -36,6 +40,31 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
     private readonly vault: MyVault,
     private readonly bonds: Pick<ArgonBonds, 'lastFinalizedCompletedFrameId'> & { data: VaultBondState },
   ) {}
+
+  public static getCapitalHistory({
+    securitization,
+    capitalHistory,
+  }: Pick<IVaultFinancialPosition, 'securitization' | 'capitalHistory'>) {
+    const value = calculateVaultPositionValue({
+      securitization,
+      capitalHistory,
+      collectedRevenue: [],
+    });
+    const firstBalanceIndex = capitalHistory.findIndex(
+      record => record.eventType === 'created' || record.eventType === 'modified',
+    );
+    const transfers = capitalHistory
+      .flatMap((record, index) => {
+        if (record.eventType === 'releaseScheduled' || record.eventType === 'capitalLost') return [];
+        // A first observed balance without creation history is not a proven deposit.
+        if (record.eventType === 'modified' && index <= firstBalanceIndex) return [];
+        const amount = record.eventType === 'closed' ? -record.securitizationReleased : value.capitalDeltas[index];
+        if (amount === 0n) return [];
+        return [{ record, amount }];
+      })
+      .reverse();
+    return { transfers, hasCompleteCapitalHistory: value.hasCompleteCapitalHistory };
+  }
 
   /** Completed-frame income belongs to the vault only after excluding vault-paid bond income. */
   public static getFrameEarnings(
@@ -99,6 +128,106 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
       revenueHistory: history.revenue,
       revenueCoverage: history.revenueCoverage,
     });
+  }
+
+  public static getFrameEarningsHistory({
+    vaultId,
+    stats,
+    miningFrames,
+    completedFrame,
+    bonds,
+    bondEarnings,
+    pendingRevenueFrames,
+    revenueHistory,
+    revenueCoverage,
+  }: {
+    vaultId: number;
+    stats: IAllVaultStats;
+    miningFrames: Pick<MiningFrames, 'framesById' | 'getForTick'>;
+    completedFrame: number;
+    bonds: VaultBondState;
+    bondEarnings: ReturnType<typeof getVaultBondEarnings>;
+    pendingRevenueFrames: MyVault['pendingRevenueFrames'];
+    revenueHistory: readonly IVaultRevenueEventsRecord[];
+    revenueCoverage?: { fromBlock: number; throughBlock: number };
+  }): IVaultFrameEarnings[] | undefined {
+    const vaultStats = stats.vaultsById[vaultId];
+    if (!vaultStats) return;
+
+    const openedFrame = miningFrames.getForTick(vaultStats.openedTick);
+    const frames = vaultStats.changesByFrame.filter(frame => frame.frameId <= completedFrame);
+    const framesById = new Map(frames.map(frame => [frame.frameId, frame]));
+    const firstRecordedFrame = Math.min(...framesById.keys());
+    const earnings = this.getFrameEarnings(vaultId, frames, bonds);
+    const pendingByFrame = new Map(pendingRevenueFrames.map(frame => [frame.frameId, frame.uncollectedEarnings]));
+    const missedByFrame = new Map<number, bigint>();
+    for (const event of revenueHistory) {
+      if (event.source !== 'vaultBurn' || event.frameId === undefined) continue;
+      missedByFrame.set(event.frameId, (missedByFrame.get(event.frameId) ?? 0n) + event.amount);
+    }
+
+    const rows: IVaultFrameEarnings[] = [];
+    for (let frameId = openedFrame; frameId <= completedFrame; frameId++) {
+      const frame = miningFrames.framesById[frameId];
+      const nextFrame = miningFrames.framesById[frameId + 1];
+      const backfill = stats.revenueBackfill;
+      const isUnscanned = backfill && frameId >= backfill.throughFrame - 1 && frameId < backfill.nextFrame;
+      const isKnownEmpty =
+        !framesById.has(frameId) &&
+        frameId <= stats.synchedToFrame &&
+        !isUnscanned &&
+        (vaultStats.baseline.feeRevenue === 0n || frameId > firstRecordedFrame);
+      const income = earnings.get(frameId)?.income ?? (bonds.isLoaded && isKnownEmpty ? 0n : undefined);
+      const row: IVaultFrameEarnings = {
+        frameId,
+        date: frame?.dateStart,
+        earningsMicrogons: income,
+        collectionStatus: 'unavailable',
+      };
+      const capital = framesById.get(frameId)?.securitization;
+      if (income !== undefined && capital !== undefined && capital > 0n) {
+        row.apy = calculateAnnualPercentageYield({
+          startingValue: capital,
+          endingValue: capital + income,
+          periodDays: 1,
+        });
+      }
+      rows.push(row);
+      if (income === undefined) continue;
+      if (income === 0n) {
+        row.collectionStatus = 'none';
+        continue;
+      }
+      if (!bondEarnings.pendingByFrame || !bondEarnings.missedByFrame) continue;
+
+      const pending = (pendingByFrame.get(frameId) ?? 0n) - (bondEarnings.pendingByFrame.get(frameId) ?? 0n);
+      const missed = (missedByFrame.get(frameId) ?? 0n) - (bondEarnings.missedByFrame.get(frameId) ?? 0n);
+      if (pending < 0n || missed < 0n || pending + missed > income) continue;
+      if (pending > 0n) {
+        row.collectionStatus = 'waiting';
+      } else if (missed > 0n) {
+        row.collectionStatus = 'missed';
+      } else if (pendingByFrame.has(frameId)) {
+        // Retained runtime rows with zero pending revenue prove collection directly.
+        row.collectionStatus = 'collected';
+      } else {
+        // A collect clears every pending frame. Prove the interval from this frame's
+        // start through a settlement after its final payout, including any expiry.
+        const settled = revenueHistory.some(event => {
+          if (event.amount <= 0n || nextFrame?.firstBlockNumber == null || frame?.firstBlockNumber == null)
+            return false;
+          if (event.source === 'vaultBurn' && event.frameId !== frameId) return false;
+          return (
+            event.blockNumber >= nextFrame.firstBlockNumber &&
+            revenueCoverage !== undefined &&
+            revenueCoverage.fromBlock <= frame.firstBlockNumber &&
+            revenueCoverage.throughBlock >= event.blockNumber
+          );
+        });
+        if (settled) row.collectionStatus = 'collected';
+      }
+    }
+    return rows.reverse();
   }
 
   public createFinancialPositions(
@@ -218,6 +347,19 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
           uncollectedRevenue,
           capitalHistory: vaultCapitalHistory,
           revenueHistory,
+          frameEarnings: this.vault.vaults.stats
+            ? VaultFinancials.getFrameEarningsHistory({
+                vaultId,
+                stats: this.vault.vaults.stats,
+                miningFrames: this.vault.vaults.miningFrames,
+                completedFrame: this.bonds.lastFinalizedCompletedFrameId,
+                bonds: this.bonds.data,
+                bondEarnings,
+                pendingRevenueFrames: this.vault.pendingRevenueFrames,
+                revenueHistory,
+                revenueCoverage: args.revenueCoverage,
+              })
+            : undefined,
           returnIsComplete: hasCompleteAttribution,
           performanceEndingCapital,
         },

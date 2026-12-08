@@ -689,9 +689,17 @@ export class Config implements IConfig {
     this._loadedData.miningGoals = goals;
   }
 
-  public async saveVaultSetup() {
-    this._tryFieldsToSave(dbFields.vaultSetup, this.vaultSetup);
-    await this.save();
+  public async saveVaultSetup(setup: IConfig['vaultSetup'] = this.vaultSetup) {
+    const previous = this._rawData.vaultSetup;
+    this._tryFieldsToSave(dbFields.vaultSetup, setup);
+    try {
+      await this.save();
+    } catch (error) {
+      this._rawData.vaultSetup = previous;
+      this._fieldsToSave.delete(dbFields.vaultSetup);
+      throw error;
+    }
+    this._loadedData.vaultSetup = setup;
   }
 
   public async saveStabilizerBuyAlert(settings: IConfig['stabilizerBuyAlert']): Promise<void> {

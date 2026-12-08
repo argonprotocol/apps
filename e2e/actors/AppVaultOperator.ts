@@ -44,6 +44,7 @@ import BitcoinLocks from '../../src-vue/lib/BitcoinLocks.ts';
 import { BitcoinFissions } from '../../src-vue/lib/BitcoinFissions.ts';
 import BitcoinMempool from '../../src-vue/lib/BitcoinMempool.ts';
 import { Config } from '../../src-vue/lib/Config.ts';
+import { ArgonBonds } from '../../src-vue/lib/ArgonBonds.ts';
 import { loadEthereumChainConfig, type GatewayRelayOptions } from '../../src-vue/lib/EthereumClient.ts';
 import { GlobalCouncil } from '../../src-vue/lib/GlobalCouncil.ts';
 import { MintingAuthorities } from '../../src-vue/lib/MintingAuthorities.ts';
@@ -211,6 +212,7 @@ export class AppVaultOperator {
         vaultStats = data;
       },
     });
+    let flexibleAssetBonds: ArgonBonds | undefined;
     const myVault = new MyVault(
       dbPromise,
       vaults,
@@ -220,6 +222,7 @@ export class AppVaultOperator {
       miningFrames,
       globalCouncil,
       mintingAuthorities,
+      () => (flexibleAssetBonds ??= new ArgonBonds(dbPromise, config, currency, miningFrames, walletKeys)),
       () => serverApiClient,
     );
     const bitcoinLockResecuritize = new BitcoinLockResecuritize(

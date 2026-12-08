@@ -8,7 +8,7 @@ import type { IE2EFlowRuntime, IE2EOperationInspectState } from '../types.ts';
 type SettingsState = IE2EOperationInspectState<{ hasVault: boolean }, { completed: boolean }>;
 
 export default new OperationalFlow<IVaultingFlowContext, SettingsState>(import.meta, {
-  description: 'Change vault funding and Bitcoin fees through settings, including closing and reopening progress.',
+  description: 'Change Argon and Argonot capital through their overlays and configure Bitcoin fees.',
   defaultTimeoutMs: 120_000,
   createContext: createVaultingFlowContext,
   async inspect({ flow }) {
@@ -48,82 +48,56 @@ export default new OperationalFlow<IVaultingFlowContext, SettingsState>(import.m
       { timeoutMs: 30_000 },
     );
 
-    await flow.click({ selector: '[data-revenue-capture]' });
-    await flow.click({ selector: '[aria-label="Edit Bitcoin locking fee"]' });
-    await flow.type(
-      { selector: '[data-testid="EditBoxOverlay"] [data-testid="InputMoney"] [data-testid="input-number"]' },
-      '9',
-      { clear: true },
-    );
-    await flow.click('EditBoxOverlay.cancelOverlay()');
+    await flow.click('Dashboard.openVaultEditOverlay()');
+    await flow.type({ selector: '[data-testid="VaultSettingsPanel.flatFee"] [data-testid="input-number"]' }, '9', {
+      clear: true,
+    });
+    await flow.click('VaultSettingsPanel.closeOverlay()');
     const cancelledFee = await flow.queryApp(refs => refs.config.vaultSetup.btcFlatFee.toString());
     if (cancelledFee !== initial.flatFee) throw new Error('Cancelled Bitcoin fee changes were retained.');
 
-    await flow.click({ selector: '[aria-label="Edit Argon securitization"]' });
-    await flow.type({ selector: '[data-testid="settings-funding-amount"] [data-testid="input-number"]' }, '10', {
-      clear: true,
-    });
-    let retriedArgonFee = false;
-    await pollEvery(
-      250,
-      async () => {
-        if ((await flow.isVisible('VaultSettingsPanel.submitChange()')).clickable) return true;
-        if (retriedArgonFee) return false;
-        if (!(await flow.isVisible('VaultSettingsPanel.updateFee()')).clickable) return false;
-
-        retriedArgonFee = true;
-        await flow.click('VaultSettingsPanel.updateFee()');
-        return false;
-      },
-      { timeoutMs: 120_000, timeoutMessage: 'ARGN funding draft did not become ready after fee estimation.' },
+    await flow.click('Dashboard.manageVaultCapital()');
+    await flow.type(
+      { selector: '[data-testid="VaultingArgonCapitalOverlay.target"] [data-testid="input-number"]' },
+      ((BigInt(initial.argons) + 10_000_000n) / 1_000_000n).toString(),
+      { clear: true },
     );
-    await flow.click('VaultSettingsPanel.submitChange()');
+    await waitForCapitalDraft(flow, 'VaultingArgonCapitalOverlay');
+    await flow.click('VaultingArgonCapitalOverlay.submitChange()');
     await flow.waitFor({ selector: '[aria-label="Argon securitization transaction in progress"]' });
-    await flow.click('VaultSettingsPanel.fundingPopoverOpen = false');
-    await flow.click('VaultSettingsPanel.closeOverlay()');
-    await flow.click('Dashboard.openVaultEditOverlay()');
-    await flow.click({ selector: '[aria-label="Edit Argon securitization"]' });
-    await flow.waitFor({ selector: '[aria-label="Securitization editor"]' });
-    // Finalization may complete while settings are closed; reopening then shows a new draft.
+    await flow.click('VaultingArgonCapitalOverlay.closeOverlay()');
+    await flow.waitFor('VaultingArgonCapitalOverlay', { state: 'missing' });
+    await flow.click('Dashboard.manageVaultCapital()');
+    await flow.waitFor('VaultingArgonCapitalOverlay');
     const reopenedDraft = await flow.isVisible({
-      selector: '[data-testid="settings-funding-amount"] [data-testid="input-number"]',
+      selector: '[data-testid="VaultingArgonCapitalOverlay.target"] [data-testid="input-number"]',
     });
-    if (reopenedDraft.visible) {
-      await flow.click('VaultSettingsPanel.fundingPopoverOpen = false');
-    } else {
-      await flow.waitFor({ selector: '[aria-label="Securitization editor"]' }, { state: 'missing', timeoutMs: 60_000 });
-    }
-    const addedArgons = await flow.getText('Vault.settings.argn');
-    if (!addedArgons.includes(`${((BigInt(initial.argons) + 10_000_000n) / 1_000_000n).toLocaleString('en-US')} ARGN`))
-      throw new Error(`Finalized ARGN was not displayed: ${addedArgons}`);
+    // Finalization can publish the new target while the overlay is closed.
+    if (!reopenedDraft.visible) await waitForCapitalToFinish(flow, 'VaultingArgonCapitalOverlay');
+    const addedArgons = await flow.queryApp(refs => refs.myVault.createdVault!.securitizationTarget.toString());
+    if (addedArgons !== (BigInt(initial.argons) + 10_000_000n).toString())
+      throw new Error('The Argon capital overlay did not publish the selected target.');
+    await flow.click('VaultingArgonCapitalOverlay.closeOverlay()');
 
-    await flow.click({ selector: '[aria-label="Edit Argonot securitization"]' });
-    await flow.type({ selector: '[data-testid="settings-funding-amount"] [data-testid="input-number"]' }, '10', {
-      clear: true,
+    await flow.click({ selector: '[aria-label="View Argonots"]' });
+    await flow.click({
+      selector: '[data-testid="VaultingAssetsOverlay"] [aria-labelledby="vault-assets-argonots"] > div > button',
     });
-    let retriedArgonotFee = false;
-    await pollEvery(
-      250,
-      async () => {
-        if ((await flow.isVisible('VaultSettingsPanel.submitChange()')).clickable) return true;
-        if (retriedArgonotFee) return false;
-        if (!(await flow.isVisible('VaultSettingsPanel.updateFee()')).clickable) return false;
-
-        retriedArgonotFee = true;
-        await flow.click('VaultSettingsPanel.updateFee()');
-        return false;
-      },
-      { timeoutMs: 120_000, timeoutMessage: 'ARGNOT funding draft did not become ready after fee estimation.' },
+    await flow.type(
+      { selector: '[data-testid="VaultingArgonotCapitalOverlay.target"] [data-testid="input-number"]' },
+      ((BigInt(initial.argonots) + 10_000_000n) / 1_000_000n).toString(),
+      { clear: true },
     );
-    await flow.click('VaultSettingsPanel.submitChange()');
-    await waitForSecuritizationToFinish(flow);
-    const addedArgonots = await flow.getText('Vault.settings.argnot');
-    if (
-      !addedArgonots.includes(
-        `${((BigInt(initial.argonots) + 10_000_000n) / 1_000_000n).toLocaleString('en-US')} ARGNOT`,
-      )
-    )
-      throw new Error(`Finalized ARGNOT was not displayed: ${addedArgonots}`);
+    await waitForCapitalDraft(flow, 'VaultingArgonotCapitalOverlay');
+    await flow.click('VaultingArgonotCapitalOverlay.submitChange()');
+    await waitForCapitalToFinish(flow, 'VaultingArgonotCapitalOverlay');
+    const addedArgonots = await flow.queryApp(refs => refs.myVault.data.argonotCommitment.heldMicronots.toString());
+    if (addedArgonots !== (BigInt(initial.argonots) + 10_000_000n).toString())
+      throw new Error('The Argonot capital overlay did not publish the selected target.');
+    await flow.click('VaultingArgonotCapitalOverlay.closeOverlay()');
+    await flow.waitFor('VaultingArgonotCapitalOverlay', { state: 'missing' });
+    await flow.click({ selector: '[data-testid="VaultingAssetsOverlay"] h2 button' });
+    await flow.waitFor('VaultingAssetsOverlay', { state: 'missing' });
 
     await pollEvery(
       500,
@@ -133,27 +107,15 @@ export default new OperationalFlow<IVaultingFlowContext, SettingsState>(import.m
       },
       { timeoutMs: 60_000 },
     );
-    await flow.click({ selector: '[aria-label="Edit Argon securitization"]' });
-    await flow.click({ selector: '[aria-label="Securitization action"] input[value="withdraw"]' });
-    await flow.type({ selector: '[data-testid="settings-funding-amount"] [data-testid="input-number"]' }, '10', {
-      clear: true,
-    });
-    let retriedWithdrawalFee = false;
-    await pollEvery(
-      250,
-      async () => {
-        if ((await flow.isVisible('VaultSettingsPanel.submitChange()')).clickable) return true;
-        if (retriedWithdrawalFee) return false;
-        if (!(await flow.isVisible('VaultSettingsPanel.updateFee()')).clickable) return false;
-
-        retriedWithdrawalFee = true;
-        await flow.click('VaultSettingsPanel.updateFee()');
-        return false;
-      },
-      { timeoutMs: 120_000, timeoutMessage: 'ARGN withdrawal draft did not become ready after fee estimation.' },
+    await flow.click('Dashboard.manageVaultCapital()');
+    await flow.type(
+      { selector: '[data-testid="VaultingArgonCapitalOverlay.target"] [data-testid="input-number"]' },
+      (BigInt(initial.argons) / 1_000_000n).toString(),
+      { clear: true },
     );
-    await flow.click('VaultSettingsPanel.submitChange()');
-    await waitForSecuritizationToFinish(flow);
+    await waitForCapitalDraft(flow, 'VaultingArgonCapitalOverlay');
+    await flow.click('VaultingArgonCapitalOverlay.submitChange()');
+    await waitForCapitalToFinish(flow, 'VaultingArgonCapitalOverlay');
     const withdrawal = await flow.queryApp(refs => ({
       target: refs.myVault.createdVault!.securitizationTarget.toString(),
       pending: refs.myVault
@@ -162,16 +124,18 @@ export default new OperationalFlow<IVaultingFlowContext, SettingsState>(import.m
     }));
     if (withdrawal?.target !== initial.argons || withdrawal.pending !== '10000000')
       throw new Error('Withdraw did not lower the finalized ARGN target and schedule the committed funds.');
+    const exitSchedule = await flow.getText({ selector: '[aria-label="Argon exit schedule"]' });
+    if (!/\b10\s+ARGN\b/.test(exitSchedule) || !exitSchedule.includes('Eligible'))
+      throw new Error('The finalized ARGN withdrawal was not displayed in the Argon capital exit schedule.');
+    await flow.click('VaultingArgonCapitalOverlay.closeOverlay()');
+    await flow.click('Dashboard.openVaultEditOverlay()');
     const settingsText = await flow.getText('VaultSettingsPanel');
-    if (!/\b10\s+ARGN\b/.test(settingsText) || !settingsText.includes('Eligible'))
-      throw new Error('The finalized ARGN withdrawal was not displayed in Exit Schedule.');
+    if (/Argon(?:ot)? Securitization|Exit Schedule/.test(settingsText))
+      throw new Error('Capital controls or the exit schedule remain in Configure Vault Settings.');
 
-    await flow.click({ selector: '[aria-label="Edit Bitcoin locking fee"]' });
-    await flow.type(
-      { selector: '[data-testid="EditBoxOverlay"] [data-testid="InputMoney"] [data-testid="input-number"]' },
-      '3',
-      { clear: true },
-    );
+    await flow.type({ selector: '[data-testid="VaultSettingsPanel.flatFee"] [data-testid="input-number"]' }, '3', {
+      clear: true,
+    });
     // The fee transaction finalizes before Config saves.
     // Fail only the subsequent local write to exercise retry after chain success.
     await flow.queryApp(refs => {
@@ -185,19 +149,27 @@ export default new OperationalFlow<IVaultingFlowContext, SettingsState>(import.m
         return execute(query, values);
       };
     });
-    await flow.click('EditBoxOverlay.saveOverlay()');
-    await flow.waitFor({ selector: '[data-testid="EditBoxOverlay"] [role="alert"]' }, { timeoutMs: 60_000 });
-    const failure = await flow.getText({ selector: '[data-testid="EditBoxOverlay"] [role="alert"]' });
+    await flow.click('VaultSettingsPanel.saveFees()');
+    await flow.waitFor({ selector: '[aria-label="Bitcoin locking fees"] [role="alert"]' }, { timeoutMs: 60_000 });
+    const failure = await flow.getText({ selector: '[aria-label="Bitcoin locking fees"] [role="alert"]' });
     if (!failure.includes('Synthetic vault settings persistence failure'))
       throw new Error(`Unexpected fee save failure: ${failure}`);
     const editable = await flow.getAttribute(
-      { selector: '[data-testid="EditBoxOverlay"] [data-testid="InputMoney"] [data-testid="input-number"]' },
+      { selector: '[data-testid="VaultSettingsPanel.flatFee"] [data-testid="input-number"]' },
       'contenteditable',
     );
     if (editable !== 'false')
       throw new Error('Finalized Bitcoin fees can still be edited before retry, diverging from the chain.');
-    await flow.click('EditBoxOverlay.saveOverlay()');
-    await flow.waitFor('EditBoxOverlay', { state: 'missing', timeoutMs: 60_000 });
+    await flow.click('VaultSettingsPanel.saveFees()');
+    await pollEvery(
+      250,
+      async () =>
+        (await flow.getAttribute(
+          { selector: '[data-testid="VaultSettingsPanel.flatFee"] [data-testid="input-number"]' },
+          'contenteditable',
+        )) === 'true',
+      { timeoutMs: 60_000, timeoutMessage: 'Bitcoin fee persistence did not finish after retry.' },
+    );
     const result = await flow.queryApp(refs => {
       const vault = refs.myVault.createdVault!;
       const terms = vault.pendingTerms?.[1] ?? vault.terms;
@@ -213,28 +185,34 @@ export default new OperationalFlow<IVaultingFlowContext, SettingsState>(import.m
   },
 });
 
-async function waitForSecuritizationToFinish(flow: IE2EFlowRuntime): Promise<void> {
-  const editor = { selector: '[aria-label="Securitization editor"]' };
-  const retry = 'VaultSettingsPanel.retryChange()';
+async function waitForCapitalDraft(flow: IE2EFlowRuntime, overlay: string): Promise<void> {
+  let retriedFee = false;
+  await pollEvery(
+    250,
+    async () => {
+      if ((await flow.isVisible(`${overlay}.submitChange()`)).clickable) return true;
+      if (retriedFee || !(await flow.isVisible(`${overlay}.updateFee()`)).clickable) return false;
+      retriedFee = true;
+      await flow.click(`${overlay}.updateFee()`);
+      return false;
+    },
+    { timeoutMs: 120_000, timeoutMessage: 'Capital draft did not become ready after fee estimation.' },
+  );
+}
 
+async function waitForCapitalToFinish(flow: IE2EFlowRuntime, overlay: string): Promise<void> {
+  const complete = { selector: `[data-testid="${overlay}"] [data-testid="VaultCapitalProgress.complete"]` };
+  const retry = { selector: `[data-testid="${overlay}"] [aria-label="Retry vault capital change"]` };
   for (let attempt = 0; attempt < 3; attempt += 1) {
     await pollEvery(
       250,
-      async () => !(await flow.isVisible(editor)).visible || (await flow.isVisible(retry)).clickable,
-      {
-        timeoutMs: 60_000,
-      },
+      async () => (await flow.isVisible(complete)).visible || (await flow.isVisible(retry)).clickable,
+      { timeoutMs: 60_000 },
     );
-    if (!(await flow.isVisible(editor)).visible) return;
-
+    if ((await flow.isVisible(complete)).visible) return;
     const action = (await flow.getText(retry)).trim();
-    if (action !== 'Try Again') {
-      throw new Error(`Securitization transaction could not be reconciled: ${await flow.getText(editor)}`);
-    }
-    if (attempt === 2) {
-      throw new Error(`Securitization still needs retry after two refresh attempts: ${await flow.getText(editor)}`);
-    }
-    // The command is finalized; this retries the local refresh without submitting it again.
+    if (action !== 'Try Again') throw new Error(`Capital change could not be reconciled: ${action}`);
+    if (attempt === 2) throw new Error('Capital change still needs retry after two refresh attempts.');
     await flow.click(retry);
   }
 }

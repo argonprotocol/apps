@@ -32,11 +32,13 @@ import {
   MiningFrames,
   MoveTo,
   NetworkConfig,
+  TreasuryRewards,
   SingleFileQueue,
   targetVaultDelegateBalance,
   vaultDelegateFeeBuffer,
   BitcoinLock,
   BitcoinFission,
+  SATOSHIS_PER_BITCOIN,
   IBitcoinLock,
   TxResult,
   TxSubmitter,
@@ -70,6 +72,8 @@ import { BootstrapRecovery } from './BootstrapRecovery.ts';
 import { isValidOperatorName, OPERATOR_NAME_REQUIREMENTS } from './Utils.ts';
 import { BitcoinLockCosign, type IBitcoinLockCosignMetadata } from './txs/BitcoinLock.cosign.ts';
 import type { ServerApiClient } from './ServerApiClient.ts';
+import type { ArgonBonds } from './ArgonBonds.ts';
+import { VaultSetFlexibleAssets } from './txs/Vault.setFlexibleAssets.ts';
 
 export const DEFAULT_MASTER_XPUB_PATH = "m/84'/0'/0'";
 const MINIMUM_BITCOIN_BASE_FEE = BigInt(MICROGONS_PER_ARGON);
@@ -116,6 +120,8 @@ export type IVaultCommittedArgonotsMetadata = {
 
 // These field names are persisted in transaction history from earlier app versions.
 export type IVaultFlexibleAssetMetadata = {
+  vaultId?: number;
+  includesDelegateSetup?: boolean;
   bitcoinChanges: {
     utxoId: number;
     isBackfill: boolean;
@@ -142,6 +148,7 @@ const COSIGN_ATTEMPT_CONFIRMATIONS_TO_WAIT = 2;
 
 export class MyVault {
   public static readonly setupFeeBudgetMicrogons = 2n * BigInt(MICROGONS_PER_ARGON);
+  public static readonly minimumSetupSecuritizationMicrogons = 2_500n * BigInt(MICROGONS_PER_ARGON);
 
   public static async getVaultDelegateTopUpAmount(client: ArgonQueryClient, delegateAddress: string): Promise<bigint> {
     const delegateBalance = await client.query.system.account(delegateAddress).then(x => x.data.free);
@@ -168,6 +175,7 @@ export class MyVault {
     metadata: IVaultRecord | null;
     stats: IVaultStats | null;
     argonotCommitment: NonNullable<LiveQueryRecord<'vaults', 'argonotSecuritizationByVaultId'>>;
+    upstreamContribution?: Awaited<ReturnType<typeof TreasuryRewards.readUpstreamContribution>>;
     pendingCollectRevenue: bigint;
     pendingCosignLocksById: Map<number, IPendingCosignUtxo>;
     pendingOrphanCosignCount: number;
@@ -187,7 +195,9 @@ export class MyVault {
     pendingCollectTxInfo: TransactionInfo<IVaultCollectMetadata> | null;
     externalLocks: { [lockId: number]: IExternalBitcoinLock };
     bitcoinCollateralByLockId: Record<number, bigint>;
+    bitcoinLiquidSecuredValueMicrogons?: bigint;
     pendingAllocateTxInfo: TransactionInfo<IVaultIncreaseAllocationMetadata> | null;
+    flexibleAssets: { locks: readonly IBitcoinLock[]; bondLots: readonly BondLot[]; revision: number };
   };
 
   public get vaultId(): number | undefined {
@@ -237,12 +247,19 @@ export class MyVault {
   #externalLocksNeedRefresh = true;
   #capitalUpdateSeq = 0;
   #capitalNeedsRefresh = false;
+  #upstreamContributionUpdateSeq = 0;
+  #upstreamContributionBlockNumber = -1;
   #bitcoinCosignRefresh?: Promise<void>;
   public readonly collectBuilder: VaultCollectBuilder;
   public readonly history: VaultHistory;
   /** Resolves only after saved revenue events and current frame revenue agree. */
   public revenuePublication: Promise<void> = Promise.resolve();
   public readonly bitcoinLockCosign: BitcoinLockCosign;
+  public readonly flexibleAssets: VaultSetFlexibleAssets;
+  #flexibleAssetRefresh?: Promise<void>;
+  #flexibleAssetRefreshMinimumBlock = 0;
+  #flexibleAssetRefreshIncludesDelegate = false;
+  #flexibleAssetRefreshVersion = 0;
 
   constructor(
     private readonly dbPromise: Promise<Db>,
@@ -253,6 +270,7 @@ export class MyVault {
     private readonly miningFrames: MiningFrames,
     public readonly globalCouncil: GlobalCouncil,
     public readonly mintingAuthorities: MintingAuthorities,
+    private readonly getArgonBonds: () => ArgonBonds,
     private readonly getOperatorServer: () => ServerApiClient | undefined = () => undefined,
   ) {
     this.data = {
@@ -280,10 +298,12 @@ export class MyVault {
       expiringCollectAmount: 0n,
       currentFrameId: 0,
       externalLocks: {},
+      flexibleAssets: { locks: [], bondLots: [], revision: 0 },
       bitcoinCollateralByLockId: {},
     };
     this.vaults = vaults;
     this.#transactionTracker = transactionTracker;
+    this.flexibleAssets = new VaultSetFlexibleAssets(this, transactionTracker);
     bitcoinLocks.myVault = this;
     this.collectBuilder = new VaultCollectBuilder(this);
     this.history = new VaultHistory(dbPromise, () => walletKeys.defaultArgonAddress);
@@ -404,10 +424,22 @@ export class MyVault {
         void this.refreshExternalLocks().catch(error => {
           console.warn('[MyVault] Error refreshing external locks during load', error);
         });
+        void this.refreshUpstreamContribution().catch(error => {
+          console.warn('[MyVault] Upstream contribution will retry at finalization', error);
+        });
       }
 
       // Let the vault screen render once the core vault record is ready while bitcoin lock recovery finishes.
       this.data.isLoaded = true;
+      if (
+        this.#transactionTracker.pendingBlockTxInfosAtLoad.some(
+          info => info.tx.extrinsicType === ExtrinsicType.VaultSetFlexibleAssets,
+        )
+      ) {
+        void this.flexibleAssets.load().catch(error => {
+          console.warn('[MyVault] Unable to restore flexible asset updates', error);
+        });
+      }
 
       const globalCouncilLoad = this.globalCouncil.load(reload).catch(error => {
         console.error('[MyVault] Error loading global council data', error);
@@ -476,6 +508,9 @@ export class MyVault {
       const client = await clients.get(false);
       const finalizedClient = await this.miningFrames.blockWatch.getFinalizedApi();
       await Promise.all([
+        this.refreshUpstreamContribution(finalizedClient).catch(error => {
+          console.warn('[MyVault] Upstream contribution will retry at finalization', error);
+        }),
         this.refreshCurrentCapital(vaultId).catch(error => {
           console.warn('[MyVault] Unable to refresh current vault capital; retrying at finalization', error);
         }),
@@ -510,6 +545,9 @@ export class MyVault {
 
       const pendingRevenueBlocks = new Map<number, IBlockHeaderInfo>();
       const sub5 = this.miningFrames.blockWatch.events.on('finalized', headers => {
+        void this.refreshUpstreamContribution().catch(error => {
+          console.warn('[MyVault] Upstream contribution will retry at finalization', error);
+        });
         for (const header of headers) pendingRevenueBlocks.set(header.blockNumber, header);
         this.revenuePublication = this.revenuePublication
           .catch(() => undefined)
@@ -646,6 +684,9 @@ export class MyVault {
     if (this.data.isLoaded && vaultId != null) {
       this.data.currentFrameId = args.currentFrameId;
       refreshes.push(
+        this.refreshUpstreamContribution(args.client).catch(error => {
+          console.warn('[MyVault] Upstream contribution will retry at finalization', error);
+        }),
         this.refreshCurrentCapital(vaultId),
         this.refreshFinalizedBitcoinCosignState(args.client, vaultId),
         this.refreshFinalizedRevenueState(args.client, vaultId),
@@ -656,6 +697,20 @@ export class MyVault {
     if (this.mintingAuthorities.data.isReady) refreshes.push(this.mintingAuthorities.refresh(args.client));
 
     await Promise.all(refreshes);
+  }
+
+  public async refreshUpstreamContribution(clientArg?: ArgonCurrentQueryClient): Promise<void> {
+    const updateSeq = ++this.#upstreamContributionUpdateSeq;
+    const vaultAccount = this.walletKeys.vaultingAddress;
+    const client = clientArg ?? runtimeClient((await this.miningFrames.blockWatch.getLatestFinalizedSnapshot()).api);
+    const blockNumber = await client.query.system.number();
+    if (blockNumber < this.#upstreamContributionBlockNumber) return;
+    const contribution = await TreasuryRewards.readUpstreamContribution(client, vaultAccount);
+    if (updateSeq !== this.#upstreamContributionUpdateSeq || vaultAccount !== this.walletKeys.vaultingAddress) return;
+    if (blockNumber < this.#upstreamContributionBlockNumber) return;
+
+    this.data.upstreamContribution = contribution;
+    this.#upstreamContributionBlockNumber = blockNumber;
   }
 
   private async refreshCurrentCapital(vaultId: number): Promise<void> {
@@ -897,29 +952,74 @@ export class MyVault {
     bondChanges,
     client,
   }: IVaultFlexibleAssetChanges & { client?: ArgonClient }): Promise<TransactionInfo<IVaultFlexibleAssetMetadata>> {
+    return await this.flexibleAssets.submit({ bitcoinChanges, bondChanges, client });
+  }
+
+  public async refreshFlexibleAssets({
+    atLeastBlockNumber = 0,
+    includeDelegateSetup = false,
+  }: { atLeastBlockNumber?: number; includeDelegateSetup?: boolean } = {}): Promise<void> {
+    if (
+      this.#flexibleAssetRefresh &&
+      atLeastBlockNumber <= this.#flexibleAssetRefreshMinimumBlock &&
+      (!includeDelegateSetup || this.#flexibleAssetRefreshIncludesDelegate)
+    ) {
+      return await this.#flexibleAssetRefresh;
+    }
     const vault = this.createdVault;
-    if (!vault) {
-      throw new Error('Create your vault before managing flexible assets.');
-    }
-    if (!bitcoinChanges.length && !bondChanges.length) {
-      throw new Error('Select at least one flexible asset change.');
-    }
+    if (!vault) throw new Error('Create your vault before managing flexible assets.');
+    const version = ++this.#flexibleAssetRefreshVersion;
+    this.#flexibleAssetRefreshMinimumBlock = atLeastBlockNumber;
+    this.#flexibleAssetRefreshIncludesDelegate = includeDelegateSetup;
 
-    client ??= await getMainchainClient(false);
-    const signer = await this.walletKeys.getVaultingSigner();
-    const txs = await this.buildFlexibleAssetTxs({
-      bitcoinChanges,
-      bondChanges,
-      client,
-      signerAddress: signer.address,
-    });
-
-    return await this.#transactionTracker.submitAndWatch({
-      tx: txs.length === 1 ? txs[0] : client.tx.utility.batchAll(txs),
-      txSigner: signer,
-      extrinsicType: ExtrinsicType.VaultSetFlexibleAssets,
-      metadata: serializeFlexibleAssetMetadata({ bitcoinChanges, bondChanges }),
-    });
+    const refresh = (async () => {
+      const header = this.miningFrames.blockWatch.bestBlockHeader;
+      if (header.blockNumber < atLeastBlockNumber)
+        throw new Error(
+          'The latest vault state has not reached the confirmed transaction yet. Please retry refreshing.',
+        );
+      const client = runtimeClient(await this.miningFrames.blockWatch.getApi(header));
+      const bonds = this.getArgonBonds();
+      const [locks] = await Promise.all([
+        this.bitcoinLocks.getEligibleFlexibleLocks({
+          vaultId: vault.vaultId,
+          operatorAddress: vault.operatorAccountId,
+          client,
+        }),
+        bonds.refreshVault(
+          {
+            vaultId: vault.vaultId,
+            operatorAddress: vault.operatorAccountId,
+            accountId: this.walletKeys.vaultingAddress,
+          },
+          client,
+        ),
+        this.refreshCurrentCapital(vault.vaultId),
+        includeDelegateSetup
+          ? this.miningFrames.blockWatch.getFinalizedApi().then(client => this.globalCouncil.refresh(client))
+          : undefined,
+      ]);
+      const canonicalHeader = await this.miningFrames.blockWatch.getHeader(header.blockNumber);
+      if (version !== this.#flexibleAssetRefreshVersion) {
+        await this.#flexibleAssetRefresh;
+        return;
+      }
+      if (this.createdVault?.vaultId !== vault.vaultId || canonicalHeader.blockHash !== header.blockHash)
+        throw new Error('The vault state changed while refreshing. Please retry.');
+      this.data.flexibleAssets = {
+        locks,
+        bondLots: bonds
+          .getVaultBonds(vault.vaultId)
+          .bondLots.filter(lot => lot.isOwn && lot.programType === 'Vault' && !lot.isReleasing),
+        revision: this.data.flexibleAssets.revision + 1,
+      };
+    })();
+    this.#flexibleAssetRefresh = refresh;
+    try {
+      await refresh;
+    } finally {
+      if (this.#flexibleAssetRefresh === refresh) this.#flexibleAssetRefresh = undefined;
+    }
   }
 
   public async prepareMemberInvite({
@@ -944,27 +1044,12 @@ export class MyVault {
 
     return await this.#vaultQueue.add(async () => {
       const client = await getMainchainClient(false);
-      const signer = await this.walletKeys.getVaultingSigner();
       const delegateAddress = await this.walletKeys.getVaultDelegateSigner().then(x => x.address);
       const { txs } = await this.buildVaultDelegateSetupTxs({ client, delegateAddress });
 
-      txs.push(
-        ...(await this.buildFlexibleAssetTxs({
-          bitcoinChanges,
-          bondChanges,
-          client,
-          signerAddress: signer.address,
-        })),
-      );
+      if (!txs.length && !bitcoinChanges.length && !bondChanges.length) return;
 
-      if (!txs.length) return;
-
-      return await this.#transactionTracker.submitAndWatch({
-        tx: txs.length === 1 ? txs[0] : client.tx.utility.batchAll(txs),
-        txSigner: signer,
-        extrinsicType: ExtrinsicType.VaultSetFlexibleAssets,
-        metadata: serializeFlexibleAssetMetadata({ bitcoinChanges, bondChanges }),
-      });
+      return await this.flexibleAssets.submit({ bitcoinChanges, bondChanges, client, delegateSetupTxs: txs });
     }).promise;
   }
 
@@ -1656,50 +1741,6 @@ export class MyVault {
     };
   }
 
-  private async buildFlexibleAssetTxs({
-    bitcoinChanges,
-    bondChanges,
-    client,
-    signerAddress,
-  }: IVaultFlexibleAssetChanges & { client: ArgonClient; signerAddress: string }): Promise<SubmittableExtrinsic[]> {
-    const vault = this.createdVault!;
-    if (!bitcoinChanges.length && !bondChanges.length) return [];
-
-    for (const { lock } of bitcoinChanges) {
-      if (
-        lock.fundedSatoshis === 0n ||
-        lock.vaultId !== vault.vaultId ||
-        (await BitcoinLock.getReleaseRequest(client, lock.lockId))
-      ) {
-        throw new Error('This Bitcoin lock is no longer eligible to be flexible.');
-      }
-      if (lock.ownerAccount !== signerAddress) {
-        throw new Error('Only the Bitcoin lock owner can change its flexible status.');
-      }
-    }
-
-    for (const { lot } of bondChanges) {
-      if (!lot.isOwn || lot.programType !== 'Vault' || lot.vaultId !== vault.vaultId || lot.isReleasing) {
-        throw new Error('This bond lot is no longer eligible to be flexible.');
-      }
-      if (lot.owner !== signerAddress) {
-        throw new Error('Only the bond lot owner can change its flexible status.');
-      }
-    }
-
-    const txs: SubmittableExtrinsic[] = [];
-    for (const isFlexible of [true, false]) {
-      for (const change of bitcoinChanges.filter(candidate => candidate.isFlexible === isFlexible)) {
-        txs.push(BitcoinLock.createSetFlexibleTx({ client, lockId: change.lock.lockId, isFlexible }));
-      }
-      for (const change of bondChanges.filter(candidate => candidate.isFlexible === isFlexible)) {
-        txs.push(client.tx.treasury.setBondLotFlexible(change.lot.id, isFlexible));
-      }
-    }
-
-    return txs;
-  }
-
   public async updateRevenueStats(frameRevenues?: RuntimeVaultFrameRevenues): Promise<void> {
     if (!this.createdVault) {
       throw new Error('No vault created to update revenue');
@@ -1730,6 +1771,7 @@ export class MyVault {
   }
 
   public unsubscribe() {
+    this.#upstreamContributionUpdateSeq += 1;
     for (const sub of this.#subscriptions) {
       sub();
     }
@@ -1749,6 +1791,7 @@ export class MyVault {
     const locks = await BitcoinLock.getMany(client, lockIds);
 
     const bitcoinCollateralByLockId: Record<number, bigint> = {};
+    let bitcoinLiquidSecuredValueMicrogons = 0n;
     await Promise.all(
       locks.map(async lock => {
         if (!lock) return;
@@ -1756,8 +1799,12 @@ export class MyVault {
         const fissionIds = await BitcoinFission.idsByLock(client, lock.lockId);
         const fissions = await Promise.all(fissionIds.map(id => BitcoinFission.get(client, lock.ownerAccount, id)));
         for (const fission of fissions) {
-          if (!fission) throw new Error(`Fission collateral for Bitcoin Lock #${lock.lockId} is unavailable.`);
-          collateral += fission.cosignerGuarantee?.guaranteedMicrogons ?? 0n;
+          if (!fission?.cosignerGuarantee) {
+            throw new Error(`Fission collateral for Bitcoin Lock #${lock.lockId} is unavailable.`);
+          }
+          collateral += fission.cosignerGuarantee.guaranteedMicrogons;
+          bitcoinLiquidSecuredValueMicrogons +=
+            (fission.satoshis * fission.cosignerGuarantee.basis.microgonsAtTargetPerBtc) / SATOSHIS_PER_BITCOIN;
         }
         bitcoinCollateralByLockId[lock.lockId] = collateral;
       }),
@@ -1785,6 +1832,7 @@ export class MyVault {
 
     this.data.externalLocks = Object.fromEntries(externalLocks.map(lock => [lock.lockId, lock]));
     this.data.bitcoinCollateralByLockId = bitcoinCollateralByLockId;
+    this.data.bitcoinLiquidSecuredValueMicrogons = bitcoinLiquidSecuredValueMicrogons;
     this.#externalLocksNeedRefresh = false;
   }
 
@@ -2077,19 +2125,6 @@ export class MyVault {
     this.#table ??= await this.dbPromise.then(x => x.vaultsTable);
     return this.#table;
   }
-}
-
-function serializeFlexibleAssetMetadata(changes: IVaultFlexibleAssetChanges): IVaultFlexibleAssetMetadata {
-  return {
-    bitcoinChanges: changes.bitcoinChanges.map(({ lock, isFlexible }) => ({
-      utxoId: lock.lockId,
-      isBackfill: isFlexible,
-    })),
-    bondChanges: changes.bondChanges.map(({ lot, isFlexible }) => ({
-      bondLotId: lot.id,
-      isBackfill: isFlexible,
-    })),
-  };
 }
 
 export type IMyVaultInspect = Pick<MyVault, 'vaultId' | 'load'>;

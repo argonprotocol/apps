@@ -7,7 +7,7 @@ import basicEmitter from '../../../src-vue/emitters/basicEmitter.ts';
 import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
 import { MyVault } from '../../../src-vue/lib/MyVault.ts';
 import MintingAuthorityRequestOverlay from '../../../src-vue/overlays/MintingAuthorityRequestOverlay.vue';
-import VaultSettingsPanel from '../../../src-vue/panels/VaultSettingsPanel.vue';
+import VaultingArgonotCapitalOverlay from '../../../src-vue/overlays/VaultingArgonotCapitalOverlay.vue';
 import { getBitcoinLocks } from '../../../src-vue/stores/bitcoin.ts';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
 import { getFinalizedClient, getMainchainClient } from '../../../src-vue/stores/mainchain.ts';
@@ -29,16 +29,16 @@ const meta = {
     };
   },
   render: () => ({
-    components: { AppScreen, MintingAuthorityRequestOverlay, VaultSettingsPanel },
+    components: { AppScreen, MintingAuthorityRequestOverlay, VaultingArgonotCapitalOverlay },
     setup() {
       Vue.onMounted(() => basicEmitter.emit('openMintingAuthorityRequestOverlay'));
     },
     template:
-      '<AppScreen scenarioLabel="Fixed minting authority preview" /><MintingAuthorityRequestOverlay /><VaultSettingsPanel />',
+      '<AppScreen scenarioLabel="Fixed minting authority preview" /><MintingAuthorityRequestOverlay /><VaultingArgonotCapitalOverlay />',
   }),
   play: async () => {
     await within(document.body).findByRole('button', { name: 'Manage' });
-    document.querySelector('[role="dialog"]')?.setAttribute('inert', '');
+    document.querySelectorAll('[role="dialog"]').forEach(dialog => dialog.setAttribute('inert', ''));
   },
 } satisfies Meta<typeof MintingAuthorityRequestOverlay>;
 
@@ -61,8 +61,8 @@ export const ManageWithPendingWithdrawal: Story = {
   beforeEach: () => setupMintingAuthorityRequest(500_000_000n, true),
   play: async () => {
     await userEvent.click(await within(document.body).findByRole('button', { name: 'Manage' }));
-    await within(document.body).findByRole('button', { name: 'Edit Argonot securitization' });
-    document.querySelector('[role="dialog"]')?.setAttribute('inert', '');
+    await within(document.body).findByRole('dialog', { name: 'Adjust Argonot Capital' });
+    document.querySelectorAll('[role="dialog"]').forEach(dialog => dialog.setAttribute('inert', ''));
   },
 };
 

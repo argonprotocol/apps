@@ -236,7 +236,7 @@ function startTask() {
   closeOverlay();
   controller.activeGuideId = stepId;
   if (stepId === OperationalStepId.ActivateVault && myVault.createdVault) {
-    basicEmitter.emit('openVaultSettingsOverlay', { fundingAsset: 'ARGN' });
+    basicEmitter.emit('openVaultingArgonCapitalOverlay');
   }
 }
 

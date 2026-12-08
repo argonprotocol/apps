@@ -71,6 +71,8 @@ export default new OperationalFlow<IVaultingFlowContext, IFundingState>(import.m
 
     await flow.waitFor('SetupChecklist.openFundVaultingAccountOverlay()', { timeoutMs: 15_000 });
     await flow.click('SetupChecklist.openFundVaultingAccountOverlay()', { timeoutMs: 15_000 });
+    await flow.waitFor('VaultingArgonCapitalOverlay.funding');
+    await flow.click({ selector: '[data-testid="VaultingArgonCapitalOverlay.funding"] button' });
 
     await flow.run(
       {

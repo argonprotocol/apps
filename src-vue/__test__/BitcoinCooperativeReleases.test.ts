@@ -104,6 +104,9 @@ describe('cooperative release approval with simulated chain observations', () =>
         subscribe: async () => undefined,
         unsubscribe: () => undefined,
       } as unknown as MintingAuthorities,
+      () => {
+        throw new Error('Flexible-asset reads are not used by this fixture.');
+      },
       () => fixture.server,
     );
     vault.data.createdVault = { vaultId: 7 } as NonNullable<typeof vault.data.createdVault>;
@@ -462,6 +465,9 @@ describe('cooperative release approval with simulated chain observations', () =>
           { blockWatch: fixture.blockWatch } as MiningFrames,
           {} as GlobalCouncil,
           {} as MintingAuthorities,
+          () => {
+            throw new Error('Flexible-asset reads are not used by this fixture.');
+          },
         );
         vault.data.createdVault = { vaultId: 7 } as NonNullable<typeof vault.data.createdVault>;
         vault.data.metadata = { id: 7, hdPath: 'vault' } as NonNullable<typeof vault.data.metadata>;
@@ -543,6 +549,9 @@ describe('cooperative release approval with simulated chain observations', () =>
           } as unknown as MiningFrames,
           council,
           { load: async () => undefined } as unknown as MintingAuthorities,
+          () => {
+            throw new Error('Flexible-asset reads are not used by this fixture.');
+          },
           () => fixture.server,
         );
         await operatorDb.vaultsTable.insert({ id: 7, hdPath: 'vault', createdAtBlockHeight: 1, isClosed: false });
@@ -1407,12 +1416,12 @@ async function createFixture(inputSatoshis = 50_000n, historicalSpecVersion = 15
     if (!snapshot) return codecRegistry.createType(type, null);
     return codecRegistry.createType(type, {
       ...snapshot,
+      fundingUtxos: new Map(snapshot.fundingUtxos),
       cosignerGuarantee: {
         basis: { ...snapshot.securitizationBasis, tick: snapshot.securitizationTick },
         guaranteedMicrogons: snapshot.securitizationCoverageMicrogons,
         fundHoldExtensions: snapshot.fundHoldExtensions,
       },
-      fundingUtxos: new Map(snapshot.fundingUtxos),
       obligationId: 1n,
       lockPrice: snapshot.securitizationBasis.microgonsAtTargetPerBtc,
       peggedPrice: snapshot.securitizationBasis.microgonsAtTargetPerBtc,

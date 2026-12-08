@@ -526,6 +526,10 @@ async function loadPurchase() {
     await Promise.all([financials.refreshVaults(eligibleVaultIds.value), argonBonds.refreshBondLots()]);
     if (session !== purchaseSession || !isOpen.value) return;
 
+    if (vaultId.value !== undefined && !eligibleVaults.value.some(vault => vault.vaultId === vaultId.value)) {
+      throw new Error('The selected vault is unavailable for this purchase. Close and choose another vault.');
+    }
+
     const ownedVaultId = myVault.createdVault?.vaultId;
     const upstreamVaultId = config.upstreamOperator?.vaultId;
     const hasOwnedAndUpstreamVaults =
@@ -549,12 +553,12 @@ async function loadPurchase() {
   }
 }
 
-function openOverlay() {
+function openOverlay(options?: { vaultId: number }) {
   vaultingStats.value ??= useVaultingStats();
   void vaultingStats.value.update().catch(error => console.warn('[BondPurchaseOverlay] Unable to load returns', error));
   cleanupPurchase();
   resetPurchase();
-  vaultId.value = undefined;
+  vaultId.value = options?.vaultId;
   isOpen.value = true;
   void loadPurchase();
 }

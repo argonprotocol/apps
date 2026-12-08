@@ -40,19 +40,15 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
     const ownerKey = getChildXpriv(new Uint8Array(64).fill(8), "m/84'/0'/0'/0/0", BitcoinNetwork.Regtest);
     const creation = await submitAndFinalize(
       client,
-      Vault.buildCreateTx(
-        client,
-        {
-          terms: Vault.encodeTerms(client.registry, {
-            bitcoinAnnualPercentRate: new BigNumber(0.05),
-            bitcoinBaseFee: 100n,
-          }),
-          delegateAccountId: null,
-          securitization: 200_000_000n,
-          bitcoinXpubkey: getXpubBytes(getXpubFromXpriv(vaultKey)),
-        },
-        new BigNumber(1),
-      ),
+      Vault.buildCreateTx(client, {
+        terms: Vault.encodeTerms(client.registry, {
+          bitcoinAnnualPercentRate: new BigNumber(0.05),
+          bitcoinBaseFee: 100n,
+        }),
+        delegateAccountId: null,
+        securitization: 200_000_000n,
+        bitcoinXpubkey: getXpubBytes(getXpubFromXpriv(vaultKey)),
+      }),
       signer,
     );
     if (creation.extrinsicError) throw creation.extrinsicError;
