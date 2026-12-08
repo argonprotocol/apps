@@ -322,24 +322,28 @@ describe('server mining activities', () => {
     expect((await activities.snapshot()).capital?.status).toBe('pending');
   });
 
-  it('keeps existing desktop uploads compatible with the writable atomic server rules path', async () => {
-    const { directory } = await open();
-    const originalPath = Path.join(directory, 'biddingRules.json');
-    const writablePath = Path.join(directory, 'bidding/biddingRules.json');
-    const keyPath = Path.join(directory, 'walletMiningBot.json');
-    await writeFile(originalPath, JsonExt.stringify(rules));
-    await writeFile(keyPath, 'synthetic-key-file');
-    const migrate = () => execFileSync('bash', ['server/scripts/prepare_bidding_rules.sh', directory]);
-    migrate();
-    const next = { ...rules, highBidOverride: { frameId: 11, microgonsPerSeat: 5_000_000n } };
-    expect(await atomicWrite(writablePath, JsonExt.stringify(next))).toBe(true);
-    expect(JsonExt.parse(await readFile(originalPath, 'utf8'))).toEqual(next);
-    // The existing SSH uploader uses cat > path, which follows this symlink.
-    execFileSync('sh', ['-c', 'cat > "$1"', 'upload', originalPath], { input: JsonExt.stringify(rules) });
-    expect(JsonExt.parse(await readFile(writablePath, 'utf8'))).toEqual(rules);
-    migrate();
-    expect(await readFile(keyPath, 'utf8')).toBe('synthetic-key-file');
-  });
+  // This exercises the Linux server installer's native symlink behavior.
+  it.runIf(process.platform === 'linux')(
+    'keeps existing desktop uploads compatible with the writable atomic server rules path',
+    async () => {
+      const { directory } = await open();
+      const originalPath = Path.join(directory, 'biddingRules.json');
+      const writablePath = Path.join(directory, 'bidding/biddingRules.json');
+      const keyPath = Path.join(directory, 'walletMiningBot.json');
+      await writeFile(originalPath, JsonExt.stringify(rules));
+      await writeFile(keyPath, 'synthetic-key-file');
+      const migrate = () => execFileSync('bash', ['server/scripts/prepare_bidding_rules.sh', directory]);
+      migrate();
+      const next = { ...rules, highBidOverride: { frameId: 11, microgonsPerSeat: 5_000_000n } };
+      expect(await atomicWrite(writablePath, JsonExt.stringify(next))).toBe(true);
+      expect(JsonExt.parse(await readFile(originalPath, 'utf8'))).toEqual(next);
+      // The existing SSH uploader uses cat > path, which follows this symlink.
+      execFileSync('sh', ['-c', 'cat > "$1"', 'upload', originalPath], { input: JsonExt.stringify(rules) });
+      expect(JsonExt.parse(await readFile(writablePath, 'utf8'))).toEqual(rules);
+      migrate();
+      expect(await readFile(keyPath, 'utf8')).toBe('synthetic-key-file');
+    },
+  );
 
   it('acknowledges the requested goal during a deferred cohort reload and completes through the unchanged retry and chain observer', async () => {
     vi.useFakeTimers();
