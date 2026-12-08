@@ -322,7 +322,7 @@ it.each([
     expected: [{ 11: 1n }, { 22: 1n }],
     firstPaid: 1n,
   },
-])('persists Bitcoin payout attribution for $name through failed writes, retry and restart', async scenario => {
+])('persists Bitcoin payout attribution for $name with a migrated Lock through retry and restart', async scenario => {
   const db = await createTestDb();
   const keys = createMockWalletKeys();
   const owner = keys.defaultArgonAddress;
@@ -338,7 +338,7 @@ it.each([
     author: 'synthetic-author',
     isFinalized: true,
   });
-  // A pre-upgrade Liquid earns immediately in frame 1; the post-upgrade Liquid starts in frame 2.
+  // A migrated Lock Liquid earns immediately in frame 1; the newer Liquid starts in frame 2.
   const indexes = new Map([
     [20, (scenario.frame2 * precision) / 100n],
     [30, (scenario.frame3 * precision) / 100n],
@@ -400,6 +400,9 @@ it.each([
       },
     },
   });
+  first.origin = 'lock-migration';
+  first.ratchets[0].source = 'lock';
+  delete first.ratchets[0].liquidityPromised;
   first.closedAtArgonBlock = 20;
   first.closedAtTick = 20;
   first.closedBlockTime = new Date(block(20).blockTime);

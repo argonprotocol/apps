@@ -142,8 +142,14 @@ async function readBitcoinEarningIntervals({
       if ('liquidityRepaid' in event) {
         next = quantity - event.liquidityRepaid;
       } else {
-        if (event.liquidityPromised === undefined) return;
-        next = event.liquidityPromised;
+        if (event.liquidityPromised !== undefined) {
+          next = event.liquidityPromised;
+        } else if (event.source === 'lock' && event.sourceRatchetIndex === 0) {
+          // Older Lock creation history records its first mint without a promised total.
+          next = event.amountMinted;
+        } else {
+          return;
+        }
       }
       if (next < 0n) return;
       const effective = await earningFrame(event.blockNumber, event.tick);
