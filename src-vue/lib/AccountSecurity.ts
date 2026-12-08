@@ -25,6 +25,7 @@ export interface AuthenticationOptions {
   accessId?: number;
   allowPrompt?: boolean;
   canCancel?: boolean;
+  promptSystemAuthentication?: boolean;
 }
 
 export class AccountAuthenticationError extends Error {
@@ -267,6 +268,7 @@ export class AccountSecurity {
     {
       allowPrompt = true,
       canCancel = true,
+      promptSystemAuthentication = false,
       accessId = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER),
     }: AuthenticationOptions = {},
   ): Promise<T> {
@@ -280,7 +282,7 @@ export class AccountSecurity {
     }
 
     const method = protection.method;
-    if (method === 'passcode' || (method === 'system' && !canCancel)) {
+    if (method === 'passcode' || (method === 'system' && (promptSystemAuthentication || !canCancel))) {
       if (!this.requestAuthentication)
         throw new AccountAuthenticationError('The Account Security prompt is unavailable. Please reopen the app.');
       let result!: T;

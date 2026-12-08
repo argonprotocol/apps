@@ -120,11 +120,6 @@ export default new OperationalFlow<IBitcoinFlowContext, RepaymentState>(import.m
     await flow.waitFor('BitcoinLiquidDetailOverlay', { state: 'missing' });
 
     await flow.run({ flow, liquidId: connection.liquidId }, appStabilizerBuyAndBid);
-    const paydownPanel = { selector: '[data-testid="StabilizerBuyDetailOverlay"] details', index: 0 };
-    await flow.waitFor(paydownPanel);
-    if ((await flow.getAttribute(paydownPanel, 'open')) !== null)
-      throw new Error('Liquid Paydown must be collapsed while bidding is open.');
-
     await flow.click("StabilizerBuyDetailOverlay.emit('liquid', liquid)");
     await flow.waitFor('BitcoinLiquidDetailOverlay');
     await flow.waitFor('StabilizerBuyDetailOverlay', { state: 'missing' });
@@ -218,6 +213,7 @@ export default new OperationalFlow<IBitcoinFlowContext, RepaymentState>(import.m
     await flow.click({ selector: '[data-testid="BitcoinLiquidDetailOverlay"] button[aria-label="Back"]' });
     await flow.waitFor('StabilizerBuyDetailOverlay');
 
+    const paydownPanel = { selector: '[data-testid="StabilizerBuyDetailOverlay"] details', index: 0 };
     if ((await flow.getAttribute(paydownPanel, 'open')) === null)
       throw new Error('The completed Liquid Paydown must show its payout.');
     const payoutText = (await flow.getText(paydownPanel)).replace(/\s+/g, ' ');

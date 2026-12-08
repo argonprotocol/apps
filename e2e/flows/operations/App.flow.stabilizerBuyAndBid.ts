@@ -242,6 +242,11 @@ export default new OperationalFlow<{ flow: IE2EFlowRuntime; liquidId?: number },
           timeoutMessage: 'The submitted reward bid did not reach the finalized native purchase.',
         });
       }
+    } else {
+      const paydownPanel = { selector: '[data-testid="StabilizerBuyDetailOverlay"] details', index: 0 };
+      await flow.waitFor(paydownPanel);
+      if ((await flow.getAttribute(paydownPanel, 'open')) !== null)
+        throw new Error('Liquid Paydown must be collapsed while bidding is open.');
     }
 
     const result = await flow.queryApp(async refs => {
