@@ -195,6 +195,7 @@ export const MiningAccountPreviousHistoryRecordSchema = z.object({
 // ---- Main Schema ---- //
 
 export const ConfigSchema = z.object({
+  experimental: z.object({ addressBook: z.boolean().optional() }),
   version: z.string(),
   ethereumBeaconApiUrl: z.string().optional(),
   ethereumExecutionRpcUrl: z.string().optional(),
@@ -284,6 +285,7 @@ export type IConfigStringified = {
 export type IConnectedVault = z.infer<typeof UpstreamOperatorSchema>;
 
 export interface IConfigDefaults {
+  experimental: () => IConfig['experimental'];
   ethereumBeaconApiUrl: () => IConfig['ethereumBeaconApiUrl'];
   ethereumExecutionRpcUrl: () => IConfig['ethereumExecutionRpcUrl'];
   stabilizerBuyAlert: () => IConfig['stabilizerBuyAlert'];

@@ -52,6 +52,7 @@ type IBasicEmitter = {
   closeAllOverlays: void;
   openStabilizerBuyNotice: Pick<IStabilizerBuyOpportunity, 'key' | 'expiresAt'>;
   openAboutOverlay: void;
+  openAddressBookOverlay: void;
   openSoftwareInfoOverlay: void;
   openJurisdictionOverlay: { setCurrencyKey: ICurrencyKey } | undefined;
   openTroubleshootingOverlay: {

@@ -1,6 +1,8 @@
 import './helpers/mocks.ts';
 import { expect, it, vi } from 'vitest';
 import { Config } from '../lib/Config';
+import { AddressBook } from '../lib/AddressBook.ts';
+import { encodeAddress } from '@polkadot/util-crypto';
 import { AppStartup } from '../lib/AppStartup.ts';
 import type { WalletRecovery } from '../lib/WalletRecovery.ts';
 import type { MainchainClients } from '@argonprotocol/apps-core';
@@ -153,7 +155,31 @@ it('can load config defaults', async () => {
   expect(config.hasConnectedDiscord).toBe(false);
   expect(config.hasActivatedStabilizerBuys).toBe(false);
   expect(config.returnMetric).toBe('RTD');
+  expect(config.experimental).toStrictEqual({});
 });
+
+it.each([{}, { addressBook: true }, { addressBook: false }])(
+  'persists experimental features (%j) across restart',
+  async experimental => {
+    const db = await createTestDb();
+    try {
+      instanceChecks.delete(Config.prototype.constructor);
+      const config = new Config(Promise.resolve(db));
+      await config.load();
+      expect(config.experimental).toStrictEqual({});
+      expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).experimental!)).toStrictEqual({});
+
+      config.experimental = experimental;
+      await config.save();
+      instanceChecks.delete(Config.prototype.constructor);
+      const restarted = new Config(Promise.resolve(db));
+      await restarted.load();
+      expect(restarted.experimental).toStrictEqual(experimental);
+    } finally {
+      await db.close();
+    }
+  },
+);
 
 it('restores return and Stabilizer alert preferences after restart', async () => {
   const db = await createTestDb();
@@ -479,6 +505,7 @@ it.each([
       hasExtensionTreasury: 'true',
       hasExtensionOperations: 'true',
       hasActivatedStabilizerBuys: 'true',
+      experimental: JsonExt.stringify({ addressBook: true }),
       miningSetupStatus: `"${MiningSetupStatus.Finished}"`,
       vaultingSetupStatus: `"${VaultingSetupStatus.Finished}"`,
       onboardingSetupStatus: `"${OnboardingSetupStatus.Finished}"`,
@@ -526,6 +553,7 @@ it.each([
     expect(restoredConfig.hasExtensionTreasury).toBe(true);
     expect(restoredConfig.hasExtensionOperations).toBe(true);
     expect(restoredConfig.hasActivatedStabilizerBuys).toBe(true);
+    expect(restoredConfig.experimental.addressBook).toBe(true);
     expect(restoredConfig.bootstrapDetails).toEqual({
       type: BootstrapType.Public,
       routerHost: 'custom-router',
@@ -562,12 +590,26 @@ it.each([
   }
 });
 
-it('preserves connected Ethereum wallets when recreating the local database', async () => {
+it('preserves contacts and connected Ethereum wallets when recreating the local database', async () => {
   const db = await createTestDb();
   const replacementDb = await createTestDb();
   const pluginSqlLoad = vi.spyOn(PluginSql, 'load').mockResolvedValue(replacementDb.sql);
 
   try {
+    const keys = createTestWallet('//Alice').walletKeys;
+    const contactAddress = encodeAddress(new Uint8Array(32).fill(23));
+    const getContactClient = async () => {
+      throw new Error('Unexpected profile lookup');
+    };
+    const addressBook = new AddressBook(Promise.resolve(db), keys, getContactClient);
+    const miningAddress = encodeAddress(new Uint8Array(32).fill(30));
+    await addressBook.saveContact({
+      name: 'Test Contact',
+      address: contactAddress,
+      miningAddress,
+      upstreamName: 'Example Upstream',
+    });
+    const originalContacts = await db.contactsTable.fetchAll();
     await db.walletsTable.createDefaultEthereum({
       address: '0x1111111111111111111111111111111111111111',
       derivationPath: "m/44'/60'/0'/0'/0'",
@@ -593,6 +635,11 @@ it('preserves connected Ethereum wallets when recreating the local database', as
     await restarter.migrateToFreshLocalDatabase();
 
     expect(await replacementDb.walletsTable.fetchEthereumWallets()).toEqual(originalWallets);
+    const restoredAddressBook = new AddressBook(Promise.resolve(replacementDb), keys, getContactClient);
+    await restoredAddressBook.load();
+    expect(restoredAddressBook.getName(contactAddress)).toBe('Test Contact');
+    expect(restoredAddressBook.getName(miningAddress)).toBe('Test Contact');
+    expect(restoredAddressBook.data.contacts).toEqual(originalContacts);
   } finally {
     pluginSqlLoad.mockRestore();
     await db.close();

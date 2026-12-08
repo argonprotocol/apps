@@ -1,5 +1,8 @@
 import { useEarnings } from '../../src-vue/stores/earnings.ts';
 import * as Vue from 'vue';
+import { AddressBook } from '../../src-vue/lib/AddressBook.ts';
+import type { IContactRecord } from '../../src-vue/lib/db/ContactsTable.ts';
+import { getAddressBook } from '../../src-vue/stores/addressBook.ts';
 import {
   emptyCollectAmounts,
   BondLot,
@@ -97,11 +100,47 @@ export function setupAppScenario({
 }: ScenarioOptions) {
   mocked(subscribeOperationalAccount).mockImplementation(() => new Promise(() => undefined));
   setActivePinia(createPinia());
+  const contacts: IContactRecord[] = [];
   mocked(getDbPromise, { partial: true }).mockReturnValue(
     Promise.resolve({
+      contactsTable: {
+        fetchAll: fn(async () => [...contacts]),
+        save: fn(async (record: IContactRecord, { previousAddress }: { previousAddress?: string } = {}) => {
+          const addresses = [record.address, record.miningAddress].filter(Boolean);
+          if (
+            contacts.some(
+              contact =>
+                contact.address !== previousAddress &&
+                (addresses.includes(contact.address) ||
+                  (contact.miningAddress && addresses.includes(contact.miningAddress))),
+            )
+          )
+            return undefined;
+          const index = contacts.findIndex(contact => contact.address === previousAddress);
+          if (previousAddress && index < 0) return undefined;
+          if (index >= 0) contacts[index] = record;
+          else contacts.push(record);
+          return record;
+        }),
+      },
       bitcoinFissionsTable: { fetchAll: fn(async () => []) },
     }) as unknown as ReturnType<typeof getDbPromise>,
   );
+
+  let addressBook: AddressBook | undefined;
+  mocked(getAddressBook).mockImplementation(() => {
+    if (!addressBook) {
+      addressBook = new AddressBook(
+        getDbPromise(),
+        getWalletKeys(),
+        () => getMainchainClient(false),
+        () => useCertificationController().operationalInvites,
+      );
+      addressBook.data = Vue.reactive(addressBook.data);
+    }
+    if (!addressBook.data.isLoaded) void addressBook.load().catch(() => undefined);
+    return addressBook;
+  });
 
   const certificationDetails = Vue.reactive<NonNullable<IConfig['certificationDetails']>>({
     hasSavedMnemonic: false,
@@ -115,6 +154,7 @@ export function setupAppScenario({
   const config = Vue.reactive({
     isLoaded: true,
     isLoadedPromise: Promise.resolve(),
+    experimental: Config.getDefault('experimental') as IConfig['experimental'],
     selectedTab,
     returnMetric: 'RTD' as IConfig['returnMetric'],
     hasExtensionOperations: true,

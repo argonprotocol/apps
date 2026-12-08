@@ -43,6 +43,7 @@
       <BootingOverlay v-if="startup.startup?.isRecoveringHistory && !startup.bot?.isSyncing" />
       <ServerConnectPanel />
       <WalletOverlay />
+      <AddressBookOverlay />
       <ConnectorDisconnectOverlay />
       <TransactionsOverlay />
       <CrosschainHistoryOverlay />
@@ -98,6 +99,7 @@ import Vaulting from './screens/Vaulting.vue';
 import CrosschainTransfers from './screens/CrosschainTransfers.vue';
 import ServerConnectPanel from './panels/ServerConnectPanel.vue';
 import WalletOverlay from './wallets/WalletOverlay.vue';
+import AddressBookOverlay from './overlays/AddressBookOverlay.vue';
 import ConnectorDisconnectOverlay from './wallets/components/ConnectorDisconnectOverlay.vue';
 import TransactionsOverlay from './overlays/TransactionsOverlay.vue';
 import CrosschainHistoryOverlay from './overlays/CrosschainHistoryOverlay.vue';

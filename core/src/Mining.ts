@@ -374,6 +374,25 @@ export class Mining {
     });
   }
 
+  public static async fetchMiningFundingAccount(
+    address: string,
+    api: ArgonCurrentQueryClient,
+  ): Promise<string | undefined> {
+    const pendingBid = await api.query.miningSlot.pendingBids(address);
+    if (pendingBid) return pendingBid.funding;
+
+    const bids = await api.query.miningSlot.bidsForNextSlotCohort();
+    const bid = bids?.find(bid => bid.accountId === address);
+    if (bid) return bid.externalFundingAccount ?? address;
+
+    const index = await api.query.miningSlot.accountIndexLookup(address);
+    if (!index) return;
+    const [frameId, seatIndex] = index;
+    const cohort = await api.query.miningSlot.minersByCohort(frameId);
+    const seat = cohort?.[seatIndex];
+    if (seat?.accountId === address) return seat.externalFundingAccount ?? address;
+  }
+
   public static async fetchMiningSeatsForAccount(
     managedByAccount: string,
     api: ArgonQueryClient,

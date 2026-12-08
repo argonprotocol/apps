@@ -17,6 +17,7 @@ sb.mock(import('@tauri-apps/api/path'), { spy: true });
 sb.mock(import('@tauri-apps/api/event'), { spy: true });
 sb.mock(import('@tauri-apps/plugin-fs'), { spy: true });
 sb.mock(import('../src-vue/stores/argonBonds.ts'), { spy: true });
+sb.mock(import('../src-vue/stores/addressBook.ts'), { spy: true });
 sb.mock(import('../src-vue/stores/basics.ts'), { spy: true });
 sb.mock(import('../src-vue/stores/bitcoin.ts'), { spy: true });
 sb.mock(import('../src-vue/stores/config.ts'));

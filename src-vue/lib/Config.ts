@@ -70,6 +70,7 @@ export class Config implements IConfig {
     this._dbPromise = dbPromise;
     this._loadedData = {
       version: packageJson.version,
+      experimental: defaults.experimental(),
       showWelcomeOverlay: Config.getDefault(dbFields.showWelcomeOverlay) as IConfig['showWelcomeOverlay'],
       postWelcomeLaunchCount: Config.getDefault(dbFields.postWelcomeLaunchCount) as IConfig['postWelcomeLaunchCount'],
       wasImportedFromLegacy: Config.getDefault(dbFields.wasImportedFromLegacy) as IConfig['wasImportedFromLegacy'],
@@ -123,6 +124,7 @@ export class Config implements IConfig {
     const preserveFields: (keyof IConfig)[] = replacementData
       ? []
       : [
+          'experimental',
           'upstreamOperator',
           'bootstrapDetails',
           'hasExtensionTreasury',
@@ -288,6 +290,13 @@ export class Config implements IConfig {
     }
 
     return this._loadedDeferred.promise;
+  }
+
+  public get experimental(): IConfig['experimental'] {
+    return this.getField('experimental');
+  }
+  public set experimental(value: IConfig['experimental']) {
+    this.setField('experimental', value);
   }
 
   public get walletAccountsHadPreviousLife(): IConfig['walletAccountsHadPreviousLife'] {
@@ -744,6 +753,7 @@ export class Config implements IConfig {
 }
 
 const dbFields = {
+  experimental: 'experimental',
   miningSetupStatus: 'miningSetupStatus',
   vaultingSetupStatus: 'vaultingSetupStatus',
   onboardingSetupStatus: 'onboardingSetupStatus',
@@ -787,6 +797,7 @@ const dbFields = {
 } as const;
 
 const defaults: IConfigDefaults = {
+  experimental: () => ({}),
   miningSetupStatus: () => MiningSetupStatus.None,
   vaultingSetupStatus: () => VaultingSetupStatus.None,
   onboardingSetupStatus: () => OnboardingSetupStatus.None,
