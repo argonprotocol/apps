@@ -44,22 +44,6 @@
           class="text-argon-600/70 flex h-[30px] flex-row items-center gap-x-2 rounded-md border px-3 py-0.5 hover:border-slate-400/50 hover:bg-slate-400/10 focus:outline-none"
           :class="[isOpen ? 'border-slate-400/60 bg-slate-400/10' : 'border-slate-400/50']"
         >
-          <div class="text-argon-600 relative h-5 w-5 opacity-70">
-            <StatusHappy />
-            <Motion
-              :animate="{ opacity: [0, 1, 0] }"
-              :transition="{
-                duration: 3,
-                ease: 'easeInOut',
-                repeat: Infinity,
-                repeatDelay: 4,
-                times: [0, 0.5, 1],
-              }"
-              class="absolute top-0 left-0 h-full w-full"
-            >
-              <StatusSmiling />
-            </Motion>
-          </div>
           {{ status === Status.Funded ? 'Funded' : 'Fully Funded' }}!
         </div>
         <div v-else-if="wallets.isLoaded" class="group cursor-pointer">
@@ -67,9 +51,6 @@
             v-if="status === Status.Underfunded"
             class="inner-button-shadow flex flex-row items-center gap-x-2 rounded-md border border-red-600 bg-red-500 px-4 py-0.5 text-white"
           >
-            <div class="h-4 w-4">
-              <StatusSad />
-            </div>
             Underfunded
           </div>
 
@@ -77,9 +58,6 @@
             v-else-if="status === Status.Overfunded"
             class="inner-button-shadow flex flex-row items-center gap-x-2 rounded-md border border-yellow-600/60 bg-yellow-600/70 px-4 py-0.5 text-white"
           >
-            <div class="h-4 w-4">
-              <StatusNeutral />
-            </div>
             Overfunded
           </div>
         </div>
@@ -165,7 +143,6 @@
             >
               <div v-if="miningStatus === 'Funded'" class="rounded-md bg-slate-400/10 px-6 py-5">
                 <header class="flex flex-row items-center gap-x-1 text-lg font-bold whitespace-nowrap text-slate-600">
-                  <CheckboxIcon class="relative -left-0.5 h-7 w-7" />
                   <span>Your Mining Account Is Fully Funded</span>
                 </header>
                 <p class="mt-px py-1 opacity-80">
@@ -215,7 +192,6 @@
               </div>
               <div v-else-if="miningStatus === 'Underfunded'" class="rounded-md bg-red-100/70 px-4 py-4">
                 <header class="flex flex-row items-center gap-x-2 text-lg font-bold whitespace-nowrap text-red-600">
-                  <StatusSad class="h-5 w-5" />
                   <span>Your Mining Account Is Lacking Funds</span>
                 </header>
                 <p class="mt-px py-1 opacity-80">
@@ -258,7 +234,6 @@
             <template v-if="vaultingStatus !== Status.WaitingForSetup">
               <div v-if="vaultingStatus === 'Funded'" class="rounded-md px-4 py-4">
                 <header class="flex flex-row items-center gap-x-2 text-lg font-bold whitespace-nowrap text-lime-600">
-                  <StatusHappy class="h-5 w-5" />
                   <span>Your Vaulting Account Is Looking Good</span>
                 </header>
                 <p class="mt-px py-1 opacity-80">
@@ -276,7 +251,6 @@
               </div>
               <div v-else-if="vaultingStatus === 'Underfunded'" class="rounded-md bg-red-100/70 px-4 py-4">
                 <header class="flex flex-row items-center gap-x-2 text-lg font-bold whitespace-nowrap text-red-600">
-                  <StatusSad class="h-5 w-5" />
                   <span>Your Vaulting Account Is Lacking Funds</span>
                 </header>
                 <p class="mt-px py-1 opacity-80">
@@ -299,7 +273,6 @@
               </div>
               <div v-else-if="vaultingStatus === 'WaitingForFunding'" class="rounded-md bg-yellow-500/10 px-4 py-4">
                 <header class="flex flex-row items-center gap-x-2 text-lg font-bold whitespace-nowrap text-yellow-600">
-                  <StatusNeutral class="h-5 w-5" />
                   <span>Your Vaulting is Waiting for Funding</span>
                 </header>
                 <p class="mt-px py-1 opacity-80">
@@ -322,7 +295,6 @@
               </div>
               <div v-else-if="vaultingStatus === 'Overfunded'" class="rounded-md bg-yellow-500/10 px-4 py-4">
                 <header class="flex flex-row items-center gap-x-2 text-lg font-bold whitespace-nowrap text-yellow-600">
-                  <StatusNeutral class="h-5 w-5" />
                   <span>Your Vaulting Account Has Excess Funds</span>
                 </header>
                 <p class="mt-px py-1 opacity-80">
@@ -371,11 +343,6 @@ import {
 import { useWallets } from '../stores/wallets.ts';
 import { getConfig } from '../stores/config.ts';
 import { getCurrency } from '../stores/currency.ts';
-import StatusSad from '../assets/status-sad.svg';
-import StatusNeutral from '../assets/status-neutral.svg';
-import StatusHappy from '../assets/status-happy.svg';
-import StatusSmiling from '../assets/status-smiling.svg';
-import CheckboxIcon from '../assets/checkbox.svg';
 import { Motion } from 'motion-v';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import { createNumeralHelpers } from '../lib/numeral.ts';

@@ -158,28 +158,6 @@ export class TreasuryBonds {
     return maximumPurchaseBonds * unitsPerBond;
   }
 
-  public static potentialDailyRevenue(args: {
-    distributableBidPool: bigint;
-    globalActiveBonds: number;
-    myActiveBonds: number;
-    fullTreasuryBondCapacity: number;
-    operatorKeepPct: number;
-  }): bigint {
-    const { distributableBidPool, globalActiveBonds, myActiveBonds, fullTreasuryBondCapacity, operatorKeepPct } = args;
-    if (distributableBidPool <= 0n || fullTreasuryBondCapacity <= 0) return 0n;
-
-    const globalWithoutMe = globalActiveBonds - myActiveBonds;
-    const projectedGlobal = globalWithoutMe + fullTreasuryBondCapacity;
-    if (projectedGlobal <= 0) return 0n;
-
-    const grossRevenue = bigNumberToBigInt(
-      BigNumber(distributableBidPool).multipliedBy(
-        BigNumber(fullTreasuryBondCapacity).dividedBy(BigNumber(projectedGlobal)),
-      ),
-    );
-    return bigNumberToBigInt(BigNumber(grossRevenue).multipliedBy(operatorKeepPct).dividedBy(100));
-  }
-
   public static argonBondPoolEarnings({
     eligibleMicrogons,
     frameCapital,

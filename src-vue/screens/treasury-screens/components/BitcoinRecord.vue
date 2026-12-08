@@ -5,8 +5,7 @@
       v-if="lockSummary.record.isHistoryRecoveryPending"
       :class="isHistoryRecoveryPaused ? 'cursor-default' : 'cursor-wait'"
     >
-      <BitcoinAlertIcon v-if="isHistoryRecoveryPaused" MainIcon />
-      <BitcoinIcon v-else MainIcon class="bitcoin-spin" />
+      <BitcoinIcon v-if="!isHistoryRecoveryPaused" MainIcon class="bitcoin-spin" />
       <div ContentWrapper>
         <div FirstRow>
           <header>{{ satToBtcNm(lockSummary.satoshis).format('0,0.[00000000]') }} of BTC</header>
@@ -47,7 +46,6 @@
     </section>
 
     <section PendingRecord v-else-if="lockSummary.status === BitcoinLockStatus.LockFailed">
-      <BitcoinAlertIcon MainIcon />
       <div ContentWrapper>
         <div FirstRow>
           <header>{{ satToBtcNm(lockSummary.satoshis).format('0,0.[00000000]') }} of BTC Failed to Lock</header>
@@ -209,7 +207,6 @@ import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc.js';
 import { BitcoinLockStatus, IBitcoinLockRecord } from '../../../lib/db/BitcoinLocksTable.ts';
 import BitcoinIcon from '../../../assets/wallets/bitcoin.svg?component';
-import BitcoinAlertIcon from '../../../assets/wallets/bitcoin-alert.svg?component';
 import type { IBitcoinLockSummary } from '../../../interfaces/IBitcoinLockSummary.ts';
 import numeral, { createNumeralHelpers } from '../../../lib/numeral.ts';
 import { getCurrency } from '../../../stores/currency.ts';
