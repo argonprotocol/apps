@@ -45,7 +45,6 @@ type IAccountReviewFlowState = IE2EOperationInspectState<
     hasTreasuryAccess: boolean;
     hasOperationsAccess: boolean;
     configuredServerLoaded: boolean;
-    serverUnavailableVisible: boolean;
     recoveryInProgress: boolean;
     upstreamName?: string;
     upstreamVisible: boolean;
@@ -232,9 +231,8 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
         ? [position.history.bondLotId]
         : [],
     );
-    const [badgeVisible, serverUnavailableVisible, upstreamVisible] = await Promise.all([
+    const [badgeVisible, upstreamVisible] = await Promise.all([
       flow.isVisible({ selector: '[data-read-only]' }).then(result => result.visible),
-      flow.isVisible({ selector: '[data-server-unavailable]' }).then(result => result.visible),
       flow.isVisible({ selector: '[data-upstream-operator]' }).then(result => result.visible),
     ]);
     const expectedDefaultArgonAddress = String(flow.input.expectedDefaultArgonAddress ?? '');
@@ -252,9 +250,7 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
     const hasLoadedIdentity = expectedDefaultArgonAddress
       ? Boolean(appState?.defaultArgonAddress)
       : Boolean(appState?.defaultEthereumAddress);
-    const hasExpectedServerState = expectsConfiguredServer
-      ? appState?.configuredServerLoaded && serverUnavailableVisible
-      : !appState?.configuredServerLoaded && !serverUnavailableVisible;
+    const hasExpectedServerState = appState?.configuredServerLoaded === expectsConfiguredServer;
     const hasExpectedUpstreamState = expectsUpstream
       ? !!appState?.upstreamName && upstreamVisible
       : !appState?.upstreamName && !upstreamVisible;
@@ -379,7 +375,6 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
         hasTreasuryAccess: appState?.hasTreasuryAccess ?? false,
         hasOperationsAccess: appState?.hasOperationsAccess ?? false,
         configuredServerLoaded: appState?.configuredServerLoaded ?? false,
-        serverUnavailableVisible,
         recoveryInProgress: appState?.recoveryInProgress ?? false,
         upstreamName: appState?.upstreamName,
         upstreamVisible,

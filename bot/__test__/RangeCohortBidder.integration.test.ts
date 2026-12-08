@@ -178,18 +178,18 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     try {
       await bidder.start();
       await waitFor(45_000, 'four winning shared-wallet seats', () => bidder.myWinningBids.length === 4);
-      await waitFor(30_000, 'all four high standing maximums', async () => {
-        const standing = await client.query.miningSlot.standingBids.multi(seats.map(seat => seat.address));
-        return standing.every(bid => bid?.max === maximum);
+      const beforeSnapshot = await waitFor(30_000, 'all four finalized high standing maximums', async () => {
+        const hash = await client.rpc.chain.getFinalizedHead();
+        const api = runtimeClient(await client.at(hash));
+        const standing = await api.query.miningSlot.standingBids.multi(seats.map(seat => seat.address));
+        if (standing.every(bid => bid?.max === maximum)) return { hash, api };
       });
       await bidder.stop(false);
-      const before = await client.query.miningSlot.bidsForNextSlotCohort();
+      const before = await beforeSnapshot.api.query.miningSlot.bidsForNextSlotCohort();
       const paid = before.filter(bid => addresses.has(bid.accountId)).reduce((sum, bid) => sum + bid.bid, 0n);
-      const availableBefore = Mining.availableBidBalance(
-        await client.query.system.account(funding.address),
-        client.consts.balances.existentialDeposit,
-      );
-      const stakeBefore = (await client.query.ownership.account(funding.address)).free;
+      const balanceBefore = await beforeSnapshot.api.query.system.account(funding.address);
+      const availableBefore = Mining.availableBidBalance(balanceBefore, client.consts.balances.existentialDeposit);
+      const stakeBefore = (await beforeSnapshot.api.query.ownership.account(funding.address)).free;
       const budget = availableBefore + paid;
       const increment = client.consts.miningSlot.bidIncrements;
       const higherPrice = (budget / 3n / increment) * increment - increment;
@@ -205,23 +205,45 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       const competed = await competition.submit({ useLatestNonce: true, tip: 600_000n });
       await competed.waitForFinalizedBlock;
       expect(competed.extrinsicError).toBeUndefined();
-      const winners = await waitFor(30_000, 'three affordable shared-wallet survivors', async () => {
-        const snapshot = await client.query.miningSlot.bidsForNextSlotCohort();
-        return snapshot.filter(bid => addresses.has(bid.accountId)).length === 3 ? snapshot : undefined;
+      const afterSnapshot = await waitFor(30_000, 'three finalized affordable shared-wallet survivors', async () => {
+        const hash = await client.rpc.chain.getFinalizedHead();
+        const api = runtimeClient(await client.at(hash));
+        const winners = await api.query.miningSlot.bidsForNextSlotCohort();
+        if (winners.filter(bid => addresses.has(bid.accountId)).length === 3) return { hash, api, winners };
       });
+      const { winners, api: afterApi } = afterSnapshot;
       const ours = winners.filter(bid => addresses.has(bid.accountId));
       expect(ours.every(bid => bid.bid > opening)).toBe(true);
       const previousPaid = new Map(before.map(bid => [bid.accountId, bid.bid]));
       const increases = ours.reduce((sum, bid) => sum + bid.bid - previousPaid.get(bid.accountId)!, 0n);
       expect(increases).toBeGreaterThan(availableBefore);
-      const standing = await client.query.miningSlot.standingBids.multi(ours.map(bid => bid.accountId));
+      const standing = await afterApi.query.miningSlot.standingBids.multi(ours.map(bid => bid.accountId));
       expect(standing.every(bid => bid?.max === maximum)).toBe(true);
-      const after = Mining.availableBidBalance(
-        await client.query.system.account(funding.address),
-        client.consts.balances.existentialDeposit,
+      const beforeHeight = (await client.rpc.chain.getHeader(beforeSnapshot.hash)).number.toNumber();
+      const afterHeight = (await client.rpc.chain.getHeader(afterSnapshot.hash)).number.toNumber();
+      let fees = 0n;
+      let dust = 0n;
+      // Repricing can reap a sub-deposit remainder; reconcile actual finalized debits.
+      for (let height = beforeHeight + 1; height <= afterHeight; height += 1) {
+        const api = runtimeClient(await client.at(await client.rpc.chain.getBlockHash(height)));
+        for (const { event } of await api.query.system.events()) {
+          if (
+            event.section === 'transactionPayment' &&
+            event.method === 'TransactionFeePaid' &&
+            event.data.who === funding.address
+          ) {
+            fees += event.data.actualFee;
+          }
+          if (event.section === 'balances' && event.method === 'DustLost' && event.data.account === funding.address) {
+            dust += event.data.amount;
+          }
+        }
+      }
+      const balanceAfter = await afterApi.query.system.account(funding.address);
+      expect(balanceAfter.data.free + ours.reduce((sum, bid) => sum + bid.bid, 0n)).toBe(
+        balanceBefore.data.free + paid - fees - dust,
       );
-      expect(after + ours.reduce((sum, bid) => sum + bid.bid, 0n)).toBe(budget);
-      expect((await client.query.ownership.account(funding.address)).free).toBe(stakeBefore + stake);
+      expect((await afterApi.query.ownership.account(funding.address)).free).toBe(stakeBefore + stake);
       expect(winners).toHaveLength(cohort);
     } finally {
       await bidder.stop(false);
