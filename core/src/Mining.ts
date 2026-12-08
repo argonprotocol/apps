@@ -1,10 +1,11 @@
 import type { ArgonClient, ArgonCurrentQueryClient, ArgonQueryClient, MainchainClients } from './MainchainClients.js';
-import type { LiveQueryRecord } from '@argonprotocol/runtime-client';
-import { bigIntMax, bigIntMin, bigNumberToBigInt, numericToAlpha } from './utils.js';
+import { runtimeClient, type LiveQueryRecord } from '@argonprotocol/runtime-client';
+import { bigIntAbs, bigIntMax, bigIntMin, bigNumberToBigInt, numericToAlpha } from './utils.js';
 import type { IWinningBid } from './interfaces/index.js';
 import { BotActivityType, type IHistoryFile } from './interfaces/IHistoryFile.js';
 import type { IMiningIndex } from './Accountset.ts';
 import { NetworkConfig } from './NetworkConfig.js';
+import type { IMiningFrameDetail } from './interfaces/IMiningFrameDetail.ts';
 
 const MAXIMUM_ARGONOT_PRORATA_PERCENT = 0.8;
 const ARGONOTS_PERCENT_ADJUSTMENT_DAMPER = 1.2;
@@ -21,6 +22,7 @@ export interface IMiningSeat {
 export interface IMiningSeatMiner {
   startingFrameId: number;
   address: string;
+  fundingAddress?: string;
   isOurs: boolean;
   bidAmount: bigint;
   micronotsStaked?: bigint;
@@ -50,6 +52,22 @@ export interface IMiningCohortStats {
   };
 }
 
+export interface IMiningAuctionSnapshot {
+  frameId: number;
+  blockNumber: number;
+  seatCount: number;
+  seatGoal: number;
+  bidIncrement: bigint;
+  minimumBid: bigint;
+  micronotsPerSeat: bigint;
+  availableMinerCount: number;
+  paidBids: bigint[];
+  fundedMicrogons: bigint;
+  protectedMicrogons: bigint;
+  rivalMaximums: bigint[];
+  isBiddingOpen: boolean;
+}
+
 export class Mining {
   public get prunedClientOrArchivePromise(): Promise<ArgonClient> {
     return this.clients.prunedClientPromise ?? this.clients.archiveClientPromise;
@@ -57,13 +75,157 @@ export class Mining {
 
   constructor(public readonly clients: MainchainClients) {}
 
-  public static async usesRangeBidding(client: ArgonCurrentQueryClient, frameId: number): Promise<boolean> {
-    if (!('auctionRulesStartAt' in client.query.miningSlot)) return false;
+  public static projectAuctionSeats({
+    auction,
+    capital,
+    maximumBid,
+    minimumBid,
+    estimatedTransactionFee,
+    submittedMaximum = 0n,
+  }: {
+    auction: IMiningAuctionSnapshot;
+    capital: { microgons: bigint; micronots: bigint };
+    maximumBid: bigint;
+    minimumBid: bigint;
+    estimatedTransactionFee: bigint;
+    submittedMaximum?: bigint;
+  }): {
+    estimatedSeats: number;
+    affordableSeats: number;
+    addSeatBid?: bigint;
+    removeSeatBid?: bigint;
+    fundingShortfall: { microgons: bigint; micronots: bigint };
+  } {
+    const { bidIncrement, paidBids, rivalMaximums } = auction;
+    const availableMiners = auction.availableMinerCount;
+    const maximumSeats = Math.min(auction.seatCount, auction.seatGoal, paidBids.length + availableMiners);
+    const rivals = [...rivalMaximums].sort((a, b) => (a === b ? 0 : a > b ? -1 : 1));
+    const clearingPrices = Array.from({ length: maximumSeats }, (_, index) => {
+      const rival = rivals[auction.seatCount - index - 1];
+      const price = rival === undefined ? 0n : rival + bidIncrement;
+      return ((price + bidIncrement - 1n) / bidIncrement) * bidIncrement;
+    });
+    const openingFloor = ((auction.minimumBid + bidIncrement - 1n) / bidIncrement) * bidIncrement;
+    const openingPrices = clearingPrices.map(price => bigIntMax(openingFloor, price));
+
+    const estimate = (bid: bigint): number => {
+      for (let seats = maximumSeats; seats > 0; seats -= 1) {
+        const price = openingPrices[seats - 1];
+        const existingSeats = paidBids.filter(paid => bigIntMax(paid, bid) >= price).length;
+        const newSeats = bid >= price ? availableMiners : 0;
+        if (existingSeats + newSeats >= seats) return seats;
+      }
+      return 0;
+    };
+
+    const fundingShortfallFor = (seats: number, bid: bigint) => {
+      const openingPrice = openingPrices[seats - 1];
+      const clearingPrice = clearingPrices[seats - 1];
+      const existingCosts = paidBids
+        .filter(paid => bigIntMax(paid, bid) >= clearingPrice)
+        .map(paid => ({
+          paid,
+          price: bigIntMax(paid, clearingPrice, openingFloor),
+          fee: paid < openingFloor ? estimatedTransactionFee : 0n,
+        }));
+      const minimumNewSeats = Math.max(0, seats - existingCosts.length);
+      const shortfallFor = (newSeats: number) => {
+        const retained = seats - newSeats;
+        const preservesOtherBids = newSeats === 0 && openingFloor > 0n;
+        // Admissions also budget retained seats at the opening price; the custom floor applies to both.
+        const retainedPrice = newSeats > 0 ? openingPrice : clearingPrice;
+        const retainedBids = [...existingCosts]
+          .sort((a, b) => {
+            const first = bigIntMax(a.price, retainedPrice) + a.fee - (preservesOtherBids ? a.paid : 0n);
+            const second = bigIntMax(b.price, retainedPrice) + b.fee - (preservesOtherBids ? b.paid : 0n);
+            return first === second ? 0 : first < second ? -1 : 1;
+          })
+          .slice(0, retained);
+        const fees = BigInt(newSeats) * estimatedTransactionFee + retainedBids.reduce((sum, bid) => sum + bid.fee, 0n);
+        const retainedCost = retainedBids.reduce((sum, bid) => sum + bigIntMax(bid.price, retainedPrice), 0n);
+        const needed = BigInt(newSeats) * openingPrice + retainedCost + fees;
+        // Raising paid seats does not refund the escrow of other standing bids.
+        const fundedMicrogons = preservesOtherBids
+          ? retainedBids.reduce((sum, bid) => sum + bid.paid, 0n)
+          : auction.fundedMicrogons;
+        const requiredSpendable = bigIntMax(needed - fundedMicrogons, fees, 0n);
+        return {
+          microgons:
+            requiredSpendable > 0n
+              ? bigIntMax(requiredSpendable + auction.protectedMicrogons - capital.microgons, 0n)
+              : 0n,
+          micronots: bigIntMax(BigInt(newSeats) * auction.micronotsPerSeat - capital.micronots, 0n),
+        };
+      };
+      let fundingShortfall = shortfallFor(minimumNewSeats);
+      if (bid >= openingPrice) {
+        for (let newSeats = minimumNewSeats + 1; newSeats <= Math.min(seats, availableMiners); newSeats += 1) {
+          const shortfall = shortfallFor(newSeats);
+          if (
+            shortfall.microgons < fundingShortfall.microgons ||
+            (shortfall.microgons === fundingShortfall.microgons && shortfall.micronots < fundingShortfall.micronots)
+          )
+            fundingShortfall = shortfall;
+        }
+      }
+      return fundingShortfall;
+    };
+
+    const estimatedSeats = estimate(maximumBid);
+    const fundingShortfall =
+      estimatedSeats > 0 ? fundingShortfallFor(estimatedSeats, maximumBid) : { microgons: 0n, micronots: 0n };
+    // Standing maxima share one wallet budget, including paid escrow. Do not sum rounded per-bid deficits.
+    if (submittedMaximum > auction.fundedMicrogons) {
+      fundingShortfall.microgons = bigIntMax(
+        fundingShortfall.microgons,
+        submittedMaximum - auction.fundedMicrogons + auction.protectedMicrogons - capital.microgons,
+      );
+    }
+    // Automatic pricing uses the cheapest current auction cutoff.
+    const lowBid = auction.minimumBid === 0n ? (openingPrices[0] ?? 0n) : auction.minimumBid;
+    let affordableSeats = Math.min(estimatedSeats, estimate(lowBid));
+    while (affordableSeats > 0) {
+      const shortfall = fundingShortfallFor(affordableSeats, lowBid);
+      if (shortfall.microgons === 0n && shortfall.micronots === 0n) break;
+      affordableSeats -= 1;
+    }
+    if (!auction.isBiddingOpen) return { estimatedSeats, affordableSeats, fundingShortfall };
+    const floor = ((minimumBid + bidIncrement - 1n) / bidIncrement) * bidIncrement;
+    const candidates = new Set([floor, ...openingPrices, ...openingPrices.map(price => price - bidIncrement)]);
+    let addSeatBid: bigint | undefined;
+    let removeSeatBid: bigint | undefined;
+    for (const bid of candidates) {
+      if (bid < floor) continue;
+      const seats = estimate(bid);
+      if (
+        seats > estimatedSeats &&
+        (addSeatBid === undefined || bigIntAbs(bid - maximumBid) < bigIntAbs(addSeatBid - maximumBid))
+      )
+        addSeatBid = bid;
+      if (
+        seats < estimatedSeats &&
+        (removeSeatBid === undefined || bigIntAbs(bid - maximumBid) < bigIntAbs(removeSeatBid - maximumBid))
+      )
+        removeSeatBid = bid;
+    }
+    return { estimatedSeats, affordableSeats, addSeatBid, removeSeatBid, fundingShortfall };
+  }
+
+  public static async assertRangeBidding(client: ArgonCurrentQueryClient, frameId: number): Promise<void> {
+    const constants = client.consts?.miningSlot;
+    if (!constants || !('sharedBidBudgetVersion' in constants) || constants.sharedBidBudgetVersion !== 1) {
+      throw new Error('Mining requires shared bid budgets. Upgrade the connected node before bidding.');
+    }
+
+    if (!('auctionRulesStartAt' in client.query.miningSlot)) {
+      throw new Error('Mining requires a runtime with range bidding. Upgrade the connected node before bidding.');
+    }
 
     const firstRangeFrame = await client.query.miningSlot.auctionRulesStartAt();
     if (firstRangeFrame === null) throw new Error('Mining auction activation is unavailable');
-
-    return frameId >= firstRangeFrame;
+    if (frameId < firstRangeFrame) {
+      throw new Error(`Range bidding activates at frame ${firstRangeFrame}. Wait until that auction before bidding.`);
+    }
   }
 
   public static createBidTx(
@@ -80,42 +242,108 @@ export class Mining {
     return client.tx.miningSlot.bid(bidAmount, keys, address, frameId ?? null, maxHash ?? null);
   }
 
-  public static async fetchBidMaxima(
-    client: ArgonCurrentQueryClient,
-    bids: NonNullable<LiveQueryRecord<'miningSlot', 'bidsForNextSlotCohort'>>,
-  ) {
+  public static async fetchAuctionFunding({
+    client,
+    bids,
+    fundingAccountId,
+  }: {
+    client: ArgonCurrentQueryClient;
+    bids: NonNullable<LiveQueryRecord<'miningSlot', 'bidsForNextSlotCohort'>>;
+    fundingAccountId: string;
+  }) {
     const standingBids = await client.query.miningSlot.standingBids.multi(bids.map(bid => bid.accountId));
     if (!standingBids) throw new Error('Standing mining bids are unavailable');
 
-    const funders = [...new Set(bids.map(bid => bid.externalFundingAccount ?? bid.accountId))];
+    const funders = [...new Set([fundingAccountId, ...bids.map(bid => bid.externalFundingAccount ?? bid.accountId)])];
     const accounts = await client.query.system.account.multi(funders);
-    const available = new Map<string, bigint>();
+    const walletBudgets = new Map<string, bigint>();
+    const protectedBalances = new Map<string, bigint>();
     for (const [index, account] of accounts.entries()) {
-      available.set(funders[index], this.availableBidBalance(account, client.consts.balances.existentialDeposit));
+      const spendable = this.availableBidBalance(account, client.consts.balances.existentialDeposit);
+      walletBudgets.set(funders[index], spendable);
+      // Publish the full reserve, including any portion a future top-up must supply.
+      protectedBalances.set(
+        funders[index],
+        bigIntMax(
+          account.data.frozen - account.data.reserved,
+          account.providers <= 1 ? client.consts.balances.existentialDeposit : 0n,
+          0n,
+        ),
+      );
     }
 
-    const offers = bids.map((bid, index) => ({ bid, standing: standingBids[index], index }));
-    offers.sort((a, b) => {
-      const blockOrder = (a.standing?.submittedAt ?? 0) - (b.standing?.submittedAt ?? 0);
-      if (blockOrder !== 0) return blockOrder;
-      return (a.standing?.position ?? a.index) - (b.standing?.position ?? b.index);
-    });
+    const offers = bids.map((bid, index) => ({ bid, standing: standingBids[index] }));
 
     const increment = client.consts.miningSlot.bidIncrements;
     const maxima = new Map<string, { maxMicrogons: bigint; fundedMaxMicrogons: bigint }>();
 
-    // Match funded_standing_offers: shared wallets fund older commitments first.
-    for (const { bid, standing } of offers) {
+    for (const { bid } of offers) {
       const funder = bid.externalFundingAccount ?? bid.accountId;
-      const free = available.get(funder)!;
-      const maxMicrogons = standing?.max ?? bid.bid;
-      const extra = bigIntMin(bigIntMax(maxMicrogons - bid.bid, 0n), (free / increment) * increment);
-
-      maxima.set(bid.accountId, { maxMicrogons, fundedMaxMicrogons: bid.bid + extra });
-      available.set(funder, free - extra);
+      walletBudgets.set(funder, walletBudgets.get(funder)! + bid.bid);
     }
 
-    return maxima;
+    for (const { bid, standing } of offers) {
+      const funder = bid.externalFundingAccount ?? bid.accountId;
+      const maxMicrogons = standing?.max ?? bid.bid;
+      const funded = bigIntMin(maxMicrogons, walletBudgets.get(funder)!);
+      maxima.set(bid.accountId, { maxMicrogons, fundedMaxMicrogons: funded - (funded % increment) });
+    }
+
+    const walletDemand = funders.map(fundingAddress => ({
+      fundingAddress,
+      maxima: Mining.calculateWalletBidDemand({
+        bids: offers
+          .filter(({ bid }) => (bid.externalFundingAccount ?? bid.accountId) === fundingAddress)
+          .map(({ bid, standing }) => ({
+            bid: bigIntMax(bid.bid, standing?.bid ?? bid.bid),
+            max: standing?.max ?? bid.bid,
+          })),
+        balance: walletBudgets.get(fundingAddress)!,
+        increment,
+      }),
+    }));
+    return { maxima, walletDemand, protectedBalances, fundingAccount: accounts[0] };
+  }
+
+  public static calculateWalletBidDemand({
+    bids,
+    balance,
+    increment,
+  }: {
+    bids: readonly Pick<NonNullable<LiveQueryRecord<'miningSlot', 'standingBids'>>, 'bid' | 'max'>[];
+    balance: bigint;
+    increment: bigint;
+  }): bigint[] {
+    const byMaximum = [...bids].sort((a, b) => (a.max === b.max ? 0 : a.max > b.max ? -1 : 1));
+    const active: bigint[] = [];
+    const limits: bigint[] = [];
+    let next = 0;
+    while (next < byMaximum.length) {
+      const maximum = byMaximum[next].max;
+      while (next < byMaximum.length && byMaximum[next].max === maximum) {
+        const floor = byMaximum[next].bid;
+        const position = active.findIndex(value => value > floor);
+        active.splice(position < 0 ? active.length : position, 0, floor);
+        next += 1;
+      }
+      const sums = [0n];
+      let leveled = 0;
+      for (const [index, floor] of active.entries()) {
+        const total = sums[index] + floor;
+        if (total > balance) break;
+        sums.push(total);
+        if (leveled === index) leveled += 1;
+        let price = (balance - (total - sums[leveled])) / BigInt(leveled);
+        while (price < active[leveled - 1]) {
+          leveled -= 1;
+          price = (balance - (total - sums[leveled])) / BigInt(leveled);
+        }
+        price = bigIntMin(price, maximum);
+        price -= price % increment;
+        limits[index] = bigIntMax(limits[index] ?? 0n, price);
+      }
+    }
+    return limits;
   }
 
   public static availableBidBalance(account: LiveQueryRecord<'system', 'account'>, existentialDeposit: bigint): bigint {
@@ -238,12 +466,20 @@ export class Mining {
     return await Mining.fetchMiningSeats(managedByAccount, client);
   }
 
-  public static async fetchMiningSeats(managedByAccount: string, api: ArgonQueryClient): Promise<IMiningSlot[]> {
+  public static async fetchMiningSeats(
+    managedByAccount: string,
+    api: ArgonQueryClient,
+    auction?: {
+      bids: NonNullable<LiveQueryRecord<'miningSlot', 'bidsForNextSlotCohort'>>;
+      nextCohortSize: number;
+      nextFrameId: number;
+    },
+  ): Promise<IMiningSlot[]> {
     const [cohorts, bidsForNextSlotCohort, nextCohortSize, nextFrameId] = await Promise.all([
       api.query.miningSlot.minersByCohort.entries(),
-      api.query.miningSlot.bidsForNextSlotCohort(),
-      api.query.miningSlot.nextCohortSize(),
-      api.query.miningSlot.nextFrameId(),
+      auction?.bids ?? api.query.miningSlot.bidsForNextSlotCohort(),
+      auction?.nextCohortSize ?? api.query.miningSlot.nextCohortSize(),
+      auction?.nextFrameId ?? api.query.miningSlot.nextFrameId(),
     ]);
     if (!cohorts || !bidsForNextSlotCohort || nextCohortSize === null || nextFrameId === null) return [];
 
@@ -273,6 +509,7 @@ export class Mining {
       const seats: IMiningSeat[] = [];
       for (const [index, member] of cohort.entries()) {
         const address = member.accountId;
+        const fundingAddress = member.externalFundingAccount ?? address;
         const isOurs = member.externalFundingAccount === managedByAccount;
         const bidAmount = member.bid;
         const micronotsStaked = member.argonots;
@@ -281,7 +518,7 @@ export class Mining {
           id,
           index,
           slotId,
-          miner: { startingFrameId, address, isOurs, bidAmount, micronotsStaked },
+          miner: { startingFrameId, address, fundingAddress, isOurs, bidAmount, micronotsStaked },
           bid: null,
         });
       }
@@ -352,26 +589,61 @@ export class Mining {
 
   public static async fetchWinningBids(
     api: ArgonQueryClient,
-  ): Promise<(IWinningBid & { managedByAddress?: string; micronotsStakedPerSeat: bigint })[]> {
+  ): Promise<(IWinningBid & { micronotsStakedPerSeat: bigint })[]> {
     const nextCohort = await api.query.miningSlot.bidsForNextSlotCohort();
-    return (nextCohort ?? []).map((c, i) => {
-      const address = c.accountId;
-      const subAccountIndex = undefined;
-      const lastBidAtTick = c.bidAtTick;
-      const bidPosition = i;
-      const microgonsPerSeat = c.bid;
-      const micronotsStakedPerSeat = c.argonots;
-      const managedByAddress = c.externalFundingAccount ?? undefined;
-      return {
-        address,
-        subAccountIndex,
-        lastBidAtTick,
-        bidPosition,
-        microgonsPerSeat,
-        micronotsStakedPerSeat,
-        managedByAddress,
-      };
-    });
+    return Mining.toWinningBids(nextCohort ?? []);
+  }
+
+  public async fetchCurrentFrameDetail({
+    frameId,
+    fundingAccountId,
+    blockHash,
+    winningBids,
+  }: {
+    frameId: number;
+    fundingAccountId: string;
+    blockHash: string;
+    winningBids?: IMiningFrameDetail['winningBids'];
+  }): Promise<IMiningFrameDetail> {
+    const client = await this.prunedClientOrArchivePromise;
+    const api = runtimeClient(await client.at(blockHash));
+    const [nextFrameId, nextCohortSize, bids, bidCounts, tick, remainingTicks, miningConfig] = await api.queryMulti([
+      api.query.miningSlot.nextFrameId,
+      api.query.miningSlot.nextCohortSize,
+      api.query.miningSlot.bidsForNextSlotCohort,
+      api.query.miningSlot.historicalBidsPerSlot,
+      api.query.ticks.currentTick,
+      api.query.miningSlot.frameRewardTicksRemaining,
+      api.query.miningSlot.miningConfig,
+    ]);
+    if (nextFrameId !== frameId + 1) {
+      throw new Error('The auction frame has changed. Refresh to load its current bid range.');
+    }
+    if (!bids || nextCohortSize === null) throw new Error('Mining auction data is unavailable. Refresh to try again.');
+    const [slots, funding] = await Promise.all([
+      Mining.fetchMiningSeats(fundingAccountId, api, { bids, nextCohortSize, nextFrameId }),
+      !winningBids && bids.length ? Mining.fetchAuctionFunding({ client: api, bids, fundingAccountId }) : undefined,
+    ]);
+    if (!winningBids) {
+      winningBids = Mining.toWinningBids(bids);
+      if (funding) {
+        const { maxima } = funding;
+        winningBids = winningBids.map(bid => ({
+          ...bid,
+          maxMicrogonsPerSeat: maxima.get(bid.address)!.maxMicrogons,
+          fundedMaxMicrogonsPerSeat: maxima.get(bid.address)!.fundedMaxMicrogons,
+        }));
+      }
+    }
+
+    return {
+      frameId,
+      totalBidCount: bidCounts[0]?.bidsCount ?? 0,
+      auctionSeatCount: nextCohortSize,
+      expectedAuctionCloseTick: tick + remainingTicks - miningConfig.ticksBeforeBidEndForVrfClose,
+      winningBids,
+      slots,
+    };
   }
 
   public static async fetchMiningFundingAccount(
@@ -678,6 +950,22 @@ export class Mining {
     }
 
     return cohorts;
+  }
+
+  private static toWinningBids(
+    bids: readonly Pick<
+      NonNullable<LiveQueryRecord<'miningSlot', 'bidsForNextSlotCohort'>>[number],
+      'accountId' | 'externalFundingAccount' | 'bid' | 'argonots' | 'bidAtTick'
+    >[],
+  ): IMiningFrameDetail['winningBids'] {
+    return bids.map((bid, bidPosition) => ({
+      address: bid.accountId,
+      fundingAddress: bid.externalFundingAccount ?? bid.accountId,
+      bidPosition,
+      lastBidAtTick: bid.bidAtTick,
+      microgonsPerSeat: bid.bid,
+      micronotsStakedPerSeat: bid.argonots,
+    }));
   }
 }
 

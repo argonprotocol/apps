@@ -1,7 +1,7 @@
 <!-- prettier-ignore -->
 <template>
   <div data-testid="MiningStartingBot" class="flex flex-col h-full w-full">
-    <div class="grow relative bg-white rounded border border-[#CCCEDA] shadow text-center m-3 overflow-hidden">
+    <div class="grow relative bg-white rounded border border-[#CCCEDA] shadow text-center overflow-hidden">
       <div
         v-if="!bot.isBroken"
         class="relative mx-auto inline-block w-6/10 h-full"

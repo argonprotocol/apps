@@ -14,6 +14,7 @@ export interface IDashboardGlobalStats {
 
 export interface IDashboardFrameStats {
   id: number;
+  isProcessed: boolean;
   date: string;
   firstTick: number;
   allMinersCount: number;
@@ -28,9 +29,11 @@ export interface IDashboardFrameStats {
   microgonFeesCollectedTotal: bigint;
   microgonValueOfRewards: bigint;
   progress: number;
+  tdr?: number;
+  apy?: number;
   profit: number;
   profitPct: number;
-  score: number;
+  earningsToDateMicrogons: bigint | null;
   expected: IDashboardExpectedStats;
 }
 

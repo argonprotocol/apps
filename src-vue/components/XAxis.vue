@@ -2,7 +2,7 @@
 <template>
   <div class="X-AXIS COMPONENT text-sm text-slate-400 border-t border-slate-300 select-none">
     <ul Dates class="flex flex-row justify-around pt-0.5 text-center whitespace-nowrap mb-1">
-      <li v-for="month in months" :key="month" class="border-l border-slate-300" :style="`width: ${lengthWidth}%`">
+      <li v-for="month in months" :key="month" class="border-l border-slate-300" :style="{ width: `${100 / monthCount}%` }">
         {{ month }}
       </li>
     </ul>
@@ -15,26 +15,19 @@ import utc from 'dayjs/plugin/utc';
 
 dayjs.extend(utc);
 
-const currentMonthIndex = dayjs.utc().month(); // Returns 0-11 (0 = January, 11 = December)
-const months = Array.from({ length: 12 }, (_, i) => {
-  const monthIndex = (currentMonthIndex + i - 10) % 12;
-  return getMonthAbbr(monthIndex < 0 ? monthIndex + 12 : monthIndex);
-});
-
 export const startDate = dayjs.utc().subtract(11, 'month').startOf('month');
-export const endDate = dayjs.utc().add(1, 'month').endOf('month');
-
-function getMonthAbbr(index: number): string {
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return months[index];
-}
+export const endDate = dayjs.utc().endOf('month');
 </script>
 
 <script setup lang="ts">
 import * as Vue from 'vue';
 
-let lengths = 12;
-let lengthWidth = 100 / lengths;
+const props = withDefaults(defineProps<{ startDate?: dayjs.Dayjs; monthCount?: number }>(), { monthCount: 12 });
+const months = Vue.computed(() =>
+  Array.from({ length: props.monthCount }, (_, index) =>
+    (props.startDate ?? startDate).add(index, 'month').format('MMM'),
+  ),
+);
 </script>
 
 <style lang="scss">

@@ -5,13 +5,14 @@
     <SetupInstalling v-else-if="config.miningSetupStatus === MiningSetupStatus.Installing" />
     <SetupChecklist v-else-if="config.miningSetupStatus === MiningSetupStatus.Checklist || (config.miningSetupStatus === MiningSetupStatus.Finished && !config.serverDetails.ipAddress)" />
     <template v-else-if="config.miningSetupStatus === MiningSetupStatus.Finished">
-      <Dashboard v-if="config.hasMiningSeats && (bot.isReady || config.isServerInstalling)" />
-      <StartingBot v-else-if="!bot.isReady" />
-      <FirstAuction v-else />
+      <Dashboard v-if="bot.isReady || config.isServerInstalling" />
+      <StartingBot v-else />
     </template>
     <SyncingOverlay v-if="bot.isSyncing" />
-    <BiddingBotOverlay :isOpen="isBiddingBotOpen" @close="isBiddingBotOpen = false" />
-    <ActiveSeatsOverlay :isOpen="isActiveSeatsOpen" @close="isActiveSeatsOpen = false" />
+    <MiningCapitalOverlay :isOpen="isCapitalOpen" @close="isCapitalOpen = false" />
+    <MiningGoalsOverlay v-if="isGoalsOpen" :isOpen="true" @close="isGoalsOpen = false" />
+    <WinningBidsOverlay :isOpen="isWinningBidsOpen" @close="isWinningBidsOpen = false" />
+    <MiningSeatsOverlay :isOpen="isSeatsOpen" :initialView="seatsView" @close="isSeatsOpen = false" />
   </div>
 </template>
 
@@ -20,12 +21,13 @@ import * as Vue from 'vue';
 import BlankSlate from './mining-screen/BlankSlate.vue';
 import SetupChecklist from './mining-screen/SetupChecklist.vue';
 import SetupInstalling from './mining-screen/SetupInstalling.vue';
-import FirstAuction from './mining-screen/FirstAuction.vue';
 import Dashboard from './mining-screen/Dashboard.vue';
 import StartingBot from './mining-screen/StartingBot.vue';
 import SyncingOverlay from '../overlays/SyncingOverlay.vue';
-import ActiveSeatsOverlay from '../overlays/mining/ActiveSeatsOverlay.vue';
-import BiddingBotOverlay from '../overlays/mining/BiddingBotOverlay.vue';
+import MiningSeatsOverlay from '../overlays/mining/MiningSeatsOverlay.vue';
+import MiningCapitalOverlay from '../overlays/mining/MiningCapitalOverlay.vue';
+import MiningGoalsOverlay from '../overlays/mining/MiningGoalsOverlay.vue';
+import WinningBidsOverlay from '../overlays/mining/WinningBidsOverlay.vue';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import { getConfig } from '../stores/config.ts';
 import { getBot } from '../stores/startup.ts';
@@ -33,22 +35,38 @@ import { MiningSetupStatus } from '../interfaces/IConfig.ts';
 
 const config = getConfig();
 const bot = getBot();
-const isBiddingBotOpen = Vue.ref(false);
-const isActiveSeatsOpen = Vue.ref(false);
+const isCapitalOpen = Vue.ref(false);
+const isGoalsOpen = Vue.ref(false);
+const isWinningBidsOpen = Vue.ref(false);
+const isSeatsOpen = Vue.ref(false);
+const seatsView = Vue.ref<'working' | 'completed'>('working');
 
-function openBiddingBot() {
-  isBiddingBotOpen.value = true;
+function openCapital() {
+  isCapitalOpen.value = true;
 }
 
-function openActiveSeats() {
-  isActiveSeatsOpen.value = true;
+function openGoals() {
+  isGoalsOpen.value = true;
 }
 
-basicEmitter.on('openMiningBiddingBotOverlay', openBiddingBot);
-basicEmitter.on('openMiningActiveSeatsOverlay', openActiveSeats);
+function openSeats(view: 'working' | 'completed' = 'working') {
+  seatsView.value = view;
+  isSeatsOpen.value = true;
+}
+
+function openWinningBids() {
+  isWinningBidsOpen.value = true;
+}
+
+basicEmitter.on('openMiningCapitalOverlay', openCapital);
+basicEmitter.on('openMiningGoalsOverlay', openGoals);
+basicEmitter.on('openMiningSeatsOverlay', openSeats);
+basicEmitter.on('openMiningWinningBidsOverlay', openWinningBids);
 
 Vue.onBeforeUnmount(() => {
-  basicEmitter.off('openMiningBiddingBotOverlay', openBiddingBot);
-  basicEmitter.off('openMiningActiveSeatsOverlay', openActiveSeats);
+  basicEmitter.off('openMiningCapitalOverlay', openCapital);
+  basicEmitter.off('openMiningGoalsOverlay', openGoals);
+  basicEmitter.off('openMiningSeatsOverlay', openSeats);
+  basicEmitter.off('openMiningWinningBidsOverlay', openWinningBids);
 });
 </script>

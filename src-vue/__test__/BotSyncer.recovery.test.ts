@@ -46,6 +46,7 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     setServerSyncProgress: vi.fn(),
     setDbSyncProgress: vi.fn(),
     setDbHistoryError: vi.fn(),
+    setServerError: vi.fn(),
     setBotState: vi.fn(),
   };
   const state = {
@@ -57,7 +58,9 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     oldestFrameIdToSync: 12,
     botLastActiveBlockNumber: 1_400,
     currentAuctionMicronotsPerSeat: 20n,
-    winningBids: [{ address: 'live-bid', subAccountIndex: 0, microgonsPerSeat: 42n }],
+    winningBids: [
+      { address: 'live-bid', fundingAddress: 'synthetic-funder', subAccountIndex: 0, microgonsPerSeat: 42n },
+    ],
   } as IBotState;
   let filesAreAvailable = false;
   let currentFrameMicrogons = 140n;
@@ -105,6 +108,7 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     config,
     { isLoadedPromise: Promise.resolve(), microgonsPer: { ARGNOT: 2_000_000n } } as Currency,
     miningFrames,
+    { mining, bot: { getClient: () => syncer.getClient() }, managedByAccount: '5SyntheticMiningBot' },
   );
   try {
     await syncer['updateBotState']({ ...state, isSyncing: true, hasMiningSeats: false, hasMiningBids: false });
@@ -281,6 +285,7 @@ it.each([0, 12])('retries failed history discovery starting at frame %s', async 
     setServerSyncProgress: vi.fn(),
     setDbSyncProgress: vi.fn(),
     setDbHistoryError: vi.fn(),
+    setServerError: vi.fn(),
   };
   const syncer = new BotSyncer(
     config,
@@ -349,6 +354,7 @@ it('retries an older incomplete frame without showing routine frame rollover as 
     setServerSyncProgress: vi.fn(),
     setDbSyncProgress: vi.fn(),
     setDbHistoryError: vi.fn(),
+    setServerError: vi.fn(),
     setBotState: vi.fn(),
   };
   const syncer = new BotSyncer(
@@ -430,6 +436,7 @@ it('repairs prematurely completed imports and replaces provisional fork earnings
     setServerSyncProgress: vi.fn(),
     setDbSyncProgress: vi.fn(),
     setDbHistoryError: vi.fn(),
+    setServerError: vi.fn(),
     setBotState: vi.fn(),
   };
   const state = {

@@ -17,8 +17,13 @@ export interface IBidsFile extends ILastModifiedAt {
 
 export interface IWinningBid {
   address: string;
+  // Older bot snapshots omit funding identity.
+  fundingAddress?: string;
   subAccountIndex?: number;
   lastBidAtTick?: number;
   bidPosition?: number;
   microgonsPerSeat?: bigint;
+  // The standing maximum, independent of wallet funding. Older bot snapshots omit it.
+  maxMicrogonsPerSeat?: bigint;
+  fundedMaxMicrogonsPerSeat?: bigint;
 }

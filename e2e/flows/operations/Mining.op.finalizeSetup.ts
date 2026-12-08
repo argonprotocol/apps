@@ -7,7 +7,6 @@ import miningFundWallet from './Mining.op.fundWallet.ts';
 
 type IFinalizeSetupUiState = {
   dashboardVisible: boolean;
-  firstAuctionVisible: boolean;
   startingBotVisible: boolean;
   launchBotVisible: boolean;
   launchBotEnabled: boolean;
@@ -19,7 +18,6 @@ type IFinalizeSetupUiState = {
 
 interface IFinalizeSetupState extends IE2EOperationInspectState<Record<string, never>, IFinalizeSetupUiState> {
   dashboardVisible: boolean;
-  firstAuctionVisible: boolean;
   startingBotVisible: boolean;
   launchBotVisible: boolean;
   launchBotEnabled: boolean;
@@ -37,9 +35,8 @@ const SERVER_INSTALL_READY_TIMEOUT_MS = 15 * 60_000;
 
 export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.meta, {
   async inspect({ flow, flowName }) {
-    const [dashboard, firstAuction, startingBot, launchBot, installProgress, setupInstalling] = await Promise.all([
+    const [dashboard, startingBot, launchBot, installProgress, setupInstalling] = await Promise.all([
       flow.isVisible('MiningDashboard'),
-      flow.isVisible('FirstAuction'),
       flow.isVisible('MiningStartingBot'),
       flow.isVisible('SetupChecklist.launchMiningBot()'),
       flow.isVisible({ selector: '.InstallProgress' }),
@@ -49,21 +46,20 @@ export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.met
 
     if (!dashboard.visible) {
       let operationState: 'complete' | 'runnable' | 'processing' = 'processing';
-      if (launchBot.visible || installingVisible || startingBot.visible || firstAuction.visible) {
+      if (launchBot.visible || installingVisible || startingBot.visible) {
         operationState = 'runnable';
       }
 
       const blockers: string[] = [];
-      if (!launchBot.visible && !installingVisible && !startingBot.visible && !firstAuction.visible) {
+      if (!launchBot.visible && !installingVisible && !startingBot.visible) {
         blockers.push('Launch Mining Bot button is not visible.');
-      } else if (!launchBot.enabled && !installingVisible && !startingBot.visible && !firstAuction.visible) {
+      } else if (!launchBot.enabled && !installingVisible && !startingBot.visible) {
         blockers.push('Launch Mining Bot button is disabled.');
       }
       return {
         chainState: {},
         uiState: {
           dashboardVisible: false,
-          firstAuctionVisible: firstAuction.visible,
           startingBotVisible: startingBot.visible,
           launchBotVisible: launchBot.visible,
           launchBotEnabled: launchBot.enabled,
@@ -74,7 +70,6 @@ export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.met
         },
         state: operationState,
         dashboardVisible: false,
-        firstAuctionVisible: firstAuction.visible,
         startingBotVisible: startingBot.visible,
         launchBotVisible: launchBot.visible,
         launchBotEnabled: launchBot.enabled,
@@ -93,7 +88,6 @@ export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.met
       chainState: {},
       uiState: {
         dashboardVisible: true,
-        firstAuctionVisible: firstAuction.visible,
         startingBotVisible: startingBot.visible,
         launchBotVisible: launchBot.visible,
         launchBotEnabled: launchBot.enabled,
@@ -104,7 +98,6 @@ export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.met
       },
       state: totalBlocksMined != null && totalBlocksMined > 0 ? 'complete' : 'runnable',
       dashboardVisible: true,
-      firstAuctionVisible: firstAuction.visible,
       startingBotVisible: startingBot.visible,
       launchBotVisible: launchBot.visible,
       launchBotEnabled: launchBot.enabled,
@@ -118,7 +111,7 @@ export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.met
   },
   async run({ flow, flowName }, state) {
     console.info(
-      `[E2E] ${flowName}: finalizeSetup start dashboard=${state.dashboardVisible} firstAuction=${state.firstAuctionVisible} startingBot=${state.startingBotVisible} launchVisible=${state.launchBotVisible} launchEnabled=${state.launchBotEnabled} installing=${state.installingVisible}`,
+      `[E2E] ${flowName}: finalizeSetup start dashboard=${state.dashboardVisible} startingBot=${state.startingBotVisible} launchVisible=${state.launchBotVisible} launchEnabled=${state.launchBotEnabled} installing=${state.installingVisible}`,
     );
 
     if (state.dashboardVisible && state.totalBlocksMined != null && state.totalBlocksMined > 0) {
@@ -131,7 +124,7 @@ export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.met
       return;
     }
 
-    if (state.firstAuctionVisible || state.startingBotVisible) {
+    if (state.startingBotVisible) {
       console.info(`[E2E] ${flowName}: finalizeSetup detected post-launch mining state; waiting for dashboard`);
       await waitForPostLaunchReadyState(flow, flowName);
       return;
@@ -150,14 +143,13 @@ export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.met
       await waitForServerInstallToReachLaunchableState(flow, flowName);
     }
 
-    const [dashboardBeforeLaunch, firstAuctionBeforeLaunch, startingBotBeforeLaunch, launchBotBeforeLaunch] =
-      await Promise.all([
-        flow.isVisible('MiningDashboard'),
-        flow.isVisible('FirstAuction'),
-        flow.isVisible('MiningStartingBot'),
-        flow.isVisible('SetupChecklist.launchMiningBot()'),
-      ]);
-    if (dashboardBeforeLaunch.visible || firstAuctionBeforeLaunch.visible) {
+    const [dashboardBeforeLaunch, startingBotBeforeLaunch, launchBotBeforeLaunch] = await Promise.all([
+      flow.isVisible('MiningDashboard'),
+      flow.isVisible('MiningStartingBot'),
+      flow.isVisible('SetupChecklist.launchMiningBot()'),
+    ]);
+    if (dashboardBeforeLaunch.visible) {
+      await waitForPostLaunchReadyState(flow, flowName);
       return;
     }
     if (startingBotBeforeLaunch.visible) {
@@ -236,8 +228,7 @@ export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.met
           if (!installProgressVisible.visible && (startingBotVisible.visible || miningInstallingVisible.visible)) {
             return await didFinishInstall();
           }
-          const firstAuctionState = await flow.isVisible('FirstAuction');
-          const signature = `stepCount=0|installProgressVisible=${installProgressVisible.visible}|firstAuction=${firstAuctionState.visible}`;
+          const signature = `stepCount=0|installProgressVisible=${installProgressVisible.visible}`;
           updateProgressHeartbeat(signature, {
             flowName,
             stallTimeoutMs,
@@ -250,7 +241,7 @@ export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.met
               lastProgressChangeAt = value;
             },
           });
-          return firstAuctionState.visible || (await didFinishInstall());
+          return await didFinishInstall();
         }
         const failedStepNames = await getFailedInstallStepNames(flow, stepCount);
         assert.equal(
@@ -320,21 +311,13 @@ export default new Operation<IMiningFlowContext, IFinalizeSetupState>(import.met
       },
     );
 
-    const [dashboardAfterLaunch, firstAuctionAfterLaunch, startingBotAfterLaunch, miningInstallingAfterLaunch] =
-      await Promise.all([
-        flow.isVisible('MiningDashboard'),
-        flow.isVisible('FirstAuction'),
-        flow.isVisible('MiningStartingBot'),
-        flow.isVisible('MiningIsInstalling'),
-      ]);
-    if (!dashboardAfterLaunch.visible && !firstAuctionAfterLaunch.visible && !startingBotAfterLaunch.visible) {
-      if (!miningInstallingAfterLaunch.visible) {
-        throw new Error(`${flowName}: launch/install did not reach a recognizable post-launch mining state.`);
-      }
-    }
-    if (firstAuctionAfterLaunch.visible || startingBotAfterLaunch.visible || miningInstallingAfterLaunch.visible) {
-      await waitForPostLaunchReadyState(flow, flowName);
-      return;
+    const [dashboardAfterLaunch, startingBotAfterLaunch, miningInstallingAfterLaunch] = await Promise.all([
+      flow.isVisible('MiningDashboard'),
+      flow.isVisible('MiningStartingBot'),
+      flow.isVisible('MiningIsInstalling'),
+    ]);
+    if (!dashboardAfterLaunch.visible && !startingBotAfterLaunch.visible && !miningInstallingAfterLaunch.visible) {
+      throw new Error(`${flowName}: launch/install did not reach a recognizable post-launch mining state.`);
     }
     await waitForPostLaunchReadyState(flow, flowName);
   },
@@ -419,14 +402,13 @@ async function waitForServerInstallToReachLaunchableState(flow: IE2EFlowRuntime,
         throw new Error(`${flowName}: mining setup failed: ${miningInstallError}`);
       }
 
-      const [dashboard, firstAuction, startingBot, launchBot, installProgress] = await Promise.all([
+      const [dashboard, startingBot, launchBot, installProgress] = await Promise.all([
         flow.isVisible('MiningDashboard'),
-        flow.isVisible('FirstAuction'),
         flow.isVisible('MiningStartingBot'),
         flow.isVisible('SetupChecklist.launchMiningBot()'),
         flow.isVisible({ selector: '.InstallProgress' }),
       ]);
-      if (dashboard.visible || firstAuction.visible) return true;
+      if (dashboard.visible) return true;
       if (startingBot.visible) return true;
       if (launchBot.clickable) return true;
 
@@ -486,8 +468,8 @@ async function waitForTotalBlocksMined(flow: IE2EFlowRuntime, flowName: string):
       return totalBlocksMined != null && totalBlocksMined > 0;
     },
     {
-      timeoutMs: 120_000,
-      timeoutMessage: `${flowName}: expected TotalBlocksMined to become greater than 0.`,
+      timeoutMs: INSTALL_PROGRESS_TIMEOUT_MS,
+      timeoutMessage: `${flowName}: expected TotalBlocksMined to become greater than 0 within ${INSTALL_PROGRESS_TIMEOUT_MS / 60_000} minutes.`,
     },
   );
 }

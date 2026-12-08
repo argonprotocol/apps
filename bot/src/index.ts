@@ -44,12 +44,26 @@ onExit(() => server.close());
 try {
   await bot.start();
   let lastStateBroadcast = 0;
+  let pendingStateBroadcast: ReturnType<typeof setTimeout> | undefined;
+  onExit(() => {
+    if (pendingStateBroadcast) clearTimeout(pendingStateBroadcast);
+  });
   const broadcastInterval = Math.max(100, NetworkConfig.tickMillis / 60);
   function broadcastUpdate() {
     const now = Date.now();
-    if (now - lastStateBroadcast > broadcastInterval) {
+    if (now - lastStateBroadcast >= broadcastInterval) {
+      if (pendingStateBroadcast) clearTimeout(pendingStateBroadcast);
+      pendingStateBroadcast = undefined;
       lastStateBroadcast = now;
       void server.broadcast('/state');
+    } else if (!pendingStateBroadcast) {
+      pendingStateBroadcast = setTimeout(
+        () => {
+          pendingStateBroadcast = undefined;
+          broadcastUpdate();
+        },
+        broadcastInterval - (now - lastStateBroadcast),
+      );
     }
   }
   bot.storage.events.on('data:updated', async ({ data }) => {
@@ -57,7 +71,10 @@ try {
       broadcastUpdate();
     }
   });
-  bot.autobidder.subscribeToUpdates(() => broadcastUpdate());
+  bot.autobidder.subscribeToUpdates(() => {
+    broadcastUpdate();
+    void bot.reconcileMiningActivities();
+  });
 } catch (e: unknown) {
   console.error('Error starting bot', e);
 

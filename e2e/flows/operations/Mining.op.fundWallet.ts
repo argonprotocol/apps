@@ -16,6 +16,7 @@ type IFundingState = {
 type IFundWalletUiState = {
   fundOverlayVisible: boolean;
   walletOverlayVisible: boolean;
+  capitalOverlayVisible: boolean;
   walletFullyFunded: boolean;
   dashboardVisible: boolean;
 };
@@ -23,22 +24,27 @@ type IFundWalletUiState = {
 interface IFundWalletState extends IE2EOperationInspectState<IFundingState, IFundWalletUiState> {
   fundOverlayVisible: boolean;
   walletOverlayVisible: boolean;
+  capitalOverlayVisible: boolean;
   walletFullyFunded: boolean;
   dashboardVisible: boolean;
 }
 
 export default new Operation<IMiningFlowContext, IFundWalletState>(import.meta, {
   async inspect({ flow }) {
-    const [fundingState, fundOverlayEntry, walletOverlayEntry, dashboard] = await Promise.all([
+    const [fundingState, fundOverlayEntry, walletOverlayEntry, capitalOverlayEntry, dashboard] = await Promise.all([
       readFundingState(flow),
       flow.isVisible('SetupChecklist.openFundMiningAccountOverlay()'),
       flow.isVisible('WalletOverlay'),
+      flow.isVisible('MiningCapitalOverlay'),
       flow.isVisible('MiningDashboard'),
     ]);
     const walletFullyFunded = fundingState?.walletFullyFunded ?? false;
     const dashboardVisible = dashboard.visible;
     const isComplete = dashboardVisible || walletFullyFunded;
-    const canRun = (fundOverlayEntry.visible || walletOverlayEntry.visible) && !dashboardVisible && !walletFullyFunded;
+    const canRun =
+      (fundOverlayEntry.visible || walletOverlayEntry.visible || capitalOverlayEntry.visible) &&
+      !dashboardVisible &&
+      !walletFullyFunded;
     let operationState: 'complete' | 'runnable' | 'processing' = 'processing';
     if (isComplete) {
       operationState = 'complete';
@@ -47,7 +53,7 @@ export default new Operation<IMiningFlowContext, IFundWalletState>(import.meta, 
     }
 
     const blockers: string[] = [];
-    if (!isComplete && !fundOverlayEntry.visible && !walletOverlayEntry.visible) {
+    if (!isComplete && !fundOverlayEntry.visible && !walletOverlayEntry.visible && !capitalOverlayEntry.visible) {
       blockers.push('Mining fund-wallet checklist step and wallet overlay are not visible.');
     }
     return {
@@ -57,12 +63,14 @@ export default new Operation<IMiningFlowContext, IFundWalletState>(import.meta, 
       uiState: {
         fundOverlayVisible: fundOverlayEntry.visible,
         walletOverlayVisible: walletOverlayEntry.visible,
+        capitalOverlayVisible: capitalOverlayEntry.visible,
         walletFullyFunded,
         dashboardVisible,
       },
       state: operationState,
       fundOverlayVisible: fundOverlayEntry.visible,
       walletOverlayVisible: walletOverlayEntry.visible,
+      capitalOverlayVisible: capitalOverlayEntry.visible,
       walletFullyFunded,
       dashboardVisible,
       blockers: canRun ? [] : blockers,
@@ -72,13 +80,15 @@ export default new Operation<IMiningFlowContext, IFundWalletState>(import.meta, 
     if (
       state.walletFullyFunded ||
       state.dashboardVisible ||
-      (!state.fundOverlayVisible && !state.walletOverlayVisible)
+      (!state.fundOverlayVisible && !state.walletOverlayVisible && !state.capitalOverlayVisible)
     ) {
       return;
     }
 
     if (!state.walletOverlayVisible) {
-      await flow.click('SetupChecklist.openFundMiningAccountOverlay()');
+      if (!state.capitalOverlayVisible) await flow.click('SetupChecklist.openFundMiningAccountOverlay()');
+      await flow.waitFor('MiningCapitalOverlay.funding');
+      await flow.click({ selector: '[data-testid="MiningCapitalOverlay.funding"] button' });
       await flow.waitFor('WalletOverlay.micronotsNeeded', { state: 'exists' });
       await flow.waitFor('WalletOverlay.microgonsNeeded', { state: 'exists' });
     }

@@ -4,12 +4,16 @@ import type { Accountset } from './Accountset.js';
 import type { ArgonClient } from './MainchainClients.js';
 import type { BlockWatch, IBlockHeaderInfo } from './BlockWatch.js';
 import type { MiningFrames } from './MiningFrames.js';
-import type { IBidPlanBid, IBidPlanSubaccount } from './BidPlan.js';
 import { createDeferred } from './Deferred.js';
 import { TransactionEvents } from './TransactionEvents.js';
 import type { TxResult } from './TxResult.js';
+import type { IMiningBidTransaction } from './interfaces/IMiningActivities.js';
 
-export interface ICohortBid extends IBidPlanBid {
+export interface ICohortBid {
+  address: string;
+  fundingAddress?: string;
+  bidMicrogons: bigint;
+  micronotsStaked: bigint;
   bidAtTick: number;
 }
 
@@ -33,6 +37,17 @@ export interface ICohortBidCapacity {
 }
 
 export interface ICohortBidderCallbacks {
+  onBidTransactionPrepared?(args: {
+    transaction: IMiningBidTransaction;
+    minimumBid: bigint;
+    maximumBid: bigint;
+  }): Promise<void>;
+  onBidTransactionSubmitted?(args: {
+    hash: string;
+    status: 'submitted' | 'unknown' | 'failed';
+    submittedAtBlock?: number;
+    error?: string;
+  }): Promise<void>;
   loadBidMaxima?(): Promise<Record<string, bigint>>;
   onBidMaximaPrepared?(maxima: Record<string, bigint>): Promise<void>;
   onBidsUpdated?(args: {
@@ -43,6 +58,7 @@ export interface ICohortBidderCallbacks {
   }): void;
   onBidParamsAdjusted?(args: ICohortBidCapacity): void;
   onBidsSubmitted?(args: {
+    kind?: 'maximum';
     tick: number;
     blockNumber: number;
     microgonsPerSeat: bigint;
@@ -51,6 +67,7 @@ export interface ICohortBidderCallbacks {
     submittedCount: number;
   }): void;
   onBidsRejected?(args: {
+    kind?: 'maximum';
     tick: number;
     blockNumber: number;
     microgonsPerSeat: bigint;
@@ -62,7 +79,7 @@ export interface ICohortBidderCallbacks {
   onFinalizedBidActivityError?(error: Error): void;
 }
 
-export interface ICohortBidAttempt {
+export type ICohortBidAttempt = {
   txResult: TxResult;
   tip: bigint;
   deathBlock: number;
@@ -71,7 +88,7 @@ export interface ICohortBidAttempt {
   subaccounts: string[];
   inclusion?: { blockHash: string; blockNumber: number };
   needsReplacement?: boolean;
-}
+} & ({ kind?: undefined } | { kind: 'maximum'; bids: ICohortBid[]; maxMicrogonsPerSeat: bigint });
 
 export abstract class CohortBidderBase<
   Options extends ICohortBiddingOptions = ICohortBiddingOptions,
@@ -104,9 +121,16 @@ export abstract class CohortBidderBase<
   public botCapital?: { microgons: bigint; micronots: bigint };
 
   public readonly myAddresses: Set<string>;
-  public readonly currentBids: { atBlockNumber: number; atTick: number; mostRecentBidTick: number; bids: Bid[] } = {
+  public readonly currentBids: {
+    atBlockNumber: number;
+    atBlockHash: string;
+    atTick: number;
+    mostRecentBidTick: number;
+    bids: Bid[];
+  } = {
     bids: [],
     atBlockNumber: 0,
+    atBlockHash: '',
     atTick: 0,
     mostRecentBidTick: 0,
   };
@@ -119,7 +143,6 @@ export abstract class CohortBidderBase<
   protected nextCohortSize?: number;
   protected micronotsPerSeat = 0n;
   protected minIncrement = 10_000n;
-  protected lastBidsHash?: string;
 
   private unsubscribe?: () => void;
   private stopDeferred = createDeferred<void>(false);
@@ -128,7 +151,7 @@ export abstract class CohortBidderBase<
     public accountset: Accountset,
     public miningFrames: MiningFrames,
     public cohortStartingFrameId: number,
-    public subaccounts: IBidPlanSubaccount[],
+    public subaccounts: Awaited<ReturnType<Accountset['getAvailableMinerAccounts']>>,
     public options: Options,
     public callbacks?: ICohortBidderCallbacks,
     private readonly name = `BIDDER #${cohortStartingFrameId}`,
@@ -178,7 +201,6 @@ export abstract class CohortBidderBase<
 
     this.nextCohortSize = await this.client.query.miningSlot.nextCohortSize();
     this.micronotsPerSeat = await this.client.query.miningSlot.argonotsPerMiningSeat();
-    this.subaccounts.length = Math.min(this.subaccounts.length, this.nextCohortSize);
     await this.initialize();
 
     this.unsubscribe = this.blockWatch.events.on('best-blocks', headers => {
@@ -256,7 +278,9 @@ export abstract class CohortBidderBase<
     this.startBidMortalityFallback(result, deathBlock);
 
     let finalization: Promise<void>;
-    if (attempt) {
+    if (attempt?.kind === 'maximum') {
+      finalization = this.awaitFinalization(attempt);
+    } else if (attempt) {
       this.activeBidAttempt = attempt;
       finalization = this.observeBidAttempt(attempt);
     } else {
@@ -296,7 +320,6 @@ export abstract class CohortBidderBase<
           this.lastBid = undefined;
           this.lastBidAttempt = undefined;
         }
-        this.lastBidsHash = undefined;
         this.onUpdatedFn?.();
       }
 
@@ -319,7 +342,6 @@ export abstract class CohortBidderBase<
           this.lastBid = undefined;
           this.lastBidAttempt = undefined;
         }
-        this.lastBidsHash = undefined;
         this.onUpdatedFn?.();
         return;
       }
@@ -344,7 +366,6 @@ export abstract class CohortBidderBase<
       this.txFees += txResult.finalFee ?? 0n;
 
       // If inclusion could not be published earlier, refresh after finalization too.
-      if (successfulBids === 0 && !this.activeBidAttempt) this.lastBidsHash = undefined;
       this.onUpdatedFn?.();
 
       if (blockNumber === undefined || !blockHash) {
@@ -366,7 +387,7 @@ export abstract class CohortBidderBase<
         this.lastBidAttempt !== attempt &&
         this.lastBidAttempt?.inclusion !== undefined &&
         this.lastBidAttempt.inclusion.blockNumber >= blockNumber;
-      if (!pendingBid && !newerCanonicalBid) {
+      if (attempt.kind !== 'maximum' && !pendingBid && !newerCanonicalBid) {
         this.lastBid = {
           submittedAtTick: bidAtTick,
           microgonsPerSeat,
@@ -390,33 +411,38 @@ export abstract class CohortBidderBase<
         error: bidError?.message,
       });
 
-      if (bidError) {
+      // A maximum update leaves each standing bid's public amount intact. Keep that amount
+      // in the existing history contract, including when the batch updates different prices.
+      const submissions =
+        attempt.kind === 'maximum'
+          ? attempt.bids.map(bid => ({ microgonsPerSeat: bid.bidMicrogons, submittedCount: 1 }))
+          : [{ microgonsPerSeat, submittedCount }];
+      let remainingSuccessfulBids = successfulBids;
+      let txFeePlusTip = txResult.finalFee ?? 0n;
+      for (const submission of submissions) {
+        const acceptedCount = Math.min(remainingSuccessfulBids, submission.submittedCount);
+        remainingSuccessfulBids -= acceptedCount;
+        const activity = {
+          ...submission,
+          kind: attempt.kind,
+          tick: bidAtTick,
+          blockNumber,
+          maxMicrogonsPerSeat: attempt.maxMicrogonsPerSeat,
+        };
         try {
-          this.callbacks?.onBidsRejected?.({
-            tick: bidAtTick,
-            blockNumber,
-            microgonsPerSeat,
-            maxMicrogonsPerSeat: attempt.maxMicrogonsPerSeat,
-            submittedCount,
-            rejectedCount: submittedCount - successfulBids,
-            bidError,
-          });
+          if (bidError && acceptedCount < submission.submittedCount) {
+            this.callbacks?.onBidsRejected?.({
+              ...activity,
+              rejectedCount: submission.submittedCount - acceptedCount,
+              bidError,
+            });
+          } else {
+            this.callbacks?.onBidsSubmitted?.({ ...activity, txFeePlusTip });
+          }
         } catch (error) {
-          this.error('Error in onBidsRejected callback:', error);
+          this.error('Error recording finalized bid activity:', error);
         }
-      } else {
-        try {
-          this.callbacks?.onBidsSubmitted?.({
-            tick: bidAtTick,
-            blockNumber,
-            microgonsPerSeat,
-            maxMicrogonsPerSeat: attempt.maxMicrogonsPerSeat,
-            txFeePlusTip: txResult.finalFee ?? 0n,
-            submittedCount,
-          });
-        } catch (error) {
-          this.error('Error in onBidsSubmitted callback:', error);
-        }
+        txFeePlusTip = 0n;
       }
 
       this.onUpdatedFn?.();
@@ -493,8 +519,6 @@ export abstract class CohortBidderBase<
     };
     this.lastBidAttempt = attempt;
 
-    // A fully rejected batch leaves bid storage unchanged; refresh it on the next header.
-    if (successfulBids === 0) this.lastBidsHash = undefined;
     this.onUpdatedFn?.();
 
     return false;
@@ -517,9 +541,11 @@ export abstract class CohortBidderBase<
     }
   }
 
-  protected publishBids(bids: Bid[], blockNumber: number, tick: number, isReloadingInitialState: boolean) {
+  protected publishBids(bids: Bid[], header: IBlockHeaderInfo, isReloadingInitialState: boolean) {
+    const { blockNumber, blockHash, tick } = header;
     this.currentBids.bids = bids;
     this.currentBids.atBlockNumber = blockNumber;
+    this.currentBids.atBlockHash = blockHash;
     this.currentBids.atTick = tick;
     this.currentBids.mostRecentBidTick = Math.max(0, ...bids.map(bid => bid.bidAtTick));
     this.myWinningBids = bids.filter(bid => this.myAddresses.has(bid.address));

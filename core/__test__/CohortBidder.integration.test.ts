@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
   Accountset,
-  CohortBidder,
   RangeCohortBidder,
   getRange,
   MainchainClients,
@@ -23,7 +22,7 @@ inspect.defaultOptions.depth = 10;
 
 const trackedMainchainClients: MainchainClients[] = [];
 const trackedMiningFrames: MiningFrames[] = [];
-const trackedBidders: (CohortBidder | RangeCohortBidder)[] = [];
+const trackedBidders: RangeCohortBidder[] = [];
 
 afterEach(async () => {
   await cleanupTrackedResources();
@@ -38,9 +37,9 @@ afterAll(async () => {
 
 describe.skipIf(SKIP_E2E)('Cohort Integration Bidder tests', { tags: ['isolated-argon-network'] }, () => {
   it('can compete on bids', async () => {
-    // Allow delayed reveals, a retry, and competition before this auction activates.
+    // Both commitments and delayed reveals must fit before this auction activates.
     const network = await startArgonTestNetwork(`cohort-bidders-${randomUUID()}`, {
-      ticksBetweenSlots: 40,
+      ticksBetweenSlots: 30,
       profiles: ['bob', 'price-oracle'],
       registerTeardown: false,
     });
@@ -50,7 +49,6 @@ describe.skipIf(SKIP_E2E)('Cohort Integration Bidder tests', { tags: ['isolated-
     const accountUri = integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'funded');
     const aliceRing = new Keyring({ type: 'sr25519' }).addFromUri(accountUri);
     const aliceBudget = 10_000_000n;
-    const tipPerTransaction = 600_000n;
 
     const clients = trackMainchainClients(new MainchainClients(network.archiveUrl, () => false));
     const aliceClient = await clients.get(false);
@@ -108,8 +106,8 @@ describe.skipIf(SKIP_E2E)('Cohort Integration Bidder tests', { tags: ['isolated-
     const bobMiningFrames = trackMiningFrames(new MiningFrames(bobClients));
     const aliceMiningFrames = trackMiningFrames(new MiningFrames(clients));
     await Promise.all([bobMiningFrames.load(), aliceMiningFrames.load()]);
-    let bobBidder: CohortBidder | RangeCohortBidder;
-    let aliceBidder: CohortBidder | RangeCohortBidder;
+    let bobBidder: RangeCohortBidder;
+    let aliceBidder: RangeCohortBidder;
     let bobWinningBidsAtStop: { address: string }[] = [];
     let aliceWinningBidsAtStop: { address: string }[] = [];
     const bobBidEvents: { type: 'submitted' | 'rejected'; microgonsPerSeat: bigint; blockNumber: number }[] = [];
@@ -131,7 +129,7 @@ describe.skipIf(SKIP_E2E)('Cohort Integration Bidder tests', { tags: ['isolated-
       async onBiddingStart(cohortStartingFrameId) {
         if (bobBidder || cohortStartingFrameId <= initialAuctionFrame) return;
         console.log(`Cohort ${cohortStartingFrameId} started bidding`);
-        bobBidder = await CohortBidder.create(
+        bobBidder = new RangeCohortBidder(
           bob,
           bobMiningFrames,
           cohortStartingFrameId,
@@ -139,9 +137,7 @@ describe.skipIf(SKIP_E2E)('Cohort Integration Bidder tests', { tags: ['isolated-
           {
             minBid: 10_000n,
             maxBid: 5_000_000n,
-            bidIncrement: 1_000_000n,
-            bidDelay: 0,
-            tipPerTransaction,
+            tipPerTransaction: 600_000n,
           },
           {
             onBidsSubmitted: ({ microgonsPerSeat, blockNumber }) => {
@@ -153,7 +149,7 @@ describe.skipIf(SKIP_E2E)('Cohort Integration Bidder tests', { tags: ['isolated-
           },
           `Bob #${cohortStartingFrameId}`,
         );
-        aliceBidder = await CohortBidder.create(
+        aliceBidder = new RangeCohortBidder(
           alice,
           aliceMiningFrames,
           cohortStartingFrameId,
@@ -161,9 +157,7 @@ describe.skipIf(SKIP_E2E)('Cohort Integration Bidder tests', { tags: ['isolated-
           {
             minBid: 10_000n,
             maxBid: 4_000_000n,
-            bidIncrement: 1_000_000n,
-            bidDelay: 0,
-            tipPerTransaction,
+            tipPerTransaction: 600_000n,
           },
           {
             onBidsSubmitted: ({ microgonsPerSeat, maxMicrogonsPerSeat, submittedCount, blockNumber }) => {
@@ -242,19 +236,6 @@ describe.skipIf(SKIP_E2E)('Cohort Integration Bidder tests', { tags: ['isolated-
     });
     const bobSeatsWonOnChain = bobSeatsOnChain.length;
     const aliceSeatsWonOnChain = aliceSeatsOnChain.length;
-    const hasBidUp = [bobBidEvents, aliceBidEvents].some(events => {
-      return events.some(
-        event =>
-          event.type === 'submitted' &&
-          events.some(
-            lowerBid =>
-              lowerBid.type === 'submitted' &&
-              lowerBid.blockNumber < event.blockNumber &&
-              lowerBid.microgonsPerSeat < event.microgonsPerSeat,
-          ),
-      );
-    });
-
     console.log({
       cohortStartingFrameId,
       aliceStats,
@@ -279,23 +260,16 @@ describe.skipIf(SKIP_E2E)('Cohort Integration Bidder tests', { tags: ['isolated-
       aliceSeatsOnChain.map(bid => bid.accountId).sort(),
     );
     expect(aliceBidEvents.some(event => event.type === 'submitted')).toBe(true);
-    if (aliceBidder! instanceof RangeCohortBidder) {
-      const submitted = aliceBidEvents.filter(event => event.type === 'submitted');
-      expect(submitted.length).toBeGreaterThan(0);
-      const firstBid = submitted[0];
-      expect(firstBid.submittedCount).toBe(10);
-      expect(firstBid.maxMicrogonsPerSeat).toBeGreaterThan(firstBid.microgonsPerSeat);
-      expect(firstBid.maxMicrogonsPerSeat).toBeLessThan(4_000_000n);
-      expect(BigInt(firstBid.submittedCount) * firstBid.maxMicrogonsPerSeat! + 2n * tipPerTransaction).toBeLessThan(
-        aliceBudget,
-      );
-      for (const bid of submitted) expect(bid.maxMicrogonsPerSeat).toBeLessThanOrEqual(4_000_000n);
-      expect([...bobSeatsOnChain, ...aliceSeatsOnChain].some(seat => seat.bid > 10_000n)).toBe(true);
-      for (const seat of bobSeatsOnChain) expect(seat.bid).toBeLessThanOrEqual(5_000_000n);
-      for (const seat of aliceSeatsOnChain) expect(seat.bid).toBeLessThanOrEqual(4_000_000n);
-    } else {
-      expect(hasBidUp).toBe(true);
-    }
+    const submitted = aliceBidEvents.filter(event => event.type === 'submitted');
+    expect(submitted.length).toBeGreaterThan(0);
+    expect(submitted[0].submittedCount).toBe(10);
+    expect(aliceSeatsOnChain.reduce((sum, seat) => sum + seat.bid, 0n) + aliceBidder!.txFees).toBeLessThanOrEqual(
+      aliceBudget,
+    );
+    expect(submitted.every(event => event.maxMicrogonsPerSeat === 4_000_000n)).toBe(true);
+    expect([...bobSeatsOnChain, ...aliceSeatsOnChain].some(seat => seat.bid > 10_000n)).toBe(true);
+    for (const seat of bobSeatsOnChain) expect(seat.bid).toBeLessThanOrEqual(5_000_000n);
+    for (const seat of aliceSeatsOnChain) expect(seat.bid).toBeLessThanOrEqual(4_000_000n);
   }, 360e3);
 });
 

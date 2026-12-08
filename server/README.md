@@ -166,6 +166,8 @@ Router is a good home for lighter application state, such as:
 
 ### Bot persistence
 
+The installer moves bidding rules into `config/bidding/biddingRules.json`. Only that directory is writable in the bot container; key files and the image remain read-only. The original `config/biddingRules.json` path becomes a relative symlink so existing desktop uploads and downloads continue to reach the same rules. The directory mount allows the bot API to replace rules atomically.
+
 Bot already persists worker state under `/data`.
 
 For more execution-oriented services, a relational store in the bot is likely a better fit than ad hoc JSON files. Worker domains that have:

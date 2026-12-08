@@ -4,6 +4,7 @@ import {
   type IBidReductionReason,
   type IBotActivity,
   type IBotActivityBidReceived,
+  type ICohortBid,
   type IHistoryFile,
   JsonExt,
   Mining,
@@ -12,6 +13,7 @@ import {
 import type { Storage } from './Storage.ts';
 import Queue from 'p-queue';
 import { LRU } from 'tiny-lru';
+import type { BlockWatch } from '@argonprotocol/apps-core/src/BlockWatch.ts';
 
 export class History {
   public maxSeatsInPlay: number = 0;
@@ -20,12 +22,17 @@ export class History {
   public lastActivityTick: number = 0;
 
   private storage: Storage;
-  private lastBids: { address: string; bidMicrogons: bigint }[] = [];
+  private lastBids: Pick<ICohortBid, 'address' | 'fundingAddress' | 'bidMicrogons'>[] = [];
 
   private loggedAtTimestamp = new LRU<number>();
   private myAddresses: Set<string> = new Set();
 
   private queue = new Queue({ concurrency: 1, autoStart: true });
+  private isShuttingDown = false;
+  private readonly fundingRepairs = new Map<
+    number,
+    { pending?: Promise<void>; retryAfter: number; checkedBlocks: Set<number> }
+  >();
 
   constructor(
     storage: Storage,
@@ -52,6 +59,36 @@ export class History {
     });
   }
 
+  public async getForFrame(frameId: number, blockWatch: BlockWatch): Promise<IHistoryFile> {
+    await this.queue.onIdle();
+    const history = await this.storage.historyFile(frameId).get();
+    if (this.isShuttingDown) return history;
+
+    const repair = this.fundingRepairs.get(frameId) ?? { retryAfter: 0, checkedBlocks: new Set<number>() };
+    const finalizedBlock = blockWatch.finalizedBlockHeader?.blockNumber ?? 0;
+    const missing = history.activities.filter(
+      activity =>
+        activity.type === BotActivityType.BidReceived &&
+        activity.data.fundingAddress === undefined &&
+        activity.blockNumber !== undefined &&
+        activity.blockNumber > 0 &&
+        activity.blockNumber <= finalizedBlock &&
+        !repair.checkedBlocks.has(activity.data.bidPosition == null ? activity.blockNumber - 1 : activity.blockNumber),
+    );
+    if (!missing.length || repair.pending || Date.now() < repair.retryAfter) return history;
+
+    this.fundingRepairs.set(frameId, repair);
+    repair.pending = this.repairFundingAddresses(frameId, missing, blockWatch, repair.checkedBlocks)
+      .catch(error => {
+        repair.retryAfter = Date.now() + 60_000;
+        console.warn('[History] Unable to recover recorded bid funding; retaining available history.', error);
+      })
+      .finally(() => {
+        repair.pending = undefined;
+      });
+    return history;
+  }
+
   public async getSubmittedBidCount(cohortActivationFrameId: number): Promise<number> {
     await this.queue.onIdle();
     const history = await this.storage.historyFile(cohortActivationFrameId).get();
@@ -69,10 +106,18 @@ export class History {
     if (!saved) throw new Error('Could not save mining bid maxima before submission');
   }
 
-  public initCohort(cohortStartingFrameId: number, myAddresses: Set<string>) {
+  public initCohort({
+    cohortStartingFrameId,
+    myAddresses,
+    maxSeats = myAddresses.size,
+  }: {
+    cohortStartingFrameId: number;
+    myAddresses: Set<string>;
+    maxSeats?: number;
+  }) {
     this.cohortStartingFrameId = cohortStartingFrameId;
     this.myAddresses = myAddresses;
-    this.maxSeatsInPlay = this.myAddresses.size;
+    this.maxSeatsInPlay = maxSeats;
     this.maxSeatsReductionReason = undefined;
   }
 
@@ -132,6 +177,7 @@ export class History {
   }
 
   public async handleShutdown() {
+    this.isShuttingDown = true;
     console.log('SHUTDOWN');
     this.appendActivities({
       tick: MiningFrames.calculateCurrentTickFromSystemTime(),
@@ -142,6 +188,7 @@ export class History {
   }
 
   public handleBidsSubmitted(args: {
+    kind?: 'maximum';
     tick: number;
     blockNumber: number;
     frameId: number;
@@ -162,6 +209,7 @@ export class History {
   }
 
   public handleBidsRejected(args: {
+    kind?: 'maximum';
     tick: number;
     blockNumber: number;
     frameId: number;
@@ -230,7 +278,7 @@ export class History {
     tick: number;
     blockNumber: number;
     frameId: number;
-    nextEntrants: { address: string; bidMicrogons: bigint }[];
+    nextEntrants: Pick<ICohortBid, 'address' | 'fundingAddress' | 'bidMicrogons'>[];
     isReloadingInitialState: boolean;
     seatGoalCount?: number;
   }) {
@@ -248,10 +296,11 @@ export class History {
         return;
       }
       console.log('INCOMING BIDS', { tick, blockNumber, bids: nextEntrants, frameId });
-      for (const [i, { address, bidMicrogons }] of nextEntrants.entries()) {
+      for (const [i, { address, fundingAddress, bidMicrogons }] of nextEntrants.entries()) {
         const prevBidIndex = this.lastBids.findIndex(y => y.address === address);
         const entry: IBotActivityBidReceived = {
           bidderAddress: address,
+          fundingAddress,
           microgonsPerSeat: bidMicrogons,
           bidPosition: i,
         };
@@ -275,7 +324,7 @@ export class History {
         });
       }
 
-      for (const [i, { address, bidMicrogons }] of this.lastBids.entries()) {
+      for (const [i, { address, fundingAddress, bidMicrogons }] of this.lastBids.entries()) {
         const nextBid = nextEntrants.some(y => y.address === address);
         if (!nextBid) {
           this.appendActivities({
@@ -285,6 +334,7 @@ export class History {
             type: BotActivityType.BidReceived,
             data: {
               bidderAddress: address,
+              fundingAddress,
               microgonsPerSeat: bidMicrogons,
               bidPosition: null,
               previousBidPosition: i,
@@ -309,6 +359,70 @@ export class History {
 
     const countStr = count.toString().padStart(4, '0');
     return Number(`${tick}${countStr}`);
+  }
+
+  private async repairFundingAddresses(
+    frameId: number,
+    activities: IBotActivity[],
+    blockWatch: BlockWatch,
+    checkedBlocks: Set<number>,
+  ): Promise<void> {
+    const byBlock = new Map<number, IBotActivity[]>();
+    for (const activity of activities) {
+      if (activity.type !== BotActivityType.BidReceived || activity.blockNumber === undefined) continue;
+      // A removed bid's funding belongs to the state before its removal.
+      const blockNumber = activity.data.bidPosition == null ? activity.blockNumber - 1 : activity.blockNumber;
+      const entries = byBlock.get(blockNumber) ?? [];
+      entries.push(activity);
+      byBlock.set(blockNumber, entries);
+    }
+
+    for (const [blockNumber, entries] of byBlock) {
+      if (this.isShuttingDown) return;
+      const bids = await blockWatch.withBackgroundArchiveRead(async () => {
+        const header = await blockWatch.getHeader(blockNumber);
+        const api = await blockWatch.getApi(header);
+        return await api.query.miningSlot.bidsForNextSlotCohort();
+      });
+      if (this.isShuttingDown) return;
+
+      const fundingByActivity = new Map<number, { activity: IBotActivity; fundingAddress: string }>();
+      for (const activity of entries) {
+        if (activity.type !== BotActivityType.BidReceived) continue;
+        const bid = bids?.find(bid => bid.accountId === activity.data.bidderAddress);
+        if (!bid || bid.bid !== activity.data.microgonsPerSeat) continue;
+        fundingByActivity.set(activity.id, {
+          activity,
+          fundingAddress: bid.externalFundingAccount ?? bid.accountId,
+        });
+      }
+
+      if (fundingByActivity.size) {
+        let changed = false;
+        const saved = await this.storage.historyFile(frameId).mutate(history => {
+          // Merge into the latest file, after any live appends. Each block's verified identities publish together.
+          for (const activity of history.activities) {
+            const recovered = fundingByActivity.get(activity.id);
+            if (
+              activity.type !== BotActivityType.BidReceived ||
+              activity.data.fundingAddress !== undefined ||
+              !recovered ||
+              recovered.activity.type !== BotActivityType.BidReceived ||
+              recovered.activity.blockNumber !== activity.blockNumber ||
+              recovered.activity.data.bidderAddress !== activity.data.bidderAddress
+            ) {
+              continue;
+            }
+            activity.data.fundingAddress = recovered.fundingAddress;
+            changed = true;
+          }
+          return changed;
+        });
+        if (changed && !saved) throw new Error('Could not save recovered bid funding.');
+      }
+      // Finalized state cannot later reveal a different funder. Unverifiable records retain their address.
+      checkedBlocks.add(blockNumber);
+    }
   }
 
   private appendActivities(...activities: Omit<IBotActivity, 'id'>[]) {

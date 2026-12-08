@@ -521,6 +521,7 @@ start "MiningLaunch"
 echo "-----------------------------------------------------------------"
 echo "STARTING BOT ON $ARGON_CHAIN"
 
+run_command "bash \"$SCRIPTS_DIR/prepare_bidding_rules.sh\" \"$HOME_DIR/config\""
 run_compose "sudo docker compose build bot"
 if compose_service_hash_changed bot; then
   echo "Bot config changed → recreating container"

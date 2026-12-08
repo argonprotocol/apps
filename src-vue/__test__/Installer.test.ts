@@ -4,7 +4,12 @@ import * as Vue from 'vue';
 import { Config } from '../lib/Config';
 import Installer, { ReasonsToSkipInstall, resetInstaller } from '../lib/Installer';
 import { createMockedDbPromise, createTestDb } from './helpers/db';
-import { IInstallStepStatuses, InstallStepStatusType } from '../lib/ServerAdmin';
+import {
+  IInstallStepStatuses,
+  InstallStepStatusType,
+  ServerAdmin,
+  BiddingRulesUpgradeRequiredError,
+} from '../lib/ServerAdmin';
 import {
   type IConfigInstallStep,
   InstallStepErrorType,
@@ -26,7 +31,11 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { Keyring } from '@argonprotocol/mainchain';
 import { createDeferred, JsonExt, miniSecretFromUri } from '@argonprotocol/apps-core';
 import { signatureVerify } from '@polkadot/util-crypto';
-import type { ServerAdmin } from '../lib/ServerAdmin.ts';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as Path from 'node:path';
+import { SSH } from '../lib/SSH.ts';
 vi.mock('../../core/src/MainchainRpcProvider.js', () => ({ getMainchainClient: () => new Promise(() => undefined) }));
 
 beforeEach(() => {
@@ -445,6 +454,31 @@ it('only uploads bot config files when updating server config', async () => {
   expect(uploadBotConfigFiles).toHaveBeenCalledOnce();
 });
 
+it('refuses config-only updates on an old bot before changing remote credentials or rules', async () => {
+  const config = new Config(createMockedDbPromise({}));
+  await config.load();
+  const installer = new Installer(config, createMockWalletKeys());
+  await installer.load();
+  let writes = 0;
+  const server = new ServerAdmin(
+    {
+      runCommandWithTimeout: async (command: string) => {
+        if (command.includes('/server/.env')) return ['', 0];
+        if (command.includes('docker ps')) return ['abcdef123456', 0];
+        if (command.includes('docker exec')) return ['undefined', 0];
+        throw new Error(`Unexpected command: ${command}`);
+      },
+      uploadFileWithTimeout: async () => {
+        writes += 1;
+      },
+    } as any,
+    { ipAddress: '127.0.0.1', sshUser: 'root', type: ServerType.CustomServer, workDir: '/root' },
+  );
+  vi.spyOn(installer as any, 'getServer').mockResolvedValue(server);
+  await expect(installer.updateServerConfig()).rejects.toBeInstanceOf(BiddingRulesUpgradeRequiredError);
+  expect(writes).toBe(0);
+});
+
 it('uploads the mining bid proxy wallet while keeping the mining bot as the funding account', async () => {
   const dbPromise = createMockedDbPromise({});
   const mnemonic = 'test test test test test test test test test test test junk';
@@ -460,6 +494,7 @@ it('uploads the mining bid proxy wallet while keeping the mining bot as the fund
   await installer.load();
 
   const server = {
+    assertBiddingRulesSupport: vi.fn().mockResolvedValue(undefined),
     createConfigDir: vi.fn().mockResolvedValue(undefined),
     uploadMiningBotWallet: vi.fn<ServerAdmin['uploadMiningBotWallet']>().mockResolvedValue(undefined),
     uploadVaultDelegateWallet: vi.fn<ServerAdmin['uploadVaultDelegateWallet']>().mockResolvedValue(undefined),
@@ -712,59 +747,169 @@ it('does not let an in-flight status check erase a local installer failure', asy
   expect(config.serverInstaller.FileUpload.status).toBe(InstallStepStatus.Failed);
 });
 
-it('preserves the remote Docker Compose project name across a core file replacement', async () => {
-  const dbPromise = createMockedDbPromise({});
-  const walletKeys = createMockWalletKeys();
-  const config = new Config(dbPromise);
-  await config.load();
+it.each([
+  { state: 'installed server', dockerInstalled: true, bundlePresent: true, running: true, stopFails: false },
+  { state: 'interrupted first upload', dockerInstalled: false, bundlePresent: false, running: false, stopFails: false },
+  {
+    state: 'interrupted bundle replacement',
+    dockerInstalled: true,
+    bundlePresent: false,
+    running: true,
+    stopFails: false,
+  },
+  { state: 'stopped incomplete server', dockerInstalled: true, bundlePresent: false, running: false, stopFails: false },
+  { state: 'running bot that cannot stop', dockerInstalled: true, bundlePresent: true, running: true, stopFails: true },
+])(
+  'repairs core files for $state while preserving the account and Compose project',
+  async ({ dockerInstalled, bundlePresent, running, stopFails }) => {
+    const dbPromise = createTestDb();
+    const walletKeys = createMockWalletKeys();
+    const config = new Config(dbPromise);
+    await config.load();
 
-  config.serverDetails = {
-    ...config.serverDetails,
-    ipAddress: '127.0.0.1',
-  };
+    const installer = new Installer(config, walletKeys);
+    await installer.load();
+    config.serverDetails = {
+      ...config.serverDetails,
+      ipAddress: '127.0.0.1',
+    };
 
-  const installer = new Installer(config, walletKeys);
-  await installer.load();
+    let oldBotRunning = running;
+    let newBundleUploaded = false;
+    const remoteFiles = new Map<string, string>();
+    const commands: string[] = [];
+    const server = new ServerAdmin(
+      {
+        runCommandWithTimeout: async (command: string) => {
+          commands.push(command);
+          if (command.includes('docker compose stop bot')) {
+            if (!dockerInstalled) return ['docker: command not found', 127];
+            if (!bundlePresent) return ['no configuration file provided', 1];
+            if (stopFails) return ['Docker stop failed', 1];
+            oldBotRunning = false;
+          }
+          if (command === 'sudo docker stop abcdef123456') {
+            if (stopFails) return ['Docker stop failed', 1];
+            oldBotRunning = false;
+          }
+          if (command.includes('docker ps')) return [oldBotRunning ? 'abcdef123456' : '', dockerInstalled ? 0 : 127];
+          if (command.includes('docker exec')) return ['undefined', 0];
+          if (command.includes('/server/bot/package.json'))
+            return [JSON.stringify(newBundleUploaded ? { biddingRulesVersion: 2 } : {}), 0];
+          if (command.includes('/server/.env')) return ['COMPOSE_PROJECT_NAME=mainnet-default', 0];
+          if (command.includes('/account')) return [walletKeys.miningBotAddress, 0];
+          return ['', 0];
+        },
+        uploadFileWithTimeout: async (content: string, path: string) => {
+          remoteFiles.set(path, content);
+        },
+      } as any,
+      config.serverDetails,
+    );
+    vi.spyOn(installer as any, 'uploadCoreFiles').mockImplementation(async () => {
+      newBundleUploaded = true;
+    });
 
-  const server = {
-    downloadAccountAddress: vi.fn().mockResolvedValue(walletKeys.miningBotAddress),
-    uploadInstallManifest: vi.fn().mockResolvedValue(undefined),
-    getComposeProjectName: vi.fn().mockResolvedValue('mainnet-default'),
-    uploadAccountAddress: vi.fn().mockResolvedValue(undefined),
-    createLogsDir: vi.fn().mockResolvedValue(undefined),
-    startInstallerScript: vi.fn().mockResolvedValue(undefined),
-  };
-  const uploadCoreFiles = vi.spyOn(installer as any, 'uploadCoreFiles').mockResolvedValue(undefined);
+    // The remote account survives an interrupted upload before Docker/Compose exists.
+    vi.spyOn(installer as any, 'getLocalShasum').mockResolvedValue('synthetic-server-sha');
+    vi.spyOn(installer as any, 'getServer').mockResolvedValue(server);
+    const installerCheck = Reflect.get(installer, 'installerCheck') as InstallerCheck;
+    vi.spyOn(installerCheck, 'updateInstallStatus').mockResolvedValue(undefined);
+    // @ts-expect-error - derive retry classification from the real remote account/checksum reader
+    const checks = await installer.extractTmpInstallChecks();
+    expect(checks).toMatchObject({ isFreshInstall: false, remoteFilesNeedUpdating: true });
 
-  // @ts-ignore - exercise the upgrade path directly
-  installer.calculateIsRunning = vi.fn().mockResolvedValue(false);
-  // @ts-ignore - exercise the upgrade path directly
-  installer.calculateIsReadyToRun = vi.fn().mockResolvedValue(true);
-  // @ts-ignore - avoid real server setup in this unit test
-  installer.getServer = vi.fn().mockResolvedValue(server);
-  // @ts-ignore - avoid remote config uploads in this unit test
-  installer.uploadBotConfigFiles = vi.fn().mockResolvedValue(undefined);
-  // @ts-ignore - avoid port polling in this unit test
-  installer.saveLocalGatewayPortWhenReady = vi.fn().mockResolvedValue(undefined);
-  // @ts-ignore - drive the upload branch directly
-  installer.remoteFilesNeedUpdating = true;
-  // @ts-ignore - avoid log cleanup in this unit test
-  installer.clearStepFiles = vi.fn().mockResolvedValue(undefined);
-  // @ts-ignore - avoid background polling in this unit test
-  installer.installerCheck.start = vi.fn();
-  // @ts-ignore - avoid background polling in this unit test
-  installer.installerCheck.activateServer = vi.fn();
-  // @ts-ignore - avoid background polling in this unit test
-  installer.installerCheck.noThrowWaitForInstallToComplete = vi.fn().mockResolvedValue(undefined);
+    // @ts-ignore - exercise the upgrade path directly
+    installer.calculateIsRunning = vi.fn().mockResolvedValue(false);
+    // @ts-ignore - exercise the upgrade path directly
+    installer.calculateIsReadyToRun = vi.fn().mockResolvedValue(true);
+    // @ts-ignore - avoid real server setup in this unit test
+    installer.getServer = vi.fn().mockResolvedValue(server);
+    // @ts-ignore - avoid port polling in this unit test
+    installer.saveLocalGatewayPortWhenReady = vi.fn().mockResolvedValue(undefined);
+    // @ts-ignore - drive the upload branch directly
+    installer.remoteFilesNeedUpdating = checks.remoteFilesNeedUpdating;
+    // @ts-ignore - this scenario upgrades an existing server
+    installer.isFreshInstall = checks.isFreshInstall;
+    // @ts-ignore - avoid log cleanup in this unit test
+    installer.clearStepFiles = vi.fn().mockResolvedValue(undefined);
+    // @ts-ignore - avoid background polling in this unit test
+    installer.installerCheck.start = vi.fn();
+    // @ts-ignore - avoid background polling in this unit test
+    installer.installerCheck.activateServer = vi.fn();
+    // @ts-ignore - avoid background polling in this unit test
+    installer.installerCheck.noThrowWaitForInstallToComplete = vi.fn().mockResolvedValue(undefined);
 
-  await installer.run(false);
+    await installer.run(false);
 
-  expect(server.getComposeProjectName).toHaveBeenCalledOnce();
-  expect(server.getComposeProjectName.mock.invocationCallOrder[0]).toBeLessThan(
-    uploadCoreFiles.mock.invocationCallOrder[0],
-  );
-  expect(server.startInstallerScript).toHaveBeenCalledWith({ composeProjectName: 'mainnet-default' });
-});
+    const restoredConfig = new Config(dbPromise);
+    await restoredConfig.load();
+    if (stopFails) {
+      expect(newBundleUploaded).toBe(false);
+      expect(oldBotRunning).toBe(true);
+      expect([...remoteFiles.keys()].some(path => path.endsWith('/config/biddingRules.json'))).toBe(false);
+      expect(restoredConfig.serverInstaller.errorType).toBe(InstallStepErrorType.FileUpload);
+      expect(restoredConfig.serverInstaller.errorMessage).toContain('Docker stop failed');
+      return;
+    }
+
+    const uploadedRules = [...remoteFiles.entries()].find(([path]) => path.endsWith('/config/biddingRules.json'))?.[1];
+    expect(uploadedRules).toBeDefined();
+    expect(JsonExt.parse(uploadedRules!)).toMatchObject({ minimumTenDayReturnPct: 50 });
+    expect(oldBotRunning).toBe(false);
+    expect(newBundleUploaded).toBe(true);
+    expect(remoteFiles.get(`${config.serverDetails.workDir}/account`)).toBe(walletKeys.miningBotAddress);
+    expect(restoredConfig.serverInstaller.errorType).toBeNull();
+    expect(commands.some(command => command.includes('COMPOSE_PROJECT_NAME=mainnet-default'))).toBe(true);
+  },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'retains the deployment identity when the connection drops after clearing the old bundle',
+  async () => {
+    const workDir = fs.mkdtempSync(Path.join(tmpdir(), 'argon-upgrade-'));
+    try {
+      const serverDir = Path.join(workDir, 'server');
+      fs.mkdirSync(Path.join(serverDir, 'obsolete'), { recursive: true });
+      const env = 'COMPOSE_PROJECT_NAME=mainnet-original\nGATEWAY_PORT=443\n';
+      fs.writeFileSync(Path.join(serverDir, '.env'), env);
+      fs.writeFileSync(Path.join(serverDir, 'obsolete', 'bundle.js'), 'old bundle');
+      fs.writeFileSync(Path.join(serverDir, '.obsolete'), 'old bundle metadata');
+      fs.mkdirSync(Path.join(workDir, 'data'));
+      fs.writeFileSync(Path.join(workDir, 'data', 'keep'), 'durable server data');
+
+      const config = new Config(createMockedDbPromise({}));
+      await config.load();
+      config.serverDetails = { ...config.serverDetails, workDir };
+      const installer = new Installer(config, createMockWalletKeys());
+      vi.spyOn(installer as any, 'getLocalShasum').mockResolvedValue('synthetic-sha server-test.tar.gz');
+      vi.spyOn(SSH, 'runCommand').mockImplementation(async command => {
+        execFileSync('/bin/sh', ['-c', command]);
+        throw new Error('Connection lost after bundle cleanup');
+      });
+
+      // @ts-expect-error - exercise the real upload boundary without running the rest of provisioning
+      await expect(installer.uploadCoreFiles()).rejects.toThrow('Connection lost after bundle cleanup');
+
+      expect(fs.readdirSync(serverDir)).toEqual(['.env']);
+      expect(fs.readFileSync(Path.join(serverDir, '.env'), 'utf8')).toBe(env);
+      expect(fs.readFileSync(Path.join(workDir, 'data', 'keep'), 'utf8')).toBe('durable server data');
+
+      const resumedServer = new ServerAdmin(
+        {
+          runCommandWithTimeout: async (command: string) => [
+            execFileSync('/bin/sh', ['-c', command], { encoding: 'utf8' }),
+            0,
+          ],
+        } as any,
+        config.serverDetails,
+      );
+      await expect(resumedServer.getComposeProjectName()).resolves.toBe('mainnet-original');
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
 
 it('uses a brief startup estimate until bot sync progress is available', async () => {
   const walletKeys = createMockWalletKeys();
@@ -1038,6 +1183,7 @@ it('shows file-upload progress between 90 and 96 while waiting for proxy setup i
   };
 
   const server = {
+    stopBotDockerIfRunning: vi.fn().mockResolvedValue(undefined),
     downloadAccountAddress: vi.fn().mockResolvedValue(walletKeys.miningBotAddress),
     uploadInstallManifest: vi.fn().mockResolvedValue(undefined),
     getComposeProjectName: vi.fn().mockResolvedValue('mainnet-default'),

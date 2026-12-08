@@ -366,8 +366,9 @@ export default class Installer {
       installPhase = InstallStepErrorType.FileUpload;
       let composeProjectName: string | undefined;
       if (this.remoteFilesNeedUpdating) {
-        // Core file upload replaces the remote server directory, including the .env that identifies its Compose project.
+        // Keep the deployment identity across the upload and configuration replacement.
         composeProjectName = await server.getComposeProjectName();
+        if (!this.isFreshInstall) await server.stopBotDockerIfRunning();
 
         console.info('Uploading account address');
         await server.uploadAccountAddress(this.walletKeys.miningBotAddress);
@@ -829,13 +830,18 @@ export default class Installer {
     let totalProgress = 0;
     const totalCount = 120;
     try {
-      console.log(`Removing ${remoteDir}`);
-      await SSH.runCommand(`rm -rf ${remoteDir} && mkdir -p ${remoteDir}`);
+      console.log(`Clearing old bundle files in ${remoteDir}`);
+      const [output, status] = await SSH.runCommand(
+        `mkdir -p ${remoteDir} && find ${remoteDir} -mindepth 1 -maxdepth 1 ! -name .env -exec rm -rf -- {} +`,
+      );
+      if (status !== 0) {
+        throw new Error(`Could not clear old bundle files: ${output.trim()}`);
+      }
       totalProgress += 10;
       progressFn?.(totalCount, totalProgress);
     } catch (e) {
       // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-      console.error(`Failed to remove remote directory ${remoteDir}: ${e}`);
+      console.error(`Failed to clear old bundle files in ${remoteDir}: ${e}`);
       throw e;
     }
 
@@ -862,7 +868,7 @@ export default class Installer {
 
     try {
       console.log(`Extracting server files to ${remoteDir}`);
-      const [result, status] = await SSH.runCommand(`tar -xzf ${workDir}/${serverTar} -C ${remoteDir}`);
+      const [result, status] = await SSH.runCommand(`tar --exclude=.env -xzf ${workDir}/${serverTar} -C ${remoteDir}`);
       if (status !== 0) {
         throw new Error(`Failed to extract server files: ${result}`);
       }
@@ -884,6 +890,7 @@ export default class Installer {
     options: { restartBot?: boolean } = {},
   ): Promise<void> {
     const server = await this.getServer();
+    await server.assertBiddingRulesSupport();
     const ethereumBeaconApiUrl =
       this.config.ethereumBeaconApiUrl === ''
         ? ''

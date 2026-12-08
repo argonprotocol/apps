@@ -1,5 +1,5 @@
 <template>
-  <TooltipProvider :delayDuration="300" :skipDelayDuration="0">
+  <TooltipProvider :delayDuration="300" :skipDelayDuration="0" :disableHoverableContent="true">
     <div ref="seatGridContainerElem" class="h-full w-full min-w-0">
       <div class="seat-grid" :style="seatGridStyle">
         <TooltipRoot v-for="item of gridSeats" :key="`seat-id-${item.seat.id}`">
@@ -49,7 +49,7 @@
               :sideOffset="-5"
               :collisionPadding="9"
               :style="floatingZIndex"
-              class="relative"
+              class="mining-seat-tooltip pointer-events-none relative"
             >
               <SeatTooltip
                 :seat="item.seat"
@@ -439,6 +439,11 @@ function getVisibleStartingFrameIds(): number[] {
 
 <style scoped>
 @reference "../../../main.css";
+
+/* Reka's positioning wrapper also participates in pointer hit testing. */
+:global([data-reka-popper-content-wrapper]:has(> .mining-seat-tooltip)) {
+  pointer-events: none;
+}
 
 .seat-grid {
   @apply grid h-full w-full min-w-0 content-center;

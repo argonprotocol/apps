@@ -27,10 +27,8 @@ export * from './AccountEventsFilter.js';
 export * from './TreasuryBonds.js';
 export * from './TreasuryRewards.js';
 export * from './TreasuryPositions.js';
-export { CohortBidder, type ICohortBidderOptions } from './CohortBidder.js';
 export * from './CohortBidderBase.js';
 export * from './RangeCohortBidder.js';
-export * from './BidPlan.js';
 export * from './StorageFinder.js';
 export * from './TransactionEvents.js';
 export * from './TxResult.js';
@@ -67,6 +65,7 @@ export * from './VaultDelegateFunding.js';
 export type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 
 export * from './utils.js';
+export * from './interfaces/IMiningActivities.js';
 
 export { BiddingCalculatorData, BiddingCalculator, bitcoinPrices, bitcoinFees };
 

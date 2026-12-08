@@ -1,12 +1,15 @@
-<!-- prettier-ignore -->
 <template>
-  <DialogRoot class="absolute inset-0 z-10" :open="isOpen">
+  <DialogRoot :open="isOpen">
     <DialogPortal>
       <DialogOverlay asChild>
         <BgOverlay :style="{ zIndex: overlayZIndex.backdropZIndex }" @close="cancelOverlay" />
       </DialogOverlay>
-
-      <DialogContent asChild @escapeKeyDown="cancelOverlay" :aria-describedby="undefined" :style="{ zIndex: overlayZIndex.contentZIndex }">
+      <DialogContent
+        asChild
+        @escapeKeyDown.prevent="cancelOverlay"
+        :aria-describedby="undefined"
+        :style="{ zIndex: overlayZIndex.contentZIndex }"
+      >
         <div
           :ref="draggable.setModalRef"
           :style="{
@@ -14,50 +17,64 @@
             left: `calc(50% + ${draggable.modalPosition.x}px)`,
             transform: 'translate(-50%, -50%)',
           }"
-          class="BotEditOverlay absolute w-[1000px] min-h-[550px] flex flex-col rounded-md border border-black/30 bg-argon-menu-bg text-left focus:outline-none"
-          style="box-shadow: 1px 1px 10px rgba(0, 0, 0, 0.2), inset 2px 2px 0 rgba(255, 255, 255, 1)"
+          class="BotEditOverlay absolute flex max-h-11/12 w-9/12 max-w-5xl flex-col rounded-lg border border-black/30 bg-white text-left shadow-xl focus:outline-none"
         >
-          <BgOverlay v-if="hasEditBoxOverlay" @close="closeEditBoxOverlay" :showWindowControls="false" rounded="md" :style="editBoxBackdropZIndex" />
-          <div class="flex flex-col h-full w-full grow">
-            <h2
-              @mousedown="draggable.onMouseDown($event)"
-              :style="{ cursor: draggable.isDragging ? 'grabbing' : 'grab' }"
-              style="box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1)"
-              class="relative text-3xl font-bold text-left border-b border-slate-300 pt-5 pb-4 pl-3 mx-4 text-[#672D73]"
+          <header
+            @mousedown="draggable.onMouseDown($event)"
+            :style="{ cursor: draggable.isDragging ? 'grabbing' : 'grab' }"
+            class="mx-3 flex shrink-0 items-center justify-between border-b border-slate-300 px-4 py-5 text-gray-600"
+          >
+            <DialogTitle as="h2" class="text-3xl font-bold">Edit Bot Settings</DialogTitle>
+            <button
+              type="button"
+              NotDraggable
+              aria-label="Close mining configuration"
+              :disabled="isSaving"
+              @click="cancelOverlay"
+              class="cursor-pointer rounded-md p-1 text-gray-500 hover:bg-slate-100"
             >
-              <DialogTitle as="div" class="relative z-10">Configure Bot Settings</DialogTitle>
-              <div @click="cancelOverlay" class="absolute top-[22px] right-[0px] z-10 flex items-center justify-center text-sm/6 font-semibold cursor-pointer border rounded-md w-[30px] h-[30px] focus:outline-none border-slate-400/60 hover:border-slate-500/70 hover:bg-[#D6D9DF]">
-                <XMarkIcon class="w-5 h-5 text-[#B74CBA] stroke-4" />
-              </div>
-            </h2>
+              <XMarkIcon class="h-6 w-6" />
+            </button>
+          </header>
 
-            <div v-if="isLoaded" class="flex flex-col grow relative w-full">
-              <DialogDescription class="text-gray-600 font-light py-6 pl-10 pr-[6%]">
-                The following settings determine how your bot will make bidding decisions on your behalf.
-              </DialogDescription>
-
-              <BotSettings ref="botSettings" @toggleEditBoxOverlay="(x: boolean) => hasEditBoxOverlay = x" :includeProjections="false" class="h-full grow" />
-            </div>
-            <div v-else class="grow flex items-center justify-center">Loading...</div>
-
-            <div class="flex flex-row justify-end border-t border-slate-300 mx-4 py-4 space-x-4 rounded-b-lg">
-              <div v-if="savingError" class="text-red-700 font-bold grow flex items-center my-2">
-                {{ savingError }}
-              </div>
-              <div :class="{ 'opacity-50': isSaving || hasEditBoxOverlay }" class="flex flex-row space-x-4 justify-center items-center">
-                <button @click="cancelOverlay" class="border border-argon-button/50 text-xl font-bold text-gray-500 px-7 py-1 rounded-md cursor-pointer">
-                  <span>Cancel</span>
-                </button>
-                <Tooltip asChild :calculateWidth="() => calculateElementWidth(saveButtonElement)" side="top" content="Clicking this button does not commit you to anything.">
-                  <button @click="saveRules" ref="saveButtonElement" class="bg-argon-button text-xl font-bold text-white px-7 py-1 rounded-md cursor-pointer">
-                    <span v-if="!isSaving">Save Changes</span>
-                    <span v-else>Saving Changes...</span>
-                  </button>
-                </Tooltip>
-              </div>
-            </div>
-
+          <div v-if="isOpen && isLoaded" class="min-h-0 grow overflow-y-auto">
+            <BotSettings v-model:isFormValid="isFormValid" :inert="isSaving" @update:data="updateCapitalRequirements" />
           </div>
+          <div v-else-if="loadError" class="flex grow flex-col items-center justify-center gap-4 px-8 text-center">
+            <p role="alert" class="text-red-700">{{ loadError }}</p>
+            <button
+              type="button"
+              class="cursor-pointer rounded-md border border-slate-300 px-4 py-1 font-bold text-slate-600"
+              @click="loadRules"
+            >
+              Try Again
+            </button>
+          </div>
+          <div v-else class="flex grow items-center justify-center">Loading...</div>
+
+          <p v-if="savingError" role="alert" class="mx-7 mb-3 text-red-700">{{ savingError }}</p>
+          <footer class="mx-3 flex shrink-0 items-center justify-end gap-4 border-t border-slate-300 px-3 py-4">
+            <ActiveBidsOverlayButton v-if="isOpen && isSetup" :loadFromMainchain="true" class="mr-auto">
+              <span class="text-argon-600/70 cursor-pointer">Show Existing Mining Bids</span>
+            </ActiveBidsOverlayButton>
+            <button
+              type="button"
+              @click="cancelOverlay"
+              :disabled="isSaving"
+              class="w-40 cursor-pointer rounded-md border border-slate-400 bg-slate-200 px-7 py-2 text-lg text-slate-600 disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              @click="saveRules"
+              :disabled="!isLoaded || isSaving || !isFormValid"
+              class="bg-argon-button w-48 cursor-pointer rounded-md px-7 py-2 text-lg font-bold text-white disabled:opacity-50"
+            >
+              <span v-if="isSaving">Saving...</span>
+              <span v-else>Save</span>
+            </button>
+          </footer>
         </div>
       </DialogContent>
     </DialogPortal>
@@ -66,214 +83,51 @@
 
 <script setup lang="ts">
 import * as Vue from 'vue';
-import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui';
-import { getConfig } from '../stores/config.ts';
-import BgOverlay from '../components/BgOverlay.vue';
+import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui';
 import { XMarkIcon } from '@heroicons/vue/24/outline';
-import Tooltip from '../components/Tooltip.vue';
-import BotSettings from '../components/BotSettings.vue';
-import Draggable from './helpers/Draggable.ts';
-import { getBot } from '../stores/startup.ts';
+import { useBasics } from '../stores/basics.ts';
 import basicEmitter from '../emitters/basicEmitter.ts';
-import { provideOverlayContentZIndex, useFloatingZIndex, useOverlayZIndex } from './helpers/OverlayZIndex.ts';
+import BgOverlay from '../components/BgOverlay.vue';
+import BotSettings from '../components/BotSettings.vue';
+import ActiveBidsOverlayButton from './ActiveBidsOverlayButton.vue';
+import Draggable from './helpers/Draggable.ts';
+import { provideOverlayContentZIndex, useOverlayZIndex } from './helpers/OverlayZIndex.ts';
+import { useMiningBiddingRules } from './helpers/useMiningBiddingRules.ts';
 
-const config = getConfig();
-const bot = getBot();
-
+const basics = useBasics();
+const isOpen = Vue.toRef(basics, 'miningSettingsIsOpen');
 const draggable = Vue.reactive(new Draggable());
-
-const isOpen = Vue.ref(false);
-const isLoaded = Vue.ref(false);
-const isSaving = Vue.ref(false);
-const savingError = Vue.ref<string | null>(null);
-const hasEditBoxOverlay = Vue.ref(false);
 const overlayZIndex = useOverlayZIndex(() => isOpen.value);
-const editBoxBackdropZIndex = useFloatingZIndex();
 provideOverlayContentZIndex(Vue.toRef(overlayZIndex, 'contentZIndex'));
 
-const botSettings = Vue.ref<typeof BotSettings | null>(null);
-const saveButtonElement = Vue.ref<HTMLElement | null>(null);
+const {
+  isSetup,
+  isLoaded,
+  isSaving,
+  isFormValid,
+  loadError,
+  savingError,
+  startEditing,
+  loadRules,
+  cancelOverlay,
+  saveRules,
+  updateCapitalRequirements,
+} = useMiningBiddingRules({
+  isOpen,
+  onClose: () => {
+    isOpen.value = false;
+  },
+});
 
-function calculateElementWidth(element: HTMLElement | null) {
-  if (!element) return;
-  const elementWidth = element.getBoundingClientRect().width;
-  return `${elementWidth}px`;
-}
-
-function cancelOverlay() {
-  if (isSaving.value || hasEditBoxOverlay.value) return;
-
-  isOpen.value = false;
-}
-
-function closeEditBoxOverlay() {
-  botSettings.value?.closeEditBoxOverlay();
-}
-
-async function saveRules() {
-  if (isSaving.value || hasEditBoxOverlay.value) return;
-
-  try {
-    savingError.value = null;
-    isSaving.value = true;
-    await bot.resyncBiddingRules();
-    await config.saveBiddingRules();
-  } catch (error) {
-    console.error('Failed to reload server bidding rules:', error);
-    savingError.value = 'Failed to save bidding rules. Please try again.';
-    return;
-  } finally {
-    isSaving.value = false;
-  }
-
-  isOpen.value = false;
-}
-
-basicEmitter.on('openBotEditOverlay', async () => {
+function openOverlay() {
   if (isOpen.value) return;
-  isLoaded.value = false;
-
-  await bot.loadServerConfig();
-
-  isLoaded.value = true;
   isOpen.value = true;
+  startEditing();
+}
+
+basicEmitter.on('openBotEditOverlay', openOverlay);
+Vue.onUnmounted(() => {
+  basicEmitter.off('openBotEditOverlay', openOverlay);
+  isOpen.value = false;
 });
 </script>
-
-<style>
-@reference "../main.css";
-
-.BotEditOverlay {
-  h2 {
-    position: relative;
-    &:before {
-      @apply from-argon-menu-bg bg-gradient-to-r to-transparent;
-      content: '';
-      display: block;
-      width: 30px;
-      position: absolute;
-      z-index: 1;
-      left: -5px;
-      top: 0;
-      bottom: -5px;
-    }
-    &:after {
-      @apply from-argon-menu-bg bg-gradient-to-l to-transparent;
-      content: '';
-      display: block;
-      width: 30px;
-      position: absolute;
-      z-index: 1;
-      right: -5px;
-      top: 0;
-      bottom: -5px;
-    }
-  }
-
-  [StatHeader] {
-    @apply group-hover:text-argon-600/70 text-lg font-bold text-[#a08fb7];
-  }
-
-  [PrimaryStat] {
-    @apply relative;
-
-    [tooltip]:focus {
-      @apply text-argon-600;
-    }
-
-    &:hover {
-      [tooltip] {
-        @apply text-argon-600;
-      }
-      [PiechartIcon] {
-        animation: fadeToArgon 2s ease-in-out 1;
-      }
-    }
-
-    [InputFieldWrapper] {
-      @apply text-argon-600 border-none font-mono text-6xl font-bold !outline-none hover:bg-transparent focus:!outline-none;
-      box-shadow: none;
-    }
-    [NumArrows] {
-      @apply relative top-2;
-    }
-    svg[NumArrowUp],
-    svg[NumArrowDown] {
-      @apply size-[24px];
-    }
-
-    [StatHeader] {
-      @apply text-argon-600/70;
-      background: linear-gradient(to bottom, oklch(0.88 0.09 320 / 0.2) 0%, transparent 100%);
-      text-shadow: 1px 1px 0 white;
-    }
-  }
-
-  section div[MainWrapper] {
-    @apply cursor-pointer;
-
-    &:hover {
-      @apply bg-argon-20;
-      [MainRule]::before {
-        background: linear-gradient(to right, var(--color-argon-20) 0%, transparent 100%);
-      }
-      [MainRule]::after {
-        background: linear-gradient(to left, var(--color-argon-20) 0%, transparent 100%);
-      }
-      [StatHeader] {
-        @apply text-argon-600/70;
-      }
-      [EditIcon] {
-        @apply inline-block;
-      }
-    }
-
-    [StatHeader] {
-      @apply pt-1;
-    }
-
-    [EditIcon] {
-      @apply text-argon-600/50 relative z-10 -mt-0.5 ml-2 hidden h-4.5 min-h-4.5 w-4.5 min-w-4.5;
-    }
-
-    [MainRule] {
-      @apply text-argon-700/80 relative my-1.5 border-t border-b border-dashed border-slate-500/30 py-1 text-center font-mono font-bold;
-      &::before {
-        content: '';
-        display: block;
-        width: 10%;
-        height: calc(100% + 4px);
-        background: linear-gradient(to right, var(--color-argon-menu-bg) 0%, transparent 100%);
-        position: absolute;
-        top: -2px;
-        left: 0;
-      }
-      &::after {
-        content: '';
-        display: block;
-        width: 10%;
-        height: calc(100% + 4px);
-        background: linear-gradient(to left, var(--color-argon-menu-bg) 0%, transparent 100%);
-        position: absolute;
-        top: -2px;
-        right: 0;
-      }
-      span {
-        @apply relative z-10;
-      }
-    }
-  }
-
-  @keyframes fadeToArgon {
-    0% {
-      color: rgb(209 213 219); /* text-gray-300 */
-    }
-    10% {
-      color: oklch(0.48 0.24 320); /* text-argon-600 */
-    }
-    100% {
-      color: rgb(209 213 219); /* text-gray-300 */
-    }
-  }
-}
-</style>

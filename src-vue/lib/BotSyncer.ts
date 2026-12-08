@@ -31,6 +31,7 @@ export type IBotFns = {
   setServerSyncProgress: (x: number) => void;
   setDbSyncProgress: (x: number) => void;
   setDbHistoryError: (x: string | null) => void;
+  setServerError: (x: string | null) => void;
   setBotState: (state: IBotState) => void;
 };
 
@@ -211,10 +212,14 @@ export class BotSyncer {
   }
 
   private async runSync(state: IBotState | IBotStateStarting): Promise<void> {
+    this.botFns.setServerError(state.serverError);
     console.log('BotState: Updating bot state...', state);
     try {
       if (state.serverError) {
         this.botFns.setStatus(BotStatus.Broken);
+        if (state.isReady) {
+          this.botFns.setBotState(state as IBotState);
+        }
         console.error('BotSyncer error:', state.serverError);
         return;
       } else if (state.isSyncing && !state.isReady) {

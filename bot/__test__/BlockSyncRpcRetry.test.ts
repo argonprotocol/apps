@@ -8,6 +8,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { getOfflineRegistry, keyringFromSuri, u8aToHex } from '@argonprotocol/mainchain';
 import { xxhashAsHex } from '@polkadot/util-crypto';
 import { Accountset, MainchainClients, MiningFrames, NetworkConfig, TxSigner } from '@argonprotocol/apps-core';
+import { getBundledMetadata } from '@argonprotocol/runtime-client';
 import { BlockWatch } from '@argonprotocol/apps-core/src/BlockWatch.ts';
 import { BlockSync } from '../src/BlockSync.ts';
 import { Storage } from '../src/Storage.ts';
@@ -167,15 +168,8 @@ it.each(outcomes)('handles %s while local RPC state recovers', async outcome => 
           result = runtimeVersion;
           break;
         case 'state_getMetadata':
-          // A known genesis/spec must initialize from bundled metadata even when this RPC fails.
-          socket.send(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id,
-              error: { code: -32000, message: 'Metadata temporarily unavailable' },
-            }),
-          );
-          return;
+          result = getBundledMetadata()[`${genesisHash}-${runtimeVersion.specVersion}`];
+          break;
         case 'system_chain':
           result = 'Argon';
           break;

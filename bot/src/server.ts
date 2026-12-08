@@ -40,6 +40,9 @@ export class BotServer {
     });
     this.rpcHandlers = {
       '/state': async () => await bot.state(this.startupError),
+      '/mining-activities': async () => await bot.getMiningActivities(),
+      '/mining-bidding-rules': async request => await bot.saveMiningBiddingRules(request),
+      '/mining-capital-change': async notice => await bot.notifyMiningCapital(notice),
       '/bitcoin-recent-blocks': async () => await DockerStatus.getBitcoinLatestBlocks(),
       '/history': async frameId => await bot.getHistoryForFrame(frameId),
       '/mining-frame': async frameId => await bot.getMiningFrameDetail(frameId),
@@ -221,7 +224,15 @@ export class BotServer {
 
     let method = msg.method;
     if (!this.bot.isReady || this.startupError || this.bot.errorMessage) {
-      method = '/state';
+      if (method === '/mining-bidding-rules' || method === '/mining-capital-change') {
+        if (!this.bot.isReady || this.startupError) {
+          this.wsReply(ws, msg.id, new Error('The bot is not ready. Try again shortly.'));
+          console.timeEnd(msgLogKey);
+          return;
+        }
+      } else if (method !== '/mining-activities') {
+        method = '/state';
+      }
     }
     const handler = this.rpcHandlers[method] as (...args: any[]) => any;
     if (!handler) {

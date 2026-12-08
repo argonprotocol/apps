@@ -49,7 +49,13 @@
                   </td>
                 </template>
                 <td v-else colspan="2" class="pl-[30px]">
-                  {{ activity.message }}
+                  <template v-if="activity.record.type === BotActivityType.BidsSubmitted && activity.record.data.kind === 'maximum'">
+                    The maximum bid was updated to {{ currency.symbol }}{{ microgonToMoneyNm(activity.record.data.maxMicrogonsPerSeat ?? activity.record.data.microgonsPerSeat).format('0,0.00') }} per seat
+                  </template>
+                  <template v-else-if="activity.record.type === BotActivityType.BidsRejected && activity.record.data.kind === 'maximum'">
+                    The maximum bid update to {{ currency.symbol }}{{ microgonToMoneyNm(activity.record.data.maxMicrogonsPerSeat ?? activity.record.data.microgonsPerSeat).format('0,0.00') }} per seat was rejected
+                  </template>
+                  <template v-else>{{ activity.message }}</template>
                 </td>
               </tr>
               <tr v-for="i in 15 - activities.length" :key="i">
@@ -165,6 +171,7 @@ async function updateActivities() {
       isMine,
       timestamp: dayjs.utc(timestamp),
       message,
+      record: activity,
     });
   }
 
@@ -195,6 +202,7 @@ const activities = Vue.ref(
     isMine: boolean;
     timestamp: dayjs.Dayjs;
     message: string;
+    record: IBotActivity;
   }[],
 );
 

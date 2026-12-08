@@ -9,6 +9,7 @@ import {
   type IHistoryFile,
   type IMiningFrameDetail,
   type MiningFrames,
+  type IMiningActivities,
 } from '@argonprotocol/apps-core';
 import { JsonStore } from './JsonStore.ts';
 import type { IMigration } from './migrations/IMigration.ts';
@@ -49,6 +50,7 @@ export class Storage {
 
   private lruCache = new LRU<JsonStore<any>>(100);
   private readonly botState: JsonStore<IBotStateFile>;
+  public readonly miningActivitiesFile: JsonStore<IMiningActivities>;
   private readonly storageVersion: JsonStore<{ version: number }>;
   private migrations: IMigration[] = [new RewardTicksMigration(), new MiningCheckpointMigration()];
 
@@ -58,6 +60,15 @@ export class Storage {
     fs.mkdirSync(this.botEarningsDir, { recursive: true });
     fs.mkdirSync(this.botHistoryDir, { recursive: true });
     fs.mkdirSync(this.botMiningFramesDir, { recursive: true });
+    this.miningActivitiesFile = new JsonStore(this.basedir, 'mining-activities.json', () => ({
+      version: 1,
+      revision: 0,
+      biddingRulesRevision: 0,
+      biddingRules: undefined,
+      bid: undefined,
+      capital: undefined,
+    }));
+    this.miningActivitiesFile.onMutate.push(() => this.events.emit('data:updated', { data: 'bot-state' }));
     this.botState = new JsonStore(this.basedir, 'bot-state.json', () => {
       return {
         hasMiningBids: false,
@@ -90,6 +101,7 @@ export class Storage {
       promises.push(entry.close());
     }
     promises.push(this.botState.close());
+    promises.push(this.miningActivitiesFile.close());
     promises.push(this.storageVersion.close());
     await Promise.all(promises);
     console.log('STORAGE SHUTDOWN COMPLETE');

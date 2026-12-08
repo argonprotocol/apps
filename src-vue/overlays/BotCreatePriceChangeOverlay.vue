@@ -72,7 +72,7 @@ let loadSubscription: { unsubscribe: () => void } | null = null;
 
 Vue.onMounted(async () => {
   loadSubscription = calculator.onLoad(() => {
-    const projections = calculator.runProjections(config.biddingRules, 'maximum');
+    const projections = calculator.runProjections(config.biddingRules);
     console.log(
       'BotCreatePriceChangeOverlay: Recalculating minimum bot commitment due to calculator load/change',
       projections,

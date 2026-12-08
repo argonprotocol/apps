@@ -84,7 +84,6 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
       const earnings = vaultEarnings.get(frame.frameId);
       if (earnings === undefined) continue;
       if (frame.bitcoinFeeCouponValueUsed === undefined) continue;
-      if (frame.securitization <= 0n) continue;
       const income = earnings + frame.bitcoinFeeRevenue - frame.bitcoinFeeCouponValueUsed;
       earningsByFrame.set(frame.frameId, { income, returnPercent: getPercent(income, frame.securitization) });
     }

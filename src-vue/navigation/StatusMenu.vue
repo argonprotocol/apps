@@ -552,7 +552,7 @@ Vue.onMounted(async () => {
 
   const calculator = getBiddingCalculator();
   loadSubscription = calculator.onLoad(() => {
-    const projections = calculator.runProjections(config.biddingRules, 'maximum');
+    const projections = calculator.runProjections(config.biddingRules);
     requiredMicrogonsForGoal.value = projections.microgonRequirement;
     requiredMicronotsForGoal.value = projections.micronotRequirement;
   });

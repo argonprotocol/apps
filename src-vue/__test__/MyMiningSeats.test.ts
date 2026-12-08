@@ -1,11 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { MiningFrames } from '@argonprotocol/apps-core';
+import {
+  createDeferred,
+  NetworkConfig,
+  type IMiningSeat,
+  type IMiningSlot,
+  type Mining,
+  type MiningFrames,
+} from '@argonprotocol/apps-core';
 import type { Currency } from '../lib/Currency.ts';
 import type { Config } from '../lib/Config.ts';
 import { createTestDb } from './helpers/db.ts';
 import { MyMiningSeats } from '../lib/MyMiningSeats.ts';
+import { calculateMiningFrameReturns, calculateMiningSeatEarningsByCohort } from '../lib/financials/MyMiningSeats.ts';
 import { botEmitter } from '../lib/Bot.ts';
 import type { IFrameBidRecord } from '../interfaces/db/IFrameBidRecord.ts';
+import { nextTick, reactive } from 'vue';
+import type { BotWsClient } from '../lib/BotWsClient.ts';
 import type { IMiningCohortFinancialRecord } from '../interfaces/db/ICohortFrameRecord.ts';
 
 describe('MyMiningSeats', () => {
@@ -14,7 +24,292 @@ describe('MyMiningSeats', () => {
     vi.restoreAllMocks();
   });
 
-  it('plots capped returns for earned rewards from free seats without turning empty frames into gains', async () => {
+  it('loads seat details only while observed, preserves rows through failure, and ignores a closed session response', async () => {
+    const seatSources = createSeatSources();
+    const fetchSeats = vi.mocked(seatSources.mining.fetchCurrentMiningSeats);
+    fetchSeats.mockResolvedValue([{ slotId: 0, seats: [createSeat(10, 11n)] }]);
+    const { myMiningSeats } = createMyMiningSeats({ seatSources });
+    const mining = reactive(myMiningSeats);
+    await mining.load();
+    expect(fetchSeats).not.toHaveBeenCalled();
+
+    mining.subscribeToSeatDetails();
+    await vi.waitFor(() => expect(mining.seatDetailGroups[0]?.seats?.[0].miner?.bidAmount).toBe(11n));
+    expect(mining.seatDetails.isLoadingActive).toBe(false);
+
+    fetchSeats.mockRejectedValueOnce(new Error('Synthetic chain outage'));
+    await mining.refreshActiveSeatDetails();
+    expect(mining.seatDetails.activeLoadError).toBe(true);
+    expect(mining.seatDetailGroups[0].seats?.[0].miner?.bidAmount).toBe(11n);
+
+    const oldResponse = createDeferred<IMiningSlot[]>();
+    fetchSeats.mockReturnValueOnce(oldResponse.promise);
+    const oldRefresh = mining.refreshActiveSeatDetails();
+    await vi.waitFor(() => expect(fetchSeats).toHaveBeenCalledTimes(3));
+    mining.unsubscribeFromSeatDetails();
+    expect(mining.seatDetails.isLoadingActive).toBe(false);
+    mining.financialRevision += 1;
+    mining.miningFrames.currentFrameId += 1;
+    await nextTick();
+    await mining.refreshActiveSeatDetails();
+    expect(fetchSeats).toHaveBeenCalledTimes(3);
+
+    fetchSeats.mockResolvedValue([{ slotId: 0, seats: [createSeat(10, 27n)] }]);
+    mining.subscribeToSeatDetails();
+    try {
+      await vi.waitFor(() => expect(mining.seatDetailGroups[0]?.seats?.[0].miner?.bidAmount).toBe(27n));
+      oldResponse.resolve([{ slotId: 0, seats: [createSeat(10, 3n)] }]);
+      await oldRefresh;
+      expect(mining.seatDetailGroups[0].seats?.[0].miner?.bidAmount).toBe(27n);
+      expect(mining.seatDetails.activeLoadError).toBe(false);
+      expect(mining.seatDetails.isLoadingActive).toBe(false);
+    } finally {
+      mining.unsubscribeFromSeatDetails();
+    }
+  });
+
+  it('publishes a coherent history page, reuses completed cohorts, and lets newer live seats win over delayed history', async () => {
+    const seatSources = createSeatSources();
+    const client = await seatSources.bot.getClient();
+    const fetchHistory = vi.spyOn(client, 'fetch');
+    const fetchSeats = vi.mocked(seatSources.mining.fetchCurrentMiningSeats);
+    fetchSeats.mockResolvedValue([{ slotId: 0, seats: [createSeat(10, 11n)] }]);
+    const { myMiningSeats } = createMyMiningSeats({ seatSources });
+    const mining = reactive(myMiningSeats);
+    await mining.load();
+    mining.miningCohorts = [1, 2].map(createMiningCohort);
+    mining.subscribeToSeatDetails();
+    try {
+      await vi.waitFor(() => expect(mining.seatDetails.activeSeats).toHaveLength(1));
+      const lastCohort = createDeferred<Awaited<ReturnType<BotWsClient['fetch']>>>();
+      fetchHistory
+        .mockResolvedValueOnce({
+          frameId: 2,
+          totalBidCount: 0,
+          winningBids: [],
+          slots: [{ slotId: 2, seats: [createSeat(2, 20n)] }],
+        })
+        .mockReturnValueOnce(lastCohort.promise);
+      const firstPage = mining.loadHistoricalSeatDetails([2, 1]);
+      await vi.waitFor(() => expect(fetchHistory).toHaveBeenCalledTimes(2));
+      expect(mining.seatDetails.seatsByCohort.has(2)).toBe(false);
+      expect(mining.seatDetails.isLoadingHistory).toBe(true);
+      // The service has the frame, but it has not yet supplied all promised winners.
+      lastCohort.resolve({ frameId: 1, totalBidCount: 0, winningBids: [], slots: [] });
+      await firstPage;
+      expect(mining.seatDetails.historyLoadError).toBe(true);
+      expect(mining.seatDetails.seatsByCohort.has(2)).toBe(false);
+      expect(mining.seatDetails.activeSeats[0].miner?.bidAmount).toBe(11n);
+
+      fetchHistory
+        .mockResolvedValueOnce({
+          frameId: 2,
+          totalBidCount: 0,
+          winningBids: [],
+          slots: [{ slotId: 2, seats: [createSeat(2, 20n)] }],
+        })
+        .mockResolvedValueOnce({
+          frameId: 1,
+          totalBidCount: 0,
+          winningBids: [],
+          slots: [{ slotId: 1, seats: [createSeat(1, 10n)] }],
+        });
+      await mining.loadHistoricalSeatDetails([2, 1]);
+      expect(
+        mining.seatDetailGroups.filter(group => group.cohortId < 10).map(group => group.seats?.[0].miner?.bidAmount),
+      ).toEqual([20n, 10n]);
+      expect(mining.seatDetails.historyLoadError).toBe(false);
+      mining.unsubscribeFromSeatDetails();
+      mining.subscribeToSeatDetails();
+      await mining.loadHistoricalSeatDetails([2, 1]);
+      expect(fetchHistory).toHaveBeenCalledTimes(4);
+      expect(mining.seatDetails.isLoadingHistory).toBe(false);
+
+      mining.miningFrames.currentFrameId = 13;
+      mining.miningCohorts = [1, 2, 3].map(createMiningCohort);
+      const delayedHistory = createDeferred<Awaited<ReturnType<BotWsClient['fetch']>>>();
+      fetchHistory.mockReturnValueOnce(delayedHistory.promise);
+      const history = mining.loadHistoricalSeatDetails([3]);
+      const sameHistory = mining.loadHistoricalSeatDetails([3]);
+      await vi.waitFor(() => expect(fetchHistory).toHaveBeenCalledTimes(5));
+      fetchSeats.mockResolvedValue([{ slotId: 3, seats: [createSeat(3, 200n)] }]);
+      await mining.refreshActiveSeatDetails();
+      delayedHistory.resolve({
+        frameId: 3,
+        totalBidCount: 0,
+        winningBids: [],
+        slots: [{ slotId: 3, seats: [createSeat(3, 100n)] }],
+      });
+      await Promise.all([history, sameHistory]);
+      expect(mining.seatDetails.seatsByCohort.get(3)?.[0].miner?.bidAmount).toBe(200n);
+      expect(mining.seatDetailGroups.find(group => group.cohortId === 3)?.seats?.[0].miner?.bidAmount).toBe(200n);
+      expect(mining.seatDetails.historyLoadError).toBe(false);
+      expect(mining.seatDetails.isLoadingHistory).toBe(false);
+    } finally {
+      mining.unsubscribeFromSeatDetails();
+    }
+  });
+
+  it.each(['mainnet', 'localnet'] as const)(
+    'projects ten-day returns and annualizes a completed day across partially completed seats on %s',
+    network => {
+      const originalNetwork = NetworkConfig.networkName;
+      NetworkConfig.setNetwork(network);
+      try {
+        const returns = calculateMiningFrameReturns({
+          frame: {
+            id: 105,
+            isProcessed: true,
+            seatCountActive: 3,
+            microgonsMinedTotal: 16_000_000n,
+            microgonsMintedTotal: 2_000_000n,
+            micronotsMinedTotal: 2_201_500n,
+            microgonFeesCollectedTotal: 500_000n,
+          },
+          cohorts: [
+            { id: 100, seatCountWon: 1, microgonsBidPerSeat: 100_000_000n, transactionFeesTotal: 1_000_000n },
+            { id: 105, seatCountWon: 2, microgonsBidPerSeat: 50_000_000n, transactionFeesTotal: 500_000n },
+            { id: 95, seatCountWon: 10, microgonsBidPerSeat: 900_000_000n, transactionFeesTotal: 0n },
+            { id: 106, seatCountWon: 10, microgonsBidPerSeat: 900_000_000n, transactionFeesTotal: 0n },
+          ],
+          latestFrameId: 106,
+          argonotRateMicrogons: 1_000_000n,
+        });
+        // ₳20.7015 income - ₳20 bids - ₳0.5 first-day fees, against ₳201.5 original capital = 0.1% daily.
+        expect(returns?.percent).toBeCloseTo(1, 8);
+        expect(returns?.apy).toBeCloseTo(44.02513134295205, 8);
+      } finally {
+        if (originalNetwork) NetworkConfig.setNetwork(originalNetwork);
+      }
+    },
+  );
+
+  it('charges the remaining microgon of a rounded bid and reports the actual daily loss', () => {
+    const frame = {
+      id: 100,
+      isProcessed: true,
+      seatCountActive: 1,
+      microgonsMinedTotal: 1n,
+      microgonsMintedTotal: 0n,
+      micronotsMinedTotal: 0n,
+      microgonFeesCollectedTotal: 0n,
+    };
+    const cohorts = [{ id: 100, seatCountWon: 1, microgonsBidPerSeat: 11n, transactionFeesTotal: 0n }];
+    expect(calculateMiningFrameReturns({ frame, cohorts, latestFrameId: 110, argonotRateMicrogons: 0n })).toEqual({
+      percent: 0,
+      apy: 0,
+    });
+    const finalDayReturns = calculateMiningFrameReturns({
+      frame: { ...frame, id: 109 },
+      cohorts,
+      latestFrameId: 110,
+      argonotRateMicrogons: 0n,
+    });
+    // The last day costs 2 microgons and earns 1: a 1/11 loss on the original bid.
+    expect(finalDayReturns?.percent).toBeCloseTo(-1000 / 11, 8);
+    expect(finalDayReturns?.apy).toBeCloseTo(-100 / 11, 8);
+  });
+
+  it('publishes TDR and daily APY when missing cost and historical price facts become available', async () => {
+    const db = await createTestDb();
+    try {
+      for (const id of [100, 105]) {
+        await db.framesTable.insertOrUpdate({
+          id,
+          firstTick: 29_000_000 + (id - 100) * NetworkConfig.rewardTicksPerFrame,
+          firstBlockNumber: id * 100,
+          lastBlockNumber: id * 100 + 99,
+          rewardTicksRemaining: 0,
+          microgonToUsd: [],
+          microgonToBtc: [],
+          microgonToArgonot: id === 105 ? [1_000_000n] : [2_000_000n],
+          progress: 100,
+        });
+      }
+      await db.framesTable.update({
+        id: 105,
+        allMinersCount: 100,
+        seatCountActive: 3,
+        seatCostTotalFramed: 20_000_000n,
+        blocksMinedTotal: 2,
+        microgonsMinedTotal: 16_000_000n,
+        microgonsMintedTotal: 2_000_000n,
+        micronotsMinedTotal: 2_201_500n,
+        microgonFeesCollectedTotal: 500_000n,
+        isProcessed: true,
+      });
+      const currency = {
+        isLoadedPromise: Promise.resolve(),
+        microgonsPer: { ARGNOT: 99_000_000n },
+      } as Currency;
+      const mining = new MyMiningSeats(
+        Promise.resolve(db),
+        { isLoadedPromise: Promise.resolve() } as Config,
+        currency,
+        {
+          currentFrameId: 106,
+          framesById: {},
+          load: async () => undefined,
+          getFrameDate: (frameId: number) =>
+            new Date((29_000_000 + (frameId - 100) * NetworkConfig.rewardTicksPerFrame) * NetworkConfig.tickMillis),
+        } as unknown as MiningFrames,
+        createSeatSources(),
+      );
+      await mining.load();
+      await mining.subscribeToDashboard();
+      expect(mining.frames.at(-1)?.tdr).toBeUndefined();
+      expect(mining.frames.at(-1)?.apy).toBeUndefined();
+      expect(mining.frames.at(-1)?.microgonValueOfRewards).toBe(20_201_500n);
+
+      for (const cohort of [
+        { ...createMiningCohort(100), microgonsBidPerSeat: 100_000_000n, transactionFeesTotal: 1_000_000n },
+        {
+          ...createMiningCohort(105),
+          seatCountWon: 2,
+          microgonsBidPerSeat: 50_000_000n,
+          transactionFeesTotal: 500_000n,
+        },
+      ])
+        await db.cohortsTable.insertOrUpdate(cohort);
+      for (const [cohortId, micronots, fees] of [
+        [100, 1_000_000n, 200_000n],
+        [105, 1_201_500n, 300_000n],
+      ] as const) {
+        await db.cohortFramesTable.insertOrUpdate({
+          frameId: 105,
+          cohortActivationFrameId: cohortId,
+          blocksMinedTotal: 1,
+          microgonsMinedTotal: 8_000_000n,
+          microgonsMintedTotal: 1_000_000n,
+          micronotsMinedTotal: micronots,
+          microgonFeesCollectedTotal: fees,
+        });
+      }
+      botEmitter.emit('updated-cohort-history', 105);
+      await vi.waitFor(() => {
+        expect(mining.frames.at(-1)?.tdr).toBeCloseTo(1, 8);
+        expect(mining.frames.at(-1)?.apy).toBeCloseTo(44.02513134295205, 8);
+      });
+
+      currency.microgonsPer.ARGNOT = 199_000_000n;
+      await mining.refresh();
+      expect(mining.frames.at(-1)?.tdr).toBeCloseTo(1, 8);
+      expect(mining.frames.at(-1)?.apy).toBeCloseTo(44.02513134295205, 8);
+      await db.execute('UPDATE Frames SET microgonToArgonot = ? WHERE id = ?', ['[]', 105]);
+      await mining.refresh();
+      expect(mining.frames.at(-1)?.tdr).toBeUndefined();
+      expect(mining.frames.at(-1)?.apy).toBeUndefined();
+      expect(mining.frames.at(-1)?.microgonsMinedTotal).toBe(16_000_000n);
+      await db.execute('UPDATE Frames SET microgonToArgonot = ? WHERE id = ?', ['["1000000n"]', 105]);
+      await mining.refresh();
+      expect(mining.frames.at(-1)?.tdr).toBeCloseTo(1, 8);
+      expect(mining.frames.at(-1)?.apy).toBeCloseTo(44.02513134295205, 8);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('accumulates earnings independently of seat cost and keeps zero-earning frames flat', async () => {
     const db = await createTestDb();
     const inputs = [
       { id: 9, cost: 0n, earned: 1_000_000n },
@@ -53,6 +348,7 @@ describe('MyMiningSeats', () => {
         { isLoadedPromise: Promise.resolve() } as Config,
         { isLoadedPromise: Promise.resolve(), microgonsPer: { ARGNOT: 1_000_000n } } as Currency,
         { currentFrameId: 12, framesById: {}, load: async () => undefined } as unknown as MiningFrames,
+        createSeatSources(),
       );
       await mining.load();
       await mining.subscribeToDashboard();
@@ -60,9 +356,103 @@ describe('MyMiningSeats', () => {
 
       expect(frames.map(frame => frame.profitPct)).toEqual([9_999, 9_999, 10, 0]);
       expect(frames[0].microgonValueOfRewards).toBe(1_000_000n);
-      expect(frames[0].score).toBeGreaterThan(0);
-      expect(frames[1].score).toBe(frames[0].score);
-      expect(frames[3].score).toBe(0);
+      expect(frames.map(frame => frame.earningsToDateMicrogons)).toEqual([
+        1_000_000n,
+        2_000_000n,
+        3_100_000n,
+        3_100_000n,
+      ]);
+      await mining.refresh();
+      expect(mining.frames.at(-1)?.earningsToDateMicrogons).toBe(3_100_000n);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('carries older earnings into the visible year and recomputes after missing historical prices are repaired', async () => {
+    const db = await createTestDb();
+    try {
+      for (let id = 9; id <= 375; id++) {
+        await db.framesTable.insertOrUpdate({
+          id,
+          firstTick: 29_000_000 + id * 1_440,
+          firstBlockNumber: id * 100,
+          lastBlockNumber: id * 100 + 99,
+          rewardTicksRemaining: 0,
+          microgonToUsd: [],
+          microgonToBtc: [],
+          microgonToArgonot: id === 9 ? [2_000_000n] : [],
+          progress: id === 375 ? 50 : 100,
+        });
+        await db.framesTable.update({
+          id,
+          allMinersCount: 100,
+          seatCountActive: 1,
+          seatCostTotalFramed: 1_000_000n,
+          blocksMinedTotal: 0,
+          micronotsMinedTotal: id === 9 ? 1_000_000n : 0n,
+          microgonsMinedTotal: id === 9 ? 2_000_000n : 0n,
+          microgonsMintedTotal: id === 11 ? 1_000_000n : 0n,
+          microgonFeesCollectedTotal: 0n,
+          isProcessed: id !== 375,
+        });
+      }
+      await db.cohortsTable.insertOrUpdate({ ...createMiningCohort(9), seatCountWon: 2 });
+      for (const frameId of [9, 11]) {
+        await db.cohortFramesTable.insertOrUpdate({
+          frameId,
+          cohortActivationFrameId: 9,
+          blocksMinedTotal: 0,
+          microgonsMinedTotal: frameId === 9 ? 2_000_000n : 0n,
+          microgonsMintedTotal: frameId === 11 ? 1_000_000n : 0n,
+          micronotsMinedTotal: frameId === 9 ? 1_000_000n : 0n,
+          microgonFeesCollectedTotal: 0n,
+        });
+      }
+      const currency = {
+        isLoadedPromise: Promise.resolve(),
+        microgonsPer: { ARGNOT: 99_000_000n },
+      } as Currency;
+      const mining = new MyMiningSeats(
+        Promise.resolve(db),
+        { isLoadedPromise: Promise.resolve() } as Config,
+        currency,
+        { currentFrameId: 375, framesById: {}, load: async () => undefined } as unknown as MiningFrames,
+        createSeatSources(),
+      );
+      await mining.load();
+      await mining.subscribeToDashboard();
+      expect(mining.financialCohortFrames.find(frame => frame.frameId === 9)?.microgonToArgonot).toEqual([2_000_000n]);
+      expect(mining.frames[0]).toMatchObject({ id: 11, earningsToDateMicrogons: 5_000_000n });
+      expect(mining.frames.at(-1)).toMatchObject({ id: 375, earningsToDateMicrogons: 5_000_000n });
+      expect(
+        calculateMiningSeatEarningsByCohort({
+          cohorts: mining.miningCohorts,
+          frames: mining.financialCohortFrames,
+        }).get(9),
+      ).toBe(2_500_000n);
+
+      currency.microgonsPer.ARGNOT = 199_000_000n;
+      await mining.refresh();
+      expect(mining.frames[0].earningsToDateMicrogons).toBe(5_000_000n);
+      await db.execute('UPDATE Frames SET microgonToArgonot = ? WHERE id = ?', ['[]', 9]);
+      await mining.refresh();
+      expect(mining.frames.at(-1)?.earningsToDateMicrogons).toBeNull();
+      expect(
+        calculateMiningSeatEarningsByCohort({
+          cohorts: mining.miningCohorts,
+          frames: mining.financialCohortFrames,
+        }).get(9),
+      ).toBeUndefined();
+      await db.execute('UPDATE Frames SET microgonToArgonot = ? WHERE id = ?', ['["2000000n"]', 9]);
+      await mining.refresh();
+      expect(mining.frames.at(-1)?.earningsToDateMicrogons).toBe(5_000_000n);
+      expect(
+        calculateMiningSeatEarningsByCohort({
+          cohorts: mining.miningCohorts,
+          frames: mining.financialCohortFrames,
+        }).get(9),
+      ).toBe(2_500_000n);
     } finally {
       await db.close();
     }
@@ -301,6 +691,7 @@ function createMyMiningSeats(
     config?: Record<string, any>;
     currency?: Record<string, any>;
     miningFrames?: Record<string, any>;
+    seatSources?: ConstructorParameters<typeof MyMiningSeats>[4];
   } = {},
 ) {
   const currency = {
@@ -320,6 +711,7 @@ function createMyMiningSeats(
       load: vi.fn().mockResolvedValue(undefined),
       ...args.miningFrames,
     } as any,
+    args.seatSources ?? createSeatSources(),
   );
 
   const updateMiningSeats = vi.spyOn(myMiningSeats as any, 'updateMiningSeats').mockResolvedValue(undefined);
@@ -332,5 +724,33 @@ function createMyMiningSeats(
     updateMiningBids,
     updateServerState,
     currency,
+  };
+}
+
+function createSeatSources() {
+  const fetchCurrentMiningSeats = vi.fn<Mining['fetchCurrentMiningSeats']>().mockResolvedValue([]);
+  const fetch = vi.fn<BotWsClient['fetch']>();
+  const client = { fetch } as unknown as BotWsClient;
+  return {
+    mining: { fetchCurrentMiningSeats },
+    bot: { getClient: vi.fn(async () => client) },
+    managedByAccount: '5SyntheticMiningBot',
+  };
+}
+
+function createSeat(startingFrameId: number, bidAmount: bigint): IMiningSeat {
+  const slotId = startingFrameId % 10;
+  return {
+    id: `${String.fromCharCode(65 + slotId)}1`,
+    index: 0,
+    slotId,
+    bid: null,
+    miner: {
+      startingFrameId,
+      bidAmount,
+      address: `5SyntheticMiner${startingFrameId}`,
+      isOurs: true,
+      micronotsStaked: 1n,
+    },
   };
 }

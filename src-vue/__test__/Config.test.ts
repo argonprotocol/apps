@@ -17,7 +17,7 @@ import {
   TopTab,
   VaultingSetupStatus,
 } from '../interfaces/IConfig.ts';
-import { JsonExt } from '@argonprotocol/apps-core';
+import { JsonExt, NetworkConfig } from '@argonprotocol/apps-core';
 import Restarter from '../lib/Restarter.ts';
 import PluginSql from '@tauri-apps/plugin-sql';
 import { LocalMachine } from '../lib/LocalMachine.ts';
@@ -180,6 +180,163 @@ it.each([{}, { addressBook: true }, { addressBook: false }])(
     }
   },
 );
+
+it.each(['Day', 'Total'] as const)(
+  'migrates saved seat goals and commits a %s goal independently of bidding rules',
+  async period => {
+    NetworkConfig.setNetwork('dev-docker');
+    const db = await createTestDb();
+    try {
+      const rules = {
+        ...(Config.getDefault('biddingRules') as Config['biddingRules']),
+        seatGoalType: 'Max',
+        seatGoalCount: 2,
+        seatGoalPercent: 0,
+        seatGoalInterval: 'Frame',
+        initialCapitalCommitment: 10_000_000n,
+      };
+      await db.configTable.insertOrReplace({ biddingRules: JsonExt.stringify(rules) });
+      instanceChecks.delete(Config.prototype.constructor);
+      const config = new Config(Promise.resolve(db));
+      await config.load();
+      expect(config.miningGoals).toEqual({
+        type: 'Min',
+        period: 'Total',
+        count: 2 * NetworkConfig.framesPerCohort,
+        percent: 0,
+      });
+      expect(config.biddingRules).not.toHaveProperty('seatGoalType');
+      const savedRules = (await db.configTable.fetchAllAsObject()).biddingRules;
+      config.biddingRules.minimumTenDayReturnPct = 90;
+      const goals: Config['miningGoals'] = { type: 'MinPercent', period, count: 2, percent: 5 };
+      await db.sql.execute(
+        "CREATE TRIGGER RejectMiningGoalsSave BEFORE INSERT ON Config WHEN NEW.key = 'miningGoals' BEGIN SELECT RAISE(ABORT, 'Interrupted goals save'); END",
+      );
+      await expect(config.saveMiningGoals(goals)).rejects.toThrow('Interrupted goals save');
+      expect(config.miningGoals.type).toBe('Min');
+      expect(config.miningGoals.period).toBe('Total');
+      expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).miningGoals!)).toEqual(config.miningGoals);
+      await db.sql.execute('DROP TRIGGER RejectMiningGoalsSave');
+      await config.saveMiningGoals(goals);
+      expect(config.miningGoals).toEqual(goals);
+      expect((await db.configTable.fetchAllAsObject()).biddingRules).toBe(savedRules);
+
+      instanceChecks.delete(Config.prototype.constructor);
+      const restarted = new Config(Promise.resolve(db));
+      await restarted.load();
+      expect(restarted.miningGoals).toEqual(goals);
+      expect(restarted.biddingRules.minimumTenDayReturnPct).toBe(rules.minimumTenDayReturnPct);
+      expect(restarted.biddingRules.initialCapitalCommitment).toBe(10_000_000n);
+    } finally {
+      await db.close();
+    }
+  },
+);
+
+it.each(['Min', 'MinPercent'] as const)(
+  'preserves an existing %s goal as Total when upgrading saved settings',
+  async type => {
+    const db = await createTestDb();
+    try {
+      const savedGoal = { type, count: 7, percent: 12.5 };
+      await db.configTable.insertOrReplace({ miningGoals: JsonExt.stringify(savedGoal) });
+      instanceChecks.delete(Config.prototype.constructor);
+      const config = new Config(Promise.resolve(db));
+      await config.load();
+      expect(config.miningGoals).toEqual({ ...savedGoal, period: 'Total' });
+      expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).miningGoals!)).toEqual({
+        ...savedGoal,
+        period: 'Total',
+      });
+    } finally {
+      await db.close();
+    }
+  },
+);
+
+it('saving a goal before setup confirmation does not confirm bidding rules', async () => {
+  const db = await createTestDb();
+  try {
+    instanceChecks.delete(Config.prototype.constructor);
+    const config = new Config(Promise.resolve(db));
+    await config.load();
+    await config.saveMiningGoals({ type: 'Min', period: 'Total', count: 4, percent: 0 });
+    expect(config.hasSavedBiddingRules).toBe(false);
+    expect((await db.configTable.fetchAllAsObject()).biddingRules).toBeUndefined();
+  } finally {
+    await db.close();
+  }
+});
+
+it('defaults missing return targets to 50 without converting old bids and persists confirmed targets across restart', async () => {
+  const db = await createTestDb();
+  try {
+    const { minimumTenDayReturnPct: _returnTarget, ...savedRules } = Config.getDefault(
+      'biddingRules',
+    ) as Config['biddingRules'];
+    const oldRules = { ...savedRules, maximumBidFormulaType: 'Custom', maximumBidCustom: 12_000_000n };
+    await db.configTable.insertOrReplace({ biddingRules: JsonExt.stringify(oldRules) });
+    instanceChecks.delete(Config.prototype.constructor);
+    const config = new Config(Promise.resolve(db));
+    await config.load();
+    expect(config.biddingRules.minimumTenDayReturnPct).toBe(50);
+    expect(config.biddingRules).not.toHaveProperty('maximumBidFormulaType');
+    expect(config.biddingRules).not.toHaveProperty('maximumBidCustom');
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).biddingRules!)).toEqual(oldRules);
+    config.biddingRules.minimumTenDayReturnPct = 75;
+    await db.sql.execute(
+      `CREATE TRIGGER RejectBiddingRulesSave BEFORE INSERT ON Config
+       WHEN NEW.key = 'biddingRules'
+       BEGIN SELECT RAISE(ABORT, 'Interrupted bidding rules save'); END`,
+    );
+    await expect(config.saveBiddingRules()).rejects.toThrow('Interrupted bidding rules save');
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).biddingRules!)).toEqual(oldRules);
+    await db.sql.execute('DROP TRIGGER RejectBiddingRulesSave');
+    await config.saveBiddingRules();
+    instanceChecks.delete(Config.prototype.constructor);
+    const restarted = new Config(Promise.resolve(db));
+    await restarted.load();
+    expect(restarted.biddingRules.minimumTenDayReturnPct).toBe(75);
+    expect(restarted.biddingRules).not.toHaveProperty('maximumBidCustom');
+  } finally {
+    await db.close();
+  }
+});
+
+it('confirms bidding rules only after the local commit and retries pending config fields after failure', async () => {
+  const db = await createTestDb();
+  try {
+    instanceChecks.delete(Config.prototype.constructor);
+    const config = new Config(Promise.resolve(db));
+    await config.load();
+    config.miningSetupStatus = MiningSetupStatus.Checklist;
+    config.biddingRules.minimumTenDayReturnPct = 75;
+    await db.sql.execute(
+      "CREATE TRIGGER RejectBiddingRulesSave BEFORE INSERT ON Config WHEN NEW.key = 'biddingRules' BEGIN SELECT RAISE(ABORT, 'Interrupted rules confirmation'); END",
+    );
+    const saving = config.saveBiddingRules();
+    const confirmedBeforeCommit = config.hasSavedBiddingRules;
+    await expect(saving).rejects.toThrow('Interrupted rules confirmation');
+    expect(confirmedBeforeCommit).toBe(false);
+    expect(config.hasSavedBiddingRules).toBe(false);
+    expect(await db.configTable.fetchAllAsObject()).not.toHaveProperty('biddingRules');
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).miningSetupStatus!)).toBe(MiningSetupStatus.None);
+
+    await db.sql.execute('DROP TRIGGER RejectBiddingRulesSave');
+    const retry = config.saveBiddingRules();
+    expect(config.hasSavedBiddingRules).toBe(false);
+    await retry;
+    expect(config.hasSavedBiddingRules).toBe(true);
+    instanceChecks.delete(Config.prototype.constructor);
+    const restarted = new Config(Promise.resolve(db));
+    await restarted.load();
+    expect(restarted.hasSavedBiddingRules).toBe(true);
+    expect(restarted.miningSetupStatus).toBe(MiningSetupStatus.Checklist);
+    expect(restarted.biddingRules.minimumTenDayReturnPct).toBe(75);
+  } finally {
+    await db.close();
+  }
+});
 
 it('restores return and Stabilizer alert preferences after restart', async () => {
   const db = await createTestDb();

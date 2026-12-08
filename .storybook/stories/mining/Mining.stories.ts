@@ -1,11 +1,15 @@
 import * as Vue from 'vue';
 import { Chart } from 'chart.js';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
-import { MICROGONS_PER_ARGON, MICRONOTS_PER_ARGONOT, MINING_BID_PROXY_FEE_FLOAT } from '@argonprotocol/apps-core';
+import {
+  createTypedEventEmitter,
+  MICROGONS_PER_ARGON,
+  MICRONOTS_PER_ARGONOT,
+  MINING_BID_PROXY_FEE_FLOAT,
+} from '@argonprotocol/apps-core';
 import { fn, mocked, userEvent, within } from 'storybook/test';
 import AppScreen from '../../components/AppScreen.vue';
 import { setupAppScenario } from '../../scenarios/setupAppScenario.ts';
-import { setupMiningAuctionScenario } from '../../scenarios/setupMiningAuctionScenario.ts';
 import { setupMiningPortfolioScenario } from '../../scenarios/setupMiningPortfolioScenario.ts';
 import { setCertificationGuide } from '../../scenarios/setupCertificationScenario.ts';
 import {
@@ -20,11 +24,21 @@ import { Config } from '../../../src-vue/lib/Config.ts';
 import type { TransactionInfo } from '../../../src-vue/lib/TransactionInfo.ts';
 import { getBot, getInstaller } from '../../../src-vue/stores/startup.ts';
 import { getConfig } from '../../../src-vue/stores/config.ts';
-import { getMiningSetup } from '../../../src-vue/stores/wallets.ts';
+import { getMiningSetup, getWalletKeys, useWallets } from '../../../src-vue/stores/wallets.ts';
 import { getMyMiningSeats } from '../../../src-vue/stores/myMiningSeats.ts';
+import { useMiningAssetBreakdown } from '../../../src-vue/stores/miningAssetBreakdown.ts';
 import { useFinancials } from '../../../src-vue/stores/financials.ts';
+import { getDbPromise } from '../../../src-vue/stores/helpers/dbPromise.ts';
 import { OperationalStepId } from '../../../src-vue/stores/certificationController.ts';
+import { calculatePositionReturn } from '../../../src-vue/lib/financials/index.ts';
 import Mining from '../../../src-vue/screens/Mining.vue';
+import MiningCapitalInvestedOverlay from '../../../src-vue/overlays/mining/MiningCapitalInvestedOverlay.vue';
+import CapitalCollectedOverlay from '../../../src-vue/overlays/mining/CapitalCollectedOverlay.vue';
+import AlertBars from '../../../src-vue/navigation/AlertBars.vue';
+import { getMainchainClients } from '../../../src-vue/stores/mainchain.ts';
+import { getBitcoinLocks } from '../../../src-vue/stores/bitcoin.ts';
+import BotEditOverlay from '../../../src-vue/overlays/BotEditOverlay.vue';
+import basicEmitter from '../../../src-vue/emitters/basicEmitter.ts';
 
 const biddingRules = {
   ...(Config.getDefault('biddingRules') as IConfig['biddingRules']),
@@ -36,18 +50,20 @@ const meta = {
   title: 'Mining/Overview',
   component: Mining,
   render: (_args, { parameters }) => ({
-    components: { AppScreen, Mining },
+    components: { AppScreen, Mining, BotEditOverlay },
     setup() {
       function preventCommands(event: Event) {
         if (event instanceof KeyboardEvent && ['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
         if (event.target instanceof Element && event.target.closest('[data-chart-history]')) return;
+        if (event.target instanceof Element && event.target.closest('[aria-label="View mining returns history"]'))
+          return;
         event.preventDefault();
         event.stopPropagation();
       }
       return { hoverInfo: Boolean(parameters.hoverInfo), preventCommands };
     },
     template:
-      '<AppScreen :interactive="hoverInfo" :scenarioLabel="hoverInfo ? \'Chart details preview\' : undefined"><div class="h-full" @click.capture="preventCommands" @keydown.capture="preventCommands"><Mining /></div></AppScreen>',
+      '<AppScreen :interactive="hoverInfo" :scenarioLabel="hoverInfo ? \'Chart details preview\' : undefined"><div class="h-full" @click.capture="preventCommands" @keydown.capture="preventCommands"><Mining /><BotEditOverlay /></div></AppScreen>',
   }),
 } satisfies Meta<typeof Mining>;
 
@@ -55,13 +71,14 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 async function inspectMiningDay(canvasElement: HTMLElement, index = -1) {
-  const canvas = await within(canvasElement).findByLabelText('Earnings history');
+  await userEvent.click(await within(canvasElement).findByRole('button', { name: /^View mining returns history$/ }));
+  const canvas = await within(canvasElement.ownerDocument.body).findByLabelText('Earnings history');
   const chart = Chart.getChart(canvas as HTMLCanvasElement)!;
   const point = chart.getDatasetMeta(1).data.at(index)!;
   const bounds = canvas.getBoundingClientRect();
   await userEvent.pointer({
     target: canvas,
-    coords: { clientX: bounds.left + point.x, clientY: bounds.top + chart.scales.y.getPixelForValue(0) },
+    coords: { clientX: bounds.left + point.x, clientY: bounds.top + point.y },
     keys: '[MouseLeft]',
   });
 }
@@ -91,7 +108,7 @@ export const Start: Story = {
     setupAppScenario({ selectedTab: TopTab.Mining });
   },
   render: () => ({
-    components: { AppScreen, Mining },
+    components: { AppScreen, Mining, BotEditOverlay },
     setup() {
       return {
         config: getConfig(),
@@ -100,7 +117,7 @@ export const Start: Story = {
     },
     template: `
       <AppScreen :interactive="config.miningSetupStatus === MiningSetupStatus.None">
-        <Mining />
+        <Mining /><BotEditOverlay />
       </AppScreen>
     `,
   }),
@@ -113,6 +130,52 @@ export const ServerRequired: Story = {
       config: { miningSetupStatus: MiningSetupStatus.Checklist },
     });
   },
+};
+
+export const BiddingRules: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario();
+    Object.assign(getConfig(), { hasSavedBiddingRules: true });
+    getBot().loadServerConfig = fn(async () => undefined);
+  },
+  render: () => ({
+    components: { AppScreen, Mining, BotEditOverlay },
+    setup() {
+      Vue.onMounted(() => {
+        basicEmitter.emit('openBotEditOverlay');
+      });
+    },
+    template:
+      '<AppScreen scenarioLabel="Bot settings and projections · Fixed state preview"><Mining /><BotEditOverlay /></AppScreen>',
+  }),
+  play: async ({ canvasElement }) => {
+    const preview = within(canvasElement.ownerDocument.body);
+    const dialog = await preview.findByRole('dialog');
+    await within(dialog).findByText('Minimum 10-Day Return');
+    await within(dialog).findByText('Estimated Revenue Per Mining Seat');
+    dialog.setAttribute('inert', '');
+  },
+};
+
+export const ReturnSettingsRequired: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario();
+    getBitcoinLocks().getActiveLocks = fn(() => []);
+    mocked(getMainchainClients, { partial: true }).mockReturnValue({
+      hasConnectedClient: fn(() => true),
+      events: createTypedEventEmitter(),
+    });
+    Object.assign(getBot(), {
+      isReady: false,
+      isBroken: true,
+      serverError: 'Update Argon Desktop and save your minimum 10-day return in Bot Settings before bidding.',
+    });
+  },
+  render: () => ({
+    components: { AppScreen, AlertBars, Mining, BotEditOverlay },
+    template:
+      '<AppScreen scenarioLabel="Return settings required · Fixed state preview"><AlertBars /><Mining /><BotEditOverlay /></AppScreen>',
+  }),
 };
 
 export const ServerInstalling: Story = {
@@ -295,7 +358,6 @@ export const ChartHistory: Story = {
     frame.allMinersCount = 0;
     frame.seatCostTotalFramed = 0n;
     frame.profitPct = 9_999;
-    frame.score = 200;
 
     const client = await getBot().getClient();
     const detail = structuredClone(await client.fetch('/mining-frame', frame.id));
@@ -347,6 +409,222 @@ export const OwnedSeatPortfolio: Story = {
   },
 };
 
+export const BidUpdateInProgress: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario();
+    getBot().miningActivities = {
+      version: 1,
+      revision: 1,
+      biddingRulesRevision: 1,
+      bid: {
+        revision: 1,
+        frameId: getBot().state!.currentFrameId,
+        kind: 'increasing-high-bid',
+        origin: 'user',
+        status: 'pending',
+        from: 85_000_000n,
+        target: 90_000_000n,
+        minimumBid: 0n,
+        maximumBid: 90_000_000n,
+        transactions: [
+          {
+            hash: `0x${'01'.repeat(32)}`,
+            kind: 'maximum',
+            status: 'in-block',
+            submissionStatus: 'submitted',
+            preparedAtBlock: 123450,
+            submittedAtBlock: 123450,
+            expiresAtBlock: 123458,
+            checkedThroughBlock: 123450,
+            observedAtBlock: 123453,
+            inclusion: { blockNumber: 123452, blockHash: `0x${'02'.repeat(32)}` },
+            confirmations: 2,
+          },
+        ],
+      },
+    };
+    Object.assign(getBot().state!, {
+      isBidInProgress: true,
+      pendingBidIncreaseMaxMicrogonsPerSeat: 90_000_000n,
+      nextBid: undefined,
+    });
+  },
+};
+
+export const CurrentValue: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario();
+  },
+  render: () => ({
+    components: { AppScreen, Mining },
+    setup() {
+      function preventOtherCommands(event: Event) {
+        if (
+          event.target instanceof Element &&
+          event.target.closest(
+            '[aria-label="View estimated revenue per mining seat"], [aria-label="View expected return per mining seat"], [data-testid="MiningSeatValueOverlay"]',
+          )
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return { preventOtherCommands };
+    },
+    template:
+      '<AppScreen interactive scenarioLabel="Seat estimates preview · Example values"><div class="h-full" @click.capture="preventOtherCommands" @keydown.capture="preventOtherCommands"><Mining /></div></AppScreen>',
+  }),
+  play: async ({ canvasElement }) => {
+    await userEvent.click(
+      await within(canvasElement).findByRole('button', { name: 'View estimated revenue per mining seat' }),
+    );
+  },
+};
+
+export const ExpectedReturn: Story = {
+  ...CurrentValue,
+  play: async ({ canvasElement }) => {
+    await userEvent.click(
+      await within(canvasElement).findByRole('button', { name: 'View expected return per mining seat' }),
+    );
+  },
+};
+
+export const RevenueHistory: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario();
+  },
+  render: () => ({
+    components: { AppScreen, Mining, BotEditOverlay },
+    setup() {
+      function preventOtherCommands(event: Event) {
+        const element = event.target instanceof Element ? event.target : null;
+        if (element?.closest('[aria-label="View mining revenue history"], [data-testid="CapitalCollectedOverlay"]'))
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return { preventOtherCommands };
+    },
+    template:
+      '<AppScreen interactive scenarioLabel="Revenue history preview · Example values"><div class="h-full" @click.capture="preventOtherCommands" @keydown.capture="preventOtherCommands"><Mining /><BotEditOverlay /></div></AppScreen>',
+  }),
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole('button', { name: /^View mining revenue history$/ }));
+  },
+};
+
+export const PriceHistory: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario({ blockTime: Date.UTC(2026, 7, 15, 12) });
+  },
+  render: () => ({
+    components: { AppScreen, Mining },
+    setup() {
+      function preventOtherCommands(event: Event) {
+        if (
+          event.target instanceof Element &&
+          event.target.closest('[aria-label="View mining price history"], [data-testid="MiningPriceHistoryOverlay"]')
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return { preventOtherCommands };
+    },
+    template:
+      '<AppScreen interactive scenarioLabel="Price history preview · Example values"><div class="h-full" @click.capture="preventOtherCommands" @keydown.capture="preventOtherCommands"><Mining /></div></AppScreen>',
+  }),
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole('button', { name: 'View mining price history' }));
+  },
+};
+
+export const ReturnsHistory: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario();
+    getConfig().returnMetric = 'APY';
+  },
+  render: () => ({
+    components: { AppScreen, Mining },
+    setup() {
+      function preventOtherCommands(event: Event) {
+        if (
+          event.target instanceof Element &&
+          event.target.closest('[aria-label="View mining returns history"], [data-testid="MiningReturnsOverlay"]')
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return { preventOtherCommands };
+    },
+    template:
+      '<AppScreen interactive scenarioLabel="Mining charts preview · Example values"><div class="h-full" @click.capture="preventOtherCommands" @keydown.capture="preventOtherCommands"><Mining /></div></AppScreen>',
+  }),
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole('button', { name: 'View mining returns history' }));
+  },
+};
+
+export const CapitalInvested: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario();
+  },
+  render: () => ({
+    components: { AppScreen, Mining, BotEditOverlay },
+    setup() {
+      function preventCommands(event: Event) {
+        if (event.target instanceof Element && event.target.closest('[aria-label="View mining capital invested"]'))
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return { preventCommands };
+    },
+    template:
+      '<AppScreen interactive scenarioLabel="Capital invested preview · Example values"><div class="h-full" @click.capture="preventCommands" @keydown.capture="preventCommands"><Mining /><BotEditOverlay /></div></AppScreen>',
+  }),
+  play: async ({ canvasElement }) => {
+    await userEvent.click(await within(canvasElement).findByRole('button', { name: 'View mining capital invested' }));
+  },
+};
+
+export const CapitalInvestedHistoryUnavailable: Story = {
+  ...CapitalInvested,
+  beforeEach: async () => {
+    setupMiningPortfolioScenario();
+    const db = await getDbPromise();
+    mocked(db.walletTransfersTable).fetchByWalletAddress.mockRejectedValue(
+      new Error('Synthetic wallet history failure'),
+    );
+  },
+};
+
+export const CapitalInvestedLoading: Story = {
+  beforeEach: async () => {
+    setupMiningPortfolioScenario();
+    const db = await getDbPromise();
+    mocked(db.walletTransfersTable).fetchByWalletAddress.mockImplementation(() => new Promise(() => undefined));
+  },
+  render: () => ({
+    components: { AppScreen, MiningCapitalInvestedOverlay },
+    template:
+      '<AppScreen scenarioLabel="Loading mining capital · Fixed preview"><MiningCapitalInvestedOverlay :isOpen="true" inert /></AppScreen>',
+  }),
+};
+
+export const RevenueHistoryLoading: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario();
+  },
+  render: () => ({
+    components: { AppScreen, CapitalCollectedOverlay },
+    template:
+      '<AppScreen scenarioLabel="Loading mining earnings · Fixed preview"><CapitalCollectedOverlay :isOpen="true" :frames="[]" :latestFrameId="120" :isLoaded="false" :isHistoricalMetricsPending="true" :hasHistoryError="false" inert /></AppScreen>',
+  }),
+};
+
 export const LiveBiddingBeforeEarningsImport: Story = {
   beforeEach: () => {
     setupMiningPortfolioScenario();
@@ -360,12 +638,9 @@ export const CurrentDayInProgress: Story = {
   parameters: { hoverInfo: true },
   beforeEach: () => {
     setupMiningPortfolioScenario();
-    Object.assign(getMyMiningSeats().frames.at(-1)!, { progress: 50, profitPct: 1.4, score: 20 });
+    Object.assign(getMyMiningSeats().frames.at(-1)!, { progress: 50, profitPct: 1.4 });
   },
-  play: async ({ canvasElement }) => {
-    await inspectMiningDay(canvasElement);
-    await within(canvasElement.ownerDocument.body).findByText(/58\.00 \/ seat/);
-  },
+  play: ({ canvasElement }) => inspectMiningDay(canvasElement),
 };
 
 export const CurrentAuctionSettling: Story = {
@@ -388,7 +663,7 @@ export const FirstMiningDay: Story = {
     Object.assign(seats.frames[0], {
       progress: 1,
       profitPct: -100,
-      score: -100,
+      earningsToDateMicrogons: 0n,
       blocksMinedTotal: 0,
       microgonsMinedTotal: 0n,
       microgonsMintedTotal: 0n,
@@ -445,7 +720,7 @@ export const UpdatingWithPreviousTotals: Story = {
     setupMiningPortfolioScenario();
   },
   render: () => ({
-    components: { AppScreen, Mining },
+    components: { AppScreen, Mining, BotEditOverlay },
     setup() {
       Vue.onMounted(() => {
         getBot().historicalDbProgress = 58;
@@ -461,7 +736,7 @@ export const UpdatingWithPreviousTotals: Story = {
       return {};
     },
     template:
-      '<AppScreen :interactive="true" scenarioLabel="Tooltip preview"><div class="h-full" @click.capture.stop.prevent @pointerdown.capture.stop.prevent @keydown.capture.stop.prevent><Mining /></div></AppScreen>',
+      '<AppScreen :interactive="true" scenarioLabel="Tooltip preview"><div class="h-full" @click.capture.stop.prevent @pointerdown.capture.stop.prevent @keydown.capture.stop.prevent><Mining /><BotEditOverlay /></div></AppScreen>',
   }),
 };
 
@@ -481,40 +756,84 @@ export const ExistingMinerWithCertificationGuide: Story = {
   },
 };
 
-export const FirstAuctionConnecting: Story = {
-  beforeEach: () => setupMiningAuctionScenario('connecting'),
+export const BotConnecting: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario();
+    getConfig().hasMiningSeats = false;
+    Object.assign(getBot(), { isReady: false });
+  },
 };
 
-export const FirstAuctionSyncing: Story = {
-  beforeEach: () => setupMiningAuctionScenario('syncing'),
+export const BotSyncing: Story = {
+  beforeEach: () => {
+    setupMiningPortfolioScenario();
+    getConfig().hasMiningSeats = false;
+    Object.assign(getBot(), { isReady: false, isSyncing: true, syncProgress: 60 });
+  },
 };
 
-export const FirstAuctionSubmitting: Story = {
-  beforeEach: () => setupMiningAuctionScenario('submitting'),
-};
-
-export const FirstAuctionWinningOne: Story = {
-  beforeEach: () => setupMiningAuctionScenario('winningOne'),
-};
-
-export const FirstAuctionWinningMany: Story = {
-  beforeEach: () => setupMiningAuctionScenario('winningMany'),
-};
-
-export const FirstAuctionArgonShortage: Story = {
-  beforeEach: () => setupMiningAuctionScenario('argonShortage'),
-};
-
-export const FirstAuctionArgonotShortage: Story = {
-  beforeEach: () => setupMiningAuctionScenario('argonotShortage'),
-};
-
-export const FirstAuctionBothShortage: Story = {
-  beforeEach: () => setupMiningAuctionScenario('bothShortage'),
-};
-
-export const FirstAuctionBidLimitExceeded: Story = {
-  beforeEach: () => setupMiningAuctionScenario('bidLimitExceeded'),
+export const AwaitingFirstBid: Story = {
+  beforeEach: () => {
+    const frameDetails = setupMiningPortfolioScenario();
+    Object.assign(getConfig(), { hasMiningSeats: false, hasMiningBids: false });
+    const seats = getMyMiningSeats();
+    seats.frames = [];
+    seats.miningCohorts = [];
+    seats.allWinningBids = [];
+    seats.pendingBids = { bidCount: 0, microgonsBidTotal: 0n, micronotsStakedTotal: 0n };
+    Object.assign(seats.global, {
+      seatsTotal: 0,
+      framesCompleted: 0,
+      framesRemaining: 0,
+      framedCost: 0n,
+      microgonsBidTotal: 0n,
+      transactionFeesTotal: 0n,
+      micronotsMinedTotal: 0n,
+      microgonsMinedTotal: 0n,
+      microgonsMintedTotal: 0n,
+      microgonValueOfRewards: 0n,
+    });
+    seats.activeSeats = {
+      seatCount: 0,
+      microgonsBidTotal: 0n,
+      micronotsStakedTotal: 0n,
+      microgonsMinedTotal: 0n,
+      micronotsMinedTotal: 0n,
+      microgonsMintedTotal: 0n,
+      microgonsToBeMined: 0n,
+      microgonsToBeMinted: 0n,
+      micronotsToBeMined: 0n,
+      microgonValueRemaining: 0n,
+    };
+    const detail = frameDetails.get(seats.latestFrameId)!;
+    for (const slot of detail.slots) {
+      for (const seat of slot.seats) {
+        if (seat.miner) seat.miner.isOurs = false;
+        seat.bid = null;
+      }
+    }
+    detail.winningBids = [];
+    detail.myLastBidMicrogons = undefined;
+    mocked(getWalletKeys, { partial: true }).mockReturnValue({
+      ...getWalletKeys(),
+      getMiningBotSubaccounts: fn(async () => ({})),
+    });
+    Object.assign(useWallets().miningBotWallet, {
+      availableMicrogons: 500_000_000n,
+      availableMicronots: 250_000_000n,
+      reservedMicrogons: 0n,
+      reservedMicronots: 0n,
+    });
+    Object.assign(getBot().state!, {
+      winningBids: [],
+      bidsInCurrentFrame: 0,
+      lastBid: undefined,
+      nextBid: undefined,
+      botCapital: { microgons: 500_000_000n, micronots: 250_000_000n },
+    });
+    Object.assign(useMiningAssetBreakdown(), { auctionBidCount: 0, seatActiveCount: 0 });
+    useFinancials().financialPositionAggregate.groupSummaries.mining.returnSummary = calculatePositionReturn([]);
+  },
 };
 
 export const FirstMiningSeatGuide: Story = {

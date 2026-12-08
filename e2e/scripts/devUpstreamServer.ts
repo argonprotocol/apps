@@ -8,7 +8,6 @@ import { config as loadDotEnv } from 'dotenv';
 import { parseEnv, promisify } from 'node:util';
 import {
   type ArgonClient,
-  BidAmountFormulaType,
   createArgonClient,
   type IEthereumGatewayRelayStatus,
   type INetworkConfigOverride,
@@ -18,7 +17,6 @@ import {
   MICRONOTS_PER_ARGONOT,
   minimumVaultDelegateBalance,
   NetworkConfig,
-  SeatGoalType,
 } from '@argonprotocol/apps-core';
 import { getClient, u8aToHex } from '@argonprotocol/mainchain';
 import { sudoFundWallet, type ISudoFundWalletInput } from '@argonprotocol/apps-core/__test__/helpers/sudoFundWallet.ts';
@@ -348,10 +346,7 @@ export async function prepareDevUpstreamServer({
   };
   const biddingRules = {
     ...(Config.getDefault('biddingRules') as IConfig['biddingRules']),
-    seatGoalType: SeatGoalType.Max,
-    seatGoalCount: 4,
-    maximumBidFormulaType: BidAmountFormulaType.Custom,
-    maximumBidCustom: 280_000n,
+    minimumTenDayReturnPct: 50,
   };
 
   await Promise.all([

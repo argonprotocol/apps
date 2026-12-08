@@ -261,7 +261,7 @@ export const BitcoinPendingSecuritizationHover: Story = {
 export const ChartHistory: Story = {
   beforeEach: setupVaultingPortfolioScenario,
   play: async ({ canvasElement }) => {
-    const canvas = await within(canvasElement).findByLabelText('Earnings history');
+    const canvas = await within(canvasElement.ownerDocument.body).findByLabelText('Earnings history');
     const bounds = canvas.getBoundingClientRect();
     const point = Chart.getChart(canvas as HTMLCanvasElement)!
       .getDatasetMeta(1)
@@ -302,13 +302,12 @@ export const LocalChainHistory: Story = {
     return () => NetworkConfig.setNetwork(network);
   },
   play: async ({ canvasElement }) => {
-    const canvas = await within(canvasElement).findByLabelText('Earnings history');
-    const marker = await within(canvasElement).findByLabelText('Latest return');
-    const bounds = canvas.getBoundingClientRect();
+    const canvas = await within(canvasElement.ownerDocument.body).findByLabelText('Earnings history');
+    const marker = await within(canvasElement.ownerDocument.body).findByLabelText('Latest earnings');
     const endpoint = marker.getBoundingClientRect();
     await userEvent.pointer({
       target: canvas,
-      coords: { clientX: endpoint.left + endpoint.width / 2, clientY: bounds.top + bounds.height / 2 },
+      coords: { clientX: endpoint.left + endpoint.width / 2, clientY: endpoint.top + endpoint.height / 2 },
     });
   },
 };

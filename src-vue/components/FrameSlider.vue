@@ -1,5 +1,12 @@
 <template>
-  <Chart ref="chartRef" @inspectFrame="emit('inspectFrame', $event)">
+  <Chart
+    ref="chartRef"
+    :monthCount="monthCount"
+    :valueForItem="valueForItem"
+    :label="label"
+    :fitYAxis="fitYAxis"
+    @inspectFrame="emit('inspectFrame', $event)"
+  >
     <template v-if="$slots.tooltipHeader" #tooltipHeader="{ item }">
       <slot name="tooltipHeader" :item="item" />
     </template>
@@ -28,6 +35,10 @@ const props = defineProps<{
   chartItems: IChartItem[];
   selectedIndex?: number;
   navigationDisabled?: boolean;
+  monthCount?: number;
+  valueForItem?: InstanceType<typeof Chart>['$props']['valueForItem'];
+  label?: string;
+  fitYAxis?: boolean;
 }>();
 
 const emit = defineEmits<{

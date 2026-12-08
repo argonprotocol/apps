@@ -1,10 +1,15 @@
 import BigNumber from 'bignumber.js';
+import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import { effectScope, markRaw, watch, type EffectScope } from 'vue';
 import {
   calculateMiningRewardProjection,
   createDeferred,
   Currency as CurrencyBase,
   IDeferred,
   type IWinningBid,
+  type IMiningSeat,
+  type Mining,
   MiningFrames,
   NetworkConfig,
 } from '@argonprotocol/apps-core';
@@ -12,14 +17,20 @@ import { IDashboardFrameStats, IDashboardGlobalStats } from '../interfaces/IMini
 import { Db } from './Db';
 import { Config } from './Config';
 import { ICohortRecord } from '../interfaces/db/ICohortRecord';
-import type { ICohortFrameRecord, IMiningCohortFinancialRecord } from '../interfaces/db/ICohortFrameRecord.ts';
+import type {
+  ICohortFrameRecord,
+  IMiningCohortFinancialRecord,
+  IMiningCohortFrameFinancialRecord,
+} from '../interfaces/db/ICohortFrameRecord.ts';
 import type { IFrameBidRecord } from '../interfaces/db/IFrameBidRecord.ts';
-import { botEmitter } from './Bot';
+import { botEmitter, type Bot } from './Bot';
 import { ensureOnlyOneInstance, getPercent, logStartupTiming, percentOf } from './Utils';
 import { IServerStateRecord } from '../interfaces/db/IServerStateRecord.ts';
 import { Currency } from './Currency.ts';
 import { SyncStateKeys } from './db/SyncStateTable.ts';
-import { createMiningCohortFinancialPosition } from './financials/MyMiningSeats.ts';
+import { calculateMiningFrameReturns, createMiningCohortFinancialPosition } from './financials/MyMiningSeats.ts';
+
+dayjs.extend(utc);
 
 interface IMyMiningSeats {
   seatCount: number;
@@ -51,10 +62,19 @@ export class MyMiningSeats {
   public allWinningBids: (IWinningBid & { micronotsStakedPerSeat: bigint })[];
   public currentFrameBids: IFrameBidRecord[];
   public miningCohorts: IMiningCohortFinancialRecord[];
-  public financialCohortFrames: readonly ICohortFrameRecord[];
+  public financialCohortFrames: readonly IMiningCohortFrameFinancialRecord[];
   public financialProcessedFrames: Readonly<Record<number, boolean>>;
   public financialArgonotPrices: ReadonlyMap<number, bigint>;
   public financialRevision: number;
+
+  public seatDetails = {
+    activeSeats: [] as IMiningSeat[],
+    seatsByCohort: new Map<number, IMiningSeat[]>(),
+    isLoadingActive: false,
+    isLoadingHistory: false,
+    activeLoadError: false,
+    historyLoadError: false,
+  };
 
   public global: IDashboardGlobalStats;
   public frames: IDashboardFrameStats[];
@@ -85,10 +105,27 @@ export class MyMiningSeats {
   private activitySubscribers: number = 0;
   private activityHasUpdates: boolean = true;
 
+  private seatDetailsSubscribers = 0;
+  private seatDetailsScope?: EffectScope;
+  private activeSeatRequestId = 0;
+  private historySeatRequestId = 0;
+  private historySeatRequestKey?: string;
+  private historySeatRequest?: Promise<void>;
+
   public readonly currency: Currency;
   public readonly miningFrames: MiningFrames;
 
-  constructor(dbPromise: Promise<Db>, config: Config, currency: Currency, miningFrames: MiningFrames) {
+  constructor(
+    dbPromise: Promise<Db>,
+    config: Config,
+    currency: Currency,
+    miningFrames: MiningFrames,
+    private readonly seatSources: {
+      mining: Pick<Mining, 'fetchCurrentMiningSeats'>;
+      bot: Pick<Bot, 'getClient'>;
+      managedByAccount: string;
+    },
+  ) {
     ensureOnlyOneInstance(this.constructor);
 
     this.isLoaded = false;
@@ -318,6 +355,154 @@ export class MyMiningSeats {
 
     this.dashboardHasUpdates = false;
     this.activityHasUpdates = false;
+  }
+
+  public get seatDetailGroups() {
+    const liveCohorts = new Map<number, IMiningSeat[]>();
+    for (const seat of this.seatDetails.activeSeats) {
+      const frameId = seat.miner!.startingFrameId;
+      if (
+        frameId > this.miningFrames.currentFrameId ||
+        frameId + NetworkConfig.framesPerCohort <= this.miningFrames.currentFrameId
+      )
+        continue;
+      const group = liveCohorts.get(frameId) ?? [];
+      group.push(seat);
+      liveCohorts.set(frameId, group);
+    }
+    const groups: { cohortId: number; seatCount: number; seats: IMiningSeat[] | undefined }[] = [...liveCohorts].map(
+      ([cohortId, seats]) => ({ cohortId, seatCount: seats.length, seats }),
+    );
+    for (const cohort of this.miningCohorts) {
+      if (cohort.id + NetworkConfig.framesPerCohort > this.miningFrames.currentFrameId) continue;
+      const cached = this.seatDetails.seatsByCohort.get(cohort.id);
+      groups.push({
+        cohortId: cohort.id,
+        seatCount: cohort.seatCountWon,
+        seats: cached?.length === cohort.seatCountWon ? cached : undefined,
+      });
+    }
+    return groups.sort((a, b) => b.cohortId - a.cohortId);
+  }
+
+  public subscribeToSeatDetails(): void {
+    this.seatDetailsSubscribers += 1;
+    if (this.seatDetailsSubscribers > 1) return;
+
+    // This subscription belongs to the domain, even if the first observer unmounts before another one.
+    this.seatDetailsScope = markRaw(effectScope(true));
+    this.seatDetailsScope.run(() => {
+      watch(
+        () => [this.financialRevision, this.miningFrames.currentFrameId],
+        () => void this.refreshActiveSeatDetails(),
+        { immediate: true },
+      );
+    });
+  }
+
+  public unsubscribeFromSeatDetails(): void {
+    this.seatDetailsSubscribers = Math.max(0, this.seatDetailsSubscribers - 1);
+    if (this.seatDetailsSubscribers) return;
+
+    this.seatDetailsScope?.stop();
+    this.seatDetailsScope = undefined;
+    this.activeSeatRequestId += 1;
+    this.historySeatRequestId += 1;
+    this.historySeatRequestKey = undefined;
+    this.historySeatRequest = undefined;
+    this.seatDetails = { ...this.seatDetails, isLoadingActive: false, isLoadingHistory: false };
+  }
+
+  public async refreshActiveSeatDetails(): Promise<void> {
+    if (!this.seatDetailsSubscribers) return;
+    const requestId = ++this.activeSeatRequestId;
+    this.seatDetails = { ...this.seatDetails, isLoadingActive: true, activeLoadError: false };
+    try {
+      await this.isLoadedPromise;
+      if (requestId !== this.activeSeatRequestId) return;
+      const { mining, managedByAccount } = this.seatSources;
+      const slots = await mining.fetchCurrentMiningSeats(managedByAccount);
+      if (requestId !== this.activeSeatRequestId) return;
+
+      const activeSeats = slots.flatMap(slot => slot.seats.filter(seat => seat.miner?.isOurs));
+      const refreshedCohorts = new Map<number, IMiningSeat[]>();
+      for (const seat of activeSeats) {
+        const cohortId = seat.miner!.startingFrameId;
+        const cohortSeats = refreshedCohorts.get(cohortId) ?? [];
+        cohortSeats.push(seat);
+        refreshedCohorts.set(cohortId, cohortSeats);
+      }
+      this.seatDetails = {
+        ...this.seatDetails,
+        activeSeats,
+        seatsByCohort: new Map([...this.seatDetails.seatsByCohort, ...refreshedCohorts]),
+      };
+    } catch {
+      if (requestId === this.activeSeatRequestId) this.seatDetails.activeLoadError = true;
+    } finally {
+      if (requestId === this.activeSeatRequestId) this.seatDetails.isLoadingActive = false;
+    }
+  }
+
+  public async loadHistoricalSeatDetails(cohortIds: readonly number[]): Promise<void> {
+    if (!this.seatDetailsSubscribers) return;
+    const missingGroups = this.seatDetailGroups.filter(group => cohortIds.includes(group.cohortId) && !group.seats);
+    const requestKey = missingGroups.map(group => `${group.cohortId}:${group.seatCount}`).join(',');
+    if (requestKey === this.historySeatRequestKey && this.historySeatRequest) return this.historySeatRequest;
+
+    const requestId = ++this.historySeatRequestId;
+    this.seatDetails = {
+      ...this.seatDetails,
+      isLoadingHistory: missingGroups.length > 0,
+      historyLoadError: false,
+    };
+    this.historySeatRequestKey = requestKey;
+    this.historySeatRequest = undefined;
+    if (!missingGroups.length) return;
+
+    const request = (async () => {
+      try {
+        const client = await this.seatSources.bot.getClient();
+        if (requestId !== this.historySeatRequestId) return;
+        const loaded = new Map<number, IMiningSeat[]>();
+        for (let offset = 0; offset < missingGroups.length; offset += 5) {
+          const batch = await Promise.all(
+            missingGroups.slice(offset, offset + 5).map(async group => {
+              const detail = await client.fetch('/mining-frame', group.cohortId);
+              const seats = detail.slots.flatMap(slot =>
+                slot.seats.filter(seat => seat.miner?.isOurs && seat.miner.startingFrameId === group.cohortId),
+              );
+              if (detail.frameId !== group.cohortId || seats.length !== group.seatCount) {
+                throw new Error('Mining seat history is incomplete');
+              }
+              return [group.cohortId, seats] as const;
+            }),
+          );
+          if (requestId !== this.historySeatRequestId) return;
+          for (const [cohortId, seats] of batch) loaded.set(cohortId, seats);
+        }
+        const seatsByCohort = new Map(this.seatDetails.seatsByCohort);
+        for (const group of missingGroups) {
+          const currentGroup = this.seatDetailGroups.find(current => current.cohortId === group.cohortId);
+          if (!currentGroup || currentGroup.seatCount !== group.seatCount) {
+            throw new Error('Mining seat history changed while loading');
+          }
+          // A live refresh may already have supplied this cohort while history was in flight.
+          if (!currentGroup.seats) seatsByCohort.set(group.cohortId, loaded.get(group.cohortId)!);
+        }
+        this.seatDetails = { ...this.seatDetails, seatsByCohort };
+      } catch {
+        if (requestId === this.historySeatRequestId) this.seatDetails.historyLoadError = true;
+      } finally {
+        if (requestId === this.historySeatRequestId) {
+          this.seatDetails.isLoadingHistory = false;
+          this.historySeatRequest = undefined;
+          this.historySeatRequestKey = undefined;
+        }
+      }
+    })();
+    this.historySeatRequest = request;
+    await request;
   }
 
   private get isSubscribedToDashboard(): boolean {
@@ -624,10 +809,92 @@ export class MyMiningSeats {
   }
 
   private async fetchFramesFromDb(): Promise<IDashboardFrameStats[]> {
-    const lastYear = (await this.db.framesTable.fetchLastYear(
-      this.miningFrames,
-      this.currency.microgonsPer.ARGNOT,
-    )) as IDashboardFrameStats[];
+    const history = await this.db.framesTable.fetchHistory();
+    await this.miningFrames.load();
+
+    const firstWonFrameId = Math.min(
+      ...this.miningCohorts.filter(cohort => cohort.seatCountWon > 0).map(cohort => cohort.id),
+    );
+    let earningsToDateMicrogons: bigint | null = firstWonFrameId < (history[0]?.id ?? Infinity) ? null : 0n;
+    let historicalArgonotPrice = 0n;
+    let previousFrameId: number | undefined;
+    const lastYear = history
+      .map(frame => {
+        const frameArgonotPrice = frame.microgonToArgonot.at(-1) || historicalArgonotPrice;
+        if (frameArgonotPrice > 0n) historicalArgonotPrice = frameArgonotPrice;
+        if (
+          (previousFrameId !== undefined && frame.id !== previousFrameId + 1) ||
+          (!frame.isProcessed && frame.id < this.latestFrameId) ||
+          (frame.micronotsMinedTotal > 0n && frameArgonotPrice === 0n)
+        )
+          earningsToDateMicrogons = null;
+        previousFrameId = frame.id;
+
+        const microgonValueOfRewards = Currency.microgonValueOfMiningRewards({
+          microgonsMined: frame.microgonsMinedTotal,
+          microgonsMinted: frame.microgonsMintedTotal,
+          micronotsMined: frame.micronotsMinedTotal,
+          argonotPrice: frameArgonotPrice || this.currency.microgonsPer.ARGNOT,
+        });
+        if (earningsToDateMicrogons !== null) earningsToDateMicrogons += microgonValueOfRewards;
+        const profit = microgonValueOfRewards - frame.seatCostTotalFramed;
+        const miningFrame = this.miningFrames.framesById[frame.id];
+        const returns = calculateMiningFrameReturns({
+          frame,
+          cohorts: this.miningCohorts,
+          latestFrameId: this.latestFrameId,
+          argonotRateMicrogons: frame.microgonToArgonot.at(-1) ?? 0n,
+        });
+        return {
+          ...frame,
+          firstTick: miningFrame?.frameStartTick ?? frame.firstTick,
+          date: dayjs.utc(miningFrame?.dateStart ?? frame.firstTick * NetworkConfig.tickMillis).format('YYYY-MM-DD'),
+          microgonValueOfRewards,
+          tdr: returns?.percent,
+          apy: returns?.apy,
+          earningsToDateMicrogons,
+          profit: Number(profit),
+          profitPct: Math.min(
+            frame.seatCostTotalFramed === 0n && profit > 0n ? 9_999 : getPercent(profit, frame.seatCostTotalFramed),
+            9_999,
+          ),
+          expected: {
+            blocksMinedTotal: 0,
+            micronotsMinedTotal: 0n,
+            microgonsMinedTotal: 0n,
+            microgonsMintedTotal: 0n,
+            microgonValueOfRewards: 0n,
+          },
+        };
+      })
+      .slice(-365);
+
+    while (lastYear.length && lastYear.length < 365) {
+      const earliest = lastYear[0];
+      const previousDate = dayjs.utc(earliest.date).subtract(1, 'day');
+      if (previousDate.isBefore('2025-01-01')) break;
+      lastYear.unshift({
+        ...earliest,
+        id: earliest.id - 1,
+        date: previousDate.format('YYYY-MM-DD'),
+        firstTick: earliest.firstTick - NetworkConfig.rewardTicksPerFrame,
+        allMinersCount: 0,
+        seatCountActive: 0,
+        seatCostTotalFramed: 0n,
+        blocksMinedTotal: 0,
+        micronotsMinedTotal: 0n,
+        microgonsMinedTotal: 0n,
+        microgonsMintedTotal: 0n,
+        microgonFeesCollectedTotal: 0n,
+        microgonValueOfRewards: 0n,
+        tdr: undefined,
+        apy: undefined,
+        earningsToDateMicrogons: 0n,
+        profit: 0,
+        profitPct: 0,
+        progress: 0,
+      });
+    }
     const earliestFrameId = lastYear.at(-1)?.id ?? 0;
     const activeCohorts = this.miningCohorts.filter(
       cohort => cohort.id > earliestFrameId - NetworkConfig.framesPerCohort,
@@ -680,21 +947,8 @@ export class MyMiningSeats {
       }
 
       if (frameArgonotPrice > 0n) previousArgonotPrice = frameArgonotPrice;
-
-      if (frame.seatCostTotalFramed === 0n && frame.profit > 0) frame.profitPct = 9_999;
-      frame.profitPct = Math.min(frame.profitPct, 9_999);
     }
 
-    const maxProfitPct = Math.min(Math.max(...lastYear.map(x => x.profitPct)), 1_000);
-    return lastYear.map(x => {
-      let score = Math.min(x.profitPct, 1_000);
-      if (score > 0) {
-        score = (200 * score) / maxProfitPct;
-      }
-      return {
-        ...x,
-        score,
-      };
-    });
+    return lastYear;
   }
 }

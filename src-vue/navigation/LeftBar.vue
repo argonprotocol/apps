@@ -160,17 +160,24 @@
                 </div>
                 <div class="opacity-60">{{ currency.symbol }}{{ formatFinancialGroupValue('mining') }}</div>
               </div>
-              <div v-if="controller.selectedTab === TopTab.Mining" class="text-md -mb-1.5">
+              <div
+                v-if="
+                  controller.selectedTab === TopTab.Mining && config.miningSetupStatus === MiningSetupStatus.Finished
+                "
+                class="text-md -mb-1.5"
+              >
                 <div class="flex flex-row">
                   <div class="mt-0.5 flex grow flex-row items-center">
                     <div class="Connector" />
                     <button
                       type="button"
                       class="NestedAction flex grow cursor-pointer flex-row items-center border-t border-slate-400/30 text-left"
-                      @click.stop="basicEmitter.emit('openMiningBiddingBotOverlay')"
+                      @click.stop="basicEmitter.emit('openMiningWinningBidsOverlay')"
                     >
                       <div class="NestedActionLabel grow py-1 text-slate-600/80">
-                        {{ numeral(miningAssets.auctionBidCount).format('0,0') }} Current Bids
+                        {{ numeral(miningBreakdown.auctionBidCount).format('0,0') }} Winning Bid{{
+                          miningBreakdown.auctionBidCount === 1 ? '' : 's'
+                        }}
                       </div>
                       <ExternalIcon class="w-3.5 opacity-50" />
                     </button>
@@ -182,10 +189,12 @@
                     <button
                       type="button"
                       class="NestedAction flex grow cursor-pointer flex-row items-center border-t border-slate-400/30 text-left"
-                      @click.stop="basicEmitter.emit('openMiningActiveSeatsOverlay')"
+                      @click.stop="basicEmitter.emit('openMiningSeatsOverlay')"
                     >
                       <div class="NestedActionLabel grow py-1 text-slate-600/80">
-                        {{ numeral(miningAssets.seatActiveCount).format('0,0') }} Active Seats
+                        {{ numeral(miningBreakdown.seatActiveCount).format('0,0') }} Active Seat{{
+                          miningBreakdown.seatActiveCount === 1 ? '' : 's'
+                        }}
                       </div>
                       <ExternalIcon class="w-3.5 opacity-50" />
                     </button>
@@ -515,7 +524,7 @@
 <script setup lang="ts">
 import * as Vue from 'vue';
 import { NetworkConfig } from '@argonprotocol/apps-core';
-import { TopTab } from '../interfaces/IConfig.ts';
+import { MiningSetupStatus, TopTab } from '../interfaces/IConfig.ts';
 import {
   OperationalStepId,
   useCertificationController,
@@ -567,7 +576,7 @@ const config = getConfig();
 const wallets = useWallets();
 const currency = getCurrency();
 const financials = useFinancials();
-const miningAssets = useMiningAssetBreakdown();
+const miningBreakdown = useMiningAssetBreakdown();
 const vaultingAssets = useVaultingAssetBreakdown();
 const myVault = getMyVault();
 const crosschainHistory = getCrosschainHistory();

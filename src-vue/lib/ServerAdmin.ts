@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { parse as parseEnv } from 'dotenv';
 import {
   BiddingRulesSchema,
@@ -43,6 +44,8 @@ const DEV_DOCKER_SERVER_ENV_KEYS = [
 ] as const;
 const TROUBLESHOOTING_COLLECTION_EXPECTED_MS = 30e3;
 const TROUBLESHOOTING_COLLECTION_TIMEOUT_MS = 180e3;
+
+export class BiddingRulesUpgradeRequiredError extends Error {}
 
 export class ServerAdmin {
   private readonly connection: SSHConnection;
@@ -185,8 +188,46 @@ export class ServerAdmin {
     return address.trim();
   }
 
+  public async assertBiddingRulesSupport(requiresHighBidOverride = false): Promise<void> {
+    const runningContainer = await this.getRunningBotContainerId();
+    if (runningContainer) {
+      const [version, code] = await this.connection.runCommandWithTimeout(
+        `sudo docker exec ${runningContainer} node -p 'require("./package.json").biddingRulesVersion'`,
+        10e3,
+      );
+      if (code === 0 && version.trim() === '2') {
+        if (!requiresHighBidOverride) return;
+        const [overrideVersion, overrideCode] = await this.connection.runCommandWithTimeout(
+          `sudo docker exec ${runningContainer} node -p 'require("./package.json").highBidOverrideVersion'`,
+          10e3,
+        );
+        if (overrideCode === 0 && overrideVersion.trim() === '1') return;
+      }
+    } else {
+      // A stopped bot starts with --build, so the uploaded bundle determines its next policy version.
+      const [manifest] = await this.connection.runCommandWithTimeout(
+        `cat ${this.workDir}/server/bot/package.json 2>/dev/null || true`,
+        10e3,
+      );
+      try {
+        const { highBidOverrideVersion } = z
+          .object({ biddingRulesVersion: z.literal(2), highBidOverrideVersion: z.literal(1).optional() })
+          .parse(JsonExt.parse(manifest));
+        if (highBidOverrideVersion === 1 || !requiresHighBidOverride) return;
+      } catch {
+        // An absent or older bundle requires the coordinated server upgrade.
+      }
+    }
+    throw new BiddingRulesUpgradeRequiredError(
+      requiresHighBidOverride
+        ? 'Upgrade your mining server before setting a high bid for today.'
+        : 'Upgrade your mining server before saving return-based bidding settings.',
+    );
+  }
+
   public async uploadBiddingRules(biddingRules: IBiddingRules): Promise<void> {
-    const biddingRulesStr = JsonExt.stringify(biddingRules, 2);
+    await this.assertBiddingRulesSupport(!!biddingRules.highBidOverride);
+    const biddingRulesStr = JsonExt.stringify(BiddingRulesSchema.parse(biddingRules), 2);
     await this.connection.uploadFileWithTimeout(biddingRulesStr, `${this.workDir}/config/biddingRules.json`, 20e3);
   }
 
@@ -346,14 +387,24 @@ export class ServerAdmin {
     if (status !== 0) throw new Error(`Could not stop bot: ${output.trim()}`);
   }
 
+  public async stopBotDockerIfRunning(): Promise<void> {
+    const containerId = await this.getRunningBotContainerId();
+    if (!containerId) return;
+
+    // Interrupted core uploads may leave no Compose file, but the old container must still stop.
+    const [output, status] = await this.connection.runCommandWithTimeout(`sudo docker stop ${containerId}`, 20e3);
+    if (status !== 0) throw new Error(`Could not stop bot: ${output.trim()}`);
+  }
+
   public async startBotDocker(): Promise<void> {
     // Recreate the bot so env_file changes are re-read.
-    const [output, status] = await this.runComposeCommand(`up -d --no-deps --force-recreate bot`, 20e3);
+    const [output, status] = await this.runComposeCommand(`up -d --no-deps --force-recreate --build bot`, 180e3);
     if (status !== 0) throw new Error(`Could not start bot: ${output.trim()}`);
   }
 
   public async restartDocker(): Promise<void> {
-    await this.runComposeCommand(`restart argon-miner bitcoin-node bot`, 10e3);
+    await this.runComposeCommand(`restart argon-miner bitcoin-node`, 10e3);
+    await this.startBotDocker();
   }
 
   public async uploadEnvSecurity(envSecurity: { sessionMiniSecret: string }): Promise<void> {
@@ -401,6 +452,7 @@ export class ServerAdmin {
   }
 
   public async startInstallerScript(options: { composeProjectName?: string } = {}): Promise<void> {
+    const { composeProjectName: capturedComposeProjectName } = options;
     const remoteScriptPath = this.installerScriptPath;
     const remoteScriptLogPath = `${this.workDir}/logs/installer.log`;
     const [existingEnv] = await this.connection.runCommandWithTimeout(
@@ -409,14 +461,14 @@ export class ServerAdmin {
     );
     const existingEnvVars = parseEnv(existingEnv);
     const composeProjectName =
-      options.composeProjectName?.trim() || existingEnvVars.COMPOSE_PROJECT_NAME?.trim() || DOCKER_COMPOSE_PROJECT_NAME;
+      capturedComposeProjectName?.trim() || existingEnvVars.COMPOSE_PROJECT_NAME?.trim() || DOCKER_COMPOSE_PROJECT_NAME;
     if (!/^[a-z0-9][a-z0-9_-]*$/.test(composeProjectName)) {
       throw new Error('Invalid Docker Compose project name in the existing server configuration');
     }
 
     let prepareEnvCommand =
-      `cd ${this.workDir}/server && cp ${DEPLOY_ENV_FILE} .env` +
-      ` && echo "COMPOSE_PROJECT_NAME=${composeProjectName}" >> .env`;
+      `cd ${this.workDir}/server && cp ${DEPLOY_ENV_FILE} .env.installing` +
+      ` && echo "COMPOSE_PROJECT_NAME=${composeProjectName}" >> .env.installing`;
 
     if (this.connection.isDockerHostProxy) {
       const existingBitcoinP2pPort = Number(existingEnvVars.BITCOIN_P2P_PORT);
@@ -431,9 +483,9 @@ export class ServerAdmin {
           ? existingArgonP2pPort
           : await LocalMachine.findAvailablePort(Math.max(30337, bitcoinP2pPort + 1));
 
-      prepareEnvCommand += ` && echo "GATEWAY_PORT=0" >> .env`;
-      prepareEnvCommand += ` && echo "BITCOIN_P2P_PORT=${bitcoinP2pPort}" >> .env`;
-      prepareEnvCommand += ` && echo "ARGON_P2P_PORT=${argonP2pPort}" >> .env`;
+      prepareEnvCommand += ` && echo "GATEWAY_PORT=0" >> .env.installing`;
+      prepareEnvCommand += ` && echo "BITCOIN_P2P_PORT=${bitcoinP2pPort}" >> .env.installing`;
+      prepareEnvCommand += ` && echo "ARGON_P2P_PORT=${argonP2pPort}" >> .env.installing`;
 
       if (NETWORK_NAME === 'dev-docker') {
         for (const key of DEV_DOCKER_SERVER_ENV_KEYS) {
@@ -444,30 +496,33 @@ export class ServerAdmin {
             );
           }
 
-          prepareEnvCommand += ` && echo "${key}=${value}" >> .env`;
+          prepareEnvCommand += ` && echo "${key}=${value}" >> .env.installing`;
         }
         if (SERVER_ENV_VARS.ARGON_CHAIN_SPEC_PATH) {
-          prepareEnvCommand += ' && echo "ARGON_NODE_CHAIN=/data/chainspec.raw.json" >> .env';
+          prepareEnvCommand += ' && echo "ARGON_NODE_CHAIN=/data/chainspec.raw.json" >> .env.installing';
         }
       }
     } else {
       if (this.serverDetails.ipAddress) {
-        prepareEnvCommand += ` && echo "GATEWAY_CERTBOT_ENABLED=true" >> .env`;
-        prepareEnvCommand += ` && echo "GATEWAY_CERT_IP=${this.serverDetails.ipAddress}" >> .env`;
-        prepareEnvCommand += ` && echo "GATEWAY_CERTBOT_HTTP_PORT=80" >> .env`;
+        prepareEnvCommand += ` && echo "GATEWAY_CERTBOT_ENABLED=true" >> .env.installing`;
+        prepareEnvCommand += ` && echo "GATEWAY_CERT_IP=${this.serverDetails.ipAddress}" >> .env.installing`;
+        prepareEnvCommand += ` && echo "GATEWAY_CERTBOT_HTTP_PORT=80" >> .env.installing`;
       }
       if (typeof this.serverDetails.gatewayPort === 'number') {
-        prepareEnvCommand += ` && echo "GATEWAY_PORT=${this.serverDetails.gatewayPort}" >> .env`;
+        prepareEnvCommand += ` && echo "GATEWAY_PORT=${this.serverDetails.gatewayPort}" >> .env.installing`;
       }
     }
-
-    await this.connection.runCommandWithTimeout(prepareEnvCommand, 10e3);
 
     if (this.connection.isDockerHostProxy) {
       const fullVmPath = await ServerAdmin.virtualMachineFolder();
       // sed replace all instances of ../ with the fullPath
-      const sedCommand = `sed -i -e 's|^ROOT=.*|ROOT="${fullVmPath}/app"|' ${this.workDir}/server/.env`;
-      await this.connection.runCommandWithTimeout(sedCommand, 10e3);
+      prepareEnvCommand += ` && sed -i -e 's|^ROOT=.*|ROOT="${fullVmPath}/app"|' .env.installing`;
+    }
+
+    prepareEnvCommand += ' && mv -f .env.installing .env';
+    const [prepareOutput, prepareStatus] = await this.connection.runCommandWithTimeout(prepareEnvCommand, 10e3);
+    if (prepareStatus !== 0) {
+      throw new Error(`Could not prepare server configuration: ${prepareOutput.trim()}`);
     }
 
     if (await this.isInstallerScriptRunning()) {
@@ -663,6 +718,20 @@ export class ServerAdmin {
     if (this.connection.isDockerHostProxy) {
       await LocalMachine.remove();
     }
+  }
+
+  private async getRunningBotContainerId(): Promise<string | undefined> {
+    const project = await this.getComposeProjectName();
+    const [output, status] = await this.connection.runCommandWithTimeout(
+      `if command -v docker >/dev/null 2>&1; then sudo docker ps --filter label=com.docker.compose.project=${project} --filter label=com.docker.compose.service=bot --format '{{.ID}}'; else exit 127; fi`,
+      10e3,
+    );
+    if (status === 127) return;
+    if (status !== 0) throw new Error('Could not check the running bidding bot. Please reconnect and try again.');
+    const containerId = output.trim();
+    if (!containerId) return;
+    if (!/^[a-f0-9]{12,64}$/.test(containerId)) throw new Error('Unexpected bidding bot container identity.');
+    return containerId;
   }
 
   private async runComposeCommand(command: string, timeoutMs = 60e3): Promise<[string, number]> {

@@ -4,8 +4,7 @@ import type { IOperationInputDefinition } from '../operations/index.ts';
 
 export interface IMiningFlowInput {
   serverTab: string;
-  startingBidArgons: string | null;
-  maximumBidArgons: string | null;
+  minimumTenDayReturnPct: string | null;
   fundingArgons: string | null;
 }
 
@@ -26,12 +25,8 @@ export const MINING_FLOW_INPUT_DEFINITIONS: ReadonlyArray<IOperationInputDefinit
     description: 'Server tab for connect step ("local" or "remote").',
   },
   {
-    key: 'startingBidArgons',
-    description: 'Custom starting bid amount in ARGON.',
-  },
-  {
-    key: 'maximumBidArgons',
-    description: 'Custom maximum bid amount in ARGON.',
+    key: 'minimumTenDayReturnPct',
+    description: 'Minimum projected return over ten days, as a percentage.',
   },
   {
     key: 'fundingArgons',
@@ -48,13 +43,9 @@ export function createMiningFlowContext(flow: IE2EFlowRuntime, flowName: string)
     flowName,
     input: {
       serverTab,
-      startingBidArgons: normalizeAmountInput(
-        pickUnknown(flow.input.startingBidArgons, process.env.MINING_STARTING_BID_ARGONS),
-        `${flowName}.startingBidArgons`,
-      ),
-      maximumBidArgons: normalizeAmountInput(
-        pickUnknown(flow.input.maximumBidArgons, process.env.MINING_MAXIMUM_BID_ARGONS),
-        `${flowName}.maximumBidArgons`,
+      minimumTenDayReturnPct: normalizeAmountInput(
+        pickUnknown(flow.input.minimumTenDayReturnPct, process.env.MINING_MINIMUM_TEN_DAY_RETURN_PCT),
+        `${flowName}.minimumTenDayReturnPct`,
       ),
       fundingArgons: normalizeAmountInput(
         pickUnknown(flow.input.fundingArgons, process.env.MINING_FUNDING_ARGONS),

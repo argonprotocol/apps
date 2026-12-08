@@ -350,6 +350,7 @@ export class MiningCapture {
             }
             winningBids.push({
               address,
+              fundingAddress: 'externalFundingAccount' in miner ? (miner.externalFundingAccount ?? address) : undefined,
               subAccountIndex: ourSubAccount?.index,
               lastBidAtTick,
               bidPosition,
@@ -364,6 +365,9 @@ export class MiningCapture {
         await this.storage.miningFrameFile(biddingFrameIdOfNewCohort).mutate(x => {
           x.auctionCloseTick ??= block.tick;
           x.totalBidCount = latestClosedBidStats?.bidsCount ?? x.totalBidCount;
+          for (const bid of winningBids) {
+            bid.fundingAddress ??= x.winningBids.find(previous => previous.address === bid.address)?.fundingAddress;
+          }
           x.winningBids = winningBids;
         });
       }

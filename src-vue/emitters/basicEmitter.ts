@@ -43,8 +43,10 @@ type IBasicEmitter = {
   openWalletOverlayAddConnector: 'choice' | 'external';
   openVaultSettingsOverlay: { returnToInvite?: boolean; fundingAsset?: 'ARGN' | 'ARGNOT' } | undefined;
   openBotEditOverlay: void;
-  openMiningBiddingBotOverlay: void;
-  openMiningActiveSeatsOverlay: void;
+  openMiningCapitalOverlay: void;
+  openMiningGoalsOverlay: void;
+  openMiningWinningBidsOverlay: void;
+  openMiningSeatsOverlay: 'working' | 'completed' | undefined;
   openServerRemoveOverlay: void;
   openSecuritySettingsOverlay: { screen: SecuritySettingsScreen } | undefined;
   openProvisioningCompleteOverlay: void;

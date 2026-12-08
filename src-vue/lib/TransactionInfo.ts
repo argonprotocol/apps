@@ -1,5 +1,6 @@
 import { ITransactionRecord, TransactionStatus } from './db/TransactionsTable';
-import { createDeferred, IDeferred, TxResult } from '@argonprotocol/apps-core';
+import { createDeferred, IDeferred, TxResult, type IBlockHeaderInfo } from '@argonprotocol/apps-core';
+import { u8aToHex } from '@argonprotocol/mainchain';
 import { TICK_MILLIS } from './Env.ts';
 import { BlockProgress } from './BlockProgress.ts';
 import dayjs from 'dayjs';
@@ -99,8 +100,16 @@ export class TransactionInfo<MetadataType = unknown> {
     return this.postProcessor;
   }
 
+  public async getFinalizedBlock(): Promise<Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'>> {
+    if (this.tx.isFinalized) {
+      return { blockNumber: this.tx.blockHeight!, blockHash: this.tx.blockHash! };
+    }
+    const blockHash = await this.txResult.waitForFinalizedBlock;
+    return { blockNumber: this.txResult.blockNumber!, blockHash: u8aToHex(blockHash) };
+  }
+
   public registerDeferredFollowOnTx<L>(): IDeferred<TransactionInfo<L>> {
-    if (!this.followOnTxInfoDeferred) {
+    if (!this.followOnTxInfoDeferred || this.followOnTxInfoDeferred.isRejected) {
       this.followOnTxInfoDeferred = createDeferred<TransactionInfo<L>>(false);
       void this.followOnTxInfoDeferred.promise
         .then(x => {

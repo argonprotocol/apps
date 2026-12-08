@@ -1,5 +1,5 @@
 <template>
-  <div data-testid="MiningCapitalOverlay">
+  <div>
     <section data-testid="MiningCapitalForm.argonSection">
       <div class="mb-2 flex items-baseline justify-between">
         <label class="grow font-bold opacity-40">ARGN</label>
@@ -9,7 +9,10 @@
             v-else
             type="button"
             class="text-argon-600 hover:text-argon-700 cursor-pointer"
-            @click="argonTarget = lockedMicrogons"
+            @click="
+              argonTarget = lockedMicrogons;
+              emit('edit');
+            "
           >
             Min
           </button>
@@ -19,7 +22,10 @@
             v-else
             type="button"
             class="text-argon-600 hover:text-argon-700 cursor-pointer"
-            @click="argonTarget = maximumMicrogons"
+            @click="
+              argonTarget = maximumMicrogons;
+              emit('edit');
+            "
           >
             Wallet Max
           </button>
@@ -33,6 +39,7 @@
         :hideArrows="true"
         class="w-full"
         data-testid="MiningCapitalOverlay.argonTarget"
+        @input="emit('edit')"
       />
       <SliderRoot
         v-model="argonSlider"
@@ -40,6 +47,7 @@
         :min="0"
         :max="100"
         :step="0.01"
+        @update:modelValue="emit('edit')"
       >
         <SliderTrack class="relative h-2 grow rounded-full bg-gray-500/30">
           <SliderRange class="bg-argon-600/50 absolute h-full rounded-full" />
@@ -48,7 +56,8 @@
         <SliderThumb aria-label="ARGN bidding capital" class="block h-5 w-5 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none" />
       </SliderRoot>
       <div class="mt-1 flex justify-between text-slate-500">
-        <span>{{ microgonToArgonNm(lockedMicrogons).format('0,0') }} locked</span>
+        <span>0</span>
+        <span v-if="lockedMicrogons > 0n">{{ microgonToArgonNm(lockedMicrogons).format('0,0') }} locked</span>
         <span>{{ microgonToArgonNm(maximumMicrogons).format('0,0') }} max</span>
       </div>
     </section>
@@ -65,6 +74,7 @@
             @click="
               isArgonotFollowingArgon = true;
               argonotTarget = minimumMicronotTarget;
+              emit('edit');
             "
           >
             Min
@@ -78,6 +88,7 @@
             @click="
               isArgonotFollowingArgon = false;
               argonotTarget = maximumMicronots;
+              emit('edit');
             "
           >
             Wallet Max
@@ -92,7 +103,10 @@
         :hideArrows="true"
         class="w-full"
         data-testid="MiningCapitalOverlay.argonotTarget"
-        @input="isArgonotFollowingArgon = false"
+        @input="
+          isArgonotFollowingArgon = false;
+          emit('edit');
+        "
       />
       <SliderRoot
         v-model="argonotSlider"
@@ -100,6 +114,7 @@
         :min="0"
         :max="100"
         :step="0.01"
+        @update:modelValue="emit('edit')"
         @pointerdown="isArgonotFollowingArgon = false"
         @keydown="isArgonotFollowingArgon = false"
       >
@@ -110,7 +125,8 @@
         <SliderThumb aria-label="ARGNOT bidding capital" class="block h-5 w-5 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none" />
       </SliderRoot>
       <div class="mt-1 flex justify-between text-slate-500">
-        <span>{{ micronotToArgonotNm(lockedMicronots).format('0,0') }} locked</span>
+        <span>0</span>
+        <span v-if="lockedMicronots > 0n">{{ micronotToArgonotNm(lockedMicronots).format('0,0') }} locked</span>
         <span>{{ micronotToArgonotNm(maximumMicronots).format('0,0') }} max</span>
       </div>
       <div
@@ -129,6 +145,7 @@
           @click="
             isArgonotFollowingArgon = true;
             argonotTarget = minimumMicronotTarget;
+            emit('edit');
           "
         >
           Fix
@@ -150,7 +167,8 @@
       </button>
       <button
         type="button"
-        class="bg-argon-button hover:bg-argon-button-hover cursor-pointer rounded-md px-4 py-1 font-bold text-white"
+        :disabled="isSaving"
+        class="bg-argon-button hover:bg-argon-button-hover cursor-pointer rounded-md px-4 py-1 font-bold text-white disabled:cursor-default disabled:opacity-50"
         @click="saveCapital"
       >
         Save Changes
@@ -177,16 +195,20 @@ import { getConfig } from '../../stores/config.ts';
 import { getBot } from '../../stores/startup.ts';
 import { getCurrency } from '../../stores/currency.ts';
 import { getBiddingCalculator, getBiddingCalculatorData } from '../../stores/mainchain.ts';
-import { getMyMiningSeats } from '../../stores/myMiningSeats.ts';
-import { useWallets } from '../../stores/wallets.ts';
 import { existentialDepositMicronots } from '../../lib/WalletForArgon.ts';
+import { MiningSetupStatus } from '../../interfaces/IConfig.ts';
+import type { IAllocationSnapshot } from '../../lib/MoveCapital.ts';
+import { getSpendableDefaultArgonMicrogons } from '../../lib/WalletForArgon.ts';
 
 const props = defineProps<{
   isOpen: boolean;
   error?: string;
+  allocation: IAllocationSnapshot;
+  isSaving?: boolean;
 }>();
 
 const emit = defineEmits<{
+  (event: 'edit'): void;
   (event: 'close'): void;
   (event: 'save', value: { microgons: bigint; micronots: bigint }): void;
 }>();
@@ -196,36 +218,25 @@ const config = getConfig();
 const bot = getBot();
 const biddingCalculator = getBiddingCalculator();
 const biddingCalculatorData = getBiddingCalculatorData();
-const myMiningSeats = getMyMiningSeats();
-const wallets = useWallets();
 const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
-const botMicrogons = Vue.computed(
-  () => wallets.miningBotWallet.availableMicrogons + wallets.miningBotWallet.reservedMicrogons,
-);
-const botMicronots = Vue.computed(
-  () => wallets.miningBotWallet.availableMicronots + wallets.miningBotWallet.reservedMicronots,
-);
+const botMicrogons = Vue.computed(() => props.allocation.microgons);
+const botMicronots = Vue.computed(() => props.allocation.micronots);
 const walletMicronots = Vue.computed(() =>
-  bigIntMax(wallets.defaultArgonWallet.availableMicronots - existentialDepositMicronots, 0n),
+  bigIntMax(props.allocation.sourceBalance.availableMicronots - existentialDepositMicronots, 0n),
 );
-const lockedMicrogons = Vue.computed(() =>
-  bigIntMax(wallets.miningBotWallet.reservedMicrogons, myMiningSeats.pendingBids.microgonsBidTotal),
-);
-const lockedMicronots = Vue.computed(() =>
-  bigIntMax(wallets.miningBotWallet.reservedMicronots, myMiningSeats.pendingBids.micronotsStakedTotal),
-);
+const lockedMicrogons = Vue.computed(() => props.allocation.lockedMicrogons);
+const lockedMicronots = Vue.computed(() => props.allocation.allocatedBalance.reservedMicronots);
 const minimumAllocatedMicronots = Vue.computed(() => {
   const walletMinimum =
-    botMicronots.value - bigIntMax(wallets.miningBotWallet.availableMicronots - existentialDepositMicronots, 0n);
+    botMicronots.value -
+    bigIntMax(props.allocation.allocatedBalance.availableMicronots - existentialDepositMicronots, 0n);
   const biddingMinimum = bigIntMin(lockedMicronots.value + existentialDepositMicronots, botMicronots.value);
   return bigIntMax(walletMinimum, biddingMinimum);
 });
 const argonTarget = Vue.ref(botMicrogons.value);
 const argonotTarget = Vue.ref(botMicronots.value);
 const isArgonotFollowingArgon = Vue.ref(true);
-const clientMaximumBidMicrogons = Vue.ref<bigint | undefined>(
-  biddingCalculator.maximumBidAmountOverride ?? biddingCalculator.maximumBidAmount,
-);
+const clientMaximumBidMicrogons = Vue.ref<bigint | undefined>(biddingCalculator.maximumBidAmount);
 const clientMicronotsPerSeat = Vue.ref(biddingCalculatorData.currentMicronotsForBid);
 const maximumBidMicrogons = Vue.computed(
   () => (bot.isReady ? bot.state?.maximumBidMicrogonsPerSeat : undefined) ?? clientMaximumBidMicrogons.value,
@@ -236,14 +247,16 @@ const micronotsPerSeat = Vue.computed(
 let isResettingTargets = false;
 let calculatorLoadSubscription: { unsubscribe: () => void } | undefined;
 
-const maximumMicrogons = Vue.computed(() => botMicrogons.value + wallets.defaultArgonSpendableMicrogons);
+const maximumMicrogons = Vue.computed(
+  () => botMicrogons.value + getSpendableDefaultArgonMicrogons(props.allocation.sourceBalance.availableMicrogons),
+);
 const maximumMicronots = Vue.computed(() => botMicronots.value + walletMicronots.value);
 const argonFundedSeatCount = Vue.computed(() => {
   if (!maximumBidMicrogons.value || maximumBidMicrogons.value <= 0n) return 0n;
 
   const affordableSeatCount = argonTarget.value / maximumBidMicrogons.value;
   const maximumSeatCount = BigInt(
-    (bot.isReady ? bot.state?.seatGoalCount : undefined) ?? biddingCalculatorData.getMaxFrameSeats(config.biddingRules),
+    (bot.isReady ? bot.state?.currentAuctionSeatCount : undefined) ?? biddingCalculatorData.nextCohortSize ?? 0,
   );
   return bigIntMin(affordableSeatCount, maximumSeatCount);
 });
@@ -267,7 +280,7 @@ const argonotSlider = createSliderModel(
 
 Vue.onMounted(() => {
   calculatorLoadSubscription = biddingCalculator.onLoad(() => {
-    clientMaximumBidMicrogons.value = biddingCalculator.maximumBidAmountOverride ?? biddingCalculator.maximumBidAmount;
+    clientMaximumBidMicrogons.value = biddingCalculator.maximumBidAmount;
     clientMicronotsPerSeat.value = biddingCalculatorData.currentMicronotsForBid;
   });
 });
@@ -280,11 +293,23 @@ Vue.watch(
     if (!isOpen) return;
     isResettingTargets = true;
     isArgonotFollowingArgon.value = true;
-    argonTarget.value = botMicrogons.value;
-    argonotTarget.value = botMicronots.value;
+    if (config.miningSetupStatus === MiningSetupStatus.Checklist && config.hasSavedBiddingRules) {
+      argonTarget.value = bigIntMin(
+        maximumMicrogons.value,
+        bigIntMax(botMicrogons.value, config.biddingRules.initialMicrogonRequirement),
+      );
+      argonotTarget.value = bigIntMin(
+        maximumMicronots.value,
+        bigIntMax(botMicronots.value, config.biddingRules.initialMicronotRequirement),
+      );
+    } else {
+      argonTarget.value = botMicrogons.value;
+      argonotTarget.value = botMicronots.value;
+    }
     await Vue.nextTick();
     isResettingTargets = false;
   },
+  { immediate: true },
 );
 
 Vue.watch(minimumMicronotTarget, minimumMicronots => {
@@ -307,33 +332,24 @@ function createSliderModel(
 ): Vue.WritableComputedRef<number[]> {
   return Vue.computed<number[]>({
     get: () => {
-      const range = maximum.value - minimum();
-      if (range === 0n) return [0];
-      return [
-        BigNumber((value.value - minimum()).toString())
-          .dividedBy(range.toString())
-          .multipliedBy(100)
-          .toNumber(),
-      ];
+      if (maximum.value === 0n) return [0];
+      return [BigNumber(value.value.toString()).dividedBy(maximum.value.toString()).multipliedBy(100).toNumber()];
     },
     set: ([percentage]) => {
-      const range = maximum.value - minimum();
-      if ((percentage ?? 0) <= 0) {
-        value.value = minimum();
-        return;
-      }
       if ((percentage ?? 0) >= 100) {
         value.value = maximum.value;
         return;
       }
 
-      const unsnappedValue =
-        minimum() +
-        bigNumberToBigInt(
-          BigNumber(range.toString())
-            .multipliedBy(percentage ?? 0)
-            .dividedBy(100),
-        );
+      const unsnappedValue = bigNumberToBigInt(
+        BigNumber(maximum.value.toString())
+          .multipliedBy(percentage ?? 0)
+          .dividedBy(100),
+      );
+      if (unsnappedValue <= minimum()) {
+        value.value = minimum();
+        return;
+      }
       const step = unsnappedValue < unitsPerToken * 10n ? unitsPerToken : unitsPerToken * 10n;
       let snappedValue = ((unsnappedValue + step / 2n) / step) * step;
       if (unsnappedValue > value.value && snappedValue <= value.value) {

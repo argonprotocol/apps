@@ -13,14 +13,8 @@
       </div>
 
       <div class="flex flex-col grow text-md px-5 mt-4">
-        <BotStartingBid v-if="id === 'startingBid'" @update:data="updateData" ref="editorInstance" />
-        <BotMaximumBid v-else-if="id === 'maximumBid'" @update:data="updateData" ref="editorInstance" />
-        <BotRebiddingStrategy v-else-if="id === 'rebiddingStrategy'" @update:data="updateData" ref="editorInstance" />
-        <BotCapitalAllocation v-else-if="id === 'capitalAllocation'" @update:data="updateData" ref="editorInstance" />
-        <BotExpectedGrowth v-else-if="id === 'expectedGrowth'" @update:data="updateData" ref="editorInstance" />
-        <BotCloudMachine v-else-if="id === 'cloudMachine'" @update:data="updateData" ref="editorInstance" />
 
-        <VaultBtcLockingFees v-else-if="id === 'btcLockingFees'" @update:data="updateData" ref="editorInstance" />
+        <VaultBtcLockingFees v-if="id === 'btcLockingFees'" @update:data="updateData" ref="editorInstance" />
       </div>
 
       <div v-if="shouldHideSaveButton" class="flex flex-row justify-end pb-3 pr-3 space-x-3 mt-5 mx-2 border-t border-slate-400/50 pt-3">
@@ -45,31 +39,16 @@ export interface IEditBoxChildExposed {
   isAlertShowing?: Vue.Ref<boolean>;
 }
 
-export type IEditBoxOverlayTypeForMining =
-  | 'maximumBid'
-  | 'startingBid'
-  | 'rebiddingStrategy'
-  | 'capitalAllocation'
-  | 'expectedGrowth'
-  | 'cloudMachine';
-
 export type IEditBoxOverlayTypeForVaulting = 'btcLockingFees';
 
-export type IEditBoxOverlayType = IEditBoxOverlayTypeForMining | IEditBoxOverlayTypeForVaulting;
+export type IEditBoxOverlayType = IEditBoxOverlayTypeForVaulting;
 </script>
 
 <script setup lang="ts">
-import BotStartingBid from './edit-box/BotStartingBid.vue';
-import BotMaximumBid from './edit-box/BotMaximumBid.vue';
-import BotRebiddingStrategy from './edit-box/BotRebiddingStrategy.vue';
-import BotCapitalAllocation from './edit-box/BotCapitalAllocation.vue';
-import BotExpectedGrowth from './edit-box/BotExpectedGrowth.vue';
-import BotCloudMachine from './edit-box/BotCloudMachine.vue';
 import VaultBtcLockingFees from './edit-box/VaultBtcLockingFees.vue';
 import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/vue/24/outline';
 import { getConfig } from '../stores/config.ts';
 import { JsonExt } from '@argonprotocol/apps-core';
-import { IBiddingRules } from '@argonprotocol/apps-core';
 import type { IConfig } from '../interfaces/IConfig.ts';
 import { useFloatingZIndex } from './helpers/OverlayZIndex.ts';
 
@@ -93,17 +72,10 @@ const editorInstance = Vue.ref<IEditBoxChildExposed | null>(null);
 const saveButtonLabel = Vue.ref('Save');
 const shouldHideSaveButton = Vue.ref(false);
 
-let previousBiddingRules = JsonExt.stringify(config.biddingRules);
 const previousVaultSetup = JsonExt.stringify(config.vaultSetup);
 let lastBoundingClientRect: DOMRect | null = null;
 
 const titles = {
-  maximumBid: 'Maximum Bid',
-  startingBid: 'Starting Bid',
-  rebiddingStrategy: 'Rebidding Strategy',
-  capitalAllocation: 'Capital Allocation',
-  expectedGrowth: 'Expected Growth',
-  cloudMachine: 'Mining Machine',
 
   btcLockingFees: 'Bitcoin Locking Fees',
 };
@@ -156,8 +128,6 @@ async function cancelOverlay(e?: MouseEvent) {
   if (props.id === 'btcLockingFees') {
     const { btcFlatFee, btcPctFee } = JsonExt.parse<IConfig['vaultSetup']>(previousVaultSetup);
     Object.assign(config.vaultSetup, { btcFlatFee, btcPctFee });
-  } else {
-    config.biddingRules = JsonExt.parse<IBiddingRules>(previousBiddingRules);
   }
   emit('close', props.id);
   e?.preventDefault();

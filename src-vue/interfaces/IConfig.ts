@@ -9,6 +9,13 @@ const CurrencyKeySchema = z.enum([
   UnitOfMeasurement.INR,
 ]);
 
+export const MiningGoalsSchema = z.object({
+  type: z.enum(['Min', 'MinPercent']),
+  period: z.enum(['Day', 'Total']).default('Total'),
+  count: z.number().int().nonnegative(),
+  percent: z.number().min(0).max(100),
+});
+
 const HostOrIpSchema = z
   .string()
   .refine(value => value === '' || !/^[a-z]+:\/\//i.test(value), 'Must not include a protocol prefix');
@@ -238,6 +245,7 @@ export const ConfigSchema = z.object({
   hasMiningSeats: z.boolean(),
   hasMiningBids: z.boolean(),
   biddingRules: BiddingRulesSchema,
+  miningGoals: MiningGoalsSchema,
   vaultSetup: z.object({
     securitizationMicrogons: z.bigint(),
     committedMicronots: z.bigint(),
@@ -321,6 +329,7 @@ export interface IConfigDefaults {
   hasMiningSeats: () => IConfig['hasMiningSeats'];
   hasMiningBids: () => IConfig['hasMiningBids'];
   biddingRules: () => IConfig['biddingRules'];
+  miningGoals: () => IConfig['miningGoals'];
   vaultSetup: () => IConfig['vaultSetup'];
   defaultCurrencyKey: () => IConfig['defaultCurrencyKey'];
   returnMetric: () => IConfig['returnMetric'];

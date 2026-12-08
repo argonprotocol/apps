@@ -186,6 +186,7 @@ it('resumes an open mining connection and repairs funding invalidated before lau
   let microgons = 500_000_000n;
   let micronots = 0n;
   let walletOpen = false;
+  let capitalOpen = false;
   let serverPanelOpen = true;
   let launched = false;
   const refs = {
@@ -234,6 +235,7 @@ it('resumes an open mining connection and repairs funding invalidated before lau
       const visibility: Record<string, boolean> = {
         MiningDashboard: launched,
         WalletOverlay: walletOpen,
+        'MiningCapitalOverlay.funding': capitalOpen,
         '.ConnectOverlay': serverPanelOpen,
         'SetupChecklist.openServerConnectPanel()': !serverPanelOpen,
         'ServerOverlay.closeOverlay()': serverPanelOpen,
@@ -249,7 +251,8 @@ it('resumes an open mining connection and repairs funding invalidated before lau
         clickable: visible && (id !== 'SetupChecklist.launchMiningBot()' || fundingState().isFullyFunded),
       };
     },
-    click: async (id: string) => {
+    click: async (target: Parameters<IE2EFlowRuntime['click']>[0]) => {
+      const id = typeof target === 'string' ? target : (target.testId ?? target.selector);
       if (id === 'SetupChecklist.openServerConnectPanel()') {
         if (serverPanelOpen) throw new Error('The connection opener is hidden while its panel is open.');
         serverPanelOpen = true;
@@ -258,6 +261,9 @@ it('resumes an open mining connection and repairs funding invalidated before lau
       } else if (id === 'ServerOverlay.closeOverlay()') {
         serverPanelOpen = false;
       } else if (id === 'SetupChecklist.openFundMiningAccountOverlay()') {
+        capitalOpen = true;
+      } else if (id === '[data-testid="MiningCapitalOverlay.funding"] button') {
+        if (!capitalOpen) throw new Error('The mining capital funding action is not visible.');
         walletOpen = true;
       } else if (id === 'WalletOverlay.closeRight()') {
         walletOpen = false;

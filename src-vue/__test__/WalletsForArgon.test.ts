@@ -583,6 +583,14 @@ describe('WalletsForArgon live balance tracking', () => {
     wallets.deferredLoading.resolve();
     const changes: string[] = [];
     wallets.events.on('balance-change', (balance, type) => changes.push(`${type}:${balance.block.blockHash}`));
+    const observedBalances: { blockNumber: number; balanceBlock: number; microgons: bigint }[] = [];
+    wallets.events.on('sync:best', block => {
+      observedBalances.push({
+        blockNumber: block.blockNumber,
+        balanceBlock: wallets.defaultArgonWallet.latestBalanceChange!.block.blockNumber,
+        microgons: wallets.defaultArgonWallet.availableMicrogons,
+      });
+    });
     await wallets.loadBalancesAt(headers[0]);
 
     blockWatch.bestBlockHeader = headers[1];
@@ -609,6 +617,13 @@ describe('WalletsForArgon live balance tracking', () => {
     expect(wallets.operationalWallet.reservedMicronots).toBe(10n);
     expect(changes).toEqual(['argon:0x0', 'argon:0x3', 'argon:0x4', 'operational:0x5']);
     expect(blockWatch.getApi.mock.calls.map(([header]) => header.blockNumber)).toEqual([0, 3, 4, 5]);
+    expect(observedBalances).toEqual([
+      { blockNumber: 0, balanceBlock: 0, microgons: 100n },
+      { blockNumber: 1, balanceBlock: 0, microgons: 100n },
+      { blockNumber: 3, balanceBlock: 3, microgons: 120n },
+      { blockNumber: 4, balanceBlock: 4, microgons: 125n },
+      { blockNumber: 5, balanceBlock: 5, microgons: 125n },
+    ]);
   });
 
   it('retains the balance cursor on unreadable events and reconciles replacements, gaps and frame turns', async () => {
