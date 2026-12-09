@@ -93,9 +93,8 @@ jobs:
             test -n "$image"
             docker pull --platform linux/amd64 "$image"
           elif [[ -n "$BASE_DOCKERFILE" ]]; then
-            image=$(awk '/^FROM / { print $NF; exit }' "$BASE_DOCKERFILE")
-            test -n "$image"
-            docker pull --platform linux/amd64 "$image"
+            image=argon-security:scan
+            docker build --platform linux/amd64 --target base --tag "$image" --file "$BASE_DOCKERFILE" "$(dirname "$BASE_DOCKERFILE")"
           else
             image=argon-security:scan
             dockerfile=${DOCKERFILE:-$BUILD_CONTEXT/Dockerfile}
