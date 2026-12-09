@@ -73,6 +73,7 @@ describe('BitcoinLocks Argon cosign gating', () => {
       },
     };
     const blockWatch = {
+      finalizedBlockHeader: historyBlock(105),
       getFinalizedApi: vi.fn(async () => blockApi),
       getHeaderByBlockNumber: vi.fn(async (blockNumber: number) => ({ blockNumber, blockHash: `0x${blockNumber}` })),
       getEventsWithSpec: vi.fn(async () => ({
@@ -305,6 +306,7 @@ describe('BitcoinLocks Argon cosign gating', () => {
     };
     const requestedBlocks: number[] = [];
     const blockWatch = {
+      finalizedBlockHeader: historyBlock(105),
       getFinalizedApi: vi.fn(async () => blockApi),
       getEventsWithSpec: vi.fn(async (header: { blockNumber: number }) => {
         requestedBlocks.push(header.blockNumber);
@@ -384,6 +386,7 @@ describe('BitcoinLocks Argon cosign gating', () => {
       query: { bitcoinUtxos: { confirmedBitcoinBlockTip: async () => ({ blockHeight: 1_000 }) } },
     };
     const blockWatch = {
+      finalizedBlockHeader: historyBlock(105),
       getFinalizedApi: async () => {
         if (currentStateUnavailable) throw new Error('Current state temporarily unavailable');
         return currentApi;
@@ -676,6 +679,9 @@ describe('BitcoinLocks Argon cosign gating', () => {
       };
       const blockWatchStub = {
         bestBlockHeader: { blockNumber: 101, blockHash: '0x101' },
+        get finalizedBlockHeader() {
+          return historyBlock(this.bestBlockHeader.blockNumber);
+        },
         getFinalizedApi: vi.fn(async () => blockApi),
         getHeaderByBlockNumber: vi.fn(async (blockNumber: number) => ({ blockNumber, blockHash: `0x${blockNumber}` })),
         getApi: vi.fn().mockResolvedValue(blockApi),

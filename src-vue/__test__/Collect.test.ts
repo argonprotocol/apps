@@ -524,7 +524,10 @@ it.each([
         consts: { bitcoinFissions: { minimumRatchetPercent: new BigNumber('0.05') } },
         query: {
           bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
-          mint: { pendingMintIndicesByLockId: async () => [], pendingBitcoinMintsByIndex: { multi: async () => [] } },
+          mint: {
+            pendingMintIndicesByLockId: { multi: async (lockIds: number[]) => lockIds.map(() => []) },
+            pendingBitcoinMintsByIndex: { multi: async () => [] },
+          },
         },
       } as unknown as ArgonCurrentQueryClient,
     });
