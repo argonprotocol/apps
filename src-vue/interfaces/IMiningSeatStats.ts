@@ -29,8 +29,6 @@ export interface IDashboardFrameStats {
   microgonFeesCollectedTotal: bigint;
   microgonValueOfRewards: bigint;
   progress: number;
-  tdr?: number;
-  apy?: number;
   profit: number;
   profitPct: number;
   earningsToDateMicrogons: bigint | null;

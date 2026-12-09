@@ -28,7 +28,7 @@ import { ensureOnlyOneInstance, getPercent, logStartupTiming, percentOf } from '
 import { IServerStateRecord } from '../interfaces/db/IServerStateRecord.ts';
 import { Currency } from './Currency.ts';
 import { SyncStateKeys } from './db/SyncStateTable.ts';
-import { calculateMiningFrameReturns, createMiningCohortFinancialPosition } from './financials/MyMiningSeats.ts';
+import { createMiningCohortFinancialPosition } from './financials/MyMiningSeats.ts';
 
 dayjs.extend(utc);
 
@@ -839,19 +839,11 @@ export class MyMiningSeats {
         if (earningsToDateMicrogons !== null) earningsToDateMicrogons += microgonValueOfRewards;
         const profit = microgonValueOfRewards - frame.seatCostTotalFramed;
         const miningFrame = this.miningFrames.framesById[frame.id];
-        const returns = calculateMiningFrameReturns({
-          frame,
-          cohorts: this.miningCohorts,
-          latestFrameId: this.latestFrameId,
-          argonotRateMicrogons: frame.microgonToArgonot.at(-1) ?? 0n,
-        });
         return {
           ...frame,
           firstTick: miningFrame?.frameStartTick ?? frame.firstTick,
           date: dayjs.utc(miningFrame?.dateStart ?? frame.firstTick * NetworkConfig.tickMillis).format('YYYY-MM-DD'),
           microgonValueOfRewards,
-          tdr: returns?.percent,
-          apy: returns?.apy,
           earningsToDateMicrogons,
           profit: Number(profit),
           profitPct: Math.min(
@@ -887,8 +879,6 @@ export class MyMiningSeats {
         microgonsMintedTotal: 0n,
         microgonFeesCollectedTotal: 0n,
         microgonValueOfRewards: 0n,
-        tdr: undefined,
-        apy: undefined,
         earningsToDateMicrogons: 0n,
         profit: 0,
         profitPct: 0,

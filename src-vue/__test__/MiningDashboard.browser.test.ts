@@ -2785,6 +2785,7 @@ describe('Mining dashboard', () => {
         const seats = window.miningDashboardFixture.seats;
         const snapshot = Vue.reactive({
           frames: seats.frames.slice(0, 0),
+          cohorts: seats.miningCohorts,
           latestFrameId: seats.latestFrameId,
           isLoaded: false,
           isHistoricalMetricsPending: true,
@@ -2889,14 +2890,14 @@ describe('Mining dashboard', () => {
     expect(await overlay.locator('tbody tr').first().innerText()).toContain('₳294.00');
     expect(await overlay.locator('tbody tr').first().getByRole('cell').nth(4).innerText()).toBe('11.8%');
     expect(await overlay.locator('tbody tr').first().getByRole('cell').nth(5).innerText()).toBe('7,248%');
-    const availableReturns = await page.evaluate(async () => {
+    const historicalRates = await page.evaluate(async () => {
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
       const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
       const { getMyMiningSeats } = await browserImport<typeof import('../stores/myMiningSeats.ts')>(
         '/src-vue/stores/myMiningSeats.ts',
       );
       const frame = getMyMiningSeats().frames.find(frame => frame.id === 118)!;
-      return { tdr: frame.tdr, apy: frame.apy };
+      return frame.microgonToArgonot.map(rate => rate.toString());
     });
     await page.evaluate(async () => {
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
@@ -2939,21 +2940,23 @@ describe('Mining dashboard', () => {
       );
       const seats = getMyMiningSeats();
       seats.frames = seats.frames.map(frame =>
-        frame.id === 118 ? { ...frame, isProcessed: true, tdr: undefined, apy: undefined } : frame,
+        frame.id === 118 ? { ...frame, isProcessed: true, microgonToArgonot: [] } : frame,
       );
     });
     await expect.poll(() => overlay.locator('tbody tr').nth(1).innerText()).toContain('₳252.00');
     expect(await overlay.locator('tbody tr').nth(1).getByRole('cell').nth(4).innerText()).toBe('--');
     expect(await overlay.locator('tbody tr').nth(1).getByRole('cell').nth(5).innerText()).toBe('--');
-    await page.evaluate(async returns => {
+    await page.evaluate(async rates => {
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
       const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
       const { getMyMiningSeats } = await browserImport<typeof import('../stores/myMiningSeats.ts')>(
         '/src-vue/stores/myMiningSeats.ts',
       );
       const seats = getMyMiningSeats();
-      seats.frames = seats.frames.map(frame => (frame.id === 118 ? { ...frame, ...returns } : frame));
-    }, availableReturns);
+      seats.frames = seats.frames.map(frame =>
+        frame.id === 118 ? { ...frame, microgonToArgonot: rates.map(rate => BigInt(rate)) } : frame,
+      );
+    }, historicalRates);
     await expect.poll(() => overlay.locator('tbody tr').nth(1).getByRole('cell').nth(4).innerText()).toBe('8.97%');
     expect(await overlay.locator('tbody tr').nth(1).getByRole('cell').nth(5).innerText()).toBe('2,508%');
     await page.evaluate(async () => {

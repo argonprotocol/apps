@@ -80,6 +80,20 @@ type IVaultBondSubscription = {
   frameId?: number;
 };
 
+type SharedVaultBondSnapshot = {
+  frameCapital: LiveQueryRecord<'treasury', 'currentFrameVaultCapital'>;
+  activeBonds: Awaited<ReturnType<typeof TreasuryBonds.getActiveBonds>>;
+};
+
+type VaultBondSnapshot = {
+  vaultId: number;
+  frameId: number;
+  refreshVersion: number;
+  activeBonds: Awaited<ReturnType<typeof TreasuryBonds.getActiveBonds>>;
+  bondState: Awaited<ReturnType<typeof TreasuryBonds.getVaultBondState>>;
+  frameBonds: Awaited<ReturnType<typeof TreasuryBonds.getCurrentFrameBondLots>>;
+};
+
 export class ArgonBonds {
   public data = {
     bondLots: [] as BondLot[],
@@ -462,14 +476,20 @@ export class ArgonBonds {
     args: IVaultBondSubscription,
     client?: ArgonCurrentQueryClient,
     refreshVersion = ++this.nextRefreshVersion,
-    snapshot?: {
-      frameCapital: LiveQueryRecord<'treasury', 'currentFrameVaultCapital'>;
-      activeBonds: Awaited<ReturnType<typeof TreasuryBonds.getActiveBonds>>;
-    },
+    snapshot?: SharedVaultBondSnapshot,
   ): Promise<void> {
+    const state = await this.readVaultSnapshot(args, client, refreshVersion, snapshot);
+    this.publishVaultSnapshot(state);
+  }
+
+  public async readVaultSnapshot(
+    args: IVaultBondSubscription,
+    client?: ArgonCurrentQueryClient,
+    refreshVersion = ++this.nextRefreshVersion,
+    snapshot?: SharedVaultBondSnapshot,
+  ): Promise<VaultBondSnapshot> {
     client ??= await getMainchainClient(false);
 
-    const vault = this.getVaultBonds(args.vaultId);
     const frameId = args.frameId ?? this.data.currentFrameId;
     const frameCapital = snapshot ? snapshot.frameCapital : await client.query.treasury.currentFrameVaultCapital();
     const [activeBonds, bondState] = await Promise.all([
@@ -484,19 +504,32 @@ export class ArgonBonds {
           })
         : { bondLots: [], totalActiveBonds: 0, flexibleBondsEligible: 0 };
 
-    if (refreshVersion < (this.publishedVaultRefreshVersions.get(args.vaultId) ?? 0)) return;
-    this.publishedVaultRefreshVersions.set(args.vaultId, refreshVersion);
-    this.pendingVaultRefreshes.delete(args.vaultId);
+    return { vaultId: args.vaultId, frameId, refreshVersion, activeBonds, bondState, frameBonds };
+  }
+
+  public publishVaultSnapshot({
+    vaultId,
+    frameId,
+    refreshVersion,
+    activeBonds,
+    bondState,
+    frameBonds,
+  }: VaultBondSnapshot): boolean {
+    if (refreshVersion < (this.publishedVaultRefreshVersions.get(vaultId) ?? 0)) return false;
+    this.publishedVaultRefreshVersions.set(vaultId, refreshVersion);
+    this.pendingVaultRefreshes.delete(vaultId);
     if (refreshVersion >= this.lastTotalActiveBondsRefreshVersion) {
       this.data.totalActiveBonds = activeBonds.totalActiveBonds;
       this.lastTotalActiveBondsRefreshVersion = refreshVersion;
     }
+    const vault = this.getVaultBonds(vaultId);
     Object.assign(vault, bondState, { bondLots: this.excludeRecordedReleases(bondState.bondLots) });
     vault.currentFrame.frameId = frameId;
     vault.currentFrame.vaultBonds = frameBonds.totalActiveBonds;
     vault.currentFrame.flexibleBondsEligible = frameBonds.flexibleBondsEligible;
     vault.currentFrame.bondLots = frameBonds.bondLots;
     vault.isLoaded = true;
+    return true;
   }
 
   public unsubscribeVault(vaultId: number, token?: symbol): void {

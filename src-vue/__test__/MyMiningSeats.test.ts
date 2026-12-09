@@ -210,7 +210,7 @@ describe('MyMiningSeats', () => {
     expect(finalDayReturns?.apy).toBeCloseTo(-100 / 11, 8);
   });
 
-  it('publishes TDR and daily APY when missing cost and historical price facts become available', async () => {
+  it('makes missing cost and historical price facts available to mining returns', async () => {
     const db = await createTestDb();
     try {
       for (const id of [100, 105]) {
@@ -257,8 +257,16 @@ describe('MyMiningSeats', () => {
       );
       await mining.load();
       await mining.subscribeToDashboard();
-      expect(mining.frames.at(-1)?.tdr).toBeUndefined();
-      expect(mining.frames.at(-1)?.apy).toBeUndefined();
+      const returns = () => {
+        const frame = mining.frames.at(-1)!;
+        return calculateMiningFrameReturns({
+          frame,
+          cohorts: mining.miningCohorts,
+          latestFrameId: mining.latestFrameId,
+          argonotRateMicrogons: frame.microgonToArgonot.at(-1) ?? 0n,
+        });
+      };
+      expect(returns()).toBeUndefined();
       expect(mining.frames.at(-1)?.microgonValueOfRewards).toBe(20_201_500n);
 
       for (const cohort of [
@@ -287,23 +295,22 @@ describe('MyMiningSeats', () => {
       }
       botEmitter.emit('updated-cohort-history', 105);
       await vi.waitFor(() => {
-        expect(mining.frames.at(-1)?.tdr).toBeCloseTo(1, 8);
-        expect(mining.frames.at(-1)?.apy).toBeCloseTo(44.02513134295205, 8);
+        expect(returns()?.percent).toBeCloseTo(1, 8);
+        expect(returns()?.apy).toBeCloseTo(44.02513134295205, 8);
       });
 
       currency.microgonsPer.ARGNOT = 199_000_000n;
       await mining.refresh();
-      expect(mining.frames.at(-1)?.tdr).toBeCloseTo(1, 8);
-      expect(mining.frames.at(-1)?.apy).toBeCloseTo(44.02513134295205, 8);
+      expect(returns()?.percent).toBeCloseTo(1, 8);
+      expect(returns()?.apy).toBeCloseTo(44.02513134295205, 8);
       await db.execute('UPDATE Frames SET microgonToArgonot = ? WHERE id = ?', ['[]', 105]);
       await mining.refresh();
-      expect(mining.frames.at(-1)?.tdr).toBeUndefined();
-      expect(mining.frames.at(-1)?.apy).toBeUndefined();
+      expect(returns()).toBeUndefined();
       expect(mining.frames.at(-1)?.microgonsMinedTotal).toBe(16_000_000n);
       await db.execute('UPDATE Frames SET microgonToArgonot = ? WHERE id = ?', ['["1000000n"]', 105]);
       await mining.refresh();
-      expect(mining.frames.at(-1)?.tdr).toBeCloseTo(1, 8);
-      expect(mining.frames.at(-1)?.apy).toBeCloseTo(44.02513134295205, 8);
+      expect(returns()?.percent).toBeCloseTo(1, 8);
+      expect(returns()?.apy).toBeCloseTo(44.02513134295205, 8);
     } finally {
       await db.close();
     }

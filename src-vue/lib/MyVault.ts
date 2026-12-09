@@ -980,13 +980,13 @@ export class MyVault {
         );
       const client = runtimeClient(await this.miningFrames.blockWatch.getApi(header));
       const bonds = this.getArgonBonds();
-      const [locks] = await Promise.all([
+      const [locks, bondSnapshot] = await Promise.all([
         this.bitcoinLocks.getEligibleFlexibleLocks({
           vaultId: vault.vaultId,
           operatorAddress: vault.operatorAccountId,
           client,
         }),
-        bonds.refreshVault(
+        bonds.readVaultSnapshot(
           {
             vaultId: vault.vaultId,
             operatorAddress: vault.operatorAccountId,
@@ -1006,6 +1006,8 @@ export class MyVault {
       }
       if (this.createdVault?.vaultId !== vault.vaultId || canonicalHeader.blockHash !== header.blockHash)
         throw new Error('The vault state changed while refreshing. Please retry.');
+      if (!bonds.publishVaultSnapshot(bondSnapshot))
+        throw new Error('A newer vault bond snapshot was published while refreshing. Please retry.');
       this.data.flexibleAssets = {
         locks,
         bondLots: bonds
