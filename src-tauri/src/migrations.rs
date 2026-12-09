@@ -254,6 +254,12 @@ mod tests {
     fn upgrades_main_collections_database_with_contacts_and_preserves_records_on_restart() {
         tauri::async_runtime::block_on(async {
             let temp_dir = create_temp_dir("contacts-upgrade");
+            let fresh_database_path = temp_dir.join("fresh.sqlite");
+            run_db_migrations(fresh_database_path.clone())
+                .await
+                .unwrap();
+            run_db_migrations(fresh_database_path).await.unwrap();
+
             let database_path = temp_dir.join("database.sqlite");
             let options = sqlx::sqlite::SqliteConnectOptions::new()
                 .filename(&database_path)
@@ -335,7 +341,7 @@ mod tests {
             .fetch_all(&pool)
             .await
             .unwrap();
-            assert_eq!(versions, vec![48, 49]);
+            assert_eq!(versions, vec![48, 49, 50]);
             pool.close().await;
             fs::remove_dir_all(temp_dir).unwrap();
         });

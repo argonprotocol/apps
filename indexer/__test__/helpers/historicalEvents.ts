@@ -7,17 +7,15 @@ import type { HexString } from '@polkadot/util/types';
 import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 
 // These deployed versions share a spec number with different published snapshots and are deliberately not bundled.
-const [source116, source148, source162, source163] = await Promise.all([
+const [source116, source148, source162] = await Promise.all([
   readRuntimeSource('1.0.18'),
   readRuntimeSource('1.4.2'),
   readRuntimeSource('1.7.0'),
-  readRuntimeSource('1.7.0-dev.446f6a76'),
 ]);
 const historicalMetadata: Record<number, HexString> = {
   116: JSON.parse(source116.metadataSource!).result,
   148: JSON.parse(source148.metadataSource!).result,
   162: JSON.parse(source162.metadataSource!).result,
-  163: JSON.parse(source163.metadataSource!).result,
 };
 
 export function createHistoricalEventData(

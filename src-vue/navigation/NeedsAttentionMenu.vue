@@ -141,7 +141,7 @@ import CountdownClock from '../components/CountdownClock.vue';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import type { IBitcoinLockExpiryNotice } from '../lib/Alerts.ts';
 import type { IBitcoinRenewalProgress } from '../wallets/walletOverlayState.ts';
-import BitcoinIcon from '../assets/wallets/networks/bitcoin.svg?component';
+import BitcoinIcon from '../assets/networks/bitcoin.svg?component';
 
 const attention = useAttention();
 const currency = getCurrency();

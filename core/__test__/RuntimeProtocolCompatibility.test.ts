@@ -14,10 +14,10 @@ import type { ArgonClient, ArgonCurrentQueryClient } from '../src/MainchainClien
 const deployedSource = await readRuntimeSource('1.7.0');
 
 // Only storage transport is replaced; codecs and native decoding use the published runtime metadata.
-describe.each([162, 164])('runtime %s protocol normalization', spec => {
-  const registry = spec === 164 ? getOfflineRegistry() : new TypeRegistry();
+describe.each([162, 163])('runtime %s protocol normalization', spec => {
+  const registry = spec === 163 ? getOfflineRegistry() : new TypeRegistry();
   let metadata: Metadata;
-  if (spec === 164) {
+  if (spec === 163) {
     metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
   } else {
     metadata = new Metadata(registry, JSON.parse(deployedSource.metadataSource!).result);
@@ -71,8 +71,8 @@ describe.each([162, 164])('runtime %s protocol normalization', spec => {
 
     // Frame closure makes the existing pending record collectable without another reward or storage write.
     const [closedFrame] = await positions.readAccounts(client, [account], { frameId: 8 });
-    const miningEarnings = spec === 164 ? 24n : 11n;
-    const miningMicronots = spec === 164 ? 26n : 9n;
+    const miningEarnings = spec === 163 ? 24n : 11n;
+    const miningMicronots = spec === 163 ? 26n : 9n;
     expect(closedFrame.available.miningEarnings).toBe(miningEarnings);
     expect(closedFrame.available.miningMicronots).toBe(miningMicronots);
     expect(earningFrame.available.miningEarnings).toBe(11n);
