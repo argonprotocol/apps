@@ -350,7 +350,7 @@ Vue.watch(
     isCalculatorReady.value = false;
     const calculator = getBiddingCalculator();
     subscription = calculator.onLoad(() => {
-      const projections = calculator.runProjections(config.biddingRules, 'maximum');
+      const projections = calculator.runProjections(config.biddingRules);
       requiredMicrogonsForGoal.value = projections.microgonRequirement;
       requiredMicronotsForGoal.value = projections.micronotRequirement;
       isCalculatorReady.value = true;

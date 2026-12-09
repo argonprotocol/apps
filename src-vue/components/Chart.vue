@@ -8,24 +8,30 @@
     class="focus-visible:outline-argon-600 relative flex h-full w-full grow flex-col focus-visible:outline-2"
     @pointermove="showTooltip"
     @pointerleave="onPointerLeave"
-    @click="pinTooltip"
+    @pointerup="pinTooltip"
   >
     <div class="relative w-full grow">
       <div class="absolute top-0 -left-1.5 h-[calc(100%-27px)] w-[calc(100%+12px)]">
-        <canvas ref="chartRef" aria-label="Earnings history"></canvas>
+        <canvas ref="chartRef" :aria-label="label"></canvas>
         <span
           v-if="latestPosition"
-          aria-label="Latest return"
+          :aria-label="label === 'Earnings history' ? 'Latest earnings' : 'Latest value'"
           class="bg-argon-600 pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white"
           :style="{ left: `${latestPosition.x}px`, top: `${latestPosition.y}px` }"
         />
       </div>
     </div>
-    <XAxis class="absolute bottom-0 left-0 z-10 w-full" />
+    <XAxis :startDate="chartStartDate" :monthCount="monthCount" class="absolute bottom-0 left-0 z-10 w-full" />
     <span
       v-if="hoveredItem"
       class="pointer-events-none absolute top-0 bottom-7 z-10 w-px bg-slate-400/60"
       :style="{ left: `${guidePosition.x}px` }"
+    />
+    <span
+      v-if="hoveredItem && getValue(hoveredItem) !== null"
+      aria-label="Inspected day"
+      class="bg-argon-600 pointer-events-none absolute z-10 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white"
+      :style="{ left: `${guidePosition.x}px`, top: `${guidePosition.y}px` }"
     />
     <PopoverRoot :open="!!hoveredItem" @update:open="if (!$event) clearTooltip();">
       <PopoverAnchor as-child>
@@ -54,7 +60,7 @@
                   <button
                     type="button"
                     aria-label="Previous frame"
-                    :disabled="!hoveredItem.previous"
+                    :disabled="!hasAdjacentFrame(-1)"
                     class="text-argon-600/70 focus-visible:outline-argon-600 inline-flex size-5 cursor-pointer items-center justify-center rounded-sm opacity-50 hover:opacity-100 focus-visible:outline-2 disabled:cursor-default disabled:opacity-20"
                     @click.stop="inspectAdjacentFrame(-1)"
                   >
@@ -63,7 +69,7 @@
                   <button
                     type="button"
                     aria-label="Next frame"
-                    :disabled="!hoveredItem.next"
+                    :disabled="!hasAdjacentFrame(1)"
                     class="text-argon-600/70 focus-visible:outline-argon-600 inline-flex size-5 cursor-pointer items-center justify-center rounded-sm opacity-50 hover:opacity-100 focus-visible:outline-2 disabled:cursor-default disabled:opacity-20"
                     @click.stop="inspectAdjacentFrame(1)"
                   >
@@ -106,9 +112,11 @@
 
 <script setup lang="ts">
 import * as Vue from 'vue';
+import { MICROGONS_PER_ARGON } from '@argonprotocol/mainchain';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { CategoryScale, Chart, LinearScale, LineController, LineElement, PointElement, TimeScale } from 'chart.js';
+import { _bezierInterpolation } from 'chart.js/helpers';
 import 'chartjs-adapter-dayjs-4/dist/chartjs-adapter-dayjs-4.esm';
 import { PopoverAnchor, PopoverContent, PopoverPortal, PopoverRoot } from 'reka-ui';
 import { NetworkConfig } from '@argonprotocol/apps-core';
@@ -117,10 +125,21 @@ import type { IChartItem } from '../interfaces/IChartItem';
 import { createChartOptions } from '../lib/ChartOptions';
 import { useFloatingZIndex } from '../overlays/helpers/OverlayZIndex.ts';
 import PopoverPanelArrow from './PopoverPanelArrow.vue';
-import XAxis, { startDate, endDate } from './XAxis.vue';
+import XAxis, { endDate } from './XAxis.vue';
 
 Chart.register(LineController, LineElement, PointElement, LinearScale, CategoryScale, TimeScale);
 dayjs.extend(utc);
+
+const props = withDefaults(
+  defineProps<{
+    monthCount?: number;
+    valueForItem?: (item: IChartItem) => number | null;
+    label?: string;
+    fitYAxis?: boolean;
+  }>(),
+  { monthCount: 12, label: 'Earnings history' },
+);
+const chartStartDate = Vue.computed(() => endDate.subtract(props.monthCount - 1, 'month').startOf('month'));
 
 const wrapperRef = Vue.ref<HTMLElement>();
 const chartRef = Vue.ref<HTMLCanvasElement>();
@@ -144,22 +163,25 @@ function reloadData(newItems: IChartItem[]) {
   chartPoints.length = 0;
   fillerPoints.length = 0;
   const latest = items.at(-1);
-  if (items[0]?.isFiller) fillerPoints.push({ x: startDate.valueOf(), y: 0 });
+  if (items[0]?.isFiller) fillerPoints.push({ x: chartStartDate.value.valueOf(), y: 0 });
   for (const item of items) {
     let date = dayjs.utc(item.date);
     // Accelerated dev-chain frames occupy one chart day; tooltips retain their actual timestamps.
     if (isLocalChain && latest) date = dayjs.utc(latest.date).subtract(latest.id - item.id, 'day');
     const x = date.valueOf();
-    chartPoints.push({ x, y: item.score });
+    chartPoints.push({
+      x,
+      y: getValue(item),
+    });
     if (item.isFiller) fillerPoints.push({ x, y: 0 });
   }
 
-  // Extend the pale baseline to the first known return.
-  const firstReturnIndex = items.findIndex(item => !item.isFiller && item.score !== null);
-  const firstReturn = chartPoints[firstReturnIndex];
+  // Extend the pale baseline to the first known value.
+  const firstEarningsIndex = items.findIndex(item => !item.isFiller && getValue(item) !== null);
+  const firstEarnings = chartPoints[firstEarningsIndex];
   const baselineEnd = fillerPoints.at(-1);
-  if (baselineEnd && firstReturn && firstReturn.x > baselineEnd.x) {
-    fillerPoints.push({ x: firstReturn.x, y: 0 });
+  if (baselineEnd && firstEarnings && firstEarnings.x > baselineEnd.x) {
+    fillerPoints.push({ x: firstEarnings.x, y: 0 });
   }
 
   if (chart) {
@@ -167,6 +189,12 @@ function reloadData(newItems: IChartItem[]) {
     if (lastPointer) showTooltip(lastPointer);
     else if (hoveredItem.value) inspectItem(items.findIndex(item => item.id === hoveredItem.value?.id));
   }
+}
+
+function getValue(item: IChartItem): number | null {
+  if (props.fitYAxis && item.isFiller) return null;
+  if (props.valueForItem) return props.valueForItem(item);
+  return item.earningsToDateMicrogons === null ? null : Number(item.earningsToDateMicrogons) / MICROGONS_PER_ARGON;
 }
 
 function getPointPosition(index: number) {
@@ -184,6 +212,7 @@ function getItemIndexFromEvent(event: MouseEvent, override: { x?: number } = {})
   let nearestIndex = 0;
   let nearestDistance = Infinity;
   for (const [index, point] of chartPoints.entries()) {
+    if (point.x < chartStartDate.value.valueOf() || point.x > endDate.valueOf()) continue;
     const distance = Math.abs(chart.scales.x.getPixelForValue(point.x) - x);
     if (distance < nearestDistance) {
       nearestDistance = distance;
@@ -202,17 +231,43 @@ function showTooltip(event: PointerEvent | MouseEvent) {
   const item = index === undefined ? undefined : items[index];
   const canvas = chartRef.value.getBoundingClientRect();
   const x = event.clientX - canvas.left;
-  const firstPoint = chartPoints[0];
-  const lastPoint = chartPoints.at(-1);
-  if (!chart || !firstPoint || !lastPoint) return;
-  const date = chart.scales.x.getValueForPixel(x);
-  if (date === undefined) return;
-  const halfFrame = (chartPoints[1]?.x - firstPoint.x) / 2 || 43_200_000;
-  if (date < firstPoint.x - halfFrame || date > lastPoint.x + halfFrame) {
+  const linePosition = getLinePosition(x);
+  const verticalDistance = linePosition ? Math.abs(event.clientY - (canvas.top + linePosition.y)) : Infinity;
+  if (!item || getValue(item) === null || verticalDistance > 10) {
     clearTooltip();
     return;
   }
-  if (item) inspectItem(index!);
+  inspectItem(index!);
+}
+
+function getLinePosition(x: number) {
+  const points = chart?.getDatasetMeta(1).data.filter((point): point is PointElement => point instanceof PointElement);
+  const first = points?.find(point => !point.skip);
+  const last = points?.findLast(point => !point.skip);
+  if (!points || !first || !last) return;
+  // Include the visible endpoint marker, including a chart's first and only return.
+  if (x < first.x) return first.x - x <= 5 ? first : undefined;
+  if (x > last.x) return x - last.x <= 5 ? last : undefined;
+
+  const rightIndex = points.findIndex(point => point.x >= x);
+  const right = points[rightIndex];
+  if (!right || right.skip) return;
+  if (right.x === x) return right;
+  const left = points[rightIndex - 1];
+  if (!left || left.skip) return;
+
+  // Solve the rendered curve's x; its Bezier parameter is not linear in x.
+  let min = 0;
+  let max = 1;
+  let position = left.getCenterPoint();
+  for (let iteration = 0; iteration < 20; iteration++) {
+    const t = (min + max) / 2;
+    position = _bezierInterpolation(left, right, t);
+    if (Math.abs(position.x - x) < 0.001) break;
+    if (position.x < x) min = t;
+    else max = t;
+  }
+  return position;
 }
 
 function inspectItem(index: number) {
@@ -239,16 +294,25 @@ function inspectWithKeyboard(event: KeyboardEvent) {
   inspectAdjacentFrame(event.key === 'ArrowLeft' ? -1 : 1);
 }
 
+function hasAdjacentFrame(direction: -1 | 1) {
+  const index = items.findIndex(item => item.id === hoveredItem.value?.id) + direction;
+  const point = chartPoints[index];
+  return !!point && point.x >= chartStartDate.value.valueOf() && point.x <= endDate.valueOf();
+}
+
 function inspectAdjacentFrame(direction: -1 | 1) {
   if (!items.length) return;
   let index = items.findIndex(item => item.id === hoveredItem.value?.id);
   if (index < 0) index = items.length;
-  index = Math.max(0, Math.min(items.length - 1, index + direction));
+  const firstIndex = chartPoints.findIndex(point => point.x >= chartStartDate.value.valueOf());
+  if (firstIndex < 0) return;
+  index = Math.max(firstIndex, Math.min(items.length - 1, index + direction));
   inspectItem(index);
   holdTooltip();
 }
 
-function pinTooltip(event: MouseEvent) {
+function pinTooltip(event: PointerEvent) {
+  if (event.button !== 0) return;
   tooltipPinned.value = false;
   showTooltip(event);
   holdTooltip();
@@ -279,6 +343,11 @@ function clearTooltip() {
 }
 
 Vue.watch(hoveredItem, item => emit('inspectFrame', item?.id));
+Vue.watch(
+  () => props.valueForItem,
+  () => reloadData(items),
+  { flush: 'post' },
+);
 
 function doResize() {
   chart?.resize();
@@ -288,10 +357,16 @@ function doResize() {
 Vue.onMounted(() => {
   window.addEventListener('keydown', inspectWithKeyboard);
   chart = new Chart(chartRef.value!, {
-    ...createChartOptions(startDate, endDate, fillerPoints, chartPoints),
+    ...createChartOptions({
+      startDate: chartStartDate.value,
+      endDate,
+      fillerPoints,
+      chartPoints,
+      fitYAxis: props.fitYAxis,
+    }),
     plugins: [
       {
-        id: 'latest-return-marker',
+        id: 'latest-earnings-marker',
         afterDraw(instance) {
           const point = chartPoints.findLast(point => point.y !== null);
           if (!point) {

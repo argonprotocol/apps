@@ -154,7 +154,8 @@ export class TxSubmitter {
     // Polkadot.js can anchor a numeric era to best's parent when finality lags; use a finalized ancestor explicitly.
     let blockHash = finalized.blockHash;
     if (birthBlock !== finalized.blockNumber) {
-      blockHash = await blockWatch.getFinalizedHash(birthBlock);
+      blockHash =
+        blockWatch.finalizedHashes[birthBlock] ?? (await this.client.rpc.chain.getBlockHash(birthBlock)).toHex();
     }
 
     const era = this.client.registry.createType('ExtrinsicEra', { current: birthBlock, period });

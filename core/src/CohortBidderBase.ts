@@ -1,15 +1,20 @@
 import { runtimeClient, type LiveQueryRecord } from '@argonprotocol/runtime-client';
-import { ExtrinsicError, formatArgons, hexToU8a, u8aToHex } from '@argonprotocol/mainchain';
+import { ExtrinsicError, formatArgons, hexToU8a, u8aToHex, type SignedBlock } from '@argonprotocol/mainchain';
+import { LRUCache } from 'lru-cache';
 import type { Accountset } from './Accountset.js';
 import type { ArgonClient } from './MainchainClients.js';
-import type { BlockWatch, IBlockHeaderInfo } from './BlockWatch.js';
+import { BlockWatch, type IBlockHeaderInfo } from './BlockWatch.js';
 import type { MiningFrames } from './MiningFrames.js';
-import type { IBidPlanBid, IBidPlanSubaccount } from './BidPlan.js';
 import { createDeferred } from './Deferred.js';
 import { TransactionEvents } from './TransactionEvents.js';
 import type { TxResult } from './TxResult.js';
+import type { IMiningBidTransaction } from './interfaces/IMiningActivities.js';
 
-export interface ICohortBid extends IBidPlanBid {
+export interface ICohortBid {
+  address: string;
+  fundingAddress?: string;
+  bidMicrogons: bigint;
+  micronotsStaked: bigint;
   bidAtTick: number;
 }
 
@@ -33,6 +38,17 @@ export interface ICohortBidCapacity {
 }
 
 export interface ICohortBidderCallbacks {
+  onBidTransactionPrepared?(args: {
+    transaction: IMiningBidTransaction;
+    minimumBid: bigint;
+    maximumBid: bigint;
+  }): Promise<void>;
+  onBidTransactionSubmitted?(args: {
+    hash: string;
+    status: 'submitted' | 'unknown' | 'failed';
+    submittedAtBlock?: number;
+    error?: string;
+  }): Promise<void>;
   loadBidMaxima?(): Promise<Record<string, bigint>>;
   onBidMaximaPrepared?(maxima: Record<string, bigint>): Promise<void>;
   onBidsUpdated?(args: {
@@ -43,6 +59,7 @@ export interface ICohortBidderCallbacks {
   }): void;
   onBidParamsAdjusted?(args: ICohortBidCapacity): void;
   onBidsSubmitted?(args: {
+    kind?: 'maximum';
     tick: number;
     blockNumber: number;
     microgonsPerSeat: bigint;
@@ -51,6 +68,7 @@ export interface ICohortBidderCallbacks {
     submittedCount: number;
   }): void;
   onBidsRejected?(args: {
+    kind?: 'maximum';
     tick: number;
     blockNumber: number;
     microgonsPerSeat: bigint;
@@ -62,7 +80,7 @@ export interface ICohortBidderCallbacks {
   onFinalizedBidActivityError?(error: Error): void;
 }
 
-export interface ICohortBidAttempt {
+export type ICohortBidAttempt = {
   txResult: TxResult;
   tip: bigint;
   deathBlock: number;
@@ -71,7 +89,7 @@ export interface ICohortBidAttempt {
   subaccounts: string[];
   inclusion?: { blockHash: string; blockNumber: number };
   needsReplacement?: boolean;
-}
+} & ({ kind?: undefined } | { kind: 'maximum'; bids: ICohortBid[]; maxMicrogonsPerSeat: bigint });
 
 export abstract class CohortBidderBase<
   Options extends ICohortBiddingOptions = ICohortBiddingOptions,
@@ -104,9 +122,16 @@ export abstract class CohortBidderBase<
   public botCapital?: { microgons: bigint; micronots: bigint };
 
   public readonly myAddresses: Set<string>;
-  public readonly currentBids: { atBlockNumber: number; atTick: number; mostRecentBidTick: number; bids: Bid[] } = {
+  public readonly currentBids: {
+    atBlockNumber: number;
+    atBlockHash: string;
+    atTick: number;
+    mostRecentBidTick: number;
+    bids: Bid[];
+  } = {
     bids: [],
     atBlockNumber: 0,
+    atBlockHash: '',
     atTick: 0,
     mostRecentBidTick: 0,
   };
@@ -119,16 +144,17 @@ export abstract class CohortBidderBase<
   protected nextCohortSize?: number;
   protected micronotsPerSeat = 0n;
   protected minIncrement = 10_000n;
-  protected lastBidsHash?: string;
 
   private unsubscribe?: () => void;
   private stopDeferred = createDeferred<void>(false);
+  private readonly sponsoredReceipts = new Map<TxResult, () => Promise<void>>();
+  private readonly receiptBlocks = new LRUCache<string, SignedBlock>({ max: 32 });
 
   constructor(
     public accountset: Accountset,
     public miningFrames: MiningFrames,
     public cohortStartingFrameId: number,
-    public subaccounts: IBidPlanSubaccount[],
+    public subaccounts: Awaited<ReturnType<Accountset['getAvailableMinerAccounts']>>,
     public options: Options,
     public callbacks?: ICohortBidderCallbacks,
     private readonly name = `BIDDER #${cohortStartingFrameId}`,
@@ -178,7 +204,6 @@ export abstract class CohortBidderBase<
 
     this.nextCohortSize = await this.client.query.miningSlot.nextCohortSize();
     this.micronotsPerSeat = await this.client.query.miningSlot.argonotsPerMiningSeat();
-    this.subaccounts.length = Math.min(this.subaccounts.length, this.nextCohortSize);
     await this.initialize();
 
     this.unsubscribe = this.blockWatch.events.on('best-blocks', headers => {
@@ -253,10 +278,13 @@ export abstract class CohortBidderBase<
   }
 
   protected trackReceipt(result: TxResult, deathBlock: number, attempt?: ICohortBidAttempt): Promise<void> {
-    this.startBidMortalityFallback(result, deathBlock);
+    if (this.accountset.isProxy) this.observeSponsoredReceipt(result, deathBlock, attempt);
+    else this.startBidMortalityFallback(result, deathBlock);
 
     let finalization: Promise<void>;
-    if (attempt) {
+    if (attempt?.kind === 'maximum') {
+      finalization = this.awaitFinalization(attempt);
+    } else if (attempt) {
       this.activeBidAttempt = attempt;
       finalization = this.observeBidAttempt(attempt);
     } else {
@@ -296,7 +324,6 @@ export abstract class CohortBidderBase<
           this.lastBid = undefined;
           this.lastBidAttempt = undefined;
         }
-        this.lastBidsHash = undefined;
         this.onUpdatedFn?.();
       }
 
@@ -319,7 +346,6 @@ export abstract class CohortBidderBase<
           this.lastBid = undefined;
           this.lastBidAttempt = undefined;
         }
-        this.lastBidsHash = undefined;
         this.onUpdatedFn?.();
         return;
       }
@@ -344,7 +370,6 @@ export abstract class CohortBidderBase<
       this.txFees += txResult.finalFee ?? 0n;
 
       // If inclusion could not be published earlier, refresh after finalization too.
-      if (successfulBids === 0 && !this.activeBidAttempt) this.lastBidsHash = undefined;
       this.onUpdatedFn?.();
 
       if (blockNumber === undefined || !blockHash) {
@@ -355,10 +380,10 @@ export abstract class CohortBidderBase<
       if (bidAtTick === undefined) {
         const block = { blockNumber, blockHash };
         try {
-          bidAtTick = (await this.blockWatch.getHeader(block)).tick;
+          bidAtTick = (await this.getBidInclusionHeader(block)).tick;
         } catch {
           await new Promise(resolve => setTimeout(resolve, 500));
-          bidAtTick = (await this.blockWatch.getHeader(block)).tick;
+          bidAtTick = (await this.getBidInclusionHeader(block)).tick;
         }
       }
 
@@ -366,7 +391,7 @@ export abstract class CohortBidderBase<
         this.lastBidAttempt !== attempt &&
         this.lastBidAttempt?.inclusion !== undefined &&
         this.lastBidAttempt.inclusion.blockNumber >= blockNumber;
-      if (!pendingBid && !newerCanonicalBid) {
+      if (attempt.kind !== 'maximum' && !pendingBid && !newerCanonicalBid) {
         this.lastBid = {
           submittedAtTick: bidAtTick,
           microgonsPerSeat,
@@ -390,33 +415,38 @@ export abstract class CohortBidderBase<
         error: bidError?.message,
       });
 
-      if (bidError) {
+      // A maximum update leaves each standing bid's public amount intact. Keep that amount
+      // in the existing history contract, including when the batch updates different prices.
+      const submissions =
+        attempt.kind === 'maximum'
+          ? attempt.bids.map(bid => ({ microgonsPerSeat: bid.bidMicrogons, submittedCount: 1 }))
+          : [{ microgonsPerSeat, submittedCount }];
+      let remainingSuccessfulBids = successfulBids;
+      let txFeePlusTip = txResult.finalFee ?? 0n;
+      for (const submission of submissions) {
+        const acceptedCount = Math.min(remainingSuccessfulBids, submission.submittedCount);
+        remainingSuccessfulBids -= acceptedCount;
+        const activity = {
+          ...submission,
+          kind: attempt.kind,
+          tick: bidAtTick,
+          blockNumber,
+          maxMicrogonsPerSeat: attempt.maxMicrogonsPerSeat,
+        };
         try {
-          this.callbacks?.onBidsRejected?.({
-            tick: bidAtTick,
-            blockNumber,
-            microgonsPerSeat,
-            maxMicrogonsPerSeat: attempt.maxMicrogonsPerSeat,
-            submittedCount,
-            rejectedCount: submittedCount - successfulBids,
-            bidError,
-          });
+          if (bidError && acceptedCount < submission.submittedCount) {
+            this.callbacks?.onBidsRejected?.({
+              ...activity,
+              rejectedCount: submission.submittedCount - acceptedCount,
+              bidError,
+            });
+          } else {
+            this.callbacks?.onBidsSubmitted?.({ ...activity, txFeePlusTip });
+          }
         } catch (error) {
-          this.error('Error in onBidsRejected callback:', error);
+          this.error('Error recording finalized bid activity:', error);
         }
-      } else {
-        try {
-          this.callbacks?.onBidsSubmitted?.({
-            tick: bidAtTick,
-            blockNumber,
-            microgonsPerSeat,
-            maxMicrogonsPerSeat: attempt.maxMicrogonsPerSeat,
-            txFeePlusTip: txResult.finalFee ?? 0n,
-            submittedCount,
-          });
-        } catch (error) {
-          this.error('Error in onBidsSubmitted callback:', error);
-        }
+        txFeePlusTip = 0n;
       }
 
       this.onUpdatedFn?.();
@@ -457,7 +487,9 @@ export abstract class CohortBidderBase<
     // An InBlock status can refer to a fork. Publish only while its block is canonical.
     const headerGeneration = this.headerGeneration;
     let canonicalHash: string;
-    if (blockNumber <= this.blockWatch.finalizedBlockHeader.blockNumber) {
+    if (this.accountset.isProxy) {
+      canonicalHash = (await this.accountset.client.rpc.chain.getBlockHash(blockNumber)).toHex();
+    } else if (blockNumber <= this.blockWatch.finalizedBlockHeader.blockNumber) {
       canonicalHash = await this.blockWatch.getFinalizedHash(blockNumber);
     } else {
       const watchedHeader = this.blockWatch.latestHeaders.find(x => x.blockNumber === blockNumber);
@@ -474,7 +506,7 @@ export abstract class CohortBidderBase<
     if (this.activeBidAttempt !== attempt) return false;
     if (this.lastBidAttempt === attempt && attempt.inclusion?.blockHash === canonicalHash) return false;
 
-    const inclusionHeader = await this.blockWatch.getHeader({ blockHash: canonicalHash, blockNumber });
+    const inclusionHeader = await this.getBidInclusionHeader({ blockHash: canonicalHash, blockNumber });
     if (this.activeBidAttempt !== attempt || headerGeneration !== this.headerGeneration) return false;
 
     const bidAtTick = inclusionHeader.tick;
@@ -493,8 +525,6 @@ export abstract class CohortBidderBase<
     };
     this.lastBidAttempt = attempt;
 
-    // A fully rejected batch leaves bid storage unchanged; refresh it on the next header.
-    if (successfulBids === 0) this.lastBidsHash = undefined;
     this.onUpdatedFn?.();
 
     return false;
@@ -517,9 +547,11 @@ export abstract class CohortBidderBase<
     }
   }
 
-  protected publishBids(bids: Bid[], blockNumber: number, tick: number, isReloadingInitialState: boolean) {
+  protected publishBids(bids: Bid[], header: IBlockHeaderInfo, isReloadingInitialState: boolean) {
+    const { blockNumber, blockHash, tick } = header;
     this.currentBids.bids = bids;
     this.currentBids.atBlockNumber = blockNumber;
+    this.currentBids.atBlockHash = blockHash;
     this.currentBids.atTick = tick;
     this.currentBids.mostRecentBidTick = Math.max(0, ...bids.map(bid => bid.bidAtTick));
     this.myWinningBids = bids.filter(bid => this.myAddresses.has(bid.address));
@@ -543,6 +575,98 @@ export abstract class CohortBidderBase<
 
   protected ownsFinalizedWinner(bid: NonNullable<LiveQueryRecord<'miningSlot', 'minersByCohort'>>[number]): boolean {
     return this.myAddresses.has(bid.accountId);
+  }
+
+  protected async reconcileSponsoredReceipts(): Promise<void> {
+    await Promise.all([...this.sponsoredReceipts.values()].map(check => check()));
+  }
+
+  private async getBidInclusionHeader(
+    block: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'>,
+  ): Promise<IBlockHeaderInfo> {
+    const cached = this.receiptBlocks.get(block.blockHash);
+    if (cached) return BlockWatch.readHeader(cached.block.header);
+    if (this.accountset.isProxy)
+      return BlockWatch.readHeader(await this.accountset.client.rpc.chain.getHeader(block.blockHash));
+    return this.blockWatch.getHeader(block);
+  }
+
+  private observeSponsoredReceipt(result: TxResult, deathBlock: number, attempt?: ICohortBidAttempt): void {
+    const client = this.accountset.client;
+    let checkedThroughBlock = result.extrinsic.submittedAtBlockNumber - 1;
+    let completedSnapshot: string | undefined;
+    let checking: Promise<void> | undefined;
+
+    const check = (): Promise<void> => {
+      if (checking) return checking;
+      checking = (async () => {
+        while (!result.isFinalized && !result.submissionError) {
+          const best = this.blockWatch.bestBlockHeader;
+          const finalized = this.blockWatch.finalizedBlockHeader;
+          const snapshot = `${best.blockHash}:${finalized.blockHash}`;
+          if (snapshot === completedSnapshot) return;
+
+          const end = Math.min(best.blockNumber, deathBlock - 1);
+          const inclusion = await TransactionEvents.findByExtrinsicHash({
+            blockWatch: this.blockWatch,
+            client,
+            extrinsicHash: result.extrinsic.signedHash,
+            searchStartBlockHeight: checkedThroughBlock + 1,
+            bestBlockHeight: end,
+            blockCache: this.receiptBlocks,
+          });
+          const [bestHash, finalizedHash] = await Promise.all([
+            client.rpc.chain.getBlockHash(best.blockNumber),
+            client.rpc.chain.getBlockHash(finalized.blockNumber),
+          ]);
+          if (
+            best.blockHash !== this.blockWatch.bestBlockHeader.blockHash ||
+            finalized.blockHash !== this.blockWatch.finalizedBlockHeader.blockHash
+          )
+            continue;
+          if (bestHash.toHex() !== best.blockHash || finalizedHash.toHex() !== finalized.blockHash) return;
+          if (result.isFinalized || result.submissionError) return;
+
+          if (inclusion) {
+            await result.setSeenInBlock(client, {
+              blockHash: hexToU8a(inclusion.blockHash),
+              blockNumber: inclusion.blockNumber,
+              extrinsicIndex: inclusion.extrinsicIndex,
+              events: inclusion.extrinsicEvents,
+            });
+            if (attempt?.needsReplacement) attempt.needsReplacement = false;
+            if (inclusion.blockNumber <= finalized.blockNumber) await result.setFinalized(client);
+          } else {
+            if (attempt && result.blockHash) this.clearOrphanedBid(attempt);
+            checkedThroughBlock = Math.max(checkedThroughBlock, Math.min(finalized.blockNumber, end));
+            if (finalized.blockNumber >= deathBlock)
+              result.submissionError = new Error('Bid transaction expired before block inclusion');
+          }
+          completedSnapshot = snapshot;
+          this.onUpdatedFn?.();
+        }
+      })()
+        .catch(error => this.error('Could not verify sponsored bid receipt; retrying on the next update:', error))
+        .finally(() => {
+          checking = undefined;
+        });
+      return checking;
+    };
+
+    this.sponsoredReceipts.set(result, check);
+    const unsubscribeBest = this.blockWatch.events.on('best-blocks', () => {
+      void check();
+    });
+    const unsubscribeFinalized = this.blockWatch.events.on('finalized', () => {
+      void check();
+    });
+    void result.waitForFinalizedBlock
+      .catch(() => undefined)
+      .finally(() => {
+        unsubscribeBest();
+        unsubscribeFinalized();
+        this.sponsoredReceipts.delete(result);
+      });
   }
 
   private startBidMortalityFallback(result: TxResult, deathBlock: number): void {

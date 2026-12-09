@@ -20,7 +20,7 @@
     v-else-if="bot.isBroken"
     tone="error"
     showDefaultIcon>
-    <div><span class="font-bold">Server Error</span> Your server has encountered an unknown error. Restarting might resolve it.</div>
+    <div><span class="font-bold">Server Error</span> {{ bot.serverError || 'Your server has encountered an unknown error. Restarting might resolve it.' }}</div>
     <template #action>
       <button
         @click="restartBot"
@@ -356,8 +356,13 @@ async function restartDatabase() {
 
 async function restartBot() {
   isRestarting.value = true;
-  await bot.restart();
-  isRestarting.value = false;
+  try {
+    await bot.restart();
+  } catch (error) {
+    console.error('Could not restart bot:', error);
+  } finally {
+    isRestarting.value = false;
+  }
 }
 
 function closeSharedOverlays() {

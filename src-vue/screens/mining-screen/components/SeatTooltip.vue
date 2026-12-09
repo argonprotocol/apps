@@ -3,7 +3,9 @@
     <div class="mx-2 flex flex-row gap-x-1 border-b border-slate-300 px-1 py-2 text-left font-light">
       <strong class="font-bold">Seat {{ seat.id }}</strong>
       <span v-if="seat.miner?.isOurs" class="text-slate-400">(YOURS)</span>
-      <span v-else-if="seat.miner" class="text-slate-400">(OTHER)</span>
+      <span v-else-if="seat.miner" class="text-slate-400">
+        ({{ addressBook.getName(seat.miner.address, seat.miner.fundingAddress) ?? 'OTHER' }})
+      </span>
       <span v-else class="text-slate-400">(EMPTY)</span>
       <span class="grow text-right italic">{{ seatProgressPct }}% complete</span>
     </div>
@@ -140,12 +142,14 @@ import { getMiningSeatProgressAtFrame } from '../miningSeatProgress.ts';
 import type { IMiningSeatRewardTerms } from '../../../interfaces/db/ICohortRecord.ts';
 import Returns from '../../../components/Returns.vue';
 import { getConfig } from '../../../stores/config.ts';
+import { getAddressBook } from '../../../stores/addressBook.ts';
 
 dayjs.extend(utc);
 
 const myMiningSeats = getMyMiningSeats();
 const currency = getCurrency();
 const config = getConfig();
+const addressBook = getAddressBook();
 const miningFrames = getMiningFrames();
 
 const { microgonToMoneyNm, microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);

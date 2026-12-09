@@ -1,31 +1,38 @@
 import {
   type Accountset,
-  CohortBidder,
   RangeCohortBidder,
-  type CohortBidderBase,
   type IBidderParams,
   type IBiddingRules,
   MainchainClients,
   Mining,
   MiningFrames,
+  bigIntMax,
 } from '@argonprotocol/apps-core';
 import { type History } from './History.ts';
 import BiddingCalculatorData from '@argonprotocol/apps-core/src/BiddingCalculatorData.ts';
 import BiddingCalculator from '@argonprotocol/apps-core/src/BiddingCalculator.ts';
+import type { MiningActivities } from './MiningActivities.ts';
 
 /** Manages auction bidders and applies bidding policy without interrupting pending reveals. */
 export class AutoBidder {
   public readonly mining: Mining;
 
-  public get currentBidder(): CohortBidderBase | undefined {
+  public get currentBidder(): RangeCohortBidder | undefined {
     return this.cohortBiddersByActivationFrameId.get(this.nextCohortActivationFrameId ?? 0);
   }
-  public get previousBidder(): CohortBidderBase | undefined {
+  public get previousBidder(): RangeCohortBidder | undefined {
     if (!this.nextCohortActivationFrameId) return undefined;
     return this.cohortBiddersByActivationFrameId.get(this.nextCohortActivationFrameId - 1);
   }
 
-  private cohortBiddersByActivationFrameId = new Map<number, CohortBidderBase>();
+  /** The policy whose options actually reached the current bidder, including normal retry completion. */
+  public get appliedBiddingRules(): IBiddingRules | undefined {
+    const bidder = this.currentBidder;
+    return bidder ? this.appliedPolicies.get(bidder) : undefined;
+  }
+
+  private readonly appliedPolicies = new WeakMap<RangeCohortBidder, IBiddingRules>();
+  private cohortBiddersByActivationFrameId = new Map<number, RangeCohortBidder>();
   private nextCohortActivationFrameId: number | null = null;
   private isStopped = false;
   private unsubscribe?: () => void;
@@ -35,6 +42,7 @@ export class AutoBidder {
   private localRpcUrl?: string;
   private hasRegisteredKeys = false;
   private lifecycleQueue = Promise.resolve();
+  private cohortFinalizations = new Map<RangeCohortBidder, Promise<void>>();
   private readonly shutdownController = new AbortController();
   private pendingBiddingRetryTimeout?: ReturnType<typeof setTimeout>;
 
@@ -44,6 +52,7 @@ export class AutoBidder {
     private readonly history: History,
     biddingRules: IBiddingRules | null,
     private readonly miningFrames: MiningFrames,
+    private readonly miningActivities?: MiningActivities,
   ) {
     this.mining = new Mining(this.mainchainClients);
     if (biddingRules) {
@@ -62,6 +71,8 @@ export class AutoBidder {
   }
 
   public async start(localRpcUrl: string): Promise<void> {
+    const client = await this.mainchainClients.prunedClientOrArchivePromise;
+    await Mining.assertRangeBidding(client, await this.mining.fetchNextFrameId(client));
     this.localRpcUrl = localRpcUrl;
     if (this.unsubscribe) {
       this.unsubscribe();
@@ -69,7 +80,8 @@ export class AutoBidder {
     this.unsubscribeFrame?.();
     const { unsubscribe } = await this.mining.onCohortChange({
       onBiddingStart: () => this.queueLifecycle(() => this.reloadActiveCohort()),
-      onBiddingEnd: cohortActivationFrameId => this.queueLifecycle(() => this.onBiddingEnd(cohortActivationFrameId)),
+      onBiddingEnd: cohortActivationFrameId =>
+        this.queueLifecycle(async () => this.finalizeCohort(cohortActivationFrameId)),
     });
     this.unsubscribe = unsubscribe;
     this.unsubscribeFrame = this.miningFrames.events.on('on-frame', () => {
@@ -101,7 +113,9 @@ export class AutoBidder {
       this.pendingBiddingRetryTimeout = undefined;
     }
     await this.lifecycleQueue;
-    await this.stopActiveBidders(false);
+    for (const [cohortActivationFrameId, cohortBidder] of this.cohortBiddersByActivationFrameId) {
+      await (this.cohortFinalizations.get(cohortBidder) ?? this.onBiddingEnd(cohortActivationFrameId, false));
+    }
     this.biddingCalculator?.unload();
     this.onUpdatedFn = undefined;
     this.cohortBiddersByActivationFrameId.clear();
@@ -113,6 +127,7 @@ export class AutoBidder {
       this.biddingCalculator?.unload();
       // Finish existing reveals while the next pricing policy loads, without admitting new bids.
       for (const bidder of this.cohortBiddersByActivationFrameId.values()) bidder.isBiddingOpen = false;
+      this.history.maxSeatsReductionReason = undefined;
 
       if (biddingRules) {
         this.biddingCalculator = new BiddingCalculator(
@@ -145,12 +160,17 @@ export class AutoBidder {
 
   private async reloadActiveCohort(refreshOptions = false): Promise<void> {
     if (this.isStopped) return;
-    let cohortBidder: CohortBidderBase | undefined;
+    let cohortBidder: RangeCohortBidder | undefined;
     try {
       const client = await this.mainchainClients.prunedClientOrArchivePromise;
       const isBiddingOpen = await client.query.miningSlot.isNextSlotBiddingOpen();
       const cohortActivationFrameId = await this.mining.fetchNextFrameId(client);
       if (this.isStopped) return;
+
+      this.nextCohortActivationFrameId = cohortActivationFrameId;
+      for (const activationFrameId of this.cohortBiddersByActivationFrameId.keys()) {
+        if (activationFrameId < cohortActivationFrameId) this.finalizeCohort(activationFrameId);
+      }
 
       const existing = this.cohortBiddersByActivationFrameId.get(cohortActivationFrameId);
       if (existing && !refreshOptions) {
@@ -159,7 +179,7 @@ export class AutoBidder {
       }
 
       // Disabling admission does not cancel commitments or their receipt tracking.
-      if (!this.biddingCalculator && existing instanceof RangeCohortBidder && !existing.isStopping) {
+      if (!this.biddingCalculator && existing && !existing.isStopping) {
         existing.isBiddingOpen = false;
         existing.updateBiddingOptions({ ...existing.options, maxSeats: 0 }, existing.subaccounts);
         return;
@@ -170,12 +190,11 @@ export class AutoBidder {
       );
       const preparedMaxima = await this.history.getBidMaxima(cohortActivationFrameId);
       const hasRevealWork = pending.length > 0 || Object.keys(preparedMaxima).length > 0;
-      if (!isBiddingOpen && !hasRevealWork) {
-        await this.stopActiveBidders(false);
-        return;
-      }
-      if (!this.biddingCalculator && !hasRevealWork) {
-        await this.stopActiveBidders(false);
+      if ((!isBiddingOpen || !this.biddingCalculator) && !hasRevealWork) {
+        await this.onBiddingEnd(cohortActivationFrameId, false);
+        if (this.isStopped) return;
+        this.history.initCohort({ cohortStartingFrameId: cohortActivationFrameId, myAddresses: new Set() });
+        this.onUpdatedFn?.();
         return;
       }
 
@@ -187,7 +206,7 @@ export class AutoBidder {
             proxySetup: proxySetup.kind,
           });
           if (!existing) {
-            this.history.initCohort(cohortActivationFrameId, new Set());
+            this.history.initCohort({ cohortStartingFrameId: cohortActivationFrameId, myAddresses: new Set() });
             this.onUpdatedFn?.();
           }
           this.scheduleBiddingRetry();
@@ -204,15 +223,15 @@ export class AutoBidder {
         params = await this.createBidderParams(cohortActivationFrameId, this.biddingCalculator);
       } else {
         // A restarted bidder with saved commitments only needs to finish its reveals.
-        params = { minBid: 0n, maxBid: 0n, maxSeats: 0, bidDelay: 0, bidIncrement: 0n };
+        params = { minBid: 0n, maxBid: 0n, maxSeats: 0 };
       }
       if (this.isStopped) return;
 
       console.log('Bidder params', params);
-      if (params.maxSeats === 0 && !hasRevealWork && !(existing instanceof RangeCohortBidder)) {
-        await this.stopActiveBidders(false);
+      if (params.maxSeats === 0 && !hasRevealWork && !existing) {
+        await this.onBiddingEnd(cohortActivationFrameId, false);
         if (this.isStopped) return;
-        this.history.initCohort(cohortActivationFrameId, new Set());
+        this.history.initCohort({ cohortStartingFrameId: cohortActivationFrameId, myAddresses: new Set() });
         this.onUpdatedFn?.();
         return;
       }
@@ -241,8 +260,10 @@ export class AutoBidder {
         const account = this.accountset.subAccountsByAddress[bid.miner];
         subaccounts.push({ index: account.index, address: bid.miner, isRebid: false });
       }
-      if (subaccounts.length < params.maxSeats) {
-        const neededSeats = params.maxSeats - subaccounts.length;
+      // Keep one replacement identity for every possible winning seat as ownership changes.
+      const candidateCount = params.maxSeats * 2;
+      if (subaccounts.length < candidateCount) {
+        const neededSeats = candidateCount - subaccounts.length;
         // Pending commitments are not winning bids yet, so exclude them explicitly.
         const available = miningSeatsAndBids.filter(
           seat => !subaccounts.some(account => account.address === seat.address),
@@ -252,25 +273,45 @@ export class AutoBidder {
       }
       if (this.isStopped) return;
 
-      if (existing instanceof RangeCohortBidder && !existing.isStopping) {
-        existing.isBiddingOpen = isBiddingOpen && params.maxSeats > 0;
+      if (existing && !existing.isStopping) {
+        // An in-flight evaluation of the previous policy may have completed while pricing loaded.
+        this.history.maxSeatsReductionReason = undefined;
+        existing.isBiddingOpen = isBiddingOpen;
         existing.updateBiddingOptions(params, subaccounts);
+        if (this.biddingCalculator) this.appliedPolicies.set(existing, this.biddingCalculator.biddingRules);
+        this.onUpdatedFn?.();
         return;
       }
 
-      await this.stopActiveBidders(false);
+      await this.onBiddingEnd(cohortActivationFrameId, false);
       if (this.isStopped) return;
 
-      cohortBidder = await CohortBidder.create(
+      const initialRules = this.biddingCalculator?.biddingRules;
+      cohortBidder = new RangeCohortBidder(
         this.accountset,
         this.miningFrames,
         cohortActivationFrameId,
         subaccounts,
         params,
         {
+          onBidTransactionPrepared: async args => {
+            if (!this.miningActivities || !cohortBidder) return;
+            const rules = this.appliedPolicies.get(cohortBidder) ?? initialRules;
+            if (rules) {
+              await this.miningActivities.observeAppliedPolicy({
+                rules,
+                frameId: cohortActivationFrameId - 1,
+                minimumBid: cohortBidder.options.minBid,
+                maximumBid: cohortBidder.options.maxBid,
+              });
+            }
+            await this.miningActivities.prepareBidTransaction({ ...args, frameId: cohortActivationFrameId - 1 });
+          },
+          onBidTransactionSubmitted: args => this.miningActivities?.observeBidBroadcast(args) ?? Promise.resolve(),
           loadBidMaxima: async () => preparedMaxima,
           onBidMaximaPrepared: maxima => this.history.saveBidMaxima(cohortActivationFrameId, maxima),
           onBidParamsAdjusted: args => {
+            if (this.currentBidder !== cohortBidder) return;
             const {
               availableBalanceForBids,
               availableMicronots,
@@ -293,6 +334,7 @@ export class AutoBidder {
             });
           },
           onBidsUpdated: args => {
+            if (this.currentBidder !== cohortBidder) return;
             const { tick, bids, atBlockNumber, isReloadingInitialState } = args;
             this.history.handleIncomingBids({
               tick,
@@ -320,21 +362,21 @@ export class AutoBidder {
       );
       if (this.isStopped) return;
       cohortBidder.bidsAttempted = await this.history.getSubmittedBidCount(cohortActivationFrameId);
-      cohortBidder.isBiddingOpen = isBiddingOpen && params.maxSeats > 0;
+      cohortBidder.isBiddingOpen = isBiddingOpen && !!this.biddingCalculator;
       if (this.isStopped) return;
       cohortBidder.onUpdatedFn = this.onUpdatedFn;
       this.nextCohortActivationFrameId = cohortActivationFrameId;
       this.cohortBiddersByActivationFrameId.set(cohortActivationFrameId, cohortBidder);
-      for (const activationFrameId of this.cohortBiddersByActivationFrameId.keys()) {
-        // keep only the current and previous cohort bidders
-        if (activationFrameId < cohortActivationFrameId - 1) {
-          this.cohortBiddersByActivationFrameId.delete(activationFrameId);
-        }
-      }
-      this.history.initCohort(cohortActivationFrameId, cohortBidder.myAddresses);
+      this.history.initCohort({
+        cohortStartingFrameId: cohortActivationFrameId,
+        myAddresses: cohortBidder.myAddresses,
+        maxSeats: Math.max(params.maxSeats, miningSeatsAndBids.filter(seat => seat.hasWinningBid).length),
+      });
       this.onUpdatedFn?.();
       await cohortBidder.start();
-      if (!isBiddingOpen) await this.onBiddingEnd(cohortActivationFrameId);
+      if (this.biddingCalculator) this.appliedPolicies.set(cohortBidder, this.biddingCalculator.biddingRules);
+      this.onUpdatedFn?.();
+      if (!isBiddingOpen) this.finalizeCohort(cohortActivationFrameId);
       if (this.pendingBiddingRetryTimeout) {
         clearTimeout(this.pendingBiddingRetryTimeout);
         this.pendingBiddingRetryTimeout = undefined;
@@ -350,7 +392,7 @@ export class AutoBidder {
         await cohortBidder.stop(false).catch(cleanupError => {
           console.error('Error cleaning up failed cohort bidder', frameId, cleanupError);
         });
-        this.history.initCohort(frameId, new Set());
+        this.history.initCohort({ cohortStartingFrameId: frameId, myAddresses: new Set() });
         this.onUpdatedFn?.();
       }
       this.scheduleBiddingRetry();
@@ -361,25 +403,38 @@ export class AutoBidder {
     cohortActivationFrameId: number,
     calculator: BiddingCalculator,
   ): Promise<IBidderParams> {
-    const rules = calculator.biddingRules;
     await calculator.data.load(cohortActivationFrameId - 1);
     calculator.calculateBidAmounts();
 
-    const minBid = calculator.startingBidAmountOverride ?? calculator.startingBidAmount;
-    const maxBid = calculator.maximumBidAmountOverride ?? calculator.maximumBidAmount;
-
-    const maxSeats = calculator.data.getMaxFrameSeats(rules);
-
-    const bidDelay = rules.rebiddingDelay || 0;
-    const bidIncrement = rules.rebiddingIncrementBy || 1n;
+    const { lowBidOverride, highBidOverride } = calculator.biddingRules;
+    const hasLowBid = lowBidOverride?.frameId === cohortActivationFrameId - 1;
+    const hasHighBid = highBidOverride?.frameId === cohortActivationFrameId - 1;
+    const minBid = hasLowBid ? lowBidOverride.microgonsPerSeat : 0n;
+    const maxBid = bigIntMax(minBid, hasHighBid ? highBidOverride.microgonsPerSeat : calculator.maximumBidAmount);
+    const maxSeats =
+      hasHighBid || minBid > calculator.maximumBidAmount || calculator.meetsMinimumTenDayReturn()
+        ? calculator.data.nextCohortSize
+        : 0;
 
     return {
       minBid,
       maxBid,
       maxSeats,
-      bidDelay,
-      bidIncrement,
     };
+  }
+
+  private finalizeCohort(cohortActivationFrameId: number): void {
+    const cohortBidder = this.cohortBiddersByActivationFrameId.get(cohortActivationFrameId);
+    if (!cohortBidder || this.cohortFinalizations.has(cohortBidder)) return;
+
+    // Reveals and finalized receipts belong to the closing auction, not the next admission queue.
+    const finalization = this.onBiddingEnd(cohortActivationFrameId)
+      .catch(error => {
+        console.error('Could not finalize the mining auction:', error);
+        this.history.handleError(error, cohortActivationFrameId);
+      })
+      .finally(() => this.cohortFinalizations.delete(cohortBidder));
+    this.cohortFinalizations.set(cohortBidder, finalization);
   }
 
   private async onBiddingEnd(cohortActivationFrameId: number, waitForFinalBids = true): Promise<void> {
@@ -388,12 +443,12 @@ export class AutoBidder {
 
     cohortBidder.isBiddingOpen = false;
     await cohortBidder.stop(waitForFinalBids, this.shutdownController.signal);
-    if (this.isStopped) return;
+    if (this.isStopped || this.cohortBiddersByActivationFrameId.get(cohortActivationFrameId) !== cohortBidder) return;
     this.cohortBiddersByActivationFrameId.delete(cohortActivationFrameId);
     if (this.nextCohortActivationFrameId === cohortActivationFrameId) {
       this.nextCohortActivationFrameId = null;
+      this.history.initCohort({ cohortStartingFrameId: cohortActivationFrameId, myAddresses: new Set() });
     }
-    this.history.initCohort(cohortActivationFrameId, new Set());
     this.onUpdatedFn?.();
     console.log('Bidding stopped', { cohortActivationFrameId });
   }
@@ -414,11 +469,5 @@ export class AutoBidder {
         this.scheduleBiddingRetry();
       });
     }, 1_000);
-  }
-
-  private async stopActiveBidders(waitForFinalBids: boolean): Promise<void> {
-    for (const cohortActivationFrameId of [...this.cohortBiddersByActivationFrameId.keys()]) {
-      await this.onBiddingEnd(cohortActivationFrameId, waitForFinalBids);
-    }
   }
 }

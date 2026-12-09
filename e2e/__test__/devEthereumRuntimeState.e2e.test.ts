@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -6,10 +6,12 @@ import path from 'node:path';
 import { TestEthereum } from '@argonprotocol/testing';
 import { padHex, toFunctionSelector } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DevOutput } from '../../dev/output.ts';
 
 vi.mock('node:child_process', async importOriginal => ({
   ...(await importOriginal<typeof import('node:child_process')>()),
   execFileSync: vi.fn(),
+  spawnSync: vi.fn(),
 }));
 
 const runtimeState = {
@@ -30,7 +32,17 @@ const runtimeState = {
   setupStatus: 'starting',
 } as const;
 
-async function startEthereumRpc(gateway = runtimeState.gateway) {
+async function startEthereumRpc(
+  gateway = runtimeState.gateway,
+  options: {
+    syncing?: () => boolean;
+    blockNumber?: () => bigint;
+    receiptIndexingResponses?: number;
+    onSendTransaction?: () => void;
+  } = {},
+) {
+  let blockNumber = 0n;
+  let receiptIndexingResponses = options.receiptIndexingResponses ?? 0;
   const server = http.createServer((request, response) => {
     if (request.method === 'GET') {
       response.setHeader('content-type', 'application/json');
@@ -47,14 +59,37 @@ async function startEthereumRpc(gateway = runtimeState.gateway) {
         params?: [{ data?: string }];
       };
       let result: unknown = runtimeState.chainId;
-      if (['eth_blockNumber', 'eth_gasPrice', 'eth_maxPriorityFeePerGas'].includes(body.method)) result = '0x1';
+      if (['eth_gasPrice', 'eth_maxPriorityFeePerGas'].includes(body.method)) result = '0x1';
+      if (body.method === 'eth_blockNumber') {
+        blockNumber = options.blockNumber?.() ?? blockNumber + 1n;
+        result = `0x${blockNumber.toString(16)}`;
+      }
+      if (body.method === 'eth_syncing') {
+        result = options.syncing?.()
+          ? { startingBlock: '0x0', currentBlock: `0x${blockNumber.toString(16)}`, highestBlock: '0x10' }
+          : false;
+      }
       if (body.method === 'eth_getTransactionCount') result = '0x0';
       if (body.method === 'eth_estimateGas') result = '0x300000';
       if (body.method === 'eth_getBlockByNumber') {
         result = { number: '0x1', baseFeePerGas: '0x1', transactions: [] };
       }
-      if (body.method === 'eth_sendRawTransaction') result = `0x${'ab'.repeat(32)}`;
+      if (body.method === 'eth_sendRawTransaction') {
+        options.onSendTransaction?.();
+        result = `0x${'ab'.repeat(32)}`;
+      }
       if (body.method === 'eth_getTransactionReceipt') {
+        if (receiptIndexingResponses-- > 0) {
+          response.setHeader('content-type', 'application/json');
+          response.end(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: body.id,
+              error: { code: -32602, message: 'transaction indexing is in progress' },
+            }),
+          );
+          return;
+        }
         result = {
           blockHash: `0x${'cd'.repeat(32)}`,
           blockNumber: '0x1',
@@ -90,7 +125,10 @@ async function startEthereumRpc(gateway = runtimeState.gateway) {
       response.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
     });
   });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Unable to resolve test Ethereum RPC address.');
 
@@ -346,6 +384,156 @@ describe('dev Ethereum runtime state', () => {
       expect(launch.mock.contexts[1]).not.toBe(launch.mock.contexts[0]);
     } finally {
       await rpc.close();
+    }
+  });
+
+  it('waits for syncing and chain progress, then saves one deployment despite delayed receipt indexing', async () => {
+    let probes = 0;
+    let syncing = true;
+    let head = 0n;
+    const submissions: { syncing: boolean; head: bigint }[] = [];
+    const rpc = await startEthereumRpc(runtimeState.gateway, {
+      blockNumber: () => {
+        probes += 1;
+        syncing = probes < 5;
+        if (probes >= 7) head += 1n;
+        return head;
+      },
+      syncing: () => syncing,
+      receiptIndexingResponses: 2,
+      onSendTransaction: () => submissions.push({ syncing, head }),
+    });
+    vi.spyOn(TestEthereum, 'isInstalled').mockReturnValue(true);
+    vi.spyOn(TestEthereum.prototype, 'launch').mockImplementation(async function (this: TestEthereum) {
+      this.executionRpcUrl = rpc.url;
+      this.beaconApiUrl = rpc.url;
+      this.chainId = runtimeState.chainId;
+      return { executionRpcUrl: rpc.url, beaconApiUrl: rpc.url, chainId: runtimeState.chainId };
+    });
+
+    try {
+      const ethereum = await startDevEthereum({
+        beaconPreset: 'minimal',
+        secondsPerSlot: 1,
+        finalityMillis: 16_000,
+        finalityBlocks: 16,
+      });
+
+      expect(submissions).toEqual([{ syncing: false, head: 1n }]);
+      expect(await readDevEthereumRuntimeState()).toMatchObject({
+        enclaveName: ethereum.enclaveName,
+        executionRpcUrl: rpc.url,
+        usdcTokenAddress: runtimeState.usdcTokenAddress,
+        setupStatus: 'starting',
+      });
+    } finally {
+      await rpc.close();
+    }
+  });
+
+  it.each([true, false])('does not publish an unready deployment when syncing=%s', async syncing => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const startedAt = Date.now();
+    let probes = 0;
+    let submissions = 0;
+    const rpc = await startEthereumRpc(runtimeState.gateway, {
+      blockNumber: () => {
+        if (++probes === 3) vi.setSystemTime(startedAt + 60_000);
+        return 0n;
+      },
+      syncing: () => syncing,
+      onSendTransaction: () => submissions++,
+    });
+    vi.spyOn(TestEthereum, 'isInstalled').mockReturnValue(true);
+    vi.spyOn(TestEthereum.prototype, 'launch').mockImplementation(async function (this: TestEthereum) {
+      this.executionRpcUrl = rpc.url;
+      this.beaconApiUrl = rpc.url;
+      this.chainId = runtimeState.chainId;
+      return { executionRpcUrl: rpc.url, beaconApiUrl: rpc.url, chainId: runtimeState.chainId };
+    });
+    const nodeLogs = 'Synthetic geth: indexing pending\nSynthetic lighthouse: waiting for genesis';
+    vi.mocked(execFileSync).mockImplementation((file, args) => {
+      if (file === 'docker' && args?.includes('label=com.kurtosistech.custom.ethereum-package.client')) {
+        if (!syncing) throw new Error('Synthetic diagnostics unavailable');
+        return 'synthetic-geth\tel-1-geth-lighthouse';
+      }
+      return '';
+    });
+    vi.mocked(spawnSync).mockReturnValue({
+      pid: 1,
+      output: [null, Buffer.alloc(0), Buffer.from(nodeLogs)],
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.from(nodeLogs),
+      status: 0,
+      signal: null,
+    });
+    const logPath = path.join(runtimeStateDir, 'dev-cli.log');
+    const output = new DevOutput(logPath);
+    let logBeforeCleanup = '';
+    vi.spyOn(TestEthereum.prototype, 'teardown').mockImplementation(async () => {
+      logBeforeCleanup = await fs.readFile(logPath, 'utf8');
+    });
+
+    try {
+      await expect(
+        startDevEthereum({
+          beaconPreset: 'minimal',
+          secondsPerSlot: 1,
+          finalityMillis: 16_000,
+          finalityBlocks: 16,
+        }),
+      ).rejects.toThrow(syncing ? 'still syncing' : 'has not advanced');
+
+      expect(submissions).toBe(0);
+      expect(await readDevEthereumRuntimeState()).toBeUndefined();
+      expect(logBeforeCleanup).toContain(syncing ? nodeLogs : 'Synthetic diagnostics unavailable');
+    } finally {
+      output.close();
+      vi.useRealTimers();
+      await rpc.close();
+    }
+  });
+
+  it('captures client logs when enclave launch fails before publishing RPC endpoints', async () => {
+    const failure = new Error('Ethereum RPC discovery failed after starting the clients');
+    vi.spyOn(TestEthereum, 'isInstalled').mockReturnValue(true);
+    vi.spyOn(TestEthereum.prototype, 'launch').mockRejectedValue(failure);
+    vi.mocked(execFileSync).mockImplementation((file, args) => {
+      if (file === 'docker' && args?.includes('label=com.kurtosistech.custom.ethereum-package.client')) {
+        return 'synthetic-lighthouse\tcl-1-lighthouse-geth';
+      }
+      return '';
+    });
+    const nodeLogs = 'Synthetic lighthouse: execution endpoint unavailable';
+    vi.mocked(spawnSync).mockReturnValue({
+      pid: 1,
+      output: [null, Buffer.from(nodeLogs), Buffer.alloc(0)],
+      stdout: Buffer.from(nodeLogs),
+      stderr: Buffer.alloc(0),
+      status: 0,
+      signal: null,
+    });
+    const logPath = path.join(runtimeStateDir, 'dev-cli.log');
+    const output = new DevOutput(logPath);
+    let logBeforeCleanup = '';
+    vi.spyOn(TestEthereum.prototype, 'teardown').mockImplementation(async () => {
+      logBeforeCleanup = await fs.readFile(logPath, 'utf8');
+    });
+
+    try {
+      await expect(
+        startDevEthereum({
+          beaconPreset: 'minimal',
+          secondsPerSlot: 1,
+          finalityMillis: 16_000,
+          finalityBlocks: 16,
+        }),
+      ).rejects.toBe(failure);
+
+      expect(logBeforeCleanup).toContain(nodeLogs);
+      expect(await readDevEthereumRuntimeState()).toBeUndefined();
+    } finally {
+      output.close();
     }
   });
 

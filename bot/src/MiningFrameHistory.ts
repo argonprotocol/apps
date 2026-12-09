@@ -26,10 +26,13 @@ export class MiningFrameHistory {
     private readonly getCurrentFrameId: () => number,
   ) {}
 
-  public async getDetail(frameId: number): Promise<IMiningFrameDetail> {
+  public async getDetail(
+    frameId: number,
+    snapshot?: Pick<IMiningFrameDetail, 'winningBids'> & { blockHash: string },
+  ): Promise<IMiningFrameDetail> {
     const currentFrameId = this.getCurrentFrameId();
     if (frameId >= currentFrameId) {
-      return this.getLiveDetail(frameId);
+      return this.getLiveDetail(frameId, snapshot);
     }
     return this.getHistoricalDetail(frameId);
   }
@@ -42,31 +45,26 @@ export class MiningFrameHistory {
     return Math.max(0, headerFrameId - 1);
   }
 
-  private async getLiveDetail(frameId: number): Promise<IMiningFrameDetail> {
+  private async getLiveDetail(
+    frameId: number,
+    snapshot?: Pick<IMiningFrameDetail, 'winningBids'> & { blockHash: string },
+  ): Promise<IMiningFrameDetail> {
     const miningFrameFile = this.storage.miningFrameFile(frameId);
     const persisted = (await miningFrameFile.exists()) ? await miningFrameFile.get() : null;
 
     const mining = new Mining(this.mainchainClients);
-    const api = await this.mainchainClients.prunedClientOrArchivePromise;
-
-    const [rawWinningBids, slots, totalBidCount, expectedAuctionCloseTick, auctionSeatCount] = await Promise.all([
-      Mining.fetchWinningBids(api),
-      Mining.fetchMiningSeats(this.accountset.fundingAccountId, api),
-      api.query.miningSlot.historicalBidsPerSlot().then(h => h[0]?.bidsCount ?? 0),
-      mining.fetchTickAtStartOfAuctionClosing(api),
-      api.query.miningSlot.nextCohortSize(),
-    ]);
-    const winningBids = rawWinningBids.map(({ managedByAddress: _, ...bid }) => bid);
+    const detail = await mining.fetchCurrentFrameDetail({
+      frameId,
+      fundingAccountId: this.accountset.fundingAccountId,
+      blockHash: snapshot?.blockHash ?? this.blockWatch.bestBlockHeader.blockHash,
+      winningBids: snapshot?.winningBids,
+    });
 
     return {
-      frameId,
-      totalBidCount,
-      auctionSeatCount: auctionSeatCount ?? undefined,
+      ...detail,
       myLastBidMicrogons: persisted?.myLastBidMicrogons,
       auctionCloseTick: persisted?.auctionCloseTick,
-      expectedAuctionCloseTick,
-      winningBids,
-      slots: this.attachSeatStartingFrameIds(frameId, slots),
+      slots: this.attachSeatStartingFrameIds(frameId, detail.slots),
     };
   }
 
@@ -148,6 +146,9 @@ export class MiningFrameHistory {
 
       return {
         address: miner.accountId,
+        fundingAddress:
+          ('externalFundingAccount' in miner ? (miner.externalFundingAccount ?? miner.accountId) : undefined) ??
+          persisted?.winningBids.find(bid => bid.address === miner.accountId)?.fundingAddress,
         subAccountIndex,
         bidPosition,
         microgonsPerSeat: miner.bid,
@@ -191,6 +192,7 @@ export class MiningFrameHistory {
       if (activity.type !== BotActivityType.BidsSubmitted && activity.type !== BotActivityType.BidsRejected) {
         continue;
       }
+      if (activity.data.kind === 'maximum') continue;
       const { microgonsPerSeat } = activity.data as { microgonsPerSeat: bigint };
       if (!lastBid || activity.tick >= lastBid.tick) {
         lastBid = { tick: activity.tick, microgonsPerSeat };

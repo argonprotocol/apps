@@ -5,13 +5,19 @@ on:
     paths:
       - '.github/workflows/storybook.yml'
       - '.storybook/**'
+      - 'bot/**'
+      - 'core/**'
+      - 'runtime-client/**'
+      - 'src-tauri/migrations/**'
       - 'src-vue/**'
+      - 'e2e/scripts/testIdNaming.mjs'
       - 'package.json'
       - 'scripts/inlineRegReport.ts'
       - 'yarn.lock'
       - 'tsconfig.json'
       - 'vite.config.ts'
       - 'vitest.config.ts'
+      - 'vitest.setup.ts'
 
 permissions:
   contents: read
@@ -22,7 +28,7 @@ concurrency:
 
 jobs:
   visual-review:
-    name: Story interactions and visual diffs (informational)
+    name: Storybook visuals and browser integration tests
     runs-on: ubuntu-latest
     outputs:
       report-url: ${{ steps.visual-artifact.outputs.artifact-url }}
@@ -117,6 +123,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Run browser integration tests
+        id: browser-tests
+        run: yarn storybook:test:integration
+
       - name: Summarize interaction tests
         if: always()
         run: |
@@ -124,7 +134,11 @@ jobs:
             echo "### Story interactions"
             echo "Main: ${{ steps.baseline-tests.outcome }}"
             echo "Pull request: ${{ steps.pull-request-tests.outcome }}"
-            echo "This check is informational while the initial story catalog is being stabilized."
+            echo "Story rendering and visual differences are informational while the initial catalog is being stabilized."
+            echo
+            echo "### Browser integration tests"
+            echo "Pull request: ${{ steps.browser-tests.outcome }}"
+            echo "Browser integration failures fail this check."
             if [[ "${{ steps.visual-artifact.outputs.artifact-url }}" != "" ]]; then
               echo
               echo "### Visual review"

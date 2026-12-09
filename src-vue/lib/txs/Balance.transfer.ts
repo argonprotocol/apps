@@ -33,10 +33,13 @@ export interface IAllocationChangeLeg {
 
 export interface IAllocationChange {
   id: string;
+  /** Server activity generation observed before this allocation was submitted. */
+  miningActivityRevision?: number;
   targetMicrogons: bigint;
   targetMicronots: bigint;
   legIndex: number;
   legs: IAllocationChangeLeg[];
+  wallets?: { sourceAddress: string; allocatedAddress: string };
 }
 
 export interface ITransactionMoveMetadata {

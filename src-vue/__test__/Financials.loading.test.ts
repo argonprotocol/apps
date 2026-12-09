@@ -180,10 +180,15 @@ const mocks = vi.hoisted(() => {
     },
     myVault: {
       createdVault: undefined as Vault | undefined,
+      pendingRevenueFrames: [] as MyVault['pendingRevenueFrames'],
       revenuePublication: Promise.resolve(),
       vaults: {
         operatorNamesByVaultId: {},
-        miningFrames: { getForTick: () => 0 },
+        miningFrames: {
+          getForTick: () => 0,
+          frames: [] as MiningFrames['frames'],
+          framesById: {} as MiningFrames['framesById'],
+        },
         stats: undefined as IAllVaultStats | undefined,
       },
       data: {

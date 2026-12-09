@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { getTypeDef } from '@polkadot/types-create';
 import Path from 'node:path';
+import Fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import {
   getHistoricalEventFieldAlternatives,
@@ -17,6 +18,7 @@ import {
   readRuntimeSource,
 } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import runtimeSources from '../../runtime-client/src/history/RuntimeSources.json' with { type: 'json' };
+import rootPackage from '../../package.json' with { type: 'json' };
 import { createHistoricalEventData } from './helpers/historicalEvents.ts';
 
 type HistoricalBondCreated = Extract<HistoricalEvent, { section: 'bonds'; method: 'BondCreated' }>;
@@ -32,8 +34,22 @@ describe('HistoricalEventSpecs', () => {
     const registeredSpecs = Object.keys(runtimeSources).map(Number);
     const latestRegisteredSpec = Math.max(...registeredSpecs);
     const latestSources = Object.entries(runtimeSources).find(([spec]) => Number(spec) === latestRegisteredSpec)![1];
+    const resolution = rootPackage.resolutions['@argonprotocol/mainchain'];
+    let localSpec: number | undefined;
+    let localSource: string | undefined;
+    let localPackage: string | undefined;
+    if (resolution.startsWith('file:')) {
+      localPackage = Path.resolve(import.meta.dirname, '../../', resolution.slice('file:'.length));
+      const { specVersion } = JSON.parse(await Fs.readFile(Path.join(localPackage, 'runtime_version.json'), 'utf8'));
+      const { version } = JSON.parse(await Fs.readFile(Path.join(localPackage, 'package.json'), 'utf8'));
+      localSpec = specVersion;
+      localSource = `@argonprotocol/mainchain@local:${version}`;
+    }
 
-    expect(supportedHistoricalEventSpecs).toEqual(registeredSpecs);
+    expect(supportedHistoricalEventSpecs).toEqual(
+      [...new Set([...registeredSpecs, ...(localSpec === undefined ? [] : [localSpec])])].sort((a, b) => a - b),
+    );
+    if (localSpec !== undefined) expect(historicalEventSpecSources[localSpec]).toContain(localSource);
     expect(historicalEventSpecSources[100]).toBe('@argonprotocol/mainchain@0.0.25');
     expect(historicalEventSpecSources[124]).toBe('argonprotocol/mainchain@1fd3a9e9');
     expect(historicalEventSpecSources[149]).toBe('@argonprotocol/mainchain@1.4.2-dev.9a289267');
@@ -42,14 +58,19 @@ describe('HistoricalEventSpecs', () => {
     expect(historicalEventSpecSources[158]).toBe('@argonprotocol/mainchain@1.4.12');
     expect(historicalEventSpecSources[160]).toBe('@argonprotocol/mainchain@1.5.2');
     expect(historicalEventSpecSources[latestRegisteredSpec]).toBe(
-      latestSources.map(source => `@argonprotocol/mainchain@${source}`).join(', '),
+      [
+        ...latestSources.map(source => `@argonprotocol/mainchain@${source}`),
+        ...(localSpec === latestRegisteredSpec ? [localSource] : []),
+      ].join(', '),
     );
     const packageRoot = Path.resolve(
       Path.dirname(fileURLToPath(import.meta.resolve('@argonprotocol/mainchain'))),
       '..',
     );
     const installed = await readInstalledRuntimeSource(packageRoot);
-    const registered = await Promise.all(latestSources.map(source => readRuntimeSource(source)));
+    const registered = localPackage
+      ? [await readInstalledRuntimeSource(localPackage)]
+      : await Promise.all(latestSources.map(source => readRuntimeSource(source)));
     expect(registered.some(source => hasSameRuntimeMetadata(source, installed))).toBe(true);
   });
 

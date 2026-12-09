@@ -31,12 +31,14 @@ export interface IBotActivityError extends IBotActivityBasic {
 }
 
 export interface IBotActivityBidsSubmitted extends IBotActivityBasic {
+  kind?: 'maximum';
   microgonsPerSeat: bigint;
   maxMicrogonsPerSeat?: bigint;
   txFeePlusTip: bigint;
   submittedCount: number;
 }
 export interface IBotActivityBidsRejected extends IBotActivityBasic {
+  kind?: 'maximum';
   microgonsPerSeat: bigint;
   maxMicrogonsPerSeat?: bigint;
   submittedCount: number;
@@ -45,6 +47,8 @@ export interface IBotActivityBidsRejected extends IBotActivityBasic {
 }
 export interface IBotActivityBidReceived extends IBotActivityBasic {
   bidderAddress: string;
+  // Older history records omit funding identity.
+  fundingAddress?: string;
   microgonsPerSeat: bigint;
   bidPosition?: number;
   previousMicrogonsPerSeat?: bigint;

@@ -232,13 +232,8 @@ export class Vault implements Omit<RuntimeVault, 'securitizationReleaseSchedule'
       Parameters<ArgonClient['tx']['vaults']['create']>[0],
       string | Uint8Array | PalletVaultsVaultConfig
     >,
-    securitizationRatio = new BigNumber(1),
   ) {
-    const encoded = client.registry.createType<PalletVaultsVaultConfig>('PalletVaultsVaultConfig', {
-      ...config,
-      securitizationRatio: toFixedNumber(securitizationRatio, FIXED_U128_DECIMALS),
-    });
-    return client.tx.vaults.create(encoded);
+    return client.tx.vaults.create(config);
   }
 
   public buildModifyFundingTx(client: ArgonClient, securitization: bigint) {

@@ -26,7 +26,7 @@
           </li>
           <li class="border-argon-300/20 bg-argon-100/20 flex items-center justify-between rounded border px-3 py-2">
             <div class="leading-tight">
-              <header class="font-bold">Argonot Staking</header>
+              <header class="font-bold">Argonot Stakes</header>
               <span class="text-base opacity-80">Secure the Mining</span>
             </div>
             <div class="bg-argon-100/50 rounded px-3 py-2 text-2xl leading-none font-bold">
@@ -38,7 +38,7 @@
           </li>
           <li class="flex items-center justify-between rounded border border-orange-300/40 bg-orange-100/40 px-3 py-2">
             <div class="leading-tight">
-              <header class="font-bold">Bitcoin Locks</header>
+              <header class="font-bold">Bitcoin Liquids</header>
               <span class="text-base opacity-80">Stabilize the Currency</span>
             </div>
             <div class="rounded bg-orange-100/90 px-3 py-2 text-2xl leading-none font-bold">
@@ -78,7 +78,7 @@
             </p>
 
             <p>
-              <strong class="font-bold">Argonot Staking</strong>
+              <strong class="font-bold">Argonot Stakes</strong>
               support the network's mining efforts. The network needs continual mining and processing, which are secured
               by argonots.
             </p>

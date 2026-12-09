@@ -4,9 +4,19 @@ import type { IHistoryFile } from './IHistoryFile.ts';
 import type { IBidsFile } from './IBidsFile.ts';
 import type { IEarningsFile } from './IEarningsFile.ts';
 import type { IMiningFrameDetail } from './IMiningFrameDetail.ts';
+import type {
+  IMiningActivities,
+  IMiningBiddingRulesRequest,
+  IMiningBiddingRulesResponse,
+  IMiningCapitalRequest,
+  IMiningCapitalResponse,
+} from './IMiningActivities.js';
 
 export interface IBotApiSpec {
   '/state': () => Promise<IBotState | IBotStateStarting>;
+  '/mining-activities': () => Promise<IMiningActivities>;
+  '/mining-bidding-rules': (request: IMiningBiddingRulesRequest) => Promise<IMiningBiddingRulesResponse>;
+  '/mining-capital-change': (request: IMiningCapitalRequest) => Promise<IMiningCapitalResponse>;
   '/bitcoin-recent-blocks': () => Promise<IBitcoinBlockMeta[]>;
   '/history': (frameId?: number) => Promise<IHistoryFile>;
   '/mining-frame': (frameId: number) => Promise<IMiningFrameDetail>;

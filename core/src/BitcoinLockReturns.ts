@@ -1,7 +1,11 @@
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc.js';
 import type { IBitcoinPriceRecord } from './interfaces/index.js';
-import { calculateAggregateReturn } from './FinancialReturns.js';
+import {
+  calculateAggregateReturn,
+  calculateAnnualPercentageRate,
+  calculateAnnualPercentageYield,
+} from './FinancialReturns.js';
 
 dayjs.extend(utc);
 
@@ -26,6 +30,8 @@ export function calculateBitcoinRatchetReturn({
   if (!prices.length) {
     return {
       ...calculateAggregateReturn([]),
+      apr: 0,
+      apy: 0,
       finalLockPrice: 0,
       grossFees: 0n,
       couponFeesPaid: 0n,
@@ -36,7 +42,8 @@ export function calculateBitcoinRatchetReturn({
 
   const startingPrice = prices[0].price;
   const startingDate = dayjs.utc(prices[0].date);
-  const fullTermDays = Math.max(1, dayjs.utc(prices.at(-1)!.date).diff(startingDate, 'day'));
+  const periodDays = dayjs.utc(prices.at(-1)!.date).diff(startingDate, 'day');
+  const fullTermDays = Math.max(1, periodDays);
   let lockPrice = startingPrice;
   let ratchetProfits = 0;
   let grossFees = flatFee + startingPrice * (percentageFee / 100);
@@ -72,9 +79,16 @@ export function calculateBitcoinRatchetReturn({
       endingCapital: scaleScenarioValue(startingPrice + ratchetProfits),
     },
   ]);
+  const annualized = {
+    startingValue: aggregateReturn.eligibleCapitalInvested,
+    endingValue: aggregateReturn.eligibleCapitalInvested + aggregateReturn.totalProfits,
+    periodDays,
+  };
 
   return {
     ...aggregateReturn,
+    apr: calculateAnnualPercentageRate(annualized),
+    apy: calculateAnnualPercentageYield(annualized),
     finalLockPrice: lockPrice,
     grossFees: grossFeesScaled,
     couponFeesPaid: couponFeesPaidScaled,

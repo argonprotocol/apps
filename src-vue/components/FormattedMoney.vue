@@ -14,6 +14,7 @@ const props = withDefaults(
     isLoaded?: boolean;
     unitOfMeasurement?: UnitOfMeasurement;
     hideDecimalsWhenMoreThan?: number;
+    hideDecimalsAt?: number;
     symbol?: string;
     value: bigint;
   }>(),
@@ -26,27 +27,21 @@ const currency = getCurrency();
 
 const { microgonToMoneyNm, satToMoneyNm } = createNumeralHelpers(currency);
 
-const integer = Vue.computed(() => {
-  if (!props.isLoaded) return `${props.symbol ?? ''}--`;
+const formattedMoney = Vue.computed(() => {
+  if (!props.isLoaded) return `${props.symbol ?? ''}--.--`;
 
-  const showDecimals = !props.hideDecimalsWhenMoreThan || props.value <= props.hideDecimalsWhenMoreThan;
-  const money = convertToMoney(props.value, showDecimals);
-  return money.split('.')[0];
-});
-
-const decimals = Vue.computed(() => {
-  if (!props.isLoaded) return '--';
-
-  const showDecimals = !props.hideDecimalsWhenMoreThan || props.value <= props.hideDecimalsWhenMoreThan;
-  const money = convertToMoney(props.value, showDecimals);
-  return money.split('.')[1];
-});
-
-function convertToMoney(value: bigint, showDecimals = false): string {
   const isSats = props.unitOfMeasurement === UnitOfMeasurement.Satoshi;
-  const money = isSats ? satToMoneyNm(value) : microgonToMoneyNm(value);
-  if (!showDecimals) money.set(Math.floor(money.value() ?? 0));
+  const money = isSats ? satToMoneyNm(props.value) : microgonToMoneyNm(props.value);
+  let showDecimals = !props.hideDecimalsWhenMoreThan || props.value <= props.hideDecimalsWhenMoreThan;
+  if (props.hideDecimalsAt !== undefined) {
+    showDecimals = Math.abs(money.value() ?? 0) < props.hideDecimalsAt;
+  } else if (!showDecimals) {
+    money.set(Math.floor(money.value() ?? 0));
+  }
+
   if (props.symbol !== undefined) return money.formatCurrency(props.symbol, showDecimals ? Infinity : 0);
   return money.format(showDecimals ? '0,0.00' : '0,0');
-}
+});
+const integer = Vue.computed(() => formattedMoney.value.split('.')[0]);
+const decimals = Vue.computed(() => formattedMoney.value.split('.')[1]);
 </script>

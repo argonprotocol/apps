@@ -12,6 +12,7 @@ import { GlobalCouncil } from '../lib/GlobalCouncil.ts';
 import { MintingAuthorities } from '../lib/MintingAuthorities.ts';
 import { getServerApiClient } from './server.ts';
 import { getUpstreamOperatorClient } from './upstreamOperator.ts';
+import { getArgonBonds } from './argonBonds.ts';
 import { CrosschainHistory } from '../lib/CrosschainHistory.ts';
 import { createKnownCrosschainSourceIdentities, getCrosschainAccessState } from '../lib/CrosschainTransferView.ts';
 
@@ -158,6 +159,7 @@ export function getMyVault(): MyVault {
       miningFrames,
       globalCouncil,
       mintingAuthorities,
+      getArgonBonds,
       () => (config.serverDetails.ipAddress ? getServerApiClient() : undefined),
     );
     myVault.data = reactive(myVault.data) as any;

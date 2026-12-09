@@ -184,9 +184,6 @@ export const useCertificationController = defineStore('certificationController',
     );
   });
 
-  const stopSuggestingBotTour = Vue.ref(true);
-  const stopSuggestingVaultTour = Vue.ref(true);
-
   const backButtonTriggersHome = Vue.ref(false);
   const treasuryTransferredInMicrogons = Vue.ref(0n);
   const chainProgress = Vue.ref<IOperationalChainProgress>({
@@ -1059,8 +1056,6 @@ export const useCertificationController = defineStore('certificationController',
     operatorName,
     isLoaded,
     isLoadedPromise,
-    stopSuggestingBotTour,
-    stopSuggestingVaultTour,
     backButtonTriggersHome,
     activeGuideId,
     isTransferGuideActive,

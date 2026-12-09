@@ -17,7 +17,7 @@
 
         <p class="text-argon-text-primary leading-7 mt-6 mb-8">
           Creating a new Stabilization Vault is easy. This page walks you through the entire process. The biggest
-          task is figuring out how much capital you want to commit, which you'll do in Vault Settings (the second item on
+          task is figuring out how much capital you want to commit, which you'll do in the funding step (the third item on
           this checklist). <a target="_blank" :href="`${NetworkConfig.websiteHost}/docs/assets-and-entities/vaulting-operations`">Learn more about
           vaulting</a>.
         </p>
@@ -56,7 +56,7 @@
         <div class="h-px w-full bg-[#CCCEDA]" />
 
         <section
-          @click="openVaultCreateOverlay"
+          @click="openVaultSettingsOverlay"
           class="flex flex-row cursor-pointer py-5 grow items-center hover:bg-argon-menu-hover"
         >
           <div class="flex flex-row">
@@ -71,14 +71,10 @@
                 />
               </h2>
               <p v-if="!config.hasSavedVaultSetup">
-                Choose your Argon and Argonot securitization and Bitcoin locking fees.
+                Configure the fees paid when someone locks Bitcoin in your vault.
               </p>
               <p v-else>
-                You confirmed {{ microgonToArgonNm(config.vaultSetup.securitizationMicrogons).format('0,0.[0]') }} ARGN
-                <template v-if="config.vaultSetup.committedMicronots > 0n">
-                  and {{ micronotToArgonotNm(config.vaultSetup.committedMicronots).format('0,0.[0]') }} ARGNOT
-                </template>
-                in securitization.
+                Your vault settings are saved. Choose your Argon and Argonot securitization in the funding step.
               </p>
             </div>
           </div>
@@ -140,7 +136,6 @@
       </div>
     </div>
   </div>
-  <VaultCreatePanel v-if="openCreateOverlay" @close="openCreateOverlay = false" />
 </template>
 
 <script setup lang="ts">
@@ -153,7 +148,6 @@ import { getCurrency } from '../../stores/currency.ts';
 import Checkbox from '../../components/Checkbox.vue';
 import { createNumeralHelpers } from '../../lib/numeral.ts';
 import { ArrowLeftIcon } from '@heroicons/vue/24/outline';
-import VaultCreatePanel from '../../panels/VaultCreatePanel.vue';
 import { useCertificationController, OperationalStepId } from '../../stores/certificationController.ts';
 import { TopTab, VaultingSetupStatus } from '../../interfaces/IConfig.ts';
 import ArrowCalloutButton from '../../components/ArrowCalloutButton.vue';
@@ -195,17 +189,12 @@ const walletIsPartiallyFunded = Vue.computed(() => {
   return (wallets.defaultArgonWallet.availableMicrogons || wallets.defaultArgonWallet.availableMicronots) > 0;
 });
 
-const openCreateOverlay = Vue.ref(false);
-function openVaultCreateOverlay() {
-  openCreateOverlay.value = true;
+function openVaultSettingsOverlay() {
+  basicEmitter.emit('openVaultSettingsOverlay');
 }
 
 function openFundVaultingAccountOverlay() {
-  basicEmitter.emit('openWalletOverlay', {
-    wallet: wallets.argonWallets.defaultArgonWallet,
-    showGuidance: true,
-    guidanceContext: 'vaulting',
-  });
+  basicEmitter.emit('openVaultingArgonCapitalOverlay');
 }
 
 async function startCreateVault() {

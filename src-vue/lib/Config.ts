@@ -16,25 +16,28 @@ import {
 } from '../interfaces/IConfig';
 import { MICROGONS_PER_ARGON } from '@argonprotocol/mainchain';
 import {
-  BidAmountAdjustmentType,
-  BidAmountFormulaType,
   createDeferred,
   ICurrencyKey,
   type IDeferred,
   JsonExt,
   MicronotPriceChangeType,
-  SeatGoalInterval,
-  SeatGoalType,
+  NetworkConfig,
 } from '@argonprotocol/apps-core';
 import { message as tauriMessage } from '@tauri-apps/plugin-dialog';
 import { ensureOnlyOneInstance } from './Utils';
 import { UnitOfMeasurement } from './Currency';
 import { NETWORK_NAME, NETWORK_URL } from './Env.ts';
 import PluginSql from '@tauri-apps/plugin-sql';
-import { ZodAny } from 'zod';
+import { z, ZodAny } from 'zod';
 import { EncryptionSecret, type EncryptionAuthentication } from './EncryptionSecret.ts';
 
 const BOOTSTRAP_NETWORK_PLACEHOLDER = 'ARGON_NETWORK_NAME';
+const retiredSeatGoalSchema = z.object({
+  seatGoalType: z.enum(['Min', 'Max', 'MinPercent', 'MaxPercent']),
+  seatGoalCount: z.number().int().nonnegative(),
+  seatGoalPercent: z.number().min(0).max(100),
+  seatGoalInterval: z.enum(['Epoch', 'Frame']),
+});
 
 function stripSocketProtocol(value: string): string {
   return value.replace(/^[a-z]+:\/\//i, '');
@@ -70,6 +73,7 @@ export class Config implements IConfig {
     this._dbPromise = dbPromise;
     this._loadedData = {
       version: packageJson.version,
+      experimental: defaults.experimental(),
       showWelcomeOverlay: Config.getDefault(dbFields.showWelcomeOverlay) as IConfig['showWelcomeOverlay'],
       postWelcomeLaunchCount: Config.getDefault(dbFields.postWelcomeLaunchCount) as IConfig['postWelcomeLaunchCount'],
       wasImportedFromLegacy: Config.getDefault(dbFields.wasImportedFromLegacy) as IConfig['wasImportedFromLegacy'],
@@ -111,6 +115,7 @@ export class Config implements IConfig {
       hasMiningSeats: Config.getDefault(dbFields.hasMiningSeats) as boolean,
       hasMiningBids: Config.getDefault(dbFields.hasMiningBids) as boolean,
       biddingRules: Config.getDefault(dbFields.biddingRules) as IConfig['biddingRules'],
+      miningGoals: defaults.miningGoals(),
       vaultSetup: Config.getDefault(dbFields.vaultSetup) as IConfig['vaultSetup'],
       defaultCurrencyKey: Config.getDefault(dbFields.defaultCurrencyKey) as ICurrencyKey,
       returnMetric: Config.getDefault(dbFields.returnMetric) as IConfig['returnMetric'],
@@ -123,6 +128,7 @@ export class Config implements IConfig {
     const preserveFields: (keyof IConfig)[] = replacementData
       ? []
       : [
+          'experimental',
           'upstreamOperator',
           'bootstrapDetails',
           'hasExtensionTreasury',
@@ -134,6 +140,7 @@ export class Config implements IConfig {
           'serverDetails',
           'isServerInstalled',
           'biddingRules',
+          'miningGoals',
           'vaultSetup',
           'miningSetupStatus',
           'vaultingSetupStatus',
@@ -181,6 +188,10 @@ export class Config implements IConfig {
       const rawData = {} as IConfigStringified;
 
       const dbRawData = await db.configTable.fetchAllAsObject();
+      const retiredGoal =
+        !dbRawData.miningGoals && dbRawData.biddingRules
+          ? retiredSeatGoalSchema.safeParse(JsonExt.parse(dbRawData.biddingRules))
+          : undefined;
       const storedBootstrapDetails = dbRawData.bootstrapDetails
         ? JsonExt.parse<IConfig['bootstrapDetails']>(dbRawData.bootstrapDetails)
         : undefined;
@@ -243,11 +254,27 @@ export class Config implements IConfig {
             rawValue = undefined;
           } else {
             loadedData[key] = isValid.data;
+            if (
+              (key === dbFields.biddingRules && 'seatGoalType' in data) ||
+              (key === dbFields.miningGoals && !('period' in data))
+            ) {
+              rawValue = JsonExt.stringify(isValid.data, 2);
+              fieldsToSave.add(key);
+            }
           }
         }
         if (rawValue === undefined || rawValue === '') {
           // eslint-disable-next-line @typescript-eslint/no-unsafe-call
-          const defaultValue = value();
+          let defaultValue = value();
+          if (key === dbFields.miningGoals && retiredGoal?.success) {
+            const { seatGoalType, seatGoalCount, seatGoalPercent, seatGoalInterval } = retiredGoal.data;
+            defaultValue = {
+              type: seatGoalType.endsWith('Percent') ? 'MinPercent' : 'Min',
+              period: 'Total',
+              count: seatGoalCount * (seatGoalInterval === 'Frame' ? NetworkConfig.framesPerCohort : 1),
+              percent: seatGoalPercent,
+            };
+          }
           loadedData[key] = defaultValue;
           if (
             key !== dbFields.biddingRules &&
@@ -288,6 +315,13 @@ export class Config implements IConfig {
     }
 
     return this._loadedDeferred.promise;
+  }
+
+  public get experimental(): IConfig['experimental'] {
+    return this.getField('experimental');
+  }
+  public set experimental(value: IConfig['experimental']) {
+    this.setField('experimental', value);
   }
 
   public get walletAccountsHadPreviousLife(): IConfig['walletAccountsHadPreviousLife'] {
@@ -582,6 +616,10 @@ export class Config implements IConfig {
     this.setField('biddingRules', value, false);
   }
 
+  public get miningGoals(): IConfig['miningGoals'] {
+    return this.getField('miningGoals');
+  }
+
   public get vaultSetup(): IConfig['vaultSetup'] {
     return this.getField('vaultSetup');
   }
@@ -638,13 +676,30 @@ export class Config implements IConfig {
   }
 
   public async saveBiddingRules() {
-    this._tryFieldsToSave(dbFields.biddingRules, this.biddingRules);
-    await this.save();
+    const biddingRules = JsonExt.stringify(this.biddingRules, 2);
+    await this.commitChanges(this._rawData.biddingRules === biddingRules ? {} : { biddingRules });
   }
 
-  public async saveVaultSetup() {
-    this._tryFieldsToSave(dbFields.vaultSetup, this.vaultSetup);
-    await this.save();
+  public async saveMiningGoals(goals: IConfig['miningGoals']): Promise<void> {
+    this._throwErrorIfNotLoaded();
+    // Publish only after this independent preference has committed; never flush unsaved bidding edits.
+    const rawGoals = JsonExt.stringify(goals, 2);
+    await this._db.configTable.insertOrReplace({ miningGoals: rawGoals });
+    this._rawData.miningGoals = rawGoals;
+    this._loadedData.miningGoals = goals;
+  }
+
+  public async saveVaultSetup(setup: IConfig['vaultSetup'] = this.vaultSetup) {
+    const previous = this._rawData.vaultSetup;
+    this._tryFieldsToSave(dbFields.vaultSetup, setup);
+    try {
+      await this.save();
+    } catch (error) {
+      this._rawData.vaultSetup = previous;
+      this._fieldsToSave.delete(dbFields.vaultSetup);
+      throw error;
+    }
+    this._loadedData.vaultSetup = setup;
   }
 
   public async saveStabilizerBuyAlert(settings: IConfig['stabilizerBuyAlert']): Promise<void> {
@@ -673,19 +728,7 @@ export class Config implements IConfig {
   }
 
   public async save() {
-    this._throwErrorIfNotLoaded();
-
-    const fieldsToSave = this._fieldsToSave;
-    const dataToSave = Config.extractDataToSave(fieldsToSave, this._rawData);
-    this._fieldsToSave = new Set();
-    if (Object.keys(dataToSave).length === 0) return;
-
-    try {
-      await this._db.configTable.insertOrReplace(dataToSave);
-    } catch (error) {
-      for (const field of fieldsToSave) this._fieldsToSave.add(field);
-      throw error;
-    }
+    await this.commitChanges();
   }
 
   public hasStoredField(field: keyof IConfig): boolean {
@@ -696,6 +739,24 @@ export class Config implements IConfig {
     this._throwErrorIfNotLoaded();
     (this as any)[field] = defaults[field]();
     this._fieldsToSave.add(field);
+  }
+
+  private async commitChanges(changes: Partial<IConfigStringified> = {}) {
+    this._throwErrorIfNotLoaded();
+
+    const fieldsToSave = this._fieldsToSave;
+    const dataToSave = { ...Config.extractDataToSave(fieldsToSave, this._rawData), ...changes };
+    this._fieldsToSave = new Set();
+    if (Object.keys(dataToSave).length === 0) return;
+
+    try {
+      await this._db.configTable.insertOrReplace(dataToSave);
+      // Saved-rule markers must describe committed data, including during an in-flight first confirmation.
+      Object.assign(this._rawData, changes);
+    } catch (error) {
+      for (const field of fieldsToSave) this._fieldsToSave.add(field);
+      throw error;
+    }
   }
 
   private getField<T extends keyof IConfig>(field: T): IConfig[T] {
@@ -744,6 +805,7 @@ export class Config implements IConfig {
 }
 
 const dbFields = {
+  experimental: 'experimental',
   miningSetupStatus: 'miningSetupStatus',
   vaultingSetupStatus: 'vaultingSetupStatus',
   onboardingSetupStatus: 'onboardingSetupStatus',
@@ -779,6 +841,7 @@ const dbFields = {
   hasMiningSeats: 'hasMiningSeats',
   hasMiningBids: 'hasMiningBids',
   biddingRules: 'biddingRules',
+  miningGoals: 'miningGoals',
   vaultSetup: 'vaultSetup',
   defaultCurrencyKey: 'defaultCurrencyKey',
   returnMetric: 'returnMetric',
@@ -787,6 +850,7 @@ const dbFields = {
 } as const;
 
 const defaults: IConfigDefaults = {
+  experimental: () => ({}),
   miningSetupStatus: () => MiningSetupStatus.None,
   vaultingSetupStatus: () => VaultingSetupStatus.None,
   onboardingSetupStatus: () => OnboardingSetupStatus.None,
@@ -855,31 +919,14 @@ const defaults: IConfigDefaults = {
       argonotPriceChangePctMin: 0,
       argonotPriceChangePctMax: 0,
 
-      startingBidFormulaType: BidAmountFormulaType.PreviousDayLow,
-      startingBidAdjustmentType: BidAmountAdjustmentType.Relative,
-      startingBidCustom: 0n * BigInt(MICROGONS_PER_ARGON),
-      startingBidAdjustAbsolute: 0n * BigInt(MICROGONS_PER_ARGON),
-      startingBidAdjustRelative: 0,
-
-      rebiddingDelay: 1,
-      rebiddingIncrementBy: 10n * BigInt(MICROGONS_PER_ARGON),
-
-      maximumBidFormulaType: BidAmountFormulaType.BreakevenAtSlowGrowth,
-      maximumBidAdjustmentType: BidAmountAdjustmentType.Relative,
-      maximumBidCustom: 0n,
-      maximumBidAdjustAbsolute: 0n,
-      maximumBidAdjustRelative: -1.0,
-
-      seatGoalType: SeatGoalType.Min,
-      seatGoalCount: 1,
-      seatGoalPercent: 0,
-      seatGoalInterval: SeatGoalInterval.Epoch,
+      minimumTenDayReturnPct: 50,
 
       initialMicrogonRequirement: 0n,
       initialMicronotRequirement: 0n,
       initialCapitalCommitment: undefined,
     };
   },
+  miningGoals: () => ({ type: 'Min', period: 'Total', count: 1, percent: 0 }),
   vaultSetup: () => ({
     securitizationMicrogons: 2_500n * BigInt(MICROGONS_PER_ARGON),
     committedMicronots: 0n,

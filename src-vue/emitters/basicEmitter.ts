@@ -12,6 +12,7 @@ import type { IStabilizerBuyOpportunity } from '../interfaces/IStabilizerBuyPurc
 
 export type IWalletGuidanceContext = 'mining' | 'vaulting';
 export type SecuritySettingsScreen = 'overview' | 'mnemonics' | 'accountSecurity';
+export type VaultingAssetSection = 'all' | 'upstream' | 'argonots' | 'bonds' | 'bitcoin';
 
 export interface IAccountAuthenticationRequest extends AccountAuthenticationPrompt {
   resolve: VoidFunction;
@@ -41,10 +42,17 @@ type IBasicEmitter = {
   openWalletDisconnectOverlay: { wallet: WalletForEthereum };
   ethereumWalletDisconnected: { wallet: WalletForEthereum };
   openWalletOverlayAddConnector: 'choice' | 'external';
-  openVaultSettingsOverlay: { returnToInvite?: boolean; fundingAsset?: 'ARGN' | 'ARGNOT' } | undefined;
+  openVaultSettingsOverlay: void;
+  openVaultingMembersOverlay: void;
+  openVaultingAssetsOverlay: { section: VaultingAssetSection } | undefined;
+  openVaultingArgonCapitalOverlay: { returnToInvite?: boolean } | undefined;
+  openVaultingArgonotCapitalOverlay: void;
   openBotEditOverlay: void;
-  openMiningBiddingBotOverlay: void;
-  openMiningActiveSeatsOverlay: void;
+  openMiningCapitalOverlay: void;
+  openMiningHighBidOverlay: void;
+  openMiningGoalsOverlay: void;
+  openMiningWinningBidsOverlay: void;
+  openMiningSeatsOverlay: 'working' | 'completed' | undefined;
   openServerRemoveOverlay: void;
   openSecuritySettingsOverlay: { screen: SecuritySettingsScreen } | undefined;
   openProvisioningCompleteOverlay: void;
@@ -52,6 +60,7 @@ type IBasicEmitter = {
   closeAllOverlays: void;
   openStabilizerBuyNotice: Pick<IStabilizerBuyOpportunity, 'key' | 'expiresAt'>;
   openAboutOverlay: void;
+  openAddressBookOverlay: void;
   openSoftwareInfoOverlay: void;
   openJurisdictionOverlay: { setCurrencyKey: ICurrencyKey } | undefined;
   openTroubleshootingOverlay: {
@@ -90,16 +99,15 @@ type IBasicEmitter = {
       }
     | undefined;
   openBitcoinUnlock: IBitcoinLockRecord;
-  openBitcoinLiquidCreationOverlay: { liquidId: number } | undefined;
+  openBitcoinLiquidCreationOverlay: { liquidId: number } | { vaultId: number } | undefined;
 
-  openBondPurchaseOverlay: void;
+  openBondPurchaseOverlay: { vaultId: number } | undefined;
   openStakePurchaseOverlay: void;
 
   openServerOverlay: void;
   openServerSettingsOverlay: void;
   openOperationalOverlay: OperationalStepId;
   openCertificationMenu: void;
-  highlightOperationsNavigation: void;
   openOperationalRewardsOverlay: { screen?: 'activate' | 'congratulations' | 'claim' } | undefined;
 
   openUpgradeToOperationsOverlay: void;

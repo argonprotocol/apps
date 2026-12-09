@@ -1,6 +1,8 @@
 import type { IBlockNumbers } from './IBlockNumbers.ts';
-import type { IBidReductionReason } from '../CohortBidder.js';
+import type { IBidReductionReason } from '../CohortBidderBase.js';
 import type { IWinningBid } from './IBidsFile.ts';
+import type { IMiningAuctionSnapshot } from '../Mining.ts';
+import type { IMiningActivities } from './IMiningActivities.js';
 
 export type IEthereumSyncMode = 'disabled' | 'needsBootstrap' | 'idle' | 'submitting' | 'error';
 
@@ -18,6 +20,7 @@ export interface IEthereumSyncStatus {
 }
 
 export interface IBotStateStarting {
+  miningActivities?: IMiningActivities;
   isReady: boolean;
   isStarting?: boolean;
   isSyncing?: boolean;
@@ -42,7 +45,14 @@ export interface IBotState extends IBotSyncStatus, IBotStateFile {
   bidsInPreviousFrame: number;
   isBiddingOpen: boolean;
   isBidInProgress?: boolean;
+  // Null marks a pending reduction; older bots may omit this field.
+  pendingBidIncreaseMaxMicrogonsPerSeat?: bigint | null;
   winningBids: IWinningBid[];
+  /** Canonically included bids, including unrevealed commitments. Null means a complete empty snapshot. */
+  submittedBidRange?: { minimum: bigint; maximum: bigint } | null;
+  /** The active attempt's actual range; omitted after inclusion or failure. */
+  pendingBidRange?: NonNullable<IBotState['submittedBidRange']>;
+  auctionSnapshot?: IMiningAuctionSnapshot;
   currentAuctionSeatCount?: number;
   currentAuctionMicronotsPerSeat?: bigint;
   seatGoalCount?: number;

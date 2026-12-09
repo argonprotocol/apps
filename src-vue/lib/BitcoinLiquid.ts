@@ -40,6 +40,8 @@ export interface IBitcoinLiquidCloseHistoryEntry {
 export type BitcoinLiquidHistoryRowEntry = IBitcoinLiquidHistoryEntry | IBitcoinLiquidCloseHistoryEntry;
 
 export class BitcoinLiquid {
+  public static readonly minimumSatoshis = 100_000n;
+
   public readonly liquidId: number;
   public readonly fissions: BitcoinFission[];
   public readonly history: IBitcoinLiquidHistoryEntry[];

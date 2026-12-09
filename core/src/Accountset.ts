@@ -166,7 +166,7 @@ export class Accountset {
 
     const nextCohort = await Mining.fetchWinningBids(api);
     for (const bid of nextCohort) {
-      if (bid.managedByAddress === this.fundingAccountId) {
+      if (bid.fundingAddress === this.fundingAccountId && bid.address !== this.fundingAccountId) {
         const address = bid.address;
         const existing = miners.find(x => x.address === address);
         const details = {
@@ -312,7 +312,7 @@ export class Accountset {
   }
 
   public async createMiningBidMaxTx(options: {
-    bids: { address: string; maxBid: bigint; salt: string }[];
+    bids: { address: string; maxBid: bigint; salt: string | null }[];
     frameId: number;
   }) {
     const { bids, frameId } = options;

@@ -1,4 +1,3 @@
-import { clickIfVisible } from '../helpers/utils.ts';
 import type { IE2EFlowRuntime, IE2EOperationInspectState } from '../types.ts';
 import { Operation } from './index.ts';
 import type { IMiningFlowContext } from '../contexts/miningContext.ts';
@@ -17,7 +16,7 @@ interface ICompleteChecklistState extends IE2EOperationInspectState<Record<strin
 export default new Operation<IMiningFlowContext, ICompleteChecklistState>(import.meta, {
   async inspect({ flow }) {
     const [checklistEntry, botConfigState] = await Promise.all([
-      flow.isVisible('SetupChecklist.openBotCreateOverlay()'),
+      flow.isVisible('SetupChecklist.openBotSettingsOverlay()'),
       readBotConfigState(flow),
     ]);
     const botConfigured = botConfigState?.hasSavedBiddingRules ?? false;
@@ -53,43 +52,19 @@ export default new Operation<IMiningFlowContext, ICompleteChecklistState>(import
       return;
     }
 
-    await flow.click('SetupChecklist.openBotCreateOverlay()');
-    await clickIfVisible(flow, 'BotCreatePanel.stopSuggestingTour()');
+    await flow.click('SetupChecklist.openBotSettingsOverlay()');
 
-    if (input.startingBidArgons) {
-      await applyCustomBid(flow, 'startingBid', input.startingBidArgons);
+    if (input.minimumTenDayReturnPct) {
+      await flow.type(
+        { selector: '[data-testid="MiningConfig.minimumTenDayReturn"] [data-testid="input-number"]' },
+        input.minimumTenDayReturnPct,
+        { clear: true },
+      );
     }
-    if (input.maximumBidArgons) {
-      await applyCustomBid(flow, 'maximumBid', input.maximumBidArgons);
-    }
-
-    await flow.click('BotCreatePanel.saveRules()');
+    await flow.click('BotEditOverlay.saveRules()');
     await flow.waitFor('SetupChecklist.openFundMiningAccountOverlay()', { timeoutMs: 30_000 });
   },
 });
-
-async function applyCustomBid(
-  flow: IE2EFlowRuntime,
-  bidType: 'startingBid' | 'maximumBid',
-  amountArgons: string,
-): Promise<void> {
-  await flow.click(`BotSettings.openEditBoxOverlay('${bidType}')`);
-  const formulaTestId = bidType === 'startingBid' ? 'startingBidFormulaType' : 'maximumBidFormulaType';
-  const formulaState = await flow.isVisible(formulaTestId);
-  if (!formulaState.clickable) {
-    throw new Error(
-      `${bidType} formula type is not clickable (visible=${formulaState.visible}, enabled=${formulaState.enabled}, clickable=${formulaState.clickable}, pointerReason=${formulaState.pointerReason ?? 'none'}, pointerBlocker=${formulaState.pointerBlocker ?? 'none'}).`,
-    );
-  }
-  await flow.click(formulaTestId);
-  await flow.click('Custom Amount');
-
-  const inputId = bidType === 'startingBid' ? 'startingBidCustomAmount' : 'maximumBidCustomAmount';
-  await flow.type({ selector: `[data-testid="${inputId}"] [data-testid="input-number"]` }, amountArgons, {
-    clear: true,
-  });
-  await flow.click('EditBoxOverlay.saveOverlay()');
-}
 
 async function readBotConfigState(flow: IE2EFlowRuntime): Promise<{ hasSavedBiddingRules: boolean } | undefined> {
   return await flow.queryApp(

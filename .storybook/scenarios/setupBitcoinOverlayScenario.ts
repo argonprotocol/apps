@@ -787,7 +787,7 @@ export function createExternalBitcoinLock(overrides: Partial<IExternalBitcoinLoc
   };
 }
 
-function createBitcoinLockSummary(lock: IBitcoinLockRecord): IBitcoinLockSummary {
+export function createBitcoinLockSummary(lock: IBitcoinLockRecord): IBitcoinLockSummary {
   return {
     uuid: lock.uuid,
     lockId: lock.lockId,

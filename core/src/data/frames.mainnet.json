@@ -6118,5 +6118,77 @@
     "firstBlockSpecVersion": 161,
     "frameStartTick": 29934076,
     "dateStart": "2026-11-30T13:16:00.000Z"
+  },
+  {
+    "frameId": 641,
+    "frameStartTick": 29935516,
+    "dateStart": "2026-12-01T13:16:00.000Z",
+    "firstBlockNumber": 1024711,
+    "firstBlockHash": "0x145726de47ba3583c06d600fb9844e612908606a82380ed1586d032a5aa5fc42",
+    "firstBlockTick": 29935516,
+    "firstBlockSpecVersion": 161
+  },
+  {
+    "frameId": 642,
+    "firstBlockNumber": 1026151,
+    "firstBlockHash": "0x8eaf511d5c790e4f33e3ded693c9fcc8351f63231e00dfb115c4cd4af0c482f9",
+    "firstBlockTick": 29936956,
+    "firstBlockSpecVersion": 162,
+    "frameStartTick": 29936956,
+    "dateStart": "2026-12-02T13:16:00.000Z"
+  },
+  {
+    "frameId": 643,
+    "firstBlockNumber": 1027595,
+    "firstBlockHash": "0xa83e556cc956925bfcdc131b474cfd65576089542355b1a7a83177bf6be48c39",
+    "firstBlockTick": 29938402,
+    "firstBlockSpecVersion": 162,
+    "frameStartTick": 29938402,
+    "dateStart": "2026-12-03T13:22:00.000Z"
+  },
+  {
+    "frameId": 644,
+    "frameStartTick": 29939842,
+    "dateStart": "2026-12-04T13:22:00.000Z",
+    "firstBlockNumber": 1029035,
+    "firstBlockHash": "0x99762ec1b8fa24d345dd6574ebc04a4b4a6349901e0ab51e8dd314f0cfb7a648",
+    "firstBlockTick": 29939842,
+    "firstBlockSpecVersion": 162
+  },
+  {
+    "frameId": 645,
+    "frameStartTick": 29941282,
+    "dateStart": "2026-12-05T13:22:00.000Z",
+    "firstBlockNumber": 1030475,
+    "firstBlockHash": "0xb8ec6b6facef5a6a439d2d61454c40d3855dc85244691118da4f839868465193",
+    "firstBlockTick": 29941282,
+    "firstBlockSpecVersion": 162
+  },
+  {
+    "frameId": 646,
+    "frameStartTick": 29942722,
+    "dateStart": "2026-12-06T13:22:00.000Z",
+    "firstBlockNumber": 1031915,
+    "firstBlockHash": "0x9ec2777f58e08ed9727dd4b86405dc87372399de14b32acd6999986afe934fff",
+    "firstBlockTick": 29942722,
+    "firstBlockSpecVersion": 162
+  },
+  {
+    "frameId": 647,
+    "frameStartTick": 29944162,
+    "dateStart": "2026-12-07T13:22:00.000Z",
+    "firstBlockNumber": 1033355,
+    "firstBlockHash": "0xb0fa2e26d390d5df91dfb7938c065352cd4cd6ba5a9f6f080a8815ed3f8a04e0",
+    "firstBlockTick": 29944162,
+    "firstBlockSpecVersion": 162
+  },
+  {
+    "frameId": 648,
+    "frameStartTick": 29945606,
+    "dateStart": "2026-12-08T13:26:00.000Z",
+    "firstBlockNumber": 1034798,
+    "firstBlockHash": "0xa4de106d5d2667543b6ac3fc8c0ea7289d1a58c97cb1967b0c317a43aafc64aa",
+    "firstBlockTick": 29945606,
+    "firstBlockSpecVersion": 162
   }
 ]

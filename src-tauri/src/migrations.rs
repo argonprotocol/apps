@@ -242,11 +242,104 @@ fn create_backup_dir(config_dir: &Path, backup_name: &str) -> AnyhowResult<PathB
 #[cfg(test)]
 mod tests {
     use super::{
-        INITIAL_TRACKED_APP_VERSION, backup_database_for_import, backup_database_if_needed,
+        INITIAL_TRACKED_APP_VERSION, MigrationList, backup_database_for_import,
+        backup_database_if_needed, get_migrations, run_db_migrations,
     };
+    use sqlx::migrate::Migrator;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn upgrades_main_collections_database_with_contacts_and_preserves_records_on_restart() {
+        tauri::async_runtime::block_on(async {
+            let temp_dir = create_temp_dir("contacts-upgrade");
+            let database_path = temp_dir.join("database.sqlite");
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&database_path)
+                .create_if_missing(true);
+            let pool = sqlx::SqlitePool::connect_with(options.clone())
+                .await
+                .unwrap();
+            let main_migrations = get_migrations()
+                .into_iter()
+                .filter(|migration| {
+                    migration.version < 48
+                        || (migration.version == 48
+                            && migration.description == "account-collections")
+                })
+                .collect();
+            Migrator::new(MigrationList(main_migrations))
+                .await
+                .unwrap()
+                .run(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO AccountCollections (account, recipient, amounts, blockNumber, blockHash,
+                 blockTime, extrinsicIndex, collectionIndex)
+                 VALUES ('synthetic-account', 'synthetic-recipient', '{\"vaultEarnings\":\"1200000\"}',
+                 42, '0xsynthetic', '2026-01-01T00:00:00Z', 0, 0)",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+
+            run_db_migrations(database_path.clone()).await.unwrap();
+            let pool = sqlx::SqlitePool::connect_with(options.clone())
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO Contacts (address, name, upstreamName, miningAddress)
+                 VALUES ('synthetic-contact', 'Synthetic Contact', 'Synthetic Upstream', 'synthetic-miner')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            pool.close().await;
+
+            run_db_migrations(database_path.clone()).await.unwrap();
+            let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+            let collection = sqlx::query_as::<_, (String, String, i64)>(
+                "SELECT account, amounts, blockNumber FROM AccountCollections",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                collection,
+                (
+                    "synthetic-account".to_string(),
+                    "{\"vaultEarnings\":\"1200000\"}".to_string(),
+                    42,
+                )
+            );
+            let contact = sqlx::query_as::<_, (String, String, String)>(
+                "SELECT name, upstreamName, miningAddress FROM Contacts WHERE address = 'synthetic-contact'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                contact,
+                (
+                    "Synthetic Contact".to_string(),
+                    "Synthetic Upstream".to_string(),
+                    "synthetic-miner".to_string(),
+                )
+            );
+            let versions = sqlx::query_scalar::<_, i64>(
+                "SELECT version FROM _sqlx_migrations WHERE version >= 48 ORDER BY version",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(versions, vec![48, 49]);
+            pool.close().await;
+            fs::remove_dir_all(temp_dir).unwrap();
+        });
+    }
 
     #[test]
     fn backs_up_existing_database_when_version_changes() {

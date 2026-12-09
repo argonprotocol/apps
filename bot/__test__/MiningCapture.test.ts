@@ -136,6 +136,19 @@ it.each([
       },
     );
     bidCounts = [{ bidsCount: 0 }, { bidsCount: 5 }];
+    // This cache can already have funding identity from a snapshot when an older event omits it.
+    if (feePayer === 'proxy-account') {
+      await storage.miningFrameFile(3).mutate(frame => {
+        frame.winningBids = [
+          {
+            address: 'our-miner',
+            fundingAddress: 'funding-account',
+            microgonsPerSeat: 100n,
+            micronotsStakedPerSeat: 10n,
+          },
+        ];
+      });
+    }
     const events = [
       {
         phase: { type: 'ApplyExtrinsic', value: 0 },
@@ -154,7 +167,18 @@ it.each([
         event: {
           section: 'miningSlot',
           method: 'NewMiners',
-          data: { frameId: 4, newMiners: [{ accountId: 'our-miner', bid: 100n, bidAtTick: 110, argonots: 10n }] },
+          data: {
+            frameId: 4,
+            newMiners: [
+              {
+                accountId: 'our-miner',
+                ...(feePayer === 'funding-account' ? { externalFundingAccount: 'funding-account' } : {}),
+                bid: 100n,
+                bidAtTick: 110,
+                argonots: 10n,
+              },
+            ],
+          },
         },
       },
     ] as unknown as RuntimeSystemEventRecord[];
@@ -175,6 +199,7 @@ it.each([
     expect((await storage.miningFrameFile(3).get()).totalBidCount).toBe(5);
     expect((await storage.miningFrameFile(3).get()).auctionCloseTick).toBe(119);
     expect((await storage.miningFrameFile(3).get()).winningBids[0].micronotsStakedPerSeat).toBe(10n);
+    expect((await storage.miningFrameFile(3).get()).winningBids[0].fundingAddress).toBe('funding-account');
 
     miningFrames.currentFrameId = 4;
     await capture.processBlock(

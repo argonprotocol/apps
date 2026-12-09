@@ -54,7 +54,7 @@
         <div class="h-px w-full bg-[#CCCEDA]" />
 
         <section
-          @click="openBotCreateOverlay"
+          @click="openBotSettingsOverlay"
           class="flex flex-row cursor-pointer py-5 grow items-center hover:bg-argon-menu-hover"
           ref="botCreateOverlayReferenceElement"
         >
@@ -70,7 +70,7 @@
                 />
               </h2>
               <p v-if="!config.hasSavedBiddingRules">
-                Decide how much capital you want to commit, your starting bid, maximum bid, and other basic settings.
+                Set your maximum bid and expected ecosystem growth rates.
               </p>
               <p v-else-if="calculatorLoadError">
                 Live bidding estimates are temporarily unavailable. You can still start mining.
@@ -164,7 +164,7 @@
                 to submit auction bids.
               </p>
               <p v-else>
-                Your account needs both argons and argonots in order to submit auction bids and start mining.
+                Your account needs both argons and argonots to submit auction bids and start mining.
               </p>
             </div>
           </div>
@@ -198,8 +198,7 @@
       </div>
     </div>
   </div>
-  <BotCreatePanel @close="openBotCreate = false" v-if="openBotCreate" />
-  <BotCreatePriceChangeOverlay v-if="!openBotCreate" />
+  <BotCreatePriceChangeOverlay v-if="!basics.miningSettingsIsOpen" />
 </template>
 
 <script setup lang="ts">
@@ -217,7 +216,6 @@ import { ArrowLeftIcon } from '@heroicons/vue/24/outline';
 import { getBiddingCalculator } from '../../stores/mainchain.ts';
 import BotReturns from '../../overlays/bot/BotReturns.vue';
 import BotCapital from '../../overlays/bot/BotCapital.vue';
-import BotCreatePanel from '../../panels/BotCreatePanel.vue';
 import { OperationalStepId, useCertificationController } from '../../stores/certificationController.ts';
 import BotCreatePriceChangeOverlay from '../../overlays/BotCreatePriceChangeOverlay.vue';
 import { UnitOfMeasurement } from '../../lib/Currency.ts';
@@ -238,7 +236,6 @@ const calculator = getBiddingCalculator();
 
 const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 
-const openBotCreate = Vue.ref(false);
 const botCreateOverlayReferenceElement = Vue.ref<HTMLElement | null>(null);
 const alignOffsetForBotReturns = Vue.ref(0);
 const alignOffsetForBotCapital = Vue.ref(0);
@@ -317,7 +314,13 @@ const walletIsFullyFunded = Vue.computed(() => {
 });
 
 const canLaunchMiningBot = Vue.computed(() => {
-  return walletIsFullyFunded.value && config.isServerAdded && config.isServerInstalled && !basics.overlayIsOpen;
+  return (
+    walletIsFullyFunded.value &&
+    config.isServerAdded &&
+    config.isServerInstalled &&
+    !basics.overlayIsOpen &&
+    !basics.miningSettingsIsOpen
+  );
 });
 
 function calculateAlignOffset(event: MouseEvent, parentElement: HTMLElement | null, align: 'start' | 'end') {
@@ -337,15 +340,12 @@ function calculateAlignOffset(event: MouseEvent, parentElement: HTMLElement | nu
   return align === 'start' ? -offset : offset;
 }
 
-function openBotCreateOverlay() {
-  openBotCreate.value = true;
+function openBotSettingsOverlay() {
+  basicEmitter.emit('openBotEditOverlay');
 }
 
 function openFundMiningAccountOverlay() {
-  basicEmitter.emit('openWalletOverlay', {
-    wallet: wallets.argonWallets.defaultArgonWallet,
-    showGuidance: true,
-  });
+  basicEmitter.emit('openMiningCapitalOverlay');
 }
 
 function openServerConnectPanel() {
@@ -395,9 +395,9 @@ async function updateAPYs() {
 
   calculator.updateBiddingRules(config.biddingRules);
   calculator.calculateBidAmounts();
-  averageAPY.value = calculator.averageAPY;
+  averageAPY.value = calculator.maximumBidAPY;
 
-  const projections = calculator.runProjections(config.biddingRules, 'maximum');
+  const projections = calculator.runProjections(config.biddingRules);
   capitalCommitment.value = config.biddingRules.initialCapitalCommitment || projections.capitalCommitment;
 }
 

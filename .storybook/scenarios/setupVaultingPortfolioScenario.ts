@@ -32,6 +32,7 @@ import { getMyVault, getVaults } from '../../src-vue/stores/vaults.ts';
 import { createScenarioVault } from './createScenarioVault.ts';
 import { createExternalBitcoinLock } from './setupBitcoinOverlayScenario.ts';
 import { setupAppScenario } from './setupAppScenario.ts';
+import { setupVaultSettingsDomain } from './setupOnboardingOverlayScenario.ts';
 
 const microgonsPerArgon = BigInt(MICROGONS_PER_ARGON);
 const currentFrameId = 10_004;
@@ -57,7 +58,10 @@ export function setupVaultingPortfolioScenario() {
     },
   });
 
-  useCertificationController().setOperationalInvites([onboardingMemberInvite]);
+  const controller = useCertificationController();
+  controller.setOperationalInvites([onboardingMemberInvite]);
+  controller.hasLoadedInitialOperationalProgress = true;
+  controller.chainProgress.hasUpstreamAccount = true;
 
   const currency = Vue.reactive(getCurrency()) as ReturnType<typeof getCurrency>;
   currency.microgonsPer.BTC = 12_000n * microgonsPerArgon;
@@ -188,6 +192,16 @@ export function setupVaultingPortfolioScenario() {
   };
   const myVaultData = Vue.shallowReactive({
     ...baseMyVault.data,
+    upstreamContribution: {
+      vaultId: 4,
+      bondTargetMicrogons: 5_000n * microgonsPerArgon,
+      bitcoinTargetMicrogons: 5_000n * microgonsPerArgon,
+      bondMicrogons: 2_000n * microgonsPerArgon,
+      bitcoinMicrogons: 3_000n * microgonsPerArgon,
+      targetMicrogons: 10_000n * microgonsPerArgon,
+      requiredMicrogons: 10_000n * microgonsPerArgon,
+      contributedMicrogons: 5_000n * microgonsPerArgon,
+    },
     isReady: true,
     createdVault,
     metadata,
@@ -199,6 +213,13 @@ export function setupVaultingPortfolioScenario() {
         lock.lockId,
         lock.securitizationCoverageMicrogons,
       ]),
+    ),
+    bitcoinLiquidSecuredValueMicrogons: [
+      ...localLocks,
+      ...Object.values(externalLocks).map(lock => lock.lockDetails),
+    ].reduce(
+      (sum, lock) => sum + ((lock.fissionedSatoshis ?? 0n) * (lock.microgonsAtTargetPerBtc ?? 0n)) / 100_000_000n,
+      0n,
     ),
   });
 
@@ -240,7 +261,7 @@ export function setupVaultingPortfolioScenario() {
   } as unknown as ReturnType<typeof getVaults>);
 
   mocked(getBitcoinLocks).mockReturnValue({
-    data: Vue.reactive({ financialRevision: 1 }),
+    data: Vue.reactive({ financialRevision: 1, readiness: 'ready' }),
     load: fn(async () => undefined),
     getAllLocks: fn(() => localLocks),
     getUtxosForLock: fn(() => []),
@@ -286,11 +307,14 @@ export function setupVaultingPortfolioScenario() {
     // These production methods intentionally use the mocked store's data as `this`.
     /* eslint-disable @typescript-eslint/unbound-method */
     getEarningsHistory: ArgonBonds.prototype.getEarningsHistory,
+    getFlexibleBondDisplacementPercent: ArgonBonds.prototype.getFlexibleBondDisplacementPercent,
     /* eslint-enable @typescript-eslint/unbound-method */
     availableBondSpace: fn(() => 1_360n * microgonsPerArgon),
     subscribeGlobal: fn(async () => undefined),
     refreshVault: fn(async () => undefined),
   } as unknown as ReturnType<typeof getArgonBonds>);
+
+  setupVaultSettingsDomain();
 
   mocked(useVaultingAssetBreakdown).mockRestore();
 

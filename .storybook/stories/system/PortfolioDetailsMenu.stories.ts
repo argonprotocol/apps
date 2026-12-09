@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { NavigationMenuList, NavigationMenuRoot, NavigationMenuViewport } from 'reka-ui';
 import { userEvent, within } from 'storybook/test';
-import { UnitOfMeasurement } from '@argonprotocol/apps-core';
+import { emptyCollectAmounts, UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { setupBitcoinPortfolioScenario } from '../../scenarios/setupBitcoinPortfolioScenario.ts';
 import { setupWalletScenario } from '../../scenarios/setupWalletScenario.ts';
 import PortfolioDetailsMenu from '../../../src-vue/navigation/PortfolioDetailsMenu.vue';
@@ -9,16 +9,19 @@ import { reduceFinancialPositions } from '../../../src-vue/lib/financials/index.
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
 import { useFinancials } from '../../../src-vue/stores/financials.ts';
 import { useWallets } from '../../../src-vue/stores/wallets.ts';
+import { useEarnings } from '../../../src-vue/stores/earnings.ts';
 import type { IFinancialPosition } from '../../../src-vue/interfaces/IFinancialPosition.ts';
 
 const meta = {
   title: 'System/Portfolio details',
   component: PortfolioDetailsMenu,
-  render: () => ({
+  render: (_args, { parameters }) => ({
     components: { NavigationMenuList, NavigationMenuRoot, NavigationMenuViewport, PortfolioDetailsMenu },
+    setup: () => ({ fixedPreview: parameters.fixedPreview === true }),
     template: `
       <div class="flex h-screen w-screen items-start justify-end bg-white p-6">
-        <NavigationMenuRoot class="relative">
+        <div v-if="fixedPreview" class="fixed top-2 left-3 rounded-full border border-slate-400/40 bg-white/90 px-2.5 py-1 text-xs font-semibold text-slate-600">Fixed state preview</div>
+        <NavigationMenuRoot class="relative" :model-value="fixedPreview ? 'portfolio' : undefined" :inert="fixedPreview">
           <NavigationMenuList>
             <PortfolioDetailsMenu />
           </NavigationMenuList>
@@ -33,6 +36,17 @@ const meta = {
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+export const EarningsReadyToCollect: Story = {
+  parameters: { fixedPreview: true },
+  beforeEach: () => {
+    setupBitcoinPortfolioScenario();
+    Object.assign(useEarnings(), {
+      isSupported: true,
+      available: { ...emptyCollectAmounts(), bondEarnings: 67_890_000n },
+    });
+  },
+};
 
 export const ExpandedAssetBreakdowns: Story = {
   beforeEach: () => {

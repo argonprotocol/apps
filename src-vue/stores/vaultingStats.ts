@@ -24,7 +24,9 @@ export const useVaultingStats = defineStore('vaultingStats', () => {
   const averageAPR = Vue.ref(0);
   const averageAPY = Vue.ref(0);
   const argonBondsAPR = Vue.ref<number>();
+  const argonBondsAPY = Vue.ref<number>();
   const argonotStakingAPR = Vue.ref(0);
+  const argonotStakingAPY = Vue.ref(0);
 
   const argonBurnCapacity = Vue.ref(0);
   const finalPriceAfterTerraCollapse = Vue.ref(0n);
@@ -33,12 +35,12 @@ export const useVaultingStats = defineStore('vaultingStats', () => {
     dayjs.utc().subtract(1, 'year').format('YYYY-MM-DD'),
     dayjs.utc().format('YYYY-MM-DD'),
   );
-  const bitcoinAPR = calculateBitcoinRatchetReturn({
+  const { apr: bitcoinAPR, apy: bitcoinAPY } = calculateBitcoinRatchetReturn({
     prices: bitcoinPrices,
     flatFee: 2,
     percentageFee: 5,
     ratchetThreshold: 0.1,
-  }).percent;
+  });
 
   async function update(refreshRevenue = false) {
     if (refreshRevenue) await vaults.updateRevenue();
@@ -58,7 +60,9 @@ export const useVaultingStats = defineStore('vaultingStats', () => {
       averageAPR.value = stats.activeAPR;
       averageAPY.value = stats.activeAPY;
       argonBondsAPR.value = stats.argonBondsAPR;
+      argonBondsAPY.value = stats.argonBondsAPY;
       argonotStakingAPR.value = stats.argonotStakingAPR;
+      argonotStakingAPY.value = stats.argonotStakingAPY;
       argonBurnCapacity.value = stats.argonBurnCapacity;
       finalPriceAfterTerraCollapse.value = stats.finalPriceAfterTerraCollapse;
       isLoaded.value = true;
@@ -85,10 +89,13 @@ export const useVaultingStats = defineStore('vaultingStats', () => {
     microgonValueInVaults,
     bitcoinLocked,
     bitcoinAPR,
+    bitcoinAPY,
     averageAPR,
     averageAPY,
     argonBondsAPR,
+    argonBondsAPY,
     argonotStakingAPR,
+    argonotStakingAPY,
     epochEarnings,
     argonBurnCapacity,
     finalPriceAfterTerraCollapse,

@@ -29,8 +29,10 @@ export type IWalletHistoryRevisions = {
 export interface IWalletEvents {
   'balance-change': (balanceChange: IBalanceChange, type: IArgonWalletType) => void;
   'transfer-in': (wallet: WalletForArgon) => void;
+  'transfers:updated': (wallet: WalletForArgon) => void;
   'history:gap': (gap: { afterBlock: number; toBlock: number }) => void;
   'history:recovered': (revisions: IWalletHistoryRevisions) => void;
+  'sync:best': (block: IBlockHeaderInfo) => void;
   'sync:finalized': (block: IBlockHeaderInfo) => void;
   'collections:changed': () => void;
   'earnings:changed': (block: IBlockHeaderInfo) => void;
@@ -73,8 +75,10 @@ export class WalletsForArgon {
   } = {
     'balance-change': [],
     'transfer-in': [],
+    'transfers:updated': [],
     'history:gap': [],
     'history:recovered': [],
+    'sync:best': [],
     'sync:finalized': [],
     'collections:changed': [],
     'earnings:changed': [],
@@ -147,6 +151,12 @@ export class WalletsForArgon {
       this.treasuryPositions = new TreasuryPositions();
     }
     this.defaultArgonWallet.data.address = address;
+  }
+
+  public async readWalletCapitalTransfers(address: string) {
+    const db = await this.dbPromise;
+    const transfers = await db.walletTransfersTable.fetchByWalletAddress(address);
+    return transfers.filter(transfer => transfer.amount !== 0n && transfer.otherParty !== address);
   }
 
   public async readAccountSnapshot({
@@ -338,6 +348,7 @@ export class WalletsForArgon {
         if (this.isClosed) return;
         this.bestBlock = currentHeader;
         if (earningsChanged) this.events.emit('earnings:changed', currentHeader);
+        this.events.emit('sync:best', currentHeader);
         return;
       }
 
@@ -367,6 +378,7 @@ export class WalletsForArgon {
 
       this.bestBlock = currentHeader;
       if (earningsChanged) this.events.emit('earnings:changed', currentHeader);
+      this.events.emit('sync:best', currentHeader);
     }).promise;
   }
 
@@ -461,11 +473,13 @@ export class WalletsForArgon {
       if (!transfers.length) continue;
 
       await wallets[index].saveFinalizedTransfers({ block: { ...block, isFinalized: true }, transfers }, prices);
-      this.emitTransferIn(wallets[index], transfers);
+      this.emitTransferEvents(wallets[index], transfers);
     }
   }
 
-  private emitTransferIn(wallet: WalletForArgon, transfers: IWalletBalanceTransfer[]): void {
+  private emitTransferEvents(wallet: WalletForArgon, transfers: IWalletBalanceTransfer[]): void {
+    this.events.emit('transfers:updated', wallet);
+    if (!this.deferredLoading.isSettled) this.loadEvents['transfers:updated'].push([wallet]);
     if (!transfers.some(transfer => transfer.isInbound)) return;
 
     this.events.emit('transfer-in', wallet);

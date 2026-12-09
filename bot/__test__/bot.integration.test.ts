@@ -8,14 +8,14 @@ import Path from 'node:path';
 import Bot from '../src/Bot.ts';
 import { BlockSync } from '../src/BlockSync.ts';
 import {
-  BidAmountAdjustmentType,
-  BidAmountFormulaType,
   type IBiddingRules,
+  BiddingCalculator,
+  BiddingCalculatorData,
   JsonExt,
+  MainchainClients,
+  Mining,
   MINING_BID_PROXY_FEE_FLOAT,
   MicronotPriceChangeType,
-  SeatGoalInterval,
-  SeatGoalType,
   TxSubmitter,
   TxSigner,
 } from '@argonprotocol/apps-core';
@@ -57,22 +57,7 @@ it.skipIf(skipE2E)(
       argonotPriceChangeType: MicronotPriceChangeType.Between,
       argonotPriceChangePctMin: 0,
       argonotPriceChangePctMax: 0,
-      startingBidFormulaType: BidAmountFormulaType.Custom,
-      startingBidAdjustmentType: BidAmountAdjustmentType.Absolute,
-      startingBidCustom: 10_000n,
-      startingBidAdjustAbsolute: 0n,
-      startingBidAdjustRelative: 0,
-      rebiddingDelay: 0,
-      rebiddingIncrementBy: 10_000n,
-      maximumBidFormulaType: BidAmountFormulaType.Custom,
-      maximumBidAdjustmentType: BidAmountAdjustmentType.Relative,
-      maximumBidCustom: 1_000_000n,
-      maximumBidAdjustAbsolute: 0n,
-      maximumBidAdjustRelative: 0,
-      seatGoalType: SeatGoalType.Max,
-      seatGoalCount: 10,
-      seatGoalPercent: 0,
-      seatGoalInterval: SeatGoalInterval.Frame,
+      minimumTenDayReturnPct: 50,
       initialMicrogonRequirement: 0n,
       initialMicronotRequirement: 0n,
     };
@@ -128,24 +113,35 @@ it.skipIf(skipE2E)(
 
     await expect(bot.start()).resolves.toBeUndefined();
     await waitFor(30e3, 'initial active bidder', () => bot.autobidder.currentBidder);
+    const auctionSeatCount = bot.autobidder.currentBidder!.currentAuctionSeatCount!;
+    const initialMaximum = bot.autobidder.currentBidder!.options.maxBid;
+    expect(initialMaximum).toBeGreaterThan(0n);
     const updatedBiddingRules: IBiddingRules = {
       ...biddingRules,
-      maximumBidCustom: 500_000n,
-      rebiddingDelay: 3,
-      rebiddingIncrementBy: 20_000n,
+      minimumTenDayReturnPct: 100,
     };
     await fs.promises.writeFile(biddingRulesPath, JsonExt.stringify(updatedBiddingRules));
     await waitFor(30e3, 'updated active bidder', () => {
       const updatedBidder = bot.autobidder.currentBidder;
-      if (!updatedBidder || updatedBidder.options.maxBid !== 500_000n) return;
+      if (!updatedBidder || updatedBidder.options.maxBid >= initialMaximum) return;
       expect(updatedBidder.options).toMatchObject({
-        maxBid: 500_000n,
-        bidDelay: 3,
-        bidIncrement: 20_000n,
+        minBid: 0n,
+        maxBid: expect.any(BigInt),
       });
       return updatedBidder;
     });
-    const status = await bot.state();
+    // Startup can land after admission closes; allow the next complete auction.
+    const status = await waitFor(120e3, 'published standing bids', async () => {
+      const state = await bot.state();
+      if (state.winningBids.some(bid => bid.subAccountIndex !== undefined)) return state;
+    });
+    const publishedState = JsonExt.parse<typeof status>(JsonExt.stringify(status));
+    const bidSnapshot = await client.at(await client.rpc.chain.getBlockHash(status.botLastActiveBlockNumber));
+    for (const bid of publishedState.winningBids.filter(bid => bid.subAccountIndex !== undefined)) {
+      const standing = await bidSnapshot.query.miningSlot.standingBids(bid.address);
+      expect(bid.maxMicrogonsPerSeat).toBe(standing?.max ?? bid.microgonsPerSeat);
+      expect(bid.maxMicrogonsPerSeat).toBeGreaterThanOrEqual(bid.fundedMaxMicrogonsPerSeat!);
+    }
     console.log('BotState', status);
     let firstCohortActivationFrameId: number | undefined = undefined;
 
@@ -213,8 +209,14 @@ it.skipIf(skipE2E)(
     expect(cohort1Bids).toBeTruthy();
     console.log(`Cohort ${firstCohortActivationFrameId} BidsFile`, cohort1Bids);
     expect(cohort1Bids?.micronotsStakedPerSeat).toBeGreaterThanOrEqual(10000);
-    expect(cohort1Bids?.seatCountWon).toBe(10);
-    expect(cohort1Bids?.microgonsBidTotal).toBeGreaterThanOrEqual(10_000n * 10n);
+    expect(cohort1Bids?.seatCountWon).toBe(auctionSeatCount);
+    const projectionClients = new MainchainClients(clientAddress);
+    runOnTeardown(() => projectionClients.disconnect());
+    const projectionData = new BiddingCalculatorData(new Mining(projectionClients), bot.miningFrames);
+    await projectionData.load(cohort1BiddingFrameId);
+    const projection = new BiddingCalculator(projectionData, biddingRules);
+    // Already submitted commitments retain their original threshold; the new target governs later bids.
+    expect(projection.calculateTenDayYield(cohort1Bids.microgonsBidTotal / BigInt(cohort1Bids.seatCountWon))).toBeGreaterThanOrEqual(50);
     expect(cohort1Bids?.argonotPriceAtBid).toBeGreaterThan(0n);
 
     const cohortActivationFrameIds = new Set<number>();

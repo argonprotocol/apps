@@ -1,7 +1,8 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { once } from 'node:events';
 import { WebSocketServer } from 'ws';
 import { Metadata, TypeRegistry } from '@polkadot/types';
+import type { HexString } from '@polkadot/util/types';
 import { getBundledMetadata, toHistoricalEvent } from '@argonprotocol/runtime-client';
 import { getMainchainClient } from '../src/MainchainRpcProvider.ts';
 // Unmodified runtime descriptors from the published 1.4.12 and 1.4.13 SDK source maps.
@@ -11,22 +12,41 @@ import runtime159 from '../../runtime-client/__test__/fixtures/runtime-159.json'
 const mainnetGenesis = '0xee11bf2ff8838fcb0832c09085c5319a08ba6111c225ecd899fe659872d9d45d';
 const testnetGenesis = '0x66dc4e5ff85faddb0311b768eb73a58d9a00c65f06056ffaa370a1b1354d7411';
 
+const originalMetadata = vi.hoisted(() => ({ bySpec: {} as Record<number, HexString> }));
+
+vi.mock('../../runtime-client/src/RuntimeMetadata.generated.ts', async importOriginal => {
+  const { compressedRuntimeMetadata } = await importOriginal<{ compressedRuntimeMetadata: string }>();
+  const { deflateSync, inflateSync } = await import('node:zlib');
+  const bundle = JSON.parse(inflateSync(Buffer.from(compressedRuntimeMetadata, 'base64')).toString()) as {
+    genesisHashes: string[];
+    metadataBySpecVersion: Record<number, HexString>;
+  };
+  originalMetadata.bySpec = bundle.metadataBySpecVersion;
+  // Keep the node's published schemas intact while shipping an older schema under its current spec.
+  return {
+    compressedRuntimeMetadata: deflateSync(
+      Buffer.from(
+        JSON.stringify({
+          ...bundle,
+          metadataBySpecVersion: { ...originalMetadata.bySpec, 159: originalMetadata.bySpec[158] },
+        }),
+      ),
+    ).toString('base64'),
+  };
+});
+
 it.each([
   { network: 'mainnet', genesis: mainnetGenesis, bundled: true },
   { network: 'testnet', genesis: testnetGenesis, bundled: false },
   { network: 'unknown', genesis: `0x${'99'.repeat(32)}`, bundled: false },
-])('decodes upgrade-block events on $network without changing live decoding', async ({ genesis, bundled }) => {
-  const metadata = getBundledMetadata();
+])('decodes current and upgrade-block events on $network with a stale current bundle', async ({ genesis, bundled }) => {
+  const metadata = originalMetadata.bySpec;
+  expect(getBundledMetadata()[`${mainnetGenesis}-159`]).toBe(metadata[158]);
   const registries = new Map<number, TypeRegistry>();
   const encodedEvents = new Map<number, string>();
   for (const specVersion of [158, 159]) {
     const registry = new TypeRegistry();
-    registry.setMetadata(
-      new Metadata(registry, metadata[`${mainnetGenesis}-${specVersion}`]),
-      undefined,
-      undefined,
-      true,
-    );
+    registry.setMetadata(new Metadata(registry, metadata[specVersion]), undefined, undefined, true);
     registries.set(specVersion, registry);
     const pallet = registry.metadata.pallets.find(pallet => pallet.name.eq('BitcoinLocks'))!;
     const variant = registry.lookup
@@ -44,7 +64,10 @@ it.each([
   const preUpgradeHash = `0x${'09'.repeat(32)}`;
   const upgradeHeader = registries.get(158)!.createType('Header', { number: 10, parentHash: preUpgradeHash });
   const nextHeader = registries.get(159)!.createType('Header', { number: 11, parentHash: upgradeHeader.hash });
-  let metadataUnavailable = bundled;
+  const followingHeader = registries.get(159)!.createType('Header', { number: 12, parentHash: nextHeader.hash });
+  let metadataUnavailable = true;
+  let currentMetadataUnavailable = false;
+  const metadataRequests = { current: 0, historical: 0 };
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
   const address = server.address();
@@ -62,7 +85,9 @@ it.each([
           result = Number(params[0]) === 0 ? genesis : nextHeader.hash.toHex();
           break;
         case 'chain_getHeader':
-          result = params[0] === upgradeHeader.hash.toHex() ? upgradeHeader.toJSON() : nextHeader.toJSON();
+          if (params[0] === upgradeHeader.hash.toHex()) result = upgradeHeader.toJSON();
+          else if (params[0] === followingHeader.hash.toHex()) result = followingHeader.toJSON();
+          else result = nextHeader.toJSON();
           break;
         case 'state_getRuntimeVersion':
           // An upgrade block's post-state is 159; its parent executed it with 158.
@@ -93,17 +118,24 @@ it.each([
           };
           break;
         case 'state_getMetadata':
-          if (metadataUnavailable) {
+          if (params[0] === undefined) metadataRequests.current++;
+          else metadataRequests.historical++;
+          if (currentMetadataUnavailable || (metadataUnavailable && params[0] !== undefined)) {
             socket.send(
               JSON.stringify({
                 jsonrpc: '2.0',
                 id,
-                error: { code: -32000, message: 'Historical metadata unavailable' },
+                error: {
+                  code: -32000,
+                  message: currentMetadataUnavailable
+                    ? 'Current metadata unavailable'
+                    : 'Historical metadata unavailable',
+                },
               }),
             );
             return;
           }
-          result = metadata[`${mainnetGenesis}-${params[0] === preUpgradeHash ? 158 : 159}`];
+          result = metadata[params[0] === preUpgradeHash ? 158 : 159];
           break;
         case 'state_getStorage':
           result = encodedEvents.get(params[1] === upgradeHeader.hash.toHex() ? 158 : 159);
@@ -138,6 +170,7 @@ it.each([
   try {
     const client = await getMainchainClient(`ws://127.0.0.1:${address.port}`);
     clients.push(client);
+    const startupMetadataRequests = metadataRequests.current;
     metadataUnavailable = true;
     if (!bundled) {
       await expect(client.at(upgradeHeader.hash)).rejects.toThrow('Historical metadata unavailable');
@@ -162,15 +195,28 @@ it.each([
       method: 'BitcoinUtxoCosignRequested',
       data: { lockId: 4, vaultId: 3, releaseNumber: 2 },
     });
+    const following = await client.at(followingHeader.hash);
+    expect(toHistoricalEvent((await following.query.system.events())[0].event)?.data).toEqual({
+      lockId: 4,
+      vaultId: 3,
+      releaseNumber: 2,
+    });
+    expect(metadataRequests.current).toBe(startupMetadataRequests);
     if (bundled) {
       const clone = client.clone();
       clients.push(clone);
       await clone.isReadyOrError;
+      expect(toHistoricalEvent((await clone.query.system.events())[0].event)?.data).toEqual({
+        lockId: 4,
+        vaultId: 3,
+        releaseNumber: 2,
+      });
       const cloned = await clone.at(upgradeHeader.hash);
       expect(toHistoricalEvent((await cloned.query.system.events())[0].event)?.data).toEqual({
         utxoId: 4,
         vaultId: 3,
       });
+      expect(metadataRequests.current).toBe(startupMetadataRequests);
       const restarted = await getMainchainClient(`ws://127.0.0.1:${address.port}`);
       clients.push(restarted);
       const afterRestart = await restarted.at(upgradeHeader.hash);
@@ -179,6 +225,19 @@ it.each([
         vaultId: 3,
       });
     }
+    expect(metadataRequests.current).toBe(bundled ? 2 : 1);
+
+    currentMetadataUnavailable = true;
+    await expect(getMainchainClient(`ws://127.0.0.1:${address.port}`)).rejects.toThrow('Current metadata unavailable');
+    currentMetadataUnavailable = false;
+    const retried = await getMainchainClient(`ws://127.0.0.1:${address.port}`);
+    clients.push(retried);
+    expect(toHistoricalEvent((await retried.query.system.events())[0].event)?.data).toEqual({
+      lockId: 4,
+      vaultId: 3,
+      releaseNumber: 2,
+    });
+    expect(metadataRequests.current).toBe(bundled ? 4 : 3);
   } finally {
     await Promise.all(clients.map(client => client.disconnect()));
     for (const socket of server.clients) socket.terminate();

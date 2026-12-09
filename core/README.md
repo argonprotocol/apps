@@ -38,27 +38,21 @@ await this.accountset.registerKeys(localRpcUrl);
 
 `BidPool.ts` - monitor mining bid pools
 
-`CohortBidder.ts` - create a bidding bot
+`RangeCohortBidder.ts` - submit opening bids and commit/reveal maximum bids
 
 ```typescript
-import { CohortBidder } from '@argonprotocol/mainchain';
+import { RangeCohortBidder } from '@argonprotocol/apps-core';
 
-// on new bidding
 const subaccounts = await accountset.getAvailableMinerAccounts(5);
-const cohortBidder = new CohortBidder(accountset, cohortFrameId, subaccounts, {
+const cohortBidder = new RangeCohortBidder(accountset, miningFrames, cohortFrameId, subaccounts, {
   maxSeats: 5,
-  // a budget not to exceed
-  maxBudget: 100_000_000,
-  // only spend max 1 argon per seat
-  maxBid: 1_000_000,
-  // start bidding at 0.5 argons
-  minBid: 500_000,
-  // increment by 0.01 argons each bid
-  bidIncrement: 10_000,
-  // wait 10 minutes between bids
-  bidDelay: 10,
+  maxBid: 1_000_000n,
+  minBid: 500_000n,
 });
+await cohortBidder.start();
 ```
+
+The connected runtime and auction frame must support range bidding.
 
 `MiningBids.ts` - subscribe to the next bidding cohorts
 

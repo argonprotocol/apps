@@ -51,4 +51,12 @@ Minor behavior-only changes do not require these checks.
 
 `yarn storybook:test` renders every story in headless Chromium and executes the interactions needed to expose its visual state. When `STORYBOOK_SCREENSHOT_DIR` is set, the same run also captures each story after its interactions complete. The Storybook testing widget runs the same story interactions and marks stories that fail to render in the sidebar. Generated output belongs in `storybook-static` or the CI artifact directories, which are not committed.
 
+Browser behavior tests use `*.browser.test.ts` files in the separate `storybook-integration` Vitest project:
+
+```sh
+yarn storybook:test:integration
+```
+
+These tests drive production components through Playwright using local Storybook or Vite fixtures. They keep behavior assertions outside story `play` functions. The Storybook workflow runs them against the pull request using its Chromium installation, and failures fail the check. The regular Test workflow excludes both Storybook projects and does not install a browser.
+
 The pre-commit typecheck includes Storybook configuration, fixtures, and stories. CI reports rendering, interaction, and visual differences informationally while the catalog is stabilized. Pull-request jobs capture the base and proposed states in the same run, then upload a self-contained HTML report as an artifact. These checks do not attempt to infer whether a UI change should have added a new story and do not fail solely because screenshots changed.

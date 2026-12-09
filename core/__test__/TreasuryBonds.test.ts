@@ -130,15 +130,10 @@ describe('TreasuryBonds', () => {
       const metadata = Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${spec}`))![1];
       runtimeRegistry.setMetadata(new Metadata(runtimeRegistry, metadata));
     }
-    let totals: Codec;
-    if (spec === 160) {
-      totals = runtimeRegistry.createType('ArgonPrimitivesTreasuryPositionQuantities', { stakes: 325, bonds: 800 });
-    } else {
-      totals = runtimeRegistry.createType('ArgonPrimitivesTreasuryNetworkPositionQuantities', {
-        accountQuantities: { stakes: 325, bonds: 800 },
-        vaultSecuritizedSatoshis: 100_000,
-      });
-    }
+    const totals = runtimeRegistry.createType('ArgonPrimitivesTreasuryNetworkPositionQuantities', {
+      accountQuantities: { stakes: 325, bonds: 800 },
+      vaultSecuritizedSatoshis: 100_000,
+    });
     const client = runtimeClient({ query: { treasuryPositions: { networkTotals: async () => totals } } });
     const totalActiveBonds = await TreasuryBonds.getActiveArgonotBonds(client as any);
 

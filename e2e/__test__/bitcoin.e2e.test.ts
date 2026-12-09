@@ -1,16 +1,109 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { backup, DatabaseSync } from 'node:sqlite';
 import Path from 'node:path';
-import { createArgonClient, SATOSHIS_PER_BITCOIN } from '@argonprotocol/apps-core';
+import { BitcoinLock, createArgonClient, SATOSHIS_PER_BITCOIN } from '@argonprotocol/apps-core';
 import { getClient, Keyring } from '@argonprotocol/mainchain';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { resolveReadonlyAccount, writeReadonlyWallet } from '../../scripts/troubleshootAccount.ts';
 import { sudoSubmitAndFinalize } from '../../core/__test__/helpers/mainchain.ts';
 import { sudoFundWallet } from '../../core/__test__/helpers/sudoFundWallet.ts';
 import { FlowSession } from '../FlowSession.ts';
+import bitcoinFundLockExact from '../flows/operations/Bitcoin.op.fundLockExact.ts';
+import type { IBitcoinFlowContext } from '../flows/contexts/bitcoinContext.ts';
+import type { E2ECommandArgs, IE2EFlowRuntime } from '../flows/types.ts';
+import type { IAppQueryFn, IAppQueryRefs } from '../flows/types/srcVue.ts';
+import { createTestDb } from 'src-vue/__test__/helpers/db.ts';
+import { createCurrentLock, createStore } from 'src-vue/__test__/helpers/bitcoin.ts';
+import { BitcoinLockStatus } from 'src-vue/lib/db/BitcoinLocksTable.ts';
 
 const skipE2E = Boolean(JSON.parse(process.env.SKIP_E2E ?? '0'));
 describe.skipIf(skipE2E).sequential('Bitcoin Operation Flows', () => {
+  it('waits for all exact funding to be accepted instead of completing from a Bitcoin preview', async () => {
+    const db = await createTestDb();
+    onTestFinished(async () => {
+      vi.restoreAllMocks();
+      await db.close();
+    });
+    const bitcoinLocks = createStore({ db });
+    // The app-query bridge supplies loaded stores; startup is outside this readiness decision.
+    vi.spyOn(bitcoinLocks, 'load').mockResolvedValue();
+    const currentLock = new BitcoinLock(
+      createCurrentLock({ securitizedSatoshis: 2_000_000n, fundedSatoshis: 0n, fundingUtxos: [] }),
+    );
+    const pending = await db.bitcoinLocksTable.insertPending({
+      uuid: 'exact-funding',
+      status: BitcoinLockStatus.LockIsProcessingOnArgon,
+      securitizedSatoshis: 2_000_000n,
+      vaultId: currentLock.vaultId,
+      cosignVersion: 'v1',
+      network: 'regtest',
+      hdPath: "m/84'/0'/0'/0/0",
+    });
+    const lock = await db.bitcoinLocksTable.finalizePending({ uuid: pending.uuid, lock: currentLock });
+    bitcoinLocks.data.locksByLockId[currentLock.lockId] = lock;
+
+    let channelState = 'ReadyForBitcoin';
+    const refs = { bitcoinLocks } as IAppQueryRefs;
+    const flow = {
+      queryApp: async (fn: IAppQueryFn<unknown, E2ECommandArgs>, options?: { args?: E2ECommandArgs }) =>
+        await fn(refs, options?.args ?? {}),
+      isVisible: async () => ({ ok: true, exists: true, visible: true, enabled: true, clickable: true }),
+      getAttribute: async () => channelState,
+    } as unknown as IE2EFlowRuntime;
+    const funding = {
+      lockUuid: lock.uuid,
+      address: 'synthetic-funding-address',
+      amountSatoshis: 2_000_000n,
+    };
+    const context: IBitcoinFlowContext = {
+      flow,
+      flowName: 'exact funding regression',
+      input: {},
+      state: { lockFundingDetails: funding },
+    };
+    expect((await bitcoinFundLockExact.inspect(context)).state).toBe('runnable');
+
+    const outputs = [
+      { txid: `0x${'11'.repeat(32)}`, vout: 0, satoshis: 666_666n },
+      { txid: `0x${'22'.repeat(32)}`, vout: 1, satoshis: 1_333_334n },
+    ];
+    for (const output of outputs) {
+      await bitcoinLocks.utxoTracking.upsertUtxoRecord(lock, output, {
+        minimumSatoshis: 100n,
+        mempoolObservation: {
+          ...output,
+          isConfirmed: true,
+          confirmations: 8,
+          transactionBlockHeight: 144,
+          transactionBlockTime: 1,
+          argonBitcoinHeight: 138,
+        },
+      });
+    }
+    channelState = 'ProcessingOnBitcoin';
+    expect(bitcoinLocks.utxoTracking.getObservedFundingUtxos(lock)).toHaveLength(2);
+    expect(lock.fundingUtxoIds).toEqual([]);
+    expect((await bitcoinFundLockExact.inspect(context)).state).toBe('processing');
+
+    currentLock.fundedSatoshis = outputs[0].satoshis;
+    currentLock.fundingUtxos = [{ utxoRef: outputs[0], satoshis: outputs[0].satoshis }];
+    await bitcoinLocks.utxoTracking.syncFundingUtxos(lock, currentLock);
+    channelState = 'Funded';
+    expect((await bitcoinFundLockExact.inspect(context)).state).toBe('processing');
+
+    currentLock.fundedSatoshis = 2_000_000n;
+    currentLock.fundingUtxos = outputs.map(output => ({ utxoRef: output, satoshis: output.satoshis }));
+    await bitcoinLocks.utxoTracking.syncFundingUtxos(lock, currentLock);
+    channelState = 'ProcessingOnBitcoin';
+    expect((await bitcoinFundLockExact.inspect(context)).state).toBe('complete');
+    expect(await db.bitcoinLocksTable.getByLockId(currentLock.lockId)).toMatchObject({
+      status: BitcoinLockStatus.LockFunded,
+      fundedSatoshis: 2_000_000n,
+      fundingUtxoIds: lock.fundingUtxoIds,
+    });
+    expect(bitcoinLocks.utxoTracking.getFundingUtxos(lock)).toHaveLength(2);
+  });
+
   describe.sequential('Bitcoin Liquid lifecycle and read-only recovery', () => {
     let session: FlowSession | undefined;
     let lifecycleCompleted = false;

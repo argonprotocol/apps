@@ -357,6 +357,10 @@ export class AppSession {
         if (useDevUpstream) {
           devUpstreamDir = isolatedDataEnv.ARGON_DEV_UPSTREAM_DIR;
           if (!devUpstreamDir) throw new Error('[E2E] Dev upstream requires an isolated data directory.');
+          // Docker's automatic ports can be unavailable on the host; keep host-selected ports across both launches.
+          for (const portName of ['UPSTREAM_ROUTER_PORT', 'UPSTREAM_BOT_PORT', 'UPSTREAM_GATEWAY_PORT']) {
+            tauriEnv[portName] = String(await chooseAvailablePort(tauriEnv[portName], '0.0.0.0'));
+          }
           await ensureDevGatewayCerts({ appInstance: appInstanceName, network: 'dev-docker', env: tauriEnv });
           await restartDevUpstreamWorker({
             archiveUrl: testNetwork.archiveUrl,

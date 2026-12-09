@@ -103,18 +103,16 @@ it('publishes current vaults before statistics and preserves them through failur
 });
 
 it('preserves newer reward settings through stale reads, failure and retry', async () => {
-  const registry = new TypeRegistry();
-  const metadata = new Metadata(
-    registry,
-    Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-160'))![1],
-  );
-  registry.setMetadata(metadata);
+  const registry = getOfflineRegistry();
+  const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
   let factor = 5;
   let blockNumber = 100;
+  let argonotFactor = 20;
   let unavailable = false;
   let pendingRead: Promise<Percent> | undefined;
   const treasury = {
     currentFrameVaultCapital: async () => null,
+    argonotParticipationFactor: async () => registry.createType('Percent', argonotFactor),
     upstreamParticipationFactor: async () => {
       if (unavailable) throw new Error('configuration temporarily unavailable');
       return pendingRead ?? registry.createType('Percent', factor);
@@ -129,8 +127,11 @@ it('preserves newer reward settings through stale reads, failure and retry', asy
   vaults.currentState = shallowReactive(vaults.currentState);
   const visiblePercent = computed(() => vaults.currentState.upstreamParticipationFactor?.times(100).toNumber());
 
+  const visibleArgonotFactor = computed(() => vaults.currentState.argonotParticipationFactor?.toNumber());
+
   await vaults.updateRewardConfig(client);
   expect(visiblePercent.value).toBe(5);
+  expect(visibleArgonotFactor.value).toBe(0.2);
 
   const delayed = createDeferred<Percent>();
   pendingRead = delayed.promise;
@@ -142,15 +143,21 @@ it('preserves newer reward settings through stale reads, failure and retry', asy
       event: {
         section: 'treasury',
         method: 'RewardEconomicsConfigured',
-        data: { targetBitcoinPercent: new BigNumber(0.15), upstreamParticipationFactor: new BigNumber(0) },
+        data: {
+          targetBitcoinPercent: new BigNumber(0.15),
+          upstreamParticipationFactor: new BigNumber(0),
+          argonotParticipationFactor: new BigNumber(0),
+        },
       },
     },
   ];
   vaults.applyRewardEconomics({ blockNumber: 101 }, events);
   expect(visiblePercent.value).toBe(0);
+  expect(visibleArgonotFactor.value).toBe(0);
   delayed.resolve(registry.createType('Percent', 5));
   await reading;
   expect(visiblePercent.value).toBe(0);
+  expect(visibleArgonotFactor.value).toBe(0);
 
   vi.useFakeTimers();
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -159,18 +166,80 @@ it('preserves newer reward settings through stale reads, failure and retry', asy
     unavailable = true;
     await vaults.updateRewardConfig(client);
     expect(visiblePercent.value).toBe(0);
+    expect(visibleArgonotFactor.value).toBe(0);
 
     unavailable = false;
     factor = 25;
+    argonotFactor = 40;
     blockNumber = 102;
     await vi.advanceTimersByTimeAsync(5_000);
     expect(visiblePercent.value).toBe(25);
+    expect(visibleArgonotFactor.value).toBe(0.4);
     vaults.applyRewardEconomics({ blockNumber: 101 }, events);
     expect(visiblePercent.value).toBe(25);
+    expect(visibleArgonotFactor.value).toBe(0.4);
   } finally {
     warning.mockRestore();
     vi.useRealTimers();
   }
+});
+
+it('waits for finalized Argonot query support after a metadata upgrade', async () => {
+  const deployedRegistry = new TypeRegistry();
+  deployedRegistry.setMetadata(
+    new Metadata(deployedRegistry, Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-160'))![1]),
+  );
+  const [deployed, candidate] = [deployedRegistry, getOfflineRegistry()].map((registry, index) => {
+    const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
+    return runtimeClient({
+      registry,
+      consts: decorateConstants(registry, metadata.asLatest, metadata.version),
+      query: {
+        treasury: {
+          currentFrameVaultCapital: async () => registry.createType('Option<PalletTreasuryFrameVaultCapital>', null),
+          upstreamParticipationFactor: async () => registry.createType('Percent', 5),
+          ...(index === 1 ? { argonotParticipationFactor: async () => registry.createType('Percent', 20) } : {}),
+        },
+        system: { number: async () => 100 + index },
+      },
+    }) as unknown as ArgonCurrentQueryClient;
+  });
+  const events = createTypedEventEmitter();
+  const finalized = createTypedEventEmitter();
+  let snapshot = deployed;
+  let finalizedReads = 0;
+  const vaults = new Vaults(
+    'mainnet',
+    {} as any,
+    {
+      blockWatch: {
+        isLoaded: { promise: Promise.resolve() },
+        events: finalized,
+        getFinalizedApi: async () => {
+          finalizedReads += 1;
+          return snapshot;
+        },
+      },
+    } as any,
+    { events } as any,
+  );
+  vaults.currentState = shallowReactive(vaults.currentState);
+  const visibleFactor = computed(() => vaults.currentState.argonotParticipationFactor?.toNumber());
+  const visibleTarget = computed(() => vaults.currentState.argonotSecuritizationRewardRatio);
+  await vaults.updateRewardConfig(deployed);
+  expect(visibleTarget.value).toBe(0);
+
+  const live = { ...candidate, at: async () => candidate } as ArgonCurrentQueryClient;
+  events.emit('runtime-ready', live);
+  finalized.emit('finalized', []);
+  await vi.waitFor(() => expect(finalizedReads).toBe(1));
+  expect(visibleTarget.value).toBe(0);
+  expect(visibleFactor.value).toBeUndefined();
+
+  snapshot = candidate;
+  finalized.emit('finalized', []);
+  await vi.waitFor(() => expect(visibleFactor.value).toBe(0.2));
+  expect(visibleTarget.value).toBe(2);
 });
 
 it('times out current-state loading and ignores a late response after a successful retry', async () => {

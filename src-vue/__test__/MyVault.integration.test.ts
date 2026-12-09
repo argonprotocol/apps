@@ -128,6 +128,9 @@ describe.skipIf(skipE2E).sequential('Your Vault tests', {}, () => {
         miningFrames,
         globalCouncil,
         mintingAuthorities,
+        () => {
+          throw new Error('Flexible-asset reads are not used by this fixture.');
+        },
       );
       vi.spyOn(myVault.vaults, 'load').mockImplementation(async () => {});
       vi.spyOn(myVault.vaults, 'updateRevenue').mockImplementation(async () => {
@@ -172,6 +175,9 @@ describe.skipIf(skipE2E).sequential('Your Vault tests', {}, () => {
         miningFrames,
         globalCouncil,
         mintingAuthorities,
+        () => {
+          throw new Error('Flexible-asset reads are not used by this fixture.');
+        },
       );
       bitcoinLockCreate = new BitcoinLockCreate(
         bitcoinLocks,

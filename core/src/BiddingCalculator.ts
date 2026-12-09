@@ -1,43 +1,18 @@
 import BigNumber from 'bignumber.js';
 import BiddingCalculatorData from './BiddingCalculatorData.js';
-import { bigIntAbs, bigIntCeil, bigIntMax, bigIntMin, bigNumberToBigInt } from './utils.js';
-import { BidAmountAdjustmentType, BidAmountFormulaType, type IBiddingRules } from './interfaces/IBiddingRules.js';
+import { annualizeCompoundedReturn } from './FinancialReturns.js';
+import { bigIntAbs, bigIntCeil, bigIntMax, bigNumberToBigInt } from './utils.js';
+import { type IBiddingRules } from './interfaces/IBiddingRules.js';
 import { MICROGONS_PER_ARGON } from '@argonprotocol/mainchain';
 
 const MICRONOTS_PER_ARGONOT = MICROGONS_PER_ARGON;
-
-interface IBidDetails {
-  formulaType: BidAmountFormulaType;
-  adjustmentType: BidAmountAdjustmentType;
-  adjustAbsolute: bigint;
-  adjustRelative: number;
-  custom: bigint;
-}
-
-type IBidType = 'starting' | 'maximum';
-type IGrowthType = 'slow' | 'medium' | 'fast';
 
 export default class BiddingCalculator {
   public data: BiddingCalculatorData;
   public biddingRules: IBiddingRules;
 
-  public startingBidAmount!: bigint;
-  public startingBidAmountAtPivot: null | bigint = null;
-  public startingBidAmountFromMaximumBid: null | bigint = null;
-  public startingBidAmountFromExpectedGrowth: null | bigint = null;
-  public startingBidAtSlowGrowthAPY!: number;
-  public startingBidAtFastGrowthAPY!: number;
-
   public maximumBidAmount!: bigint;
-  public maximumBidAmountAtPivot: null | bigint = null;
-  public maximumBidAmountFromStartingBid: null | bigint = null;
-  public maximumBidAmountFromExpectedGrowth: null | bigint = null;
-  public maximumBidAtSlowGrowthAPY!: number;
-  public maximumBidAtFastGrowthAPY!: number;
-
-  public averageAPY!: number;
-
-  public pivotPoint: null | 'ExpectedGrowth' | 'StartingBid' | 'MaximumBid' = null;
+  public maximumBidAPY!: number;
 
   private readonly onLoadSubscribers = new Set<() => void>();
   private hasCalculatedBidAmounts = false;
@@ -106,48 +81,72 @@ export default class BiddingCalculator {
     }
   }
 
-  public get startingBidAmountOverride(): bigint | null {
-    if (this.startingBidAmountFromMaximumBid !== null || this.startingBidAmountFromExpectedGrowth !== null) {
-      return bigIntMin(this.startingBidAmountFromMaximumBid, this.startingBidAmountFromExpectedGrowth);
-    }
-    return null;
+  public get expectedGrowthRewards(): bigint {
+    return this.calculateRewardsThisSeat(
+      this.biddingRules.argonCirculationGrowthPctMin,
+      this.biddingRules.argonotPriceChangePctMin,
+    );
   }
 
-  public get maximumBidAmountOverride(): bigint | null {
-    if (this.maximumBidAmountFromStartingBid !== null || this.maximumBidAmountFromExpectedGrowth !== null) {
-      return bigIntMax(this.maximumBidAmountFromStartingBid, this.maximumBidAmountFromExpectedGrowth);
-    }
-    return null;
+  public createEditableRules(): IBiddingRules {
+    this.calculateBidAmounts();
+    const rules = { ...this.biddingRules };
+
+    // Save the same expected rates used by both the desktop preview and the bot.
+    rules.argonCirculationGrowthPctMax = rules.argonCirculationGrowthPctMin;
+    rules.argonotPriceChangePctMax = rules.argonotPriceChangePctMin;
+    return rules;
   }
 
-  public get slowGrowthRewards(): bigint {
-    return this.calculateMinimumRewardsThisSeat();
+  public get rewardProjection() {
+    const baseMicrogons = this.data.microgonsToMineThisSeat;
+    const baseMicronots = this.data.micronotsToMineThisSeat;
+    const mintedMicrogons = this.calculateMicrogonsToMintThisSeat(this.biddingRules.argonCirculationGrowthPctMin);
+    const argonotValueMicrogons = this.micronotMinedAsMicrogonValue(this.biddingRules.argonotPriceChangePctMin);
+    const circulationRate = this.convertAnnualToTenDayRate(this.biddingRules.argonCirculationGrowthPctMin);
+    return {
+      baseMicrogons,
+      baseMicronots,
+      mintedMicrogons,
+      argonotValueMicrogons,
+      totalMicrogons: baseMicrogons + mintedMicrogons + argonotValueMicrogons,
+      projectedCirculationMicrogons: bigNumberToBigInt(
+        BigNumber(this.data.microgonsInCirculation).multipliedBy(1 + circulationRate / 100),
+      ),
+      projectedArgonotPriceMicrogons: this.projectArgonotPrice(this.biddingRules.argonotPriceChangePctMin),
+    };
   }
 
-  public get fastGrowthRewards(): bigint {
-    return this.calculateOptimisticRewardsThisSeat();
+  public projectArgonotPrice(annualChangePct: number): bigint {
+    const termRate = this.convertAnnualToTenDayRate(annualChangePct);
+    return bigNumberToBigInt(BigNumber(this.data.microgonExchangeRateTo.ARGNOT).multipliedBy(1 + termRate / 100));
   }
 
-  public runProjections(
-    rules: IBiddingRules,
-    bidType: IBidType,
-    useSeatGoalCount: boolean = false,
-  ): {
+  public annualArgonotPriceChange(projectedPriceMicrogons: bigint): number | undefined {
+    const currentPrice = this.data.microgonExchangeRateTo.ARGNOT;
+    if (currentPrice <= 0n) return;
+    const ratio = BigNumber(projectedPriceMicrogons).dividedBy(currentPrice).toNumber();
+    const annualChange = (Math.pow(ratio, 365 / 10) - 1) * 100;
+    if (!Number.isFinite(annualChange) || (projectedPriceMicrogons > 0n && annualChange === -100)) return;
+    // The saved annual rate must reproduce the entered price to the smallest monetary unit.
+    if (bigIntAbs(this.projectArgonotPrice(annualChange) - projectedPriceMicrogons) > 1n) return;
+    return annualChange;
+  }
+
+  public runProjections(rules: IBiddingRules): {
     estimatedSeats: number;
     microgonRequirement: bigint;
     micronotRequirement: bigint;
     capitalCommitment: bigint;
   } {
-    const microgonsPerSeat = bidType === 'maximum' ? this.maximumBidAmount : this.startingBidAmount;
+    const microgonsPerSeat = this.maximumBidAmount;
     const micronotsPerSeat = this.data.currentMicronotsForBid;
 
-    let estimatedSeats = BigInt(this.data.getEpochSeatGoalCount(rules));
-    if (!useSeatGoalCount && rules.initialCapitalCommitment) {
-      const maxSeats = this.calculateMaximumSeats(rules.initialCapitalCommitment, microgonsPerSeat, micronotsPerSeat);
-      if (maxSeats > estimatedSeats) {
-        estimatedSeats = maxSeats;
-      }
-    }
+    // A new setup starts with the cost of one seat, independently of desktop alert preferences.
+    const estimatedSeats =
+      rules.initialCapitalCommitment === undefined
+        ? 1n
+        : this.calculateMaximumSeats(rules.initialCapitalCommitment, microgonsPerSeat, micronotsPerSeat);
 
     const microgonRequirement = bigIntCeil(estimatedSeats * microgonsPerSeat, 10_000n);
     const micronotRequirement = bigIntCeil(estimatedSeats * micronotsPerSeat, 10_000n);
@@ -183,118 +182,19 @@ export default class BiddingCalculator {
     this.biddingRules = biddingRules;
   }
 
-  public setPivotPoint(pivotPoint: null | 'ExpectedGrowth' | 'StartingBid' | 'MaximumBid') {
-    if (pivotPoint === 'ExpectedGrowth') {
-      this.startingBidAmountAtPivot ??= this.startingBidAmount;
-      this.maximumBidAmountAtPivot ??= this.maximumBidAmount;
-    }
-    this.pivotPoint = pivotPoint;
-  }
-
   public calculateBidAmounts() {
-    this.startingBidAmount = this.calculateBidAmount('starting');
-    this.maximumBidAmount = this.calculateBidAmount('maximum');
+    const allowedCost = BigNumber(this.expectedGrowthRewards)
+      .multipliedBy(100)
+      .dividedToIntegerBy(BigNumber(100).plus(this.biddingRules.minimumTenDayReturnPct));
+    const collateralLoss = this.calculateCostOfArgonotBidLossInMicrogons(this.biddingRules.argonotPriceChangePctMin);
+    const ceiling = allowedCost.minus(this.data.estimatedTransactionFee).minus(collateralLoss);
+    this.maximumBidAmount = this.roundBidAmount(bigNumberToBigInt(ceiling));
 
-    if (this.pivotPoint === 'StartingBid') {
-      if (this.startingBidAmount > this.maximumBidAmount) {
-        this.maximumBidAmountFromStartingBid = this.startingBidAmount;
-      } else {
-        this.maximumBidAmountFromStartingBid = null;
-      }
-    } else if (this.pivotPoint === 'MaximumBid') {
-      if (this.maximumBidAmount < this.startingBidAmount) {
-        this.startingBidAmountFromMaximumBid = this.maximumBidAmount;
-      } else {
-        this.startingBidAmountFromMaximumBid = null;
-      }
-    } else if (this.pivotPoint === 'ExpectedGrowth') {
-      if (this.startingBidAmountAtPivot !== this.startingBidAmount) {
-        this.startingBidAmountFromExpectedGrowth = this.startingBidAmountAtPivot;
-      } else {
-        this.startingBidAmountFromExpectedGrowth = null;
-      }
-      if (this.maximumBidAmountAtPivot !== this.maximumBidAmount) {
-        this.maximumBidAmountFromExpectedGrowth = this.maximumBidAmountAtPivot;
-      } else {
-        this.maximumBidAmountFromExpectedGrowth = null;
-      }
-    }
-
-    this.startingBidAtSlowGrowthAPY = this.calculateAPY('starting', 'slow');
-    this.startingBidAtFastGrowthAPY = this.calculateAPY('starting', 'fast');
-    this.maximumBidAtSlowGrowthAPY = this.calculateAPY('maximum', 'slow');
-    this.maximumBidAtFastGrowthAPY = this.calculateAPY('maximum', 'fast');
-
-    this.averageAPY =
-      (Math.min(this.startingBidAtSlowGrowthAPY, 999_999) +
-        Math.min(this.startingBidAtFastGrowthAPY, 999_999) +
-        Math.min(this.maximumBidAtSlowGrowthAPY, 999_999) +
-        Math.min(this.maximumBidAtFastGrowthAPY, 999_999)) /
-      4;
+    this.maximumBidAPY = this.calculateAPY();
   }
 
-  private calculateBidAmount(bidType: IBidType) {
-    const bidDetails = this.extractBidDetails(bidType);
-    const formulaPrice = this.calculateFormulaPrice(bidDetails);
-    return this.adjustFormulaPrice(formulaPrice, bidDetails);
-  }
-
-  public get breakevenBidAtSlowGrowth(): bigint {
-    const totalRewards = this.calculateMinimumRewardsThisSeat();
-    const costOfArgonotBidLossInMicrogons = this.calculateCostOfArgonotBidLossInMicrogons(
-      this.biddingRules.argonotPriceChangePctMin,
-    );
-    return bigIntMax(totalRewards - (this.data.estimatedTransactionFee + costOfArgonotBidLossInMicrogons), 0n);
-  }
-
-  public get breakevenBidAtFastGrowth(): bigint {
-    const optimisticRewards = this.calculateOptimisticRewardsThisSeat();
-    const costOfArgonotBidLossInMicrogons = this.calculateCostOfArgonotBidLossInMicrogons(
-      this.biddingRules.argonotPriceChangePctMax,
-    );
-    return bigIntMax(optimisticRewards - (this.data.estimatedTransactionFee + costOfArgonotBidLossInMicrogons), 0n);
-  }
-
-  public get breakevenBidAtMediumGrowth(): bigint {
-    return bigIntMax((this.breakevenBidAtFastGrowth + this.breakevenBidAtSlowGrowth) / 2n, 0n);
-  }
-
-  private calculateFormulaPrice(bidDetails: IBidDetails): bigint {
-    let price = 0n;
-
-    if (bidDetails.formulaType === BidAmountFormulaType.PreviousDayHigh) {
-      price = this.data.previousDayHighBid;
-    } else if (bidDetails.formulaType === BidAmountFormulaType.PreviousDayLow) {
-      price = this.data.previousDayLowBid;
-    } else if (bidDetails.formulaType === BidAmountFormulaType.PreviousDayMid) {
-      price = this.data.previousDayMidBid;
-    } else if (bidDetails.formulaType === BidAmountFormulaType.BreakevenAtSlowGrowth) {
-      price = this.breakevenBidAtSlowGrowth;
-    } else if (bidDetails.formulaType === BidAmountFormulaType.BreakevenAtFastGrowth) {
-      price = this.breakevenBidAtFastGrowth;
-    } else if (bidDetails.formulaType === BidAmountFormulaType.BreakevenAtMediumGrowth) {
-      price = this.breakevenBidAtMediumGrowth;
-    }
-
-    return bigIntMax(price, 0n);
-  }
-
-  private adjustFormulaPrice(price: bigint, bidDetails: IBidDetails): bigint {
-    if (bidDetails.formulaType === BidAmountFormulaType.Custom) {
-      price = bidDetails.custom;
-    } else if (bidDetails.adjustmentType === BidAmountAdjustmentType.Absolute) {
-      price += bidDetails.adjustAbsolute;
-    } else if (bidDetails.adjustmentType === BidAmountAdjustmentType.Relative) {
-      const adjustmentAmountBn = BigNumber(price).multipliedBy(bidDetails.adjustRelative / 100);
-      price += bigNumberToBigInt(adjustmentAmountBn);
-    }
-
-    const remainder = price % this.data.allowedBidIncrementMicrogons;
-    if (remainder !== 0n) {
-      price -= remainder;
-    }
-
-    return bigIntMax(price, 0n);
+  private roundBidAmount(price: bigint): bigint {
+    return bigIntMax(price - (price % this.data.allowedBidIncrementMicrogons), 0n);
   }
 
   private calculateCostOfArgonotBidLossInMicrogons(argonotPriceChangePct: number): bigint {
@@ -308,25 +208,28 @@ export default class BiddingCalculator {
     return bigIntAbs(negativeLossMicrogons);
   }
 
-  public calculateTenDayYield(bidType: IBidType, growthType: IGrowthType): number {
-    const startingBidAmount = this.startingBidAmountOverride ?? this.startingBidAmount ?? 0n;
-    const maximumBidAmount = this.maximumBidAmountOverride ?? this.maximumBidAmount ?? 0n;
-    const microgonsBid = bidType === 'starting' ? startingBidAmount : maximumBidAmount;
+  public meetsMinimumTenDayReturn(microgonsBid: bigint = this.maximumBidAmount): boolean {
+    const collateralLoss = this.calculateCostOfArgonotBidLossInMicrogons(this.biddingRules.argonotPriceChangePctMin);
+    const totalCost = microgonsBid + this.data.estimatedTransactionFee + collateralLoss;
+    if (totalCost === 0n) return this.expectedGrowthRewards > 0n || this.biddingRules.minimumTenDayReturnPct === 0;
+    return BigNumber(this.expectedGrowthRewards)
+      .multipliedBy(100)
+      .isGreaterThanOrEqualTo(
+        BigNumber(totalCost).multipliedBy(BigNumber(100).plus(this.biddingRules.minimumTenDayReturnPct)),
+      );
+  }
 
+  public calculateTenDayYield(microgonsBid: bigint = this.maximumBidAmount): number {
     const transactionFee = this.data.estimatedTransactionFee;
 
-    const argonotPriceChangePct = this.extractArgonotPriceChangePct(growthType);
-    const argonCirculationGrowthPct = this.extractArgonCirculationGrowthPct(growthType);
+    const argonotPriceChangePct = this.biddingRules.argonotPriceChangePctMin;
 
     const costOfArgonotBidLossInMicrogons = this.calculateCostOfArgonotBidLossInMicrogons(argonotPriceChangePct);
     const totalCostBn = BigNumber(microgonsBid + transactionFee + costOfArgonotBidLossInMicrogons);
 
-    const microgonsToMine = this.data.microgonsToMineThisSeat;
-    const microgonsToMint = this.calculateMicrogonsToMintThisSeat(argonCirculationGrowthPct);
+    const totalRewardsBn = BigNumber(this.expectedGrowthRewards);
 
-    const micronotsMinedAsMicrogons = this.micronotMinedAsMicrogonValue(argonotPriceChangePct);
-    const totalRewardsBn = BigNumber(microgonsToMine + micronotsMinedAsMicrogons + microgonsToMint);
-
+    if (totalCostBn.isZero()) return totalRewardsBn.isZero() ? 0 : Infinity;
     let tenDayYield = totalRewardsBn.minus(totalCostBn).dividedBy(totalCostBn).multipliedBy(100).toNumber();
 
     if (tenDayYield < 1000) {
@@ -339,26 +242,16 @@ export default class BiddingCalculator {
     return tenDayYield;
   }
 
-  private calculateAPY(bidType: IBidType, growthType: IGrowthType): number {
-    const tenDayYield = this.calculateTenDayYield(bidType, growthType);
-    const apy = Math.pow(1 + tenDayYield / 100, 36.5) * 100 - 100;
-
-    return Math.max(apy, -100);
+  public calculateAPY(microgonsBid: bigint = this.maximumBidAmount): number {
+    const tenDayYield = this.calculateTenDayYield(microgonsBid);
+    return annualizeCompoundedReturn(tenDayYield / 100, 10);
   }
 
-  private calculateMinimumRewardsThisSeat(): bigint {
+  private calculateRewardsThisSeat(argonCirculationGrowthPct: number, argonotPriceChangePct: number): bigint {
     const microgonsToMine = this.data.microgonsToMineThisSeat;
-    const microgonsToMint = this.calculateMicrogonsToMintThisSeat(this.biddingRules.argonCirculationGrowthPctMin);
-    const micronotsMinedAsMicrogons = this.micronotMinedAsMicrogonValue(this.biddingRules.argonotPriceChangePctMin);
-
+    const microgonsToMint = this.calculateMicrogonsToMintThisSeat(argonCirculationGrowthPct);
+    const micronotsMinedAsMicrogons = this.micronotMinedAsMicrogonValue(argonotPriceChangePct);
     return microgonsToMine + microgonsToMint + micronotsMinedAsMicrogons;
-  }
-
-  private calculateOptimisticRewardsThisSeat(): bigint {
-    const microgonsToMine = this.data.microgonsToMineThisSeat;
-    const microgonsToMint = this.calculateMicrogonsToMintThisSeat(this.biddingRules.argonCirculationGrowthPctMax);
-    const micronotsMinedAsMicrogons = this.micronotMinedAsMicrogonValue(this.biddingRules.argonotPriceChangePctMax);
-    return microgonsToMine + micronotsMinedAsMicrogons + microgonsToMint;
   }
 
   /**
@@ -395,61 +288,6 @@ export default class BiddingCalculator {
     const argonotsBn = BigNumber(micronots).dividedBy(MICRONOTS_PER_ARGONOT);
     const microgonsBn = argonotsBn.multipliedBy(this.data.microgonExchangeRateTo.ARGNOT);
     return bigNumberToBigInt(microgonsBn);
-  }
-
-  private extractBidDetails(bidType: IBidType): IBidDetails {
-    if (bidType === 'starting') {
-      return {
-        formulaType: this.biddingRules.startingBidFormulaType,
-        adjustmentType: this.biddingRules.startingBidAdjustmentType,
-        adjustAbsolute: this.biddingRules.startingBidAdjustAbsolute,
-        adjustRelative: this.biddingRules.startingBidAdjustRelative,
-        custom: this.biddingRules.startingBidCustom,
-      };
-    } else if (bidType === 'maximum') {
-      return {
-        formulaType: this.biddingRules.maximumBidFormulaType,
-        adjustmentType: this.biddingRules.maximumBidAdjustmentType,
-        adjustAbsolute: this.biddingRules.maximumBidAdjustAbsolute,
-        adjustRelative: this.biddingRules.maximumBidAdjustRelative,
-        custom: this.biddingRules.maximumBidCustom,
-      };
-    } else {
-      // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-      throw new Error(`Invalid bid type: ${bidType}`);
-    }
-  }
-
-  private extractArgonotPriceChangePct(growthType: IGrowthType): number {
-    if (growthType === 'slow') {
-      return this.biddingRules.argonotPriceChangePctMin;
-    } else if (growthType === 'fast') {
-      return this.biddingRules.argonotPriceChangePctMax;
-    } else if (growthType === 'medium') {
-      return BigNumber(this.biddingRules.argonotPriceChangePctMin)
-        .plus(this.biddingRules.argonotPriceChangePctMax)
-        .dividedBy(2)
-        .toNumber();
-    } else {
-      // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-      throw new Error(`Invalid growth type: ${growthType}`);
-    }
-  }
-
-  private extractArgonCirculationGrowthPct(growthType: IGrowthType): number {
-    if (growthType === 'slow') {
-      return this.biddingRules.argonCirculationGrowthPctMin;
-    } else if (growthType === 'fast') {
-      return this.biddingRules.argonCirculationGrowthPctMax;
-    } else if (growthType === 'medium') {
-      return BigNumber(this.biddingRules.argonCirculationGrowthPctMin)
-        .plus(this.biddingRules.argonCirculationGrowthPctMax)
-        .dividedBy(2)
-        .toNumber();
-    } else {
-      // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-      throw new Error(`Invalid growth type: ${growthType}`);
-    }
   }
 
   private convertAnnualToTenDayRate(annualPct: number): number {

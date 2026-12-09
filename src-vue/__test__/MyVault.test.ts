@@ -6,14 +6,15 @@ import { createTestDb } from './helpers/db.ts';
 import { describe, expect, it, vi } from 'vitest';
 import * as AppsCore from '@argonprotocol/apps-core';
 import { type MiningFrames, TxSigner, Vault, targetVaultDelegateBalance } from '@argonprotocol/apps-core';
-import { reactive } from 'vue';
+import { computed, reactive, shallowReactive } from 'vue';
 import { VaultFinancials } from '../lib/financials/MyVault.ts';
 import { FinancialPositionBook } from '../lib/financials/index.ts';
 import { WalletsForArgon, type IArgonAccountBalance } from '../lib/WalletsForArgon.ts';
 import { WalletForArgon } from '../lib/WalletForArgon.ts';
 import { MyVault, type IVaultIncreaseAllocationMetadata } from '../lib/MyVault.ts';
 import { Vaults as AppVaults } from '../lib/Vaults.ts';
-import type BitcoinLocks from '../lib/BitcoinLocks.ts';
+import BitcoinLocks from '../lib/BitcoinLocks.ts';
+import { ArgonBonds } from '../lib/ArgonBonds.ts';
 import { TransactionInfo } from '../lib/TransactionInfo.ts';
 import {
   TransactionTracker as AppsCoreTracker,
@@ -30,13 +31,14 @@ import { createMockWalletKeys } from './helpers/wallet.ts';
 import { bigintCodec, numberCodec, optionCodec } from '../../core/__test__/helpers/codecs.ts';
 import {
   getOfflineRegistry,
+  type ApiDecoration,
   type ArgonPrimitivesVault,
   type SubmittableExtrinsic,
   type ArgonPrimitivesVaultVaultTerms,
 } from '@argonprotocol/mainchain';
 import { getBundledMetadata, runtimeClient, toPlain } from '@argonprotocol/runtime-client';
 import { Metadata, TypeRegistry } from '@polkadot/types';
-import { decorateExtrinsics } from '@polkadot/types/metadata/decorate';
+import { decorateConstants, decorateExtrinsics } from '@polkadot/types/metadata/decorate';
 import BigNumber from 'bignumber.js';
 import { createCurrentLock, createStore, historyEvent } from './helpers/bitcoin.ts';
 import { BitcoinNetwork, CosignScript, HDKey } from '@argonprotocol/bitcoin';
@@ -137,6 +139,115 @@ it.each(['success', 'endpoint rejected'] as const)(
     }
   },
 );
+
+it('publishes coherent upstream amounts, retains valid data on failure, and rejects older snapshots', async () => {
+  const registry = getOfflineRegistry();
+  const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
+  const consts = decorateConstants(registry, metadata.asLatest, metadata.version);
+  const { myVault, blockWatch } = createVault();
+  myVault.data = shallowReactive(myVault.data);
+  const visibleTarget = computed(() => myVault.data.upstreamContribution?.targetMicrogons);
+  const visibleRequired = computed(() => myVault.data.upstreamContribution?.requiredMicrogons);
+  const visibleContributed = computed(() => myVault.data.upstreamContribution?.contributedMicrogons);
+  const visibleBuckets = computed(() => {
+    const contribution = myVault.data.upstreamContribution;
+    return contribution && [contribution.vaultId, contribution.bondMicrogons, contribution.bitcoinMicrogons];
+  });
+  const owner = registry.createType('AccountId32', new Uint8Array(32).fill(1)).toString();
+  const upstreamOwner = registry.createType('AccountId32', new Uint8Array(32).fill(2)).toString();
+  function snapshot({
+    blockNumber,
+    bitcoinFunded = 2_000_000_000n,
+    fail = false,
+    wait,
+  }: {
+    blockNumber: number;
+    bitcoinFunded?: bigint;
+    fail?: boolean;
+    wait?: Promise<void>;
+  }) {
+    return runtimeClient({
+      consts,
+      queryMulti: async (calls: Parameters<ApiDecoration<'promise'>['queryMulti']>[0]) =>
+        Promise.all(calls.map(call => (Array.isArray(call) ? call[0](...call.slice(1)) : call()))),
+      query: {
+        system: { number: async () => registry.createType('u32', blockNumber) },
+        operationalAccounts: {
+          operationalAccountBySubAccount: async () => registry.createType('Option<AccountId32>', owner),
+          operationalAccounts: async (accountId: string) =>
+            registry.createType('Option<PalletOperationalAccountsOperationalAccount>', {
+              upstreamAccount: accountId === owner ? upstreamOwner : null,
+              vaultAccount: accountId === owner ? myVault.walletKeys.vaultingAddress : new Uint8Array(32).fill(0x22),
+            }),
+        },
+        treasuryPositions: {
+          positionsByAccount: async () => {
+            await wait;
+            if (fail) throw new Error('synthetic upstream RPC unavailable');
+            return registry.createType('Option<PalletTreasuryPositionsPosition>', {
+              upstream: {
+                vaultId: 4,
+                bitcoinSecuritization: bitcoinFunded,
+                bitcoinAllocatedSecuritization: 5_000_000_000n,
+                bondPrincipal: 1_000_000_000n,
+              },
+            });
+          },
+        },
+        treasury: {
+          upstreamParticipationFactor: async () => registry.createType('Percent', 5),
+          bondLotsByVault: async () => registry.createType('PalletTreasuryVaultBondState'),
+        },
+        vaults: {
+          vaultIdByOperator: async () => registry.createType('Option<u32>', 4),
+          vaultsById: async () =>
+            registry.createType('Option<ArgonPrimitivesVault>', { securitization: 20_000_000_000n }),
+        },
+        ticks: {
+          currentTick: async () => registry.createType('u64', 100),
+          genesisTicker: async () => registry.createType('ArgonPrimitivesTickTicker', { tickDurationMillis: 1000 }),
+        },
+        bitcoinUtxos: {
+          confirmedBitcoinBlockTip: async () =>
+            registry.createType('Option<ArgonPrimitivesBitcoinBitcoinBlock>', { blockHeight: 1000 }),
+        },
+      },
+    }) as unknown as AppsCore.ArgonCurrentQueryClient;
+  }
+  blockWatch.getLatestFinalizedSnapshot.mockResolvedValue({ api: snapshot({ blockNumber: 10, fail: true }) });
+  expect(visibleTarget.value).toBeUndefined();
+  expect(visibleRequired.value).toBeUndefined();
+  await expect(myVault.refreshUpstreamContribution()).rejects.toThrow('synthetic upstream RPC unavailable');
+  expect(visibleRequired.value).toBeUndefined();
+
+  blockWatch.getLatestFinalizedSnapshot.mockResolvedValue({ api: snapshot({ blockNumber: 10 }) });
+  await myVault.refreshUpstreamContribution();
+  expect(visibleTarget.value).toBe(10_000_000_000n);
+  expect(visibleRequired.value).toBe(10_000_000_000n);
+  expect(visibleContributed.value).toBe(3_000_000_000n);
+  expect(visibleBuckets.value).toEqual([4, 1_000_000_000n, 2_000_000_000n]);
+  const lastKnown = myVault.data.upstreamContribution;
+  await expect(myVault.refreshUpstreamContribution(snapshot({ blockNumber: 11, fail: true }))).rejects.toThrow(
+    'synthetic upstream RPC unavailable',
+  );
+  expect(myVault.data.upstreamContribution).toBe(lastKnown);
+  expect(visibleBuckets.value).toEqual([4, 1_000_000_000n, 2_000_000_000n]);
+  expect(visibleTarget.value).toBe(10_000_000_000n);
+
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const older = myVault.refreshUpstreamContribution(snapshot({ blockNumber: 10, wait }));
+  await myVault.refreshUpstreamContribution(snapshot({ blockNumber: 12, bitcoinFunded: 4_000_000_000n }));
+  release();
+  await older;
+  expect(visibleContributed.value).toBe(5_000_000_000n);
+  expect(visibleBuckets.value).toEqual([4, 1_000_000_000n, 4_000_000_000n]);
+  await myVault.refreshUpstreamContribution(snapshot({ blockNumber: 9 }));
+  expect(visibleContributed.value).toBe(5_000_000_000n);
+  expect(visibleBuckets.value).toEqual([4, 1_000_000_000n, 4_000_000_000n]);
+});
 
 type IMyVaultTestTarget = {
   buildPendingOrphanCosignTxs(args: {
@@ -429,9 +540,6 @@ describe('MyVault cosign recovery', () => {
         ownerAccount: new Uint8Array(32).fill(17),
         fundedSatoshis: 5_000n,
         securitizationBasis: basis,
-        securitizationTick: 12,
-        securitizationCoverageMicrogons: 2_001n,
-        securitizationRatio: 1_500_000_000_000_000_000n,
         cosignerGuarantee: { basis, guaranteedMicrogons: 2_001n, fundHoldExtensions: {} },
         fundingUtxos: new Map([[{ txid: `0x${'33'.repeat(32)}`, outputIndex: 0 }, 5_000n]]),
       });
@@ -1123,11 +1231,13 @@ describe('MyVault cosign recovery', () => {
   });
 
   it.each([161, 162])(
-    'keeps Vault collateral attributed through Fission close and failed refresh on runtime %s',
+    'publishes secured Liquid prices through close, partial repayment, resecuritization and failed refresh on runtime %s',
     async spec => {
       const { myVault } = createVault();
+      myVault.data = shallowReactive(myVault.data);
       myVault.data.metadata = { id: 7 } as any;
       (myVault.bitcoinLocks as any).data = { locksByLockId: {} };
+      const visibleLiquidValue = computed(() => myVault.data.bitcoinLiquidSecuredValueMicrogons);
       const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
       if (spec !== 162) {
         registry.setMetadata(
@@ -1138,49 +1248,74 @@ describe('MyVault cosign recovery', () => {
       let closed = false;
       let failed = false;
       let unavailable = false;
-      const secondLiquidity = 80n;
+      let firstSatoshis = 4_000n;
+      let firstRate = 1_000_000n;
+      let firstGuarantee = 40n;
       const basis = { satoshis: 10_000n, microgonsAtTargetPerBtc: 1_000_000n, tick: 12 };
-      const locksById = {
-        multi: async () => [
-          registry.createType('Option<PalletBitcoinLocksLockedBitcoin>', {
-            vaultId: 7,
-            ownerAccount: new Uint8Array(32).fill(17),
-            fundedSatoshis: 10_000n,
-            fissionedSatoshis: closed ? 4_000n : 10_000n,
-            securitizationBasis: basis,
-            securitizationTick: 12,
-            securitizationCoverageMicrogons: 100n,
-            securitizationRatio: 1_500_000_000_000_000_000n,
-            cosignerGuarantee: {
-              basis: { ...basis, satoshis: closed ? 6_000n : 0n },
-              guaranteedMicrogons: closed ? 80n : 0n,
-              fundHoldExtensions: {},
-            },
-          }),
-        ],
-      };
       const client = runtimeClient({
         registry,
         query: {
-          bitcoinLocks: { lockIdsByVaultId: { keys: async () => [{ args: [7, 11] }] }, locksById },
+          bitcoinLocks: {
+            lockIdsByVaultId: { keys: async () => [{ args: [7, 11] }, { args: [7, 12] }] },
+            locksById: {
+              multi: async () => [
+                registry.createType('Option<PalletBitcoinLocksLockedBitcoin>', {
+                  vaultId: 7,
+                  ownerAccount: borrower,
+                  fundedSatoshis: 10_000n,
+                  fissionedSatoshis: firstSatoshis + (closed ? 0n : 6_000n),
+                  cosignerGuarantee: {
+                    basis: { ...basis, satoshis: closed ? 10_000n - firstSatoshis : 0n },
+                    guaranteedMicrogons: closed ? 80n : 0n,
+                    fundHoldExtensions: {},
+                  },
+                }),
+                registry.createType('Option<PalletBitcoinLocksLockedBitcoin>', {
+                  vaultId: 7,
+                  ownerAccount: myVault.walletKeys.vaultingAddress,
+                  fundedSatoshis: 2_000n,
+                  fissionedSatoshis: 2_000n,
+                  cosignerGuarantee: { basis: { ...basis, satoshis: 0n }, guaranteedMicrogons: 0n },
+                }),
+              ],
+            },
+          },
           bitcoinFissions: {
-            fissionIdsByLockId: async () => {
+            fissionIdsByLockId: async (lockId: number) => {
               if (failed) throw new Error('snapshot unavailable');
-              return registry.createType('Vec<u32>', closed ? [1] : [1, 2]);
+              return registry.createType('Vec<u32>', lockId === 12 ? [3] : closed ? [1] : [1, 2]);
             },
             fissionByOwnerAndId: async (owner: string, id: number) => {
-              if (unavailable || owner !== borrower || ![1, 2].includes(id)) {
+              if (unavailable) return registry.createType('Option<PalletBitcoinFissionsFission>', null);
+              if (owner === myVault.walletKeys.vaultingAddress && id === 3) {
+                return registry.createType('Option<PalletBitcoinFissionsFission>', {
+                  liquidId: 3,
+                  lockId: 12,
+                  satoshis: 2_000n,
+                  microgonsAtTargetPerBtc: 2_500_000n,
+                  liquidityPromised: 45n,
+                  cosignerGuarantee: {
+                    basis: { ...basis, satoshis: 2_000n, microgonsAtTargetPerBtc: 3_000_000n },
+                    guaranteedMicrogons: 50n,
+                  },
+                });
+              }
+              if (owner !== borrower || ![1, 2].includes(id)) {
                 return registry.createType('Option<PalletBitcoinFissionsFission>', null);
               }
               return registry.createType('Option<PalletBitcoinFissionsFission>', {
-                liquidId: 2,
+                liquidId: id,
                 lockId: 11,
-                satoshis: id === 1 ? 4_000n : 6_000n,
-                liquidityPromised: id === 1 ? 40n : secondLiquidity,
+                satoshis: id === 1 ? firstSatoshis : 6_000n,
+                microgonsAtTargetPerBtc: 900_000n,
+                liquidityPromised: id === 1 ? 35n : 75n,
                 cosignerGuarantee: {
-                  basis: { ...basis, satoshis: id === 1 ? 4_000n : 6_000n },
-                  guaranteedMicrogons: id === 1 ? 40n : 80n,
-                  fundHoldExtensions: {},
+                  basis: {
+                    ...basis,
+                    satoshis: id === 1 ? firstSatoshis : 6_000n,
+                    microgonsAtTargetPerBtc: id === 1 ? firstRate : 2_000_000n,
+                  },
+                  guaranteedMicrogons: id === 1 ? firstGuarantee : 80n,
                 },
               });
             },
@@ -1188,28 +1323,46 @@ describe('MyVault cosign recovery', () => {
         },
       }) as unknown as AppsCore.ArgonCurrentQueryClient;
 
+      expect(visibleLiquidValue.value).toBeUndefined();
       await myVault.refreshExternalLocks(client);
-      const collateral = 120n;
-      expect(myVault.data.bitcoinCollateralByLockId[11]).toBe(collateral);
+      // Recorded secured prices give 40 + 120 for the member and 60 for the operator.
+      // These differ from the current Liquid terms and from the 170 total collateral.
+      expect(visibleLiquidValue.value).toBe(220n);
+      expect(myVault.data.bitcoinCollateralByLockId).toEqual({ 11: 120n, 12: 50n });
       expect(myVault.data.externalLocks[11].satoshis).toBe(10_000n);
+      expect(myVault.data.externalLocks[12]).toBeUndefined();
       const lastLocks = myVault.data.externalLocks;
       const lastCollateral = myVault.data.bitcoinCollateralByLockId;
       failed = true;
       await expect(myVault.refreshExternalLocks(client)).rejects.toThrow('snapshot unavailable');
       expect(myVault.data.externalLocks).toBe(lastLocks);
       expect(myVault.data.bitcoinCollateralByLockId).toBe(lastCollateral);
+      expect(visibleLiquidValue.value).toBe(220n);
 
       failed = false;
       unavailable = true;
       await expect(myVault.refreshExternalLocks(client)).rejects.toThrow('Fission collateral');
       expect(myVault.data.externalLocks).toBe(lastLocks);
       expect(myVault.data.bitcoinCollateralByLockId).toBe(lastCollateral);
+      expect(visibleLiquidValue.value).toBe(220n);
 
       unavailable = false;
       closed = true;
       await myVault.refreshExternalLocks(client);
-      expect(myVault.data.bitcoinCollateralByLockId[11]).toBe(collateral);
+      // Closing a Liquid transfers its collateral to ordinary BTC; its price leaves the total.
+      expect(myVault.data.bitcoinCollateralByLockId).toEqual({ 11: 120n, 12: 50n });
       expect(myVault.data.externalLocks[11].lockDetails.fissionedSatoshis).toBe(4_000n);
+      expect(visibleLiquidValue.value).toBe(100n);
+
+      firstSatoshis = 2_000n;
+      firstGuarantee = 20n;
+      await myVault.refreshExternalLocks(client);
+      expect(visibleLiquidValue.value).toBe(80n);
+
+      firstRate = 2_500_000n;
+      firstGuarantee = 50n;
+      await myVault.refreshExternalLocks(client);
+      expect(visibleLiquidValue.value).toBe(110n);
     },
   );
 
@@ -1933,6 +2086,9 @@ describe('MyVault cosign recovery', () => {
           pendingMintingAuthorizeTxInfosByTransferId: new Map(),
         },
       } as any,
+      () => {
+        throw new Error('Flexible-asset reads are not used by this fixture.');
+      },
     );
     vi.spyOn(myVault as any, 'refreshExternalLocks').mockResolvedValue(undefined);
     vi.spyOn(myVault as any, 'buildVaultDelegateSetupTxs').mockResolvedValue({
@@ -2209,7 +2365,21 @@ describe('MyVault cosign recovery', () => {
   });
 
   it('prepares flexible assets with the current runtime calls', async () => {
-    const submittedTxInfo = createTxInfo({ extrinsicType: ExtrinsicType.VaultSetFlexibleAssets });
+    const submittedTx = createTxInfo({ extrinsicType: ExtrinsicType.VaultSetFlexibleAssets }).tx;
+    const submittedTxInfo = new TransactionInfo({
+      tx: submittedTx,
+      txResult: new AppsCore.TxResult({
+        signedHash: submittedTx.extrinsicHash,
+        method: {},
+        submittedTime: submittedTx.submittedAtTime,
+        submittedAtBlockNumber: submittedTx.submittedAtBlockHeight,
+        accountAddress: submittedTx.accountAddress,
+        nonce: 0,
+      }),
+    });
+    const affordability = vi
+      .spyOn(AppsCore.TxSubmitter.prototype, 'canAfford')
+      .mockResolvedValue({ availableBalance: 1_000n, canAfford: true, txFee: 1n });
     const batchAll = vi.fn(txs => ({ kind: 'batch', txs }));
     const setFlexible = vi.fn((lockId, isFlexible) => ({ kind: 'bitcoin', lockId, isFlexible }));
     const setBondLotFlexible = vi.fn((bondLotId, isFlexible) => ({ kind: 'bond', bondLotId, isFlexible }));
@@ -2272,6 +2442,7 @@ describe('MyVault cosign recovery', () => {
       }),
     );
 
+    affordability.mockRestore();
     getMainchainClient.mockRestore();
   });
 
@@ -2424,6 +2595,9 @@ describe('MyVault cosign recovery', () => {
           pendingMintingAuthorizeTxInfosByTransferId: new Map(),
         },
       } as any,
+      () => {
+        throw new Error('Flexible-asset reads are not used by this fixture.');
+      },
     );
 
     vi.spyOn(myVault as any, 'refreshExternalLocks').mockResolvedValue(undefined);
@@ -3053,6 +3227,251 @@ it.each([40n, 0n])(
   },
 );
 
+it('finishes flexible assets without a panel, retries only the failed refresh, and restores a pending update after restart', async () => {
+  const db = await createTestDb();
+  const keys = createMockWalletKeys();
+  const registry = getOfflineRegistry();
+  const block = {
+    blockNumber: 100,
+    blockHash: `0x${'64'.repeat(32)}`,
+    blockTime: Date.UTC(2026, 0, 1),
+    tick: 100,
+    isFinalized: true,
+  };
+  const signed: SubmittableExtrinsic[] = [];
+  const sign = vi.spyOn(AppsCore.TxSubmitter.prototype, 'sign').mockImplementation(async function (_options = {}) {
+    const tx = {
+      hash: { toHex: () => `0x${(signed.length + 1).toString(16).padStart(64, '0')}` },
+      nonce: numberCodec(Number(_options.nonce ?? 0)),
+      method: { toHuman: () => ({ section: 'utility', method: 'batchAll' }) },
+      era: registry.createType('ExtrinsicEra', 0),
+      send: async () => undefined,
+    } as unknown as SubmittableExtrinsic;
+    signed.push(tx);
+    return tx;
+  });
+  const affordability = vi
+    .spyOn(AppsCore.TxSubmitter.prototype, 'canAfford')
+    .mockResolvedValue({ availableBalance: 1_000n, canAfford: true, txFee: 1n });
+  const client = {
+    registry,
+    consts: { vaults: { revenueCollectionExpirationFrames: 10 } },
+    query: {
+      system: { account: async () => ({ nonce: 0 }) },
+      treasury: { currentFrameVaultCapital: async () => null },
+      bitcoinLocks: { lockIdsByVaultId: { keys: async () => [] } },
+    },
+    tx: Object.assign((tx: unknown) => tx, {
+      bitcoinLocks: { setFlexible: (id: number, value: boolean) => ({ id, value }) },
+      treasury: { setBondLotFlexible: (id: number, value: boolean) => ({ id, value }) },
+      utility: { batchAll: (calls: unknown[]) => ({ calls }) },
+    }),
+    rpc: {
+      chain: { getHeader: async () => ({ number: numberCodec(100) }) },
+      system: { accountNextIndex: async () => numberCodec(0) },
+      author: { pendingExtrinsics: async () => signed },
+    },
+  } as unknown as AppsCore.ArgonClient;
+  const blockWatch = {
+    start: async () => undefined,
+    bestBlockHeader: block,
+    finalizedBlockHeader: block,
+    getApi: async () => client,
+    getHeader: async () => block,
+    events: { on: () => () => undefined },
+  } as unknown as AppsCore.BlockWatch;
+  const getClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue(client);
+  const findTransaction = vi.spyOn(AppsCore.TransactionEvents, 'findByExtrinsicHash').mockResolvedValue(undefined);
+  const currentVault = createTestVault({
+    vaultId: 7,
+    operatorAccountId: keys.vaultingAddress,
+    delegateAccountId: null,
+  });
+  const getVault = vi.spyOn(Vault, 'get').mockResolvedValue(currentVault);
+  const getCommitment = vi.spyOn(Vault, 'getArgonotSecuritization').mockResolvedValue(null);
+  let chainFlexible = false;
+  const currentLock = () =>
+    createCurrentLock({
+      lockId: 11,
+      vaultId: 7,
+      ownerAccount: keys.vaultingAddress,
+      fundedSatoshis: 1_000n,
+      isFlexible: chainFlexible,
+    });
+  const getIds = vi.spyOn(AppsCore.BitcoinLock, 'idsByOwner').mockResolvedValue([11]);
+  const getLocks = vi
+    .spyOn(AppsCore.BitcoinLock, 'getMany')
+    .mockImplementation(async (_client, ids) => ids.map(() => new AppsCore.BitcoinLock(currentLock())));
+  const release = vi.spyOn(AppsCore.BitcoinLock, 'getReleaseRequest').mockResolvedValue(undefined);
+  const upstream = vi.spyOn(AppsCore.TreasuryRewards, 'readUpstreamContribution').mockResolvedValue({
+    vaultId: undefined,
+    targetMicrogons: 0n,
+    requiredMicrogons: 0n,
+    contributedMicrogons: 0n,
+    bondTargetMicrogons: 0n,
+    bitcoinTargetMicrogons: 0n,
+    bondMicrogons: 0n,
+    bitcoinMicrogons: 0n,
+  });
+  const makeBond = () =>
+    new AppsCore.BondLot(
+      22,
+      {
+        owner: keys.vaultingAddress,
+        program: { type: 'Vault', value: { vaultId: 7, sharingPercent: BigNumber(1), bonusPercent: BigNumber(0) } },
+        bonds: 2,
+        createdFrameId: 1,
+        participatedFrames: 0,
+        lastFrameEarningsFrameId: 0,
+        lastFrameEarnings: 0n,
+        cumulativeEarnings: 0n,
+        lockedFrameTerms: null,
+        releaseFrameId: null,
+        releaseReason: null,
+        isFlexible: chainFlexible,
+      },
+      keys.vaultingAddress,
+    );
+  const makeBonds = () =>
+    new ArgonBonds(
+      Promise.resolve(db),
+      { isLoadedPromise: Promise.resolve(), upstreamOperator: undefined },
+      {
+        isLoadedPromise: Promise.resolve(),
+        fetchMainchainRatesAtBlock: vi.fn<AppsCore.Currency['fetchMainchainRatesAtBlock']>(),
+      },
+      { blockWatch } as MiningFrames,
+      keys,
+    );
+  let bonds = makeBonds();
+  const readBonds = vi
+    .spyOn(AppsCore.TreasuryBonds, 'getVaultBondState')
+    .mockImplementation(async () => ({ ...bonds.getVaultBonds(7), bondLots: [makeBond()] }));
+  const tracker = new AppsCoreTracker(Promise.resolve(db), blockWatch);
+  let restartedTracker: AppsCoreTracker | undefined;
+  try {
+    const metadata = await db.vaultsTable.insert({
+      id: 7,
+      hdPath: 'synthetic-vault',
+      createdAtBlockHeight: 1,
+      isClosed: false,
+    });
+    const first = createVault({
+      db,
+      walletKeys: keys,
+      transactionTracker: tracker,
+      finalizedApi: client,
+      flexibleBonds: bonds,
+      headerByHeight: { 100: block.blockHash },
+    });
+    first.myVault.data = reactive(first.myVault.data) as MyVault['data'];
+    first.myVault.data.metadata = metadata;
+    first.myVault.data.createdVault = currentVault;
+    first.blockWatch.bestBlockHeader = block;
+    await first.myVault.refreshFlexibleAssets();
+    const observed = computed(() => first.myVault.data.flexibleAssets.locks[0]?.isFlexible);
+    expect(observed.value).toBe(false);
+    const info = await first.myVault.setFlexibleAssets({
+      bitcoinChanges: [{ lock: currentLock(), isFlexible: true }],
+      bondChanges: [{ lot: makeBond(), isFlexible: true }],
+      client,
+    });
+    expect(signed).toHaveLength(1);
+    chainFlexible = true;
+    getLocks.mockRejectedValueOnce(new Error('Synthetic snapshot outage'));
+    await db.transactionsTable.recordInBlock(info.tx, {
+      blockNumber: 100,
+      blockHash: block.blockHash,
+      blockTime: new Date(block.blockTime),
+      extrinsicIndex: 0,
+      transactionEvents: [],
+      tip: 0n,
+      feePlusTip: 1n,
+    });
+    await db.transactionsTable.markFinalized(info.tx);
+    Object.assign(info.txResult, { blockNumber: 100, blockHash: new Uint8Array(32).fill(100), extrinsicIndex: 0 });
+    await info.txResult.setFinalized(client);
+    await expect(info.waitForPostProcessing).rejects.toThrow('Synthetic snapshot outage');
+    expect(observed.value).toBe(false);
+    expect(info.tx.isFinalized).toBe(true);
+    first.myVault.flexibleAssets.resume(info);
+    await info.waitForPostProcessing;
+    expect(observed.value).toBe(true);
+    expect(first.myVault.data.flexibleAssets.bondLots[0].isFlexible).toBe(true);
+    expect(bonds.getVaultBonds(7).bondLots[0].isFlexible).toBe(true);
+    expect(signed).toHaveLength(1);
+    expect(await db.transactionsTable.fetchAll()).toHaveLength(1);
+
+    const pending = await first.myVault.setFlexibleAssets({
+      bitcoinChanges: [{ lock: currentLock(), isFlexible: false }],
+      bondChanges: [{ lot: makeBond(), isFlexible: false }],
+      client,
+    });
+    await tracker.shutdown();
+    // Released updates have only these two arrays; the new optional fields must not be required to resume them.
+    await db.execute('UPDATE Transactions SET metadataJson = ? WHERE id = ?', [
+      AppsCore.JsonExt.stringify({
+        bitcoinChanges: pending.tx.metadataJson.bitcoinChanges,
+        bondChanges: pending.tx.metadataJson.bondChanges,
+      }),
+      pending.tx.id,
+    ]);
+    bonds = makeBonds();
+    restartedTracker = new AppsCoreTracker(Promise.resolve(db), blockWatch);
+    const restarted = createVault({
+      db,
+      walletKeys: keys,
+      transactionTracker: restartedTracker,
+      finalizedApi: client,
+      flexibleBonds: bonds,
+      headerByHeight: { 100: block.blockHash },
+    });
+    restarted.myVault.vaults.vaultsById[7] = currentVault;
+    restarted.blockWatch.bestBlockHeader = block;
+    await restarted.myVault.load();
+    const restored = restartedTracker.data.txInfos.find(tx => tx.tx.id === pending.tx.id)!;
+    await vi.waitFor(() => expect(restored.hasPendingPostProcessing).toBe(true));
+    expect(restarted.myVault.flexibleAssets.getPendingUpdate()?.tx.id).toBe(pending.tx.id);
+    chainFlexible = false;
+    await db.transactionsTable.recordInBlock(restored.tx, {
+      blockNumber: 100,
+      blockHash: block.blockHash,
+      blockTime: new Date(block.blockTime),
+      extrinsicIndex: 0,
+      transactionEvents: [],
+      tip: 0n,
+      feePlusTip: 1n,
+    });
+    await db.transactionsTable.markFinalized(restored.tx);
+    Object.assign(restored.txResult, { blockNumber: 100, blockHash: new Uint8Array(32).fill(100), extrinsicIndex: 0 });
+    await restored.txResult.setFinalized(client);
+    await restored.waitForPostProcessing;
+    expect(restarted.myVault.data.flexibleAssets.locks[0].isFlexible).toBe(false);
+    expect(bonds.getVaultBonds(7).bondLots[0].isFlexible).toBe(false);
+    expect(signed).toHaveLength(2);
+    expect(await db.transactionsTable.fetchAll()).toHaveLength(2);
+    expect(restarted.myVault.flexibleAssets.getPendingUpdate()).toBeUndefined();
+  } finally {
+    await tracker.shutdown();
+    await restartedTracker?.shutdown();
+    await db.close();
+    for (const spy of [
+      sign,
+      affordability,
+      getClient,
+      findTransaction,
+      getVault,
+      getCommitment,
+      getIds,
+      getLocks,
+      release,
+      upstream,
+      readBonds,
+    ])
+      spy.mockRestore();
+  }
+});
+
 function createVault(args?: {
   txInfos?: TransactionInfo[];
   transactionTracker?: TransactionTracker;
@@ -3066,6 +3485,7 @@ function createVault(args?: {
   ensureStoredEvents?: ReturnType<typeof vi.fn>;
   blockEvents?: unknown[];
   finalizedApi?: object;
+  flexibleBonds?: ArgonBonds;
 }) {
   const blockWatchEventOn = vi.fn(
     (_event: string, _callback: (headers: { blockNumber: number; blockHash: string }[]) => void | Promise<void>) =>
@@ -3177,6 +3597,7 @@ function createVault(args?: {
         txInfos,
         txInfosByType: {},
       },
+      load: vi.fn(async () => undefined),
       submitAndWatch,
       trackTxResult,
       ensureStoredEvents: args?.ensureStoredEvents ?? vi.fn(async () => undefined),
@@ -3201,6 +3622,9 @@ function createVault(args?: {
   const miningFrames = {
     blockWatch,
     onFrameId,
+    currentFrameId: 12,
+    load: vi.fn(async () => undefined),
+    getForTick: vi.fn(() => 0),
     getFrameDate: vi.fn(() => new Date('2026-01-01T00:00:00Z')),
   } as unknown as MiningFrames;
   const walletKeys = args?.walletKeys ?? createMockWalletKeys();
@@ -3277,6 +3701,8 @@ function createVault(args?: {
     ),
     {
       vaultsById: {},
+      loadCurrentState: vi.fn(async () => undefined),
+      requireRevenueHistory: vi.fn(async () => undefined),
       load: vi.fn(async () => undefined),
       operatorNamesByVaultId: {},
       subscribeToVault: vi.fn(async () => vi.fn()),
@@ -3291,6 +3717,10 @@ function createVault(args?: {
     miningFrames,
     globalCouncil as any,
     mintingAuthorities as any,
+    () => {
+      if (!args?.flexibleBonds) throw new Error('Flexible-asset reads are not used by this fixture.');
+      return args.flexibleBonds;
+    },
   );
 
   return {

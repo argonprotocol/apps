@@ -217,7 +217,7 @@ services:
       - ../config/.env.security
     environment:
       - PORT=8080
-      - BIDDING_RULES_PATH=/run/argon/biddingRules.json
+      - BIDDING_RULES_PATH=/run/argon/bidding/biddingRules.json
       - BIDDER_KEYPAIR_PATH=/run/argon/walletMiningBot.json
       - VAULT_DELEGATE_KEYPAIR_PATH=/run/argon/walletVaultDelegate.json
       - LOCAL_RPC_URL=ws://argon-miner:9944
@@ -228,7 +228,7 @@ services:
     volumes:
       - $ARGON_CONFIG_FOLDER/walletMiningBot.json:/run/argon/walletMiningBot.json:ro
       - $ARGON_CONFIG_FOLDER/walletVaultDelegate.json:/run/argon/walletVaultDelegate.json:ro
-      - $ARGON_CONFIG_FOLDER/biddingRules.json:/run/argon/biddingRules.json:ro
+      - $ARGON_CONFIG_FOLDER/bidding:/run/argon/bidding
       - $ARGON_DATA_FOLDER:/data
     profiles:
       - all

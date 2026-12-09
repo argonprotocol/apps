@@ -9,7 +9,7 @@ import { AccountAuthenticationError } from '../lib/AccountSecurity.ts';
 import { WalletRecovery } from '../lib/WalletRecovery.ts';
 import { Config, getConfig } from './config.ts';
 // prettier-ignore
-import { initializeWalletKeys, getWalletKeys, getWalletsForArgon, getMiningBidProxySetup, useWallets } from './wallets.ts';
+import { initializeWalletKeys, getWalletKeys, getWalletsForArgon, getMiningBidProxySetup, getMoveCapital, useWallets } from './wallets.ts';
 import { getMyVault } from './vaults.ts';
 import { getMainchainClients, getMiningFrames, getMining, refreshPrunedClientFromConfig } from './mainchain.ts';
 import { getDbPromise } from './helpers/dbPromise.ts';
@@ -195,7 +195,7 @@ export const useStartupStore = defineStore('startup', () => {
         );
       });
       void serverBot
-        .load(serverInstaller as Installer, getMining(), getMiningFrames())
+        .load(serverInstaller as Installer, getMining(), getMiningFrames(), getMoveCapital())
         .catch(handleFatalError.bind('getBot'));
       const completed = await Promise.allSettled([history.then(() => appStartup.recordLaunch()), installation]);
       const failure = completed.find(result => result.status === 'rejected');

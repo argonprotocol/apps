@@ -46,6 +46,7 @@ export async function logDefaultAppFailureDiagnostics(
     openDialogTestId,
     openDialogClass,
     openDialogText,
+    rpcStats,
   ] = await Promise.all([
     flow.isVisible('MiningScreen').catch(() => ({ visible: false, exists: false, enabled: false })),
     flow.isVisible('VaultingScreen').catch(() => ({ visible: false, exists: false, enabled: false })),
@@ -70,6 +71,7 @@ export async function logDefaultAppFailureDiagnostics(
       .getText({ selector: '[role="dialog"][data-state="open"]' }, { timeoutMs: 1_000 })
       .then(text => text.slice(0, 240))
       .catch(() => null),
+    flow.command('app.getRpcStats', { timeoutMs: 5_000 }).catch(() => null),
   ]);
 
   const appState = {
@@ -101,6 +103,7 @@ export async function logDefaultAppFailureDiagnostics(
     error: error instanceof Error ? error.message : String(error),
     inspect: state,
     appState,
+    rpcStats,
   };
 
   const raw = safeStringify(payload);

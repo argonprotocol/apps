@@ -490,7 +490,7 @@ function closeOverlay() {
 
 function openSecuritization() {
   closeOverlay();
-  basicEmitter.emit('openVaultSettingsOverlay', { fundingAsset: 'ARGNOT' });
+  basicEmitter.emit('openVaultingArgonotCapitalOverlay');
 }
 
 function resetProgress() {

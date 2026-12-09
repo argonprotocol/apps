@@ -396,7 +396,11 @@ Vue.watch(
 Vue.watch(
   () => props.open,
   open => {
-    if (!open) activeTransfer.value = undefined;
+    const current = activeTransfer.value;
+    if (open && current?.transferState.isComplete) {
+      inboundTracker.clearCompletedTransfer(current.id);
+      activeTransfer.value = undefined;
+    }
   },
 );
 Vue.onMounted(() => {

@@ -229,6 +229,27 @@ describe('BotServer basic behavior', () => {
     });
     expect(String(response.error.message)).toContain('Method not found');
   });
+
+  it.each(['/mining-bidding-rules', '/mining-capital-change'])(
+    'rejects %s while starting instead of returning a successful state snapshot',
+    async method => {
+      server = startServer(createMockBot({ isReady: false }), 0);
+      await server.waitForListening();
+      const { host, port } = server.getAddress();
+      const ws = new WebSocket(`ws://${host}:${port}`);
+      const response = await new Promise<JsonRpcResponse>((resolve, reject) => {
+        ws.once('open', () => ws.send(JsonExt.stringify({ jsonrpc: '2.0', id: 1, method, params: [{}] })));
+        ws.once('message', data => resolve(JsonExt.parse(readMessageData(data))));
+        ws.once('error', reject);
+      });
+      ws.close();
+      expect(response).toMatchObject({
+        id: 1,
+        error: { message: expect.stringContaining('The bot is not ready. Try again shortly.') },
+      });
+      expect(response).not.toHaveProperty('result');
+    },
+  );
 });
 
 function readMessageData(data: WebSocket.RawData): string {

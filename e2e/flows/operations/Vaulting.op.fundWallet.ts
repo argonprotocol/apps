@@ -13,6 +13,7 @@ type IFundVaultingWalletUiState = {
   dashboardVisible: boolean;
   fundOverlayVisible: boolean;
   walletOverlayVisible: boolean;
+  capitalOverlayVisible: boolean;
   installingVisible: boolean;
 };
 
@@ -20,19 +21,25 @@ type IFundVaultingWalletState = IE2EOperationInspectState<IVaultingFundingInspec
 
 export default new Operation<IVaultingFlowContext, IFundVaultingWalletState>(import.meta, {
   async inspect({ flow }) {
-    const [fundingState, dashboard, fundOverlayEntry, walletOverlayEntry, installingState] = await Promise.all([
-      flow.queryApp(refs => ({ walletIsFullyFunded: refs.getVaultFundingState().isFullyFunded }), {
-        timeoutMs: 10_000,
-      }),
-      flow.isVisible('VaultingDashboard'),
-      flow.isVisible('SetupChecklist.openFundVaultingAccountOverlay()'),
-      flow.isVisible('WalletOverlay'),
-      flow.isVisible({ selector: '.VaultIsInstalling' }),
-    ]);
+    const [fundingState, dashboard, fundOverlayEntry, walletOverlayEntry, capitalOverlayEntry, installingState] =
+      await Promise.all([
+        flow.queryApp(refs => ({ walletIsFullyFunded: refs.getVaultFundingState().isFullyFunded }), {
+          timeoutMs: 10_000,
+        }),
+        flow.isVisible('VaultingDashboard'),
+        flow.isVisible('SetupChecklist.openFundVaultingAccountOverlay()'),
+        flow.isVisible('WalletOverlay'),
+        flow.isVisible('VaultingArgonCapitalOverlay'),
+        flow.isVisible({ selector: '.VaultIsInstalling' }),
+      ]);
     const installingVisible = installingState.visible;
     const walletIsFullyFunded = fundingState?.walletIsFullyFunded ?? false;
     const isComplete = walletIsFullyFunded || installingVisible || dashboard.visible;
-    const canRun = fundOverlayEntry.visible && !walletIsFullyFunded && !installingVisible && !dashboard.visible;
+    const canRun =
+      (fundOverlayEntry.visible || walletOverlayEntry.visible || capitalOverlayEntry.visible) &&
+      !walletIsFullyFunded &&
+      !installingVisible &&
+      !dashboard.visible;
     let operationState: 'complete' | 'runnable' | 'processing' = 'processing';
     if (isComplete) {
       operationState = 'complete';
@@ -41,7 +48,8 @@ export default new Operation<IVaultingFlowContext, IFundVaultingWalletState>(imp
     }
 
     const blockers: string[] = [];
-    if (!isComplete && !fundOverlayEntry.visible) blockers.push('Vaulting fund-wallet step is not visible.');
+    if (!isComplete && !fundOverlayEntry.visible && !walletOverlayEntry.visible && !capitalOverlayEntry.visible)
+      blockers.push('Vaulting fund-wallet step is not visible.');
     return {
       chainState: fundingState ?? {
         walletIsFullyFunded: false,
@@ -50,6 +58,7 @@ export default new Operation<IVaultingFlowContext, IFundVaultingWalletState>(imp
         dashboardVisible: dashboard.visible,
         fundOverlayVisible: fundOverlayEntry.visible,
         walletOverlayVisible: walletOverlayEntry.visible,
+        capitalOverlayVisible: capitalOverlayEntry.visible,
         installingVisible,
       },
       state: operationState,
@@ -61,12 +70,16 @@ export default new Operation<IVaultingFlowContext, IFundVaultingWalletState>(imp
       state.chainState.walletIsFullyFunded ||
       state.uiState.installingVisible ||
       state.uiState.dashboardVisible ||
-      !state.uiState.fundOverlayVisible
+      (!state.uiState.fundOverlayVisible && !state.uiState.walletOverlayVisible && !state.uiState.capitalOverlayVisible)
     ) {
       return;
     }
 
-    await flow.click('SetupChecklist.openFundVaultingAccountOverlay()');
+    if (!state.uiState.walletOverlayVisible) {
+      if (!state.uiState.capitalOverlayVisible) await flow.click('SetupChecklist.openFundVaultingAccountOverlay()');
+      await flow.waitFor('VaultingArgonCapitalOverlay.funding');
+      await flow.click({ selector: '[data-testid="VaultingArgonCapitalOverlay.funding"] button' });
+    }
     await flow.waitFor('WalletOverlay.microgonsNeeded', { state: 'exists', timeoutMs: 30_000 });
 
     const microgonsNeededRaw = await flow.getAttribute('WalletOverlay.microgonsNeeded', 'data-value');

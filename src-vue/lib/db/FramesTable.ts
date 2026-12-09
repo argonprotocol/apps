@@ -1,12 +1,7 @@
 import { BaseTable, IFieldTypes } from './BaseTable';
 import { convertFromSqliteFields, convertSqliteBigInts, toSqlParams } from '../Utils';
-import { Currency, getPercent, MiningFrames, NetworkConfig } from '@argonprotocol/apps-core';
-import dayjs from 'dayjs';
-import utc from 'dayjs/plugin/utc';
-import { IDashboardFrameStats } from '../../interfaces/IMiningSeatStats.ts';
+import { NetworkConfig } from '@argonprotocol/apps-core';
 import type { IFrameRecord } from '../../interfaces/db/IFrameRecord.ts';
-
-dayjs.extend(utc);
 
 export interface IFramesTableState {
   processedFrames: { [frameId: number]: boolean };
@@ -201,92 +196,9 @@ export class FramesTable extends BaseTable {
     return convertFromSqliteFields(records, this.fieldTypes);
   }
 
-  public async fetchLastYear(
-    miningFrames: MiningFrames,
-    liveArgonotPrice: bigint,
-  ): Promise<Omit<IDashboardFrameStats, 'score' | 'expected'>[]> {
-    const rawRecords = await this.db.select<any[]>(`SELECT 
-      id, firstTick, microgonToUsd, microgonToArgonot, allMinersCount, seatCountActive,
-      seatCostTotalFramed, blocksMinedTotal, micronotsMinedTotal, microgonFeesCollectedTotal,
-      microgonsMinedTotal, microgonsMintedTotal, progress
-      FROM Frames ORDER BY id DESC LIMIT 365
-      `);
-
-    await miningFrames.load();
-
-    let previousArgonotPrice = liveArgonotPrice;
-    const records = convertFromSqliteFields<IDashboardFrameStats[]>(rawRecords, this.fieldTypes)
-      .reverse()
-      .map(x => {
-        const miningFrame = miningFrames.framesById[x.id];
-        const fallbackDate = new Date(x.firstTick * NetworkConfig.tickMillis);
-        const dateStart = miningFrame?.dateStart ?? fallbackDate;
-        const argonotPrice = x.microgonToArgonot.at(-1) || previousArgonotPrice;
-        if (argonotPrice > 0n) previousArgonotPrice = argonotPrice;
-        const microgonValueOfRewards = Currency.microgonValueOfMiningRewards({
-          microgonsMined: x.microgonsMinedTotal,
-          microgonsMinted: x.microgonsMintedTotal,
-          micronotsMined: x.micronotsMinedTotal,
-          argonotPrice,
-        });
-        const profit = microgonValueOfRewards - x.seatCostTotalFramed;
-
-        const record: Omit<IDashboardFrameStats, 'score' | 'expected'> = {
-          id: x.id,
-          date: dayjs.utc(dateStart).format('YYYY-MM-DD'),
-          firstTick: miningFrame?.frameStartTick ?? x.firstTick,
-          allMinersCount: x.allMinersCount,
-          seatCountActive: x.seatCountActive,
-          seatCostTotalFramed: x.seatCostTotalFramed,
-          blocksMinedTotal: x.blocksMinedTotal,
-          microgonToUsd: x.microgonToUsd,
-          microgonToArgonot: x.microgonToArgonot,
-          microgonsMinedTotal: x.microgonsMinedTotal,
-          microgonsMintedTotal: x.microgonsMintedTotal,
-          micronotsMinedTotal: x.micronotsMinedTotal,
-          microgonFeesCollectedTotal: x.microgonFeesCollectedTotal,
-          microgonValueOfRewards,
-          progress: x.progress,
-          profit: Number(profit),
-          profitPct: getPercent(profit, x.seatCostTotalFramed),
-        };
-
-        return record;
-      });
-
-    const ticksPerFrame = NetworkConfig.rewardTicksPerFrame;
-
-    while (records.length < 365) {
-      const earliestRecord = records[0];
-      if (!earliestRecord) break;
-      const previousDay = dayjs.utc(earliestRecord.date).subtract(1, 'day');
-      if (previousDay.isBefore(dayjs.utc('2025-01-01'))) {
-        break;
-      }
-
-      const blankRecord: Omit<IDashboardFrameStats, 'score' | 'expected'> = {
-        id: earliestRecord.id - 1,
-        date: previousDay.format('YYYY-MM-DD'),
-        firstTick: earliestRecord.firstTick - ticksPerFrame,
-        allMinersCount: 0,
-        seatCountActive: 0,
-        seatCostTotalFramed: 0n,
-        microgonToUsd: [0n],
-        microgonToArgonot: [0n],
-        blocksMinedTotal: 0,
-        microgonsMinedTotal: 0n,
-        microgonsMintedTotal: 0n,
-        micronotsMinedTotal: 0n,
-        microgonFeesCollectedTotal: 0n,
-        microgonValueOfRewards: 0n,
-        progress: 0,
-        profit: 0,
-        profitPct: 0,
-      };
-      records.unshift(blankRecord);
-    }
-
-    return records;
+  public async fetchHistory(): Promise<IFrameRecord[]> {
+    const records = await this.db.select<IFrameRecord[]>('SELECT * FROM Frames ORDER BY id ASC');
+    return convertFromSqliteFields(records, this.fieldTypes);
   }
 
   public async fetchProcessedCount(): Promise<number> {

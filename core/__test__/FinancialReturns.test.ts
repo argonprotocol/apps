@@ -188,11 +188,37 @@ describe('FinancialReturns', () => {
     });
   });
 
-  it('keeps projected APR and APY explicit about their measurement period', () => {
-    const input = { startingValue: 1_000n, endingValue: 1_100n, periodDays: 10 };
+  it.each([10, 730])('annualizes positive returns over their %i-day measurement period', periodDays => {
+    const input = { startingValue: 1_000n, endingValue: 1_100n, periodDays };
 
-    expect(calculateAnnualPercentageRate(input)).toBeCloseTo(365);
-    expect(calculateAnnualPercentageYield(input)).toBeCloseTo((1.1 ** 36.5 - 1) * 100);
+    expect(calculateAnnualPercentageRate(input)).toBeCloseTo(0.1 * (365 / periodDays) * 100);
+    expect(calculateAnnualPercentageYield(input)).toBeCloseTo((1.1 ** (365 / periodDays) - 1) * 100);
+  });
+
+  it.each([1, 10, 730])('keeps a %i-day loss at its observed period percentage', periodDays => {
+    const input = { startingValue: 1_000n, endingValue: 950n, periodDays };
+
+    expect(calculateAnnualPercentageYield(input)).toBe(-5);
+    expect(calculateAnnualPercentageRate(input)).toBeCloseTo(-0.05 * (365 / periodDays) * 100);
+  });
+
+  it('includes observed gains and losses without extrapolating a losing daily history', () => {
+    const result = calculatePerformanceReturn([
+      {
+        startingCapital: 1_000n,
+        endingCapital: 990n,
+        startingDate: 0,
+        endingDate: 2 * 86_400_000,
+        dailyReturns: [
+          { startingCapital: 1_000n, endingCapital: 1_100n },
+          { startingCapital: 1_100n, endingCapital: 990n },
+        ],
+      },
+    ]);
+
+    expect(result.totalProfits).toBe(-10n);
+    expect(result.percent).toBe(-1);
+    expect(result.apy).toBeCloseTo(-1, 12);
   });
 
   it('keeps small period returns when annualizing', () => {
@@ -224,7 +250,7 @@ describe('FinancialReturns', () => {
     ]);
     expect(loss.percent).toBe(-10);
     expect(loss.apr).toBeCloseTo(-365);
-    expect(loss.apy).toBeCloseTo((0.9 ** 36.5 - 1) * 100);
+    expect(loss.apy).toBe(-10);
   });
 
   it('preserves the legacy display behavior when return inputs have no cost or rewards', () => {

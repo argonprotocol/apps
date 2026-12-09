@@ -3,7 +3,6 @@ import { Mining } from './Mining.js';
 import { Currency } from './Currency.js';
 import { bigIntMax, bigIntMin, bigNumberToBigInt, percentOf } from './utils.js';
 import { MICROGONS_PER_ARGON } from '@argonprotocol/mainchain';
-import { type IBiddingRules, SeatGoalInterval, SeatGoalType } from './interfaces/index.js';
 import { NetworkConfig } from './NetworkConfig.js';
 import type { MiningFrames } from './MiningFrames.ts';
 import type { ArgonClient, ArgonQueryClient } from './MainchainClients.js';
@@ -43,31 +42,6 @@ export default class BiddingCalculatorData {
     public mining: Mining,
     public miningFrames: MiningFrames,
   ) {}
-
-  public getMaxFrameSeats(rules: IBiddingRules): number {
-    const maxSeats = this.nextCohortSize;
-
-    if (rules.seatGoalType === SeatGoalType.Max) {
-      return rules.seatGoalCount || 0;
-    }
-
-    if (rules.seatGoalType === SeatGoalType.MaxPercent) {
-      return Math.floor((maxSeats * (rules.seatGoalPercent || 0)) / 100);
-    }
-
-    return maxSeats;
-  }
-
-  public getEpochSeatGoalCount(rules: IBiddingRules): number {
-    if (rules.seatGoalType === SeatGoalType.MaxPercent || rules.seatGoalType === SeatGoalType.MinPercent) {
-      return Math.floor((rules.seatGoalPercent / 100) * this.maxPossibleMiningSeatCount);
-    }
-    let seats = rules.seatGoalCount;
-    if (rules.seatGoalInterval === SeatGoalInterval.Frame) {
-      seats *= 10; // 10 frames per epoch
-    }
-    return seats;
-  }
 
   public async load(biddingFrameId: number): Promise<void> {
     if (this.loadingFrameId !== biddingFrameId) {

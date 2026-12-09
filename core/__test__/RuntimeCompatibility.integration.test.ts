@@ -40,19 +40,15 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
     const ownerKey = getChildXpriv(new Uint8Array(64).fill(8), "m/84'/0'/0'/0/0", BitcoinNetwork.Regtest);
     const creation = await submitAndFinalize(
       client,
-      Vault.buildCreateTx(
-        client,
-        {
-          terms: Vault.encodeTerms(client.registry, {
-            bitcoinAnnualPercentRate: new BigNumber(0.05),
-            bitcoinBaseFee: 100n,
-          }),
-          delegateAccountId: null,
-          securitization: 200_000_000n,
-          bitcoinXpubkey: getXpubBytes(getXpubFromXpriv(vaultKey)),
-        },
-        new BigNumber(1),
-      ),
+      Vault.buildCreateTx(client, {
+        terms: Vault.encodeTerms(client.registry, {
+          bitcoinAnnualPercentRate: new BigNumber(0.05),
+          bitcoinBaseFee: 100n,
+        }),
+        delegateAccountId: null,
+        securitization: 200_000_000n,
+        bitcoinXpubkey: getXpubBytes(getXpubFromXpriv(vaultKey)),
+      }),
       signer,
     );
     if (creation.extrinsicError) throw creation.extrinsicError;
@@ -221,8 +217,6 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
       treasuryVaultEarnings: expectedEarnings,
     });
 
-    const balanceBeforeCollect = await client.query.system.account(signer.address);
-    const ownershipBeforeCollect = await client.query.ownership.account(signer.address);
     const collection = await submitAndFinalize(client, TreasuryPositions.buildCollectTx(client), signer);
     if (collection.extrinsicError) throw collection.extrinsicError;
     const vaultCollection = collection.events.find(
@@ -233,6 +227,17 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
       event => event.section === 'treasuryPositions' && event.method === 'Collected',
     );
     const collectedApi = await client.at(collection.blockHash!);
+    const collectionHeader = await client.rpc.chain.getHeader(collection.blockHash);
+    const beforeCollectApi = await client.at(collectionHeader.parentHash);
+    const balanceBeforeCollect = await beforeCollectApi.query.system.account(signer.address);
+    const ownershipBeforeCollect = await beforeCollectApi.query.ownership.account(signer.address);
+    // Bitcoin mint instalments can credit the account independently in the collection block.
+    const mintedMicrogons = (await collectedApi.query.system.events()).reduce((sum, { event }) => {
+      if (event.section === 'mint' && event.method === 'BitcoinMint' && event.data.accountId === signer.address) {
+        return sum + event.data.amount;
+      }
+      return sum;
+    }, 0n);
     const remaining = await collectedApi.query.vaults.revenuePerFrameByVault(vaultId);
     expect(remaining?.reduce((sum, revenue) => sum + revenue.uncollectedRevenue, 0n) ?? 0n).toBe(0n);
     if ('collect' in (client.tx.treasuryPositions ?? {})) expect(collected).toBeDefined();
@@ -245,7 +250,7 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
       const balance = await collectedApi.query.system.account(signer.address);
       const ownership = await collectedApi.query.ownership.account(signer.address);
       expect(balance.data.free - balanceBeforeCollect.data.free).toBe(
-        totalCollectArgons(collected.data.amounts) - collection.finalFee!,
+        totalCollectArgons(collected.data.amounts) - collection.finalFee! + mintedMicrogons,
       );
       expect(ownership.free - ownershipBeforeCollect.free).toBe(collected.data.amounts.miningMicronots);
       const afterCollection = await new TreasuryPositions().readAccounts(runtimeClient(collectedApi), [signer.address]);

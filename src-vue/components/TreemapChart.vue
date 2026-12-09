@@ -1,21 +1,28 @@
 <template>
   <div data-testid="TreemapChart" class="treemap flex h-full min-h-48 w-full flex-col gap-1.5" :data-theme="theme">
     <!-- Remainder row: always at top -->
-    <div
+    <component
+      :is="remainderClickable ? 'button' : 'div'"
       v-if="hasRemainder"
+      :type="remainderClickable ? 'button' : undefined"
       data-treemap-kind="remainder"
       class="treemap__tile treemap__tile--remainder flex items-center justify-center border border-slate-500/20 px-3 py-1.5"
+      :class="{ 'cursor-pointer': remainderClickable }"
+      @click="remainderClickable && emit('remainderClick')"
     >
       <span class="text-[0.88rem] opacity-60">
         <template v-if="remainderNode?.displayValue">{{ remainderNode.displayValue }}</template>
         {{ remainderNode?.label }}
       </span>
-    </div>
+    </component>
 
     <!-- Treemap tiles -->
     <div ref="containerRef" class="relative grow overflow-hidden">
       <Tooltip v-for="rect in rectangles" :key="rect.key" as-child :disabled="rect.kind !== 'item' || !$slots.tooltip">
-        <div
+        <component
+          :is="rect.kind === 'remainder' && remainderClickable ? 'button' : 'div'"
+          :type="rect.kind === 'remainder' && remainderClickable ? 'button' : undefined"
+          :aria-label="rect.kind === 'remainder' && remainderClickable ? rect.label : undefined"
           :data-treemap-key="rect.key"
           :data-treemap-kind="rect.kind"
           class="treemap__tile absolute overflow-hidden border border-slate-500/20"
@@ -23,7 +30,7 @@
             'treemap__tile--remainder': rect.kind === 'remainder',
             'treemap__tile--strong': rect.kind === 'item' && rect.emphasis === 'strong',
             'treemap__tile--item': rect.kind === 'item' && rect.emphasis !== 'strong',
-            'cursor-pointer': rect.kind === 'item',
+            'cursor-pointer': rect.kind === 'item' || remainderClickable,
             'treemap__tile--pending': rect.status === 'pending',
             'treemap__tile--unclaimed': rect.status === 'unclaimed',
             'treemap__tile--compact': rect.isCompact,
@@ -50,7 +57,7 @@
               </div>
             </template>
           </div>
-        </div>
+        </component>
         <template #content>
           <slot name="tooltip" :item="rect" />
         </template>
@@ -62,7 +69,7 @@
 
 <script setup lang="ts">
 import * as Vue from 'vue';
-import { hierarchy, treemap, treemapSquarify } from 'd3-hierarchy';
+import { hierarchy, treemap, treemapSlice, treemapSquarify } from 'd3-hierarchy';
 import type { HierarchyRectangularNode } from 'd3-hierarchy';
 import Tooltip from './Tooltip.vue';
 
@@ -70,7 +77,7 @@ type AmountLike = bigint | number;
 
 export type TileStatus = 'active' | 'pending' | 'unclaimed';
 
-interface ITreemapItem {
+export interface ITreemapItem {
   id?: string;
   label: string;
   amount: AmountLike;
@@ -107,14 +114,18 @@ const props = withDefaults(
     items: ITreemapItem[];
     remainderLabel?: string;
     remainderDisplayValue?: string;
+    remainderClickable?: boolean;
     theme?: 'btc' | 'argon';
+    layout?: 'treemap' | 'vertical';
     remainderThreshold?: number;
     remainderMinimum?: AmountLike;
   }>(),
   {
     remainderLabel: 'Unused',
     remainderDisplayValue: '',
+    remainderClickable: false,
     theme: 'btc',
+    layout: 'treemap',
     remainderThreshold: 0.15,
     remainderMinimum: 0,
   },
@@ -122,10 +133,12 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'tileClick', key: string): void;
+  (e: 'remainderClick'): void;
 }>();
 
 function handleTileClick(rect: IRectNode) {
   if (rect.kind === 'item') emit('tileClick', rect.key);
+  else if (props.remainderClickable) emit('remainderClick');
 }
 
 const containerRef = Vue.ref<HTMLElement | null>(null);
@@ -186,6 +199,7 @@ const itemsByKey = Vue.computed(() => {
 const layout = Vue.computed<{
   width: number;
   height: number;
+  mode: 'treemap' | 'vertical';
   rectangles: Pick<IRectNode, 'key' | 'value' | 'x' | 'y' | 'width' | 'height'>[];
 }>(previous => {
   const nodes: ITreemapNodeDatum[] = [...itemsByKey.value]
@@ -201,17 +215,24 @@ const layout = Vue.computed<{
 
   const remainderMin = toNumber(props.remainderMinimum);
   const remainderIsLarge = remainder > total * props.remainderThreshold;
-  if (remainderIsLarge && remainder > remainderMin) {
+  if (remainder > remainderMin && (props.layout === 'vertical' || remainderIsLarge)) {
     nodes.push({ key: '__remainder__', value: remainder });
   }
 
   // Give equal-sized tiles a stable order even if refreshed records arrive in a different order.
-  nodes.sort((a, b) => b.value - a.value || a.key.localeCompare(b.key));
+  nodes.sort((a, b) => {
+    if (props.layout === 'vertical') {
+      if (a.key === '__remainder__') return -1;
+      if (b.key === '__remainder__') return 1;
+    }
+    return b.value - a.value || a.key.localeCompare(b.key);
+  });
   const width = containerWidth.value;
   const height = containerHeight.value;
   if (
     previous?.width === width &&
     previous.height === height &&
+    previous.mode === props.layout &&
     previous.rectangles.length === nodes.length &&
     nodes.every((node, index) => {
       const rectangle = previous.rectangles[index];
@@ -221,9 +242,13 @@ const layout = Vue.computed<{
     return previous;
   }
 
-  if (nodes.length === 0) return { width, height, rectangles: [] };
+  if (nodes.length === 0) return { width, height, mode: props.layout, rectangles: [] };
 
-  const root = treemap<ITreemapNodeDatum>().tile(treemapSquarify).size([width, height]).paddingInner(2).paddingOuter(0)(
+  const root = treemap<ITreemapNodeDatum>()
+    .tile(props.layout === 'vertical' ? treemapSlice : treemapSquarify)
+    .size([width, height])
+    .paddingInner(2)
+    .paddingOuter(0)(
     hierarchy<ITreemapNodeDatum>({
       key: '__root__',
       value: 0,
@@ -239,7 +264,7 @@ const layout = Vue.computed<{
     width: Math.max(node.x1 - node.x0, 0),
     height: Math.max(node.y1 - node.y0, 0),
   }));
-  return { width, height, rectangles };
+  return { width, height, mode: props.layout, rectangles };
 });
 
 const rectangles = Vue.computed((): IRectNode[] => {
@@ -260,6 +285,7 @@ const rectangles = Vue.computed((): IRectNode[] => {
 });
 
 const hasRemainder = Vue.computed(() => {
+  if (props.layout === 'vertical') return false;
   const total = Math.max(toNumber(props.total), 0);
   const used = props.items.reduce((sum, item) => sum + Math.max(toNumber(item.amount), 0), 0);
   const remainder = Math.max(total - used, 0);

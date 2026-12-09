@@ -54,16 +54,10 @@
           <CertificationMenu @close="closeNavigationMenu" />
         </div>
         <div
-          v-if="config.isLoaded && config.upstreamOperator"
+          v-if="config.isLoaded"
           class="pointer-events-auto"
         >
-          <SponsorMenu />
-        </div>
-        <div
-          v-if="config.isLoaded && config.hasExtensionOperations"
-          :class="[controller.selectedTab === TopTab.Mining && bot.isSyncing ? 'pointer-events-none' : 'pointer-events-auto']"
-        >
-          <ServerMenu ref="serverMenuRef" />
+          <NetworkMenu />
         </div>
         <div :class="[controller.selectedTab === TopTab.Mining && bot.isSyncing ? 'pointer-events-none' : 'pointer-events-auto', wallets.isLoaded ? '' : 'opacity-20']">
           <div ref="currencyMenuRef" class="flex flex-row items-center">
@@ -111,8 +105,7 @@ import NeedsAttentionMenu from './NeedsAttentionMenu.vue';
 import { useWallets } from '../stores/wallets.ts';
 import { getBot, useStartupStore } from '../stores/startup.ts';
 import { useTour } from '../stores/tour.ts';
-import ServerMenu from './ServerMenu.vue';
-import SponsorMenu from './SponsorMenu.vue';
+import NetworkMenu from './NetworkMenu.vue';
 import CertificationMenu from './CertificationMenu.vue';
 import { NavigationMenuIndicator, NavigationMenuList, NavigationMenuRoot, NavigationMenuViewport } from 'reka-ui';
 import { useFloatingZIndex } from '../overlays/helpers/OverlayZIndex.ts';
@@ -138,7 +131,6 @@ const bot = getBot();
 const navigationMenuViewportZIndex = useFloatingZIndex();
 const navigationMenuIndicatorZIndex = useFloatingZIndex(2);
 
-const serverMenuRef = Vue.ref<InstanceType<typeof ServerMenu> | null>(null);
 const accountMenuRef = Vue.ref<InstanceType<typeof AccountMenu> | null>(null);
 const currencyMenuRef = Vue.ref<HTMLElement | null>(null);
 const returnsMenuRef = Vue.ref<InstanceType<typeof ProfitsMenu> | null>(null);

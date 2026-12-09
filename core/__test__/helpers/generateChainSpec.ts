@@ -38,13 +38,17 @@ export async function generateChainSpec({
   }
 
   // 1) Generate human spec from the current node image/config.
-  const humanResult = await docker.run('archive-node', ['build-spec', '--chain', 'dev-docker'], {
-    config,
-    cwd: Path.resolve(import.meta.dirname, '../../..'),
-    env,
-    log: false,
-    commandOptions: ['--rm', '--no-deps'],
-  } as any);
+  const humanResult = await docker.run(
+    'archive-node',
+    ['build-spec', '--base-path', '/tmp/argon-chainspec', '--chain', 'dev-docker'],
+    {
+      config,
+      cwd: Path.resolve(import.meta.dirname, '../../..'),
+      env,
+      log: false,
+      commandOptions: ['--rm', '--no-deps'],
+    } as any,
+  );
 
   let chainspecJson: IChainspecJson;
   try {
@@ -94,14 +98,18 @@ export async function generateChainSpec({
 
   await Fs.promises.writeFile(humanPath, `${JSON.stringify(chainspecJson, null, 2)}\n`, 'utf8');
 
-  const rawResult = await docker.run('archive-node', ['build-spec', '--chain', '/chainspec.json', '--raw'], {
-    config,
-    cwd: Path.resolve(import.meta.dirname, '../../..'),
-    env,
-    log: false,
-    commandOptions: ['--rm', '--no-deps', '-v', `${humanPath}:/chainspec.json:ro`],
-    composeOptions: [],
-  });
+  const rawResult = await docker.run(
+    'archive-node',
+    ['build-spec', '--base-path', '/tmp/argon-chainspec', '--chain', '/chainspec.json', '--raw'],
+    {
+      config,
+      cwd: Path.resolve(import.meta.dirname, '../../..'),
+      env,
+      log: false,
+      commandOptions: ['--rm', '--no-deps', '-v', `${humanPath}:/chainspec.json:ro`],
+      composeOptions: [],
+    },
+  );
 
   const rawSpecOutput = readDockerOut(rawResult, 'raw chainspec');
   if (!rawSpecOutput.trim()) {

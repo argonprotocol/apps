@@ -2,19 +2,31 @@ import {
   bigIntAbs,
   bigIntMax,
   bigIntMin,
+  calculateAnnualPercentageRate,
+  calculateAnnualPercentageYield,
   calculateMiningPositionValue,
+  calculateMiningRewardProjection,
   calculateMiningTermPositionValue,
+  calculatePeriodReturn,
   calculatePrincipalPositionValue,
   Currency,
+  getPercent,
   NetworkConfig,
   type IAggregateReturnInput,
 } from '@argonprotocol/apps-core';
-import type { ICohortFrameRecord, IMiningCohortFinancialRecord } from '../../interfaces/db/ICohortFrameRecord.ts';
+import type {
+  ICohortFrameRecord,
+  IMiningCohortFinancialRecord,
+  IMiningCohortFrameFinancialRecord,
+} from '../../interfaces/db/ICohortFrameRecord.ts';
 import type { IFrameBidRecord } from '../../interfaces/db/IFrameBidRecord.ts';
+import type { IFrameRecord } from '../../interfaces/db/IFrameRecord.ts';
+import type { ICohortRecord } from '../../interfaces/db/ICohortRecord.ts';
 import {
   createFinancialPosition,
   type IFinancialPosition,
   type IFinancialPositionSource,
+  type IFinancialReturnSummary,
   type IMiningArgonotFinancialPosition,
   type IMiningBalanceFinancialPosition,
   type IMiningCohortFinancialPosition,
@@ -431,6 +443,143 @@ export function createMiningCohortFinancialPosition({
     },
     value,
   );
+}
+
+export function calculateMiningFrameReturns({
+  frame,
+  cohorts,
+  latestFrameId,
+  argonotRateMicrogons,
+}: {
+  frame: Pick<
+    IFrameRecord,
+    | 'id'
+    | 'isProcessed'
+    | 'seatCountActive'
+    | 'microgonsMinedTotal'
+    | 'microgonsMintedTotal'
+    | 'micronotsMinedTotal'
+    | 'microgonFeesCollectedTotal'
+  >;
+  cohorts: readonly Pick<ICohortRecord, 'id' | 'seatCountWon' | 'microgonsBidPerSeat' | 'transactionFeesTotal'>[];
+  latestFrameId: number;
+  argonotRateMicrogons: bigint;
+}): Pick<IFinancialReturnSummary, 'percent' | 'apy'> | undefined {
+  if (!frame.isProcessed || frame.id >= latestFrameId || frame.seatCountActive === 0) return;
+  if (frame.micronotsMinedTotal > 0n && argonotRateMicrogons <= 0n) return;
+
+  const termDays = NetworkConfig.framesPerCohort;
+  let seatCount = 0;
+  let investedCost = 0n;
+  let dailyCost = 0n;
+  for (const cohort of cohorts) {
+    const day = frame.id - cohort.id;
+    if (day < 0 || day >= termDays || cohort.seatCountWon === 0) continue;
+
+    const bidPrincipal = cohort.microgonsBidPerSeat * BigInt(cohort.seatCountWon);
+    seatCount += cohort.seatCountWon;
+    investedCost += bidPrincipal + cohort.transactionFeesTotal;
+    // Difference successive cumulative shares so the full term consumes the exact bid, including rounding.
+    dailyCost +=
+      (bidPrincipal * BigInt(day + 1)) / BigInt(termDays) -
+      (bidPrincipal * BigInt(day)) / BigInt(termDays) +
+      (day === 0 ? cohort.transactionFeesTotal : 0n);
+  }
+  if (seatCount !== frame.seatCountActive || investedCost <= 0n) return;
+
+  const rewardValue = Currency.microgonValueOfMiningRewards({
+    microgonsMined: frame.microgonsMinedTotal,
+    microgonsMinted: frame.microgonsMintedTotal,
+    micronotsMined: frame.micronotsMinedTotal,
+    argonotPrice: argonotRateMicrogons,
+  });
+  const dailyProfit = rewardValue + frame.microgonFeesCollectedTotal - dailyCost;
+  return {
+    percent: getPercent(dailyProfit * BigInt(termDays), investedCost),
+    apy: calculateAnnualPercentageYield({
+      startingValue: investedCost,
+      endingValue: investedCost + dailyProfit,
+      periodDays: 1,
+    }),
+  };
+}
+
+export function calculateMiningSeatEarningsByCohort({
+  cohorts,
+  frames,
+}: {
+  cohorts: readonly IMiningCohortFinancialRecord[];
+  frames: readonly IMiningCohortFrameFinancialRecord[];
+}): Map<number, bigint | undefined> {
+  const earnings = new Map<number, bigint | undefined>(
+    cohorts.filter(cohort => cohort.seatCountWon > 0).map(cohort => [cohort.id, 0n]),
+  );
+  for (const frame of frames) {
+    const earned = earnings.get(frame.cohortId);
+    if (earned === undefined) continue;
+    // The last recorded mark is fixed when the frame closes; the open frame keeps its latest mark.
+    const argonotPrice = frame.microgonToArgonot.at(-1) ?? 0n;
+    if (frame.micronotsMinedTotal > 0n && argonotPrice <= 0n) {
+      earnings.set(frame.cohortId, undefined);
+      continue;
+    }
+    earnings.set(
+      frame.cohortId,
+      earned +
+        frame.microgonsMinedTotal +
+        frame.microgonsMintedTotal +
+        frame.microgonFeesCollectedTotal +
+        Currency.convertMicronotToMicrogonAtPrice(frame.micronotsMinedTotal, argonotPrice),
+    );
+  }
+  for (const cohort of cohorts) {
+    const earned = earnings.get(cohort.id);
+    if (earned !== undefined) earnings.set(cohort.id, earned / BigInt(cohort.seatCountWon));
+  }
+  return earnings;
+}
+
+export function calculateMiningSeatTermReturn({
+  position,
+  bidAmount,
+}: {
+  position: IMiningCohortFinancialPosition;
+  bidAmount: bigint;
+}): Pick<IFinancialReturnSummary, 'percent' | 'apr' | 'apy'> | undefined {
+  const { cohort, lifecycle, paidIncome, performanceEndingCapital, currentArgonotRateMicrogons } = position;
+  const seatCount = BigInt(cohort.seatCountWon);
+  // Keep income and fees at cohort scale to avoid rounding their per-seat shares.
+  const bidPrincipal = bidAmount * seatCount;
+  const startingValue = bidPrincipal + cohort.transactionFeesTotal;
+  if (startingValue <= 0n || paidIncome === undefined) return;
+  if (performanceEndingCapital === undefined) return;
+  if (lifecycle !== 'active' && lifecycle !== 'completed') return;
+
+  let endingValue = paidIncome;
+  if (lifecycle === 'active') {
+    if (!currentArgonotRateMicrogons || currentArgonotRateMicrogons <= 0n) return;
+
+    const remainingRewards = calculateMiningRewardProjection({
+      bidPrincipal,
+      microgonsPerTerm: cohort.microgonsToBeMinedPerSeat * seatCount,
+      micronotsPerTerm: cohort.micronotsToBeMinedPerSeat * seatCount,
+      argonotPrice: currentArgonotRateMicrogons,
+      percentOfTerm: Math.max(0, Math.min(100 - cohort.progress, 100)),
+    });
+    endingValue += remainingRewards.microgonValue;
+  }
+
+  const annualizedInput = {
+    startingValue,
+    endingValue,
+    periodDays: NetworkConfig.framesPerCohort,
+  };
+  const percent = calculatePeriodReturn(startingValue, endingValue) * 100;
+  return {
+    percent,
+    apr: calculateAnnualPercentageRate(annualizedInput),
+    apy: calculateAnnualPercentageYield(annualizedInput),
+  };
 }
 
 // Released collateral is reused FIFO. Exits must remain interleaved with cohorts because a withdrawal can occur

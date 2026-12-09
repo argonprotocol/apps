@@ -91,10 +91,13 @@ export default class Restarter {
   public async migrateToFreshLocalDatabase(restartAfter: boolean = true) {
     const db = await this.dbPromise;
     const config = this._config;
-    const [vault, wallets] = await Promise.all([
+    const [vault, wallets, contactTables] = await Promise.all([
       db.vaultsTable.get().catch(() => undefined),
       db.walletsTable.fetchAll(),
+      db.select<{ name: string }[]>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'Contacts'"),
     ]);
+    // A failed upgrade may need repair before the Contacts migration has run.
+    const contacts = contactTables.length ? await db.contactsTable.fetchAll() : [];
 
     await this.deleteAndCreateLocalDatabase();
     if (restartAfter) {
@@ -111,6 +114,9 @@ export default class Restarter {
     }
     for (const wallet of wallets) {
       await db.walletsTable.insert(wallet, sql);
+    }
+    for (const contact of contacts) {
+      await db.contactsTable.save(contact, { sql });
     }
 
     if (restartAfter) {

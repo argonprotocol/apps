@@ -29,6 +29,7 @@ import { BitcoinSecuritizationHistoryTable } from './db/BitcoinSecuritizationHis
 import { BitcoinReleasesTable } from './db/BitcoinReleasesTable.ts';
 import { StabilizerBuysTable } from './db/StabilizerBuysTable.ts';
 import { AccountCollectionsTable } from './db/AccountCollectionsTable.ts';
+import { ContactsTable } from './db/ContactsTable.ts';
 
 export const SQL_TRANSACTION_SESSION_ID = crypto.randomUUID();
 
@@ -61,6 +62,7 @@ export class Db {
   public bitcoinReleasesTable: BitcoinReleasesTable;
   public stabilizerBuysTable: StabilizerBuysTable;
   public accountCollectionsTable: AccountCollectionsTable;
+  public contactsTable: ContactsTable;
   private readonly transactionId?: number;
   private readonly tableStates: Map<object, unknown>;
   private readonly commitCallbacks: (() => void)[] = [];
@@ -102,6 +104,7 @@ export class Db {
     this.bitcoinReleasesTable = new BitcoinReleasesTable(this);
     this.stabilizerBuysTable = new StabilizerBuysTable(this);
     this.accountCollectionsTable = new AccountCollectionsTable(this);
+    this.contactsTable = new ContactsTable(this);
   }
 
   public getTableState<State>(table: object, initialize: () => State): State {

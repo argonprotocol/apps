@@ -167,6 +167,9 @@ export async function createBitcoinLocksHarness(args: {
     miningFrames,
     globalCouncil,
     mintingAuthorities,
+    () => {
+      throw new Error('Flexible-asset reads are not used by this fixture.');
+    },
     args.getOperatorServer,
   );
 

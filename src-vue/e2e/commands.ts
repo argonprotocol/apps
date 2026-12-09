@@ -758,6 +758,18 @@ async function waitForAppReady(timeoutMs = DEFAULT_READY_TIMEOUT_MS): Promise<vo
       });
       if (startup.errorMessage) throw new CommandError('startup_failed', startup.errorMessage);
       await withTimeout(useCertificationController().isLoadedPromise, timeoutMs, 'main UI');
+
+      // Startup owns pending account import and database replacement before Config can be consumed.
+      const autoEnableOperations =
+        typeof __ARGON_E2E_AUTO_ENABLE_OPERATIONS__ === 'undefined' || __ARGON_E2E_AUTO_ENABLE_OPERATIONS__;
+      if (autoEnableOperations) {
+        const config = getConfig();
+        if (!config.showWelcomeOverlay || config.bootstrapDetails) {
+          config.showWelcomeOverlay = false;
+          config.hasExtensionOperations = true;
+          await config.save();
+        }
+      }
       await nextTick();
 
       // Mining frame history can take much longer than basic UI readiness.
@@ -774,11 +786,6 @@ async function waitForAppReady(timeoutMs = DEFAULT_READY_TIMEOUT_MS): Promise<vo
     appReadyPromise = null;
     throw error;
   }
-}
-
-async function ensureAppReadyForUi(timeoutMs: number): Promise<void> {
-  // Bootstrap controls, including authentication, must remain usable before startup finishes.
-  await withTimeout(getConfig().isLoadedPromise, timeoutMs, 'config');
 }
 
 function isRendered(element: HTMLElement): boolean {
@@ -1359,15 +1366,6 @@ async function runCommandInternal(command: string, argsInput: unknown, context: 
     };
   };
 
-  if (command.startsWith('ui.')) {
-    const readyTimeoutMs = getTimeoutMs(args.readyTimeoutMs, 'readyTimeoutMs', DEFAULT_READY_TIMEOUT_MS);
-    const isAppRootProbe =
-      command === 'ui.waitFor' && args.selector === '#app' && (args.state === 'exists' || args.state == null);
-    if (!isAppRootProbe) {
-      await ensureAppReadyForUi(readyTimeoutMs);
-    }
-  }
-
   if (command === 'app.waitForReady') {
     const timeoutMs = getTimeoutMs(args.timeoutMs, 'timeoutMs', DEFAULT_READY_TIMEOUT_MS);
     await waitForAppReady(timeoutMs);
@@ -1632,6 +1630,7 @@ async function runCommandInternal(command: string, argsInput: unknown, context: 
     const appQueryArgs = args.args == null ? {} : asObject(args.args, `${command}.args`);
     const timeoutMs = getTimeoutMs(args.timeoutMs, 'timeoutMs', DEFAULT_READY_TIMEOUT_MS);
     const queryApp = hydrateAppQuery(fnSource);
+    await waitForAppReady(timeoutMs);
     const refs = await getAppQueryRefs();
     const rawResult = await withTimeout(Promise.resolve(queryApp(refs, appQueryArgs)), timeoutMs, command);
 

@@ -106,6 +106,7 @@ export function getVaultBondEarnings(
     (a, b) => a.blockNumber - b.blockNumber || (a.extrinsicIndex ?? -1) - (b.extrinsicIndex ?? -1),
   );
   const collectedByEvent = new Map<number, bigint>();
+  const missedByFrame = new Map<number, bigint>();
   let totalEarnings = 0n;
   const pendingByFrame = new Map<number, bigint>();
   let isComplete = isLoaded;
@@ -134,6 +135,8 @@ export function getVaultBondEarnings(
       else if (revenueCoverage.throughBlock < settlement.blockNumber) hasCompleteAllocation = false;
       if (settlement.source === 'vaultCollect') {
         collectedByEvent.set(settlement.id, (collectedByEvent.get(settlement.id) ?? 0n) + record.earningsMicrogons);
+      } else {
+        missedByFrame.set(record.frameId, (missedByFrame.get(record.frameId) ?? 0n) + record.earningsMicrogons);
       }
     }
   }
@@ -153,6 +156,8 @@ export function getVaultBondEarnings(
     totalEarnings,
     collectedEarnings: hasCompleteAllocation ? collectedEarnings : undefined,
     pendingEarnings: hasCompleteAllocation ? pendingEarnings : undefined,
+    pendingByFrame: hasCompleteAllocation ? pendingByFrame : undefined,
+    missedByFrame: hasCompleteAllocation ? missedByFrame : undefined,
     isComplete: isComplete && hasCompleteAllocation,
   };
 }

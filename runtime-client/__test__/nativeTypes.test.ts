@@ -3,12 +3,11 @@ import Path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { readRuntimeQueries } from '../src/generation/queryDeclarations.ts';
+import { readInstalledRuntimeSource } from '../src/generation/readRuntimeSource.ts';
 import type { RuntimeTypeOverrides } from '../src/typeOverrides.ts';
 
 const packageRoot = Path.resolve(Path.dirname(fileURLToPath(import.meta.resolve('@argonprotocol/mainchain'))), '..');
-const querySource = Fs.readFileSync(Path.join(packageRoot, 'src/interfaces/augment-api-query.ts'), 'utf8');
-const lookupSource = Fs.readFileSync(Path.join(packageRoot, 'src/interfaces/types-lookup.ts'), 'utf8');
-const definitionSource = Fs.readFileSync(Path.join(packageRoot, 'src/interfaces/lookup.ts'), 'utf8');
+const { querySource, lookupSource, definitionSource } = await readInstalledRuntimeSource(packageRoot);
 const typeOverrides = JSON.parse(
   Fs.readFileSync(Path.resolve(import.meta.dirname, '../../runtime-type-overrides.json'), 'utf8'),
 ) as RuntimeTypeOverrides;

@@ -4,7 +4,11 @@
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 inline-flex text-5xl font-bold">
           <span>{{ currency.symbol }}</span>
-          <FormattedMoney :isLoaded="isSummaryReady" :value="bondsSummary?.currentValue ?? 0n" />
+          <FormattedMoney
+            :isLoaded="isSummaryReady"
+            :value="bondsSummary?.currentValue ?? 0n"
+            :hideDecimalsAt="1_000"
+          />
         </div>
         <div>Current Bond Value</div>
       </div>
@@ -16,6 +20,7 @@
             :isLoaded="isSummaryReady"
             :value="bondsSummary?.returnSummary.paidIncome ?? 0n"
             :symbol="currency.symbol"
+            :hideDecimalsAt="1_000"
           />
           <span v-else>{{ currency.symbol }}&mdash;</span>
         </div>
@@ -24,7 +29,12 @@
       <div class="h-full w-px bg-slate-400/30" />
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 text-5xl font-bold">
-          <Returns :returns="bondsSummary?.returnSummary" :showLabel="false" />
+          <Returns
+            :returns="bondsSummary?.returnSummary"
+            :showLabel="false"
+            :hideDecimalsAt="1_000"
+            decimalFormat="0,0.00"
+          />
         </div>
         <div>
           {{ config.returnMetric }}

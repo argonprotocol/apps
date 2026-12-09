@@ -3,5 +3,7 @@
   "private": true,
   "version": "0.1.0-rc1",
   "type": "module",
-  "module": "src/server.js"
+  "module": "src/server.js",
+  "biddingRulesVersion": 2,
+  "highBidOverrideVersion": 1
 }

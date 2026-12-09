@@ -30,8 +30,24 @@ await generateRuntimeClient();
 
 async function generateRuntimeClient(): Promise<void> {
   const check = process.argv.includes('--check');
-  const source = readArgument('--source');
-  const rawSpec = readArgument('--spec');
+  let source = readArgument('--source');
+  let rawSpec = readArgument('--spec');
+  const rootPackage = JSON.parse(await Fs.readFile(rootPackagePath, 'utf8')) as {
+    resolutions?: Record<string, string>;
+  };
+  const resolution = rootPackage.resolutions?.['@argonprotocol/mainchain'];
+  const isLocal = resolution?.startsWith('file:') || process.argv.includes('--local');
+  if (resolution?.startsWith('file:')) {
+    const directory = Path.resolve(Path.dirname(rootPackagePath), resolution.slice('file:'.length));
+    const version = JSON.parse(await Fs.readFile(Path.join(directory, 'runtime_version.json'), 'utf8')) as {
+      specVersion: number;
+    };
+    const manifest = JSON.parse(await Fs.readFile(Path.join(packageDirectory, 'package.json'), 'utf8')) as {
+      version: string;
+    };
+    source ??= manifest.version;
+    rawSpec ??= String(version.specVersion);
+  }
   if ((source && !rawSpec) || (!source && rawSpec)) {
     throw new Error('--source and --spec must be supplied together');
   }
@@ -40,24 +56,27 @@ async function generateRuntimeClient(): Promise<void> {
   const specVersion = rawSpec ? Number(rawSpec) : undefined;
   if (rawSpec && !Number.isSafeInteger(specVersion)) throw new Error(`Invalid runtime spec ${rawSpec}`);
 
+  const localSource = isLocal && source ? `local:${source}` : undefined;
   const installedPackage = JSON.parse(await Fs.readFile(Path.join(packageDirectory, 'package.json'), 'utf8')) as {
     version?: string;
   };
   const installedVersion = installedPackage.version;
-  const localSource = process.argv.includes('--local') ? source : undefined;
   const installedContents = await readInstalledRuntimeSource(packageDirectory);
 
   let effectiveRegistry = persistedRegistry;
   if (source) {
-    const updatedRegistry = upsertCurrentRuntimeSource(persistedRegistry, { specVersion: specVersion!, source });
+    const updatedRegistry = upsertCurrentRuntimeSource(persistedRegistry, {
+      specVersion: specVersion!,
+      source: localSource ?? source,
+    });
     const registeredSources = await Promise.all(
       (persistedRegistry[specVersion!] ?? []).map(registeredSource => readRuntimeSource(registeredSource, true)),
     );
     let pinnedRuntimeSource = installedContents;
-    if (source !== installedVersion && source !== localSource) {
+    if (!isLocal && source !== installedVersion) {
       pinnedRuntimeSource = await readRuntimeSource(source, true);
     }
-    if (!registeredSources.some(registered => hasSameRuntimeMetadata(registered, pinnedRuntimeSource))) {
+    if (localSource || !registeredSources.some(registered => hasSameRuntimeMetadata(registered, pinnedRuntimeSource))) {
       effectiveRegistry = updatedRegistry;
     }
   }
@@ -71,7 +90,7 @@ async function generateRuntimeClient(): Promise<void> {
     Object.entries(effectiveRegistry).flatMap(([rawVersion, sourceVersions]) => {
       return sourceVersions.map(async sourceVersion => {
         const contents =
-          sourceVersion === installedVersion || sourceVersion === localSource
+          sourceVersion === localSource || (!isLocal && sourceVersion === installedVersion)
             ? installedContents
             : await readRuntimeSource(sourceVersion, liveSpecs.includes(Number(rawVersion)));
         return {
@@ -120,9 +139,13 @@ async function generateRuntimeClient(): Promise<void> {
   await writeGeneratedFile(outputPath, formattedOutput, check);
 
   process.env.ARGON_RUNTIME_SOURCES = JSON.stringify(effectiveRegistry);
+  if (localSource) {
+    process.env.ARGON_RUNTIME_LOCAL_SOURCE = localSource;
+    process.env.ARGON_RUNTIME_LOCAL_PACKAGE = packageDirectory;
+  }
   await import('./generateHistoricalEvents.js');
 
-  if (source && !process.argv.includes('--local') && !check) {
+  if (source && !isLocal && !check) {
     await Fs.writeFile(registryPath, `${JSON.stringify(effectiveRegistry, null, 2)}\n`);
   }
 }
@@ -136,7 +159,7 @@ async function verifyInstalledRuntimeSource(
     resolutions?: Record<string, string>;
   };
   const pinnedSource = rootPackage.resolutions?.['@argonprotocol/mainchain'];
-  if (!pinnedSource || pinnedSource.startsWith('portal:')) return;
+  if (!pinnedSource || pinnedSource.startsWith('file:') || pinnedSource.startsWith('portal:')) return;
   if (Object.values(registry).some(sources => sources.includes(pinnedSource))) return;
   if (registeredSources.some(registered => hasSameRuntimeMetadata(registered, installedContents))) return;
 

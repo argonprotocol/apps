@@ -1,6 +1,8 @@
 import './helpers/mocks.ts';
 import { expect, it, vi } from 'vitest';
 import { Config } from '../lib/Config';
+import { AddressBook } from '../lib/AddressBook.ts';
+import { encodeAddress } from '@polkadot/util-crypto';
 import { AppStartup } from '../lib/AppStartup.ts';
 import type { WalletRecovery } from '../lib/WalletRecovery.ts';
 import type { MainchainClients } from '@argonprotocol/apps-core';
@@ -15,7 +17,7 @@ import {
   TopTab,
   VaultingSetupStatus,
 } from '../interfaces/IConfig.ts';
-import { JsonExt } from '@argonprotocol/apps-core';
+import { JsonExt, NetworkConfig } from '@argonprotocol/apps-core';
 import Restarter from '../lib/Restarter.ts';
 import PluginSql from '@tauri-apps/plugin-sql';
 import { LocalMachine } from '../lib/LocalMachine.ts';
@@ -23,6 +25,7 @@ import { AdvancedRestartOption } from '../interfaces/IAdvancedRestartOption.ts';
 import { invokeWithTimeout } from '../lib/tauriApi.ts';
 import { ServerAdmin } from '../lib/ServerAdmin.ts';
 import { MiningMachine } from '../lib/MiningMachine.ts';
+import { MyVault } from '../lib/MyVault.ts';
 
 const getStartupClient = vi.fn();
 const startupClients = { get: getStartupClient } as unknown as MainchainClients;
@@ -153,6 +156,226 @@ it('can load config defaults', async () => {
   expect(config.hasConnectedDiscord).toBe(false);
   expect(config.hasActivatedStabilizerBuys).toBe(false);
   expect(config.returnMetric).toBe('RTD');
+  expect(config.experimental).toStrictEqual({});
+});
+
+it.each([{}, { addressBook: true }, { addressBook: false }])(
+  'persists experimental features (%j) across restart',
+  async experimental => {
+    const db = await createTestDb();
+    try {
+      instanceChecks.delete(Config.prototype.constructor);
+      const config = new Config(Promise.resolve(db));
+      await config.load();
+      expect(config.experimental).toStrictEqual({});
+      expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).experimental!)).toStrictEqual({});
+
+      config.experimental = experimental;
+      await config.save();
+      instanceChecks.delete(Config.prototype.constructor);
+      const restarted = new Config(Promise.resolve(db));
+      await restarted.load();
+      expect(restarted.experimental).toStrictEqual(experimental);
+    } finally {
+      await db.close();
+    }
+  },
+);
+
+it.each(['Day', 'Total'] as const)(
+  'migrates saved seat goals and commits a %s goal independently of bidding rules',
+  async period => {
+    NetworkConfig.setNetwork('dev-docker');
+    const db = await createTestDb();
+    try {
+      const rules = {
+        ...(Config.getDefault('biddingRules') as Config['biddingRules']),
+        seatGoalType: 'Max',
+        seatGoalCount: 2,
+        seatGoalPercent: 0,
+        seatGoalInterval: 'Frame',
+        initialCapitalCommitment: 10_000_000n,
+      };
+      await db.configTable.insertOrReplace({ biddingRules: JsonExt.stringify(rules) });
+      instanceChecks.delete(Config.prototype.constructor);
+      const config = new Config(Promise.resolve(db));
+      await config.load();
+      expect(config.miningGoals).toEqual({
+        type: 'Min',
+        period: 'Total',
+        count: 2 * NetworkConfig.framesPerCohort,
+        percent: 0,
+      });
+      expect(config.biddingRules).not.toHaveProperty('seatGoalType');
+      const savedRules = (await db.configTable.fetchAllAsObject()).biddingRules;
+      config.biddingRules.minimumTenDayReturnPct = 90;
+      const goals: Config['miningGoals'] = { type: 'MinPercent', period, count: 2, percent: 5 };
+      await db.sql.execute(
+        "CREATE TRIGGER RejectMiningGoalsSave BEFORE INSERT ON Config WHEN NEW.key = 'miningGoals' BEGIN SELECT RAISE(ABORT, 'Interrupted goals save'); END",
+      );
+      await expect(config.saveMiningGoals(goals)).rejects.toThrow('Interrupted goals save');
+      expect(config.miningGoals.type).toBe('Min');
+      expect(config.miningGoals.period).toBe('Total');
+      expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).miningGoals!)).toEqual(config.miningGoals);
+      await db.sql.execute('DROP TRIGGER RejectMiningGoalsSave');
+      await config.saveMiningGoals(goals);
+      expect(config.miningGoals).toEqual(goals);
+      expect((await db.configTable.fetchAllAsObject()).biddingRules).toBe(savedRules);
+
+      instanceChecks.delete(Config.prototype.constructor);
+      const restarted = new Config(Promise.resolve(db));
+      await restarted.load();
+      expect(restarted.miningGoals).toEqual(goals);
+      expect(restarted.biddingRules.minimumTenDayReturnPct).toBe(rules.minimumTenDayReturnPct);
+      expect(restarted.biddingRules.initialCapitalCommitment).toBe(10_000_000n);
+    } finally {
+      await db.close();
+    }
+  },
+);
+
+it.each(['Min', 'MinPercent'] as const)(
+  'preserves an existing %s goal as Total when upgrading saved settings',
+  async type => {
+    const db = await createTestDb();
+    try {
+      const savedGoal = { type, count: 7, percent: 12.5 };
+      await db.configTable.insertOrReplace({ miningGoals: JsonExt.stringify(savedGoal) });
+      instanceChecks.delete(Config.prototype.constructor);
+      const config = new Config(Promise.resolve(db));
+      await config.load();
+      expect(config.miningGoals).toEqual({ ...savedGoal, period: 'Total' });
+      expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).miningGoals!)).toEqual({
+        ...savedGoal,
+        period: 'Total',
+      });
+    } finally {
+      await db.close();
+    }
+  },
+);
+
+it('saving a goal before setup confirmation does not confirm bidding rules', async () => {
+  const db = await createTestDb();
+  try {
+    instanceChecks.delete(Config.prototype.constructor);
+    const config = new Config(Promise.resolve(db));
+    await config.load();
+    await config.saveMiningGoals({ type: 'Min', period: 'Total', count: 4, percent: 0 });
+    expect(config.hasSavedBiddingRules).toBe(false);
+    expect((await db.configTable.fetchAllAsObject()).biddingRules).toBeUndefined();
+  } finally {
+    await db.close();
+  }
+});
+
+it('defaults missing return targets to 50 without converting old bids and persists confirmed targets across restart', async () => {
+  const db = await createTestDb();
+  try {
+    const { minimumTenDayReturnPct: _returnTarget, ...savedRules } = Config.getDefault(
+      'biddingRules',
+    ) as Config['biddingRules'];
+    const oldRules = { ...savedRules, maximumBidFormulaType: 'Custom', maximumBidCustom: 12_000_000n };
+    await db.configTable.insertOrReplace({ biddingRules: JsonExt.stringify(oldRules) });
+    instanceChecks.delete(Config.prototype.constructor);
+    const config = new Config(Promise.resolve(db));
+    await config.load();
+    expect(config.biddingRules.minimumTenDayReturnPct).toBe(50);
+    expect(config.biddingRules).not.toHaveProperty('maximumBidFormulaType');
+    expect(config.biddingRules).not.toHaveProperty('maximumBidCustom');
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).biddingRules!)).toEqual(oldRules);
+    config.biddingRules.minimumTenDayReturnPct = 75;
+    await db.sql.execute(
+      `CREATE TRIGGER RejectBiddingRulesSave BEFORE INSERT ON Config
+       WHEN NEW.key = 'biddingRules'
+       BEGIN SELECT RAISE(ABORT, 'Interrupted bidding rules save'); END`,
+    );
+    await expect(config.saveBiddingRules()).rejects.toThrow('Interrupted bidding rules save');
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).biddingRules!)).toEqual(oldRules);
+    await db.sql.execute('DROP TRIGGER RejectBiddingRulesSave');
+    await config.saveBiddingRules();
+    instanceChecks.delete(Config.prototype.constructor);
+    const restarted = new Config(Promise.resolve(db));
+    await restarted.load();
+    expect(restarted.biddingRules.minimumTenDayReturnPct).toBe(75);
+    expect(restarted.biddingRules).not.toHaveProperty('maximumBidCustom');
+  } finally {
+    await db.close();
+  }
+});
+
+it('confirms bidding rules only after the local commit and retries pending config fields after failure', async () => {
+  const db = await createTestDb();
+  try {
+    instanceChecks.delete(Config.prototype.constructor);
+    const config = new Config(Promise.resolve(db));
+    await config.load();
+    config.miningSetupStatus = MiningSetupStatus.Checklist;
+    config.biddingRules.minimumTenDayReturnPct = 75;
+    await db.sql.execute(
+      "CREATE TRIGGER RejectBiddingRulesSave BEFORE INSERT ON Config WHEN NEW.key = 'biddingRules' BEGIN SELECT RAISE(ABORT, 'Interrupted rules confirmation'); END",
+    );
+    const saving = config.saveBiddingRules();
+    const confirmedBeforeCommit = config.hasSavedBiddingRules;
+    await expect(saving).rejects.toThrow('Interrupted rules confirmation');
+    expect(confirmedBeforeCommit).toBe(false);
+    expect(config.hasSavedBiddingRules).toBe(false);
+    expect(await db.configTable.fetchAllAsObject()).not.toHaveProperty('biddingRules');
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).miningSetupStatus!)).toBe(MiningSetupStatus.None);
+
+    await db.sql.execute('DROP TRIGGER RejectBiddingRulesSave');
+    const retry = config.saveBiddingRules();
+    expect(config.hasSavedBiddingRules).toBe(false);
+    await retry;
+    expect(config.hasSavedBiddingRules).toBe(true);
+    instanceChecks.delete(Config.prototype.constructor);
+    const restarted = new Config(Promise.resolve(db));
+    await restarted.load();
+    expect(restarted.hasSavedBiddingRules).toBe(true);
+    expect(restarted.miningSetupStatus).toBe(MiningSetupStatus.Checklist);
+    expect(restarted.biddingRules.minimumTenDayReturnPct).toBe(75);
+  } finally {
+    await db.close();
+  }
+});
+
+it('commits vault capital goals before publishing them and preserves the saved goals after a failed edit', async () => {
+  const db = await createTestDb();
+  instanceChecks.delete(Config.prototype.constructor);
+  const config = new Config(Promise.resolve(db));
+  await config.load();
+  try {
+    config.vaultingSetupStatus = VaultingSetupStatus.Checklist;
+    const saved = { ...config.vaultSetup, securitizationMicrogons: 2_400_000_000n, committedMicronots: 50_000_000n };
+    await config.saveVaultSetup(saved);
+    const proposed = { ...saved, securitizationMicrogons: 3_000_000_000n, committedMicronots: 80_000_000n };
+    const wallet = { availableMicrogons: 0n, availableMicronots: 0n };
+    await db.sql.execute(
+      "CREATE TRIGGER RejectVaultSetupSave BEFORE INSERT ON Config BEGIN SELECT RAISE(ABORT, 'Interrupted vault setup save'); END",
+    );
+    const saving = config.saveVaultSetup(proposed);
+    expect(config.vaultSetup).toEqual(saved);
+    await expect(saving).rejects.toThrow('Interrupted vault setup save');
+    expect(config.vaultSetup).toEqual(saved);
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).vaultSetup!)).toEqual(saved);
+    expect(MyVault.getFundingState(config, wallet).requiredMicrogons).toBe(2_402_000_000n);
+
+    await db.sql.execute('DROP TRIGGER RejectVaultSetupSave');
+    await config.saveVaultSetup(proposed);
+    expect(config.vaultSetup).toEqual(proposed);
+    expect(MyVault.getFundingState(config, wallet)).toMatchObject({
+      requiredMicrogons: 3_002_000_000n,
+      requiredMicronots: 80_000_000n,
+      isFullyFunded: false,
+    });
+    instanceChecks.delete(Config.prototype.constructor);
+    const restarted = new Config(Promise.resolve(db));
+    await restarted.load();
+    expect(restarted.vaultSetup).toEqual(proposed);
+    expect(restarted.hasSavedVaultSetup).toBe(true);
+  } finally {
+    await db.close();
+  }
 });
 
 it('restores return and Stabilizer alert preferences after restart', async () => {
@@ -479,6 +702,7 @@ it.each([
       hasExtensionTreasury: 'true',
       hasExtensionOperations: 'true',
       hasActivatedStabilizerBuys: 'true',
+      experimental: JsonExt.stringify({ addressBook: true }),
       miningSetupStatus: `"${MiningSetupStatus.Finished}"`,
       vaultingSetupStatus: `"${VaultingSetupStatus.Finished}"`,
       onboardingSetupStatus: `"${OnboardingSetupStatus.Finished}"`,
@@ -526,6 +750,7 @@ it.each([
     expect(restoredConfig.hasExtensionTreasury).toBe(true);
     expect(restoredConfig.hasExtensionOperations).toBe(true);
     expect(restoredConfig.hasActivatedStabilizerBuys).toBe(true);
+    expect(restoredConfig.experimental.addressBook).toBe(true);
     expect(restoredConfig.bootstrapDetails).toEqual({
       type: BootstrapType.Public,
       routerHost: 'custom-router',
@@ -562,12 +787,26 @@ it.each([
   }
 });
 
-it('preserves connected Ethereum wallets when recreating the local database', async () => {
+it('preserves contacts and connected Ethereum wallets when recreating the local database', async () => {
   const db = await createTestDb();
   const replacementDb = await createTestDb();
   const pluginSqlLoad = vi.spyOn(PluginSql, 'load').mockResolvedValue(replacementDb.sql);
 
   try {
+    const keys = createTestWallet('//Alice').walletKeys;
+    const contactAddress = encodeAddress(new Uint8Array(32).fill(23));
+    const getContactClient = async () => {
+      throw new Error('Unexpected profile lookup');
+    };
+    const addressBook = new AddressBook(Promise.resolve(db), keys, getContactClient);
+    const miningAddress = encodeAddress(new Uint8Array(32).fill(30));
+    await addressBook.saveContact({
+      name: 'Test Contact',
+      address: contactAddress,
+      miningAddress,
+      upstreamName: 'Example Upstream',
+    });
+    const originalContacts = await db.contactsTable.fetchAll();
     await db.walletsTable.createDefaultEthereum({
       address: '0x1111111111111111111111111111111111111111',
       derivationPath: "m/44'/60'/0'/0'/0'",
@@ -593,6 +832,11 @@ it('preserves connected Ethereum wallets when recreating the local database', as
     await restarter.migrateToFreshLocalDatabase();
 
     expect(await replacementDb.walletsTable.fetchEthereumWallets()).toEqual(originalWallets);
+    const restoredAddressBook = new AddressBook(Promise.resolve(replacementDb), keys, getContactClient);
+    await restoredAddressBook.load();
+    expect(restoredAddressBook.getName(contactAddress)).toBe('Test Contact');
+    expect(restoredAddressBook.getName(miningAddress)).toBe('Test Contact');
+    expect(restoredAddressBook.data.contacts).toEqual(originalContacts);
   } finally {
     pluginSqlLoad.mockRestore();
     await db.close();

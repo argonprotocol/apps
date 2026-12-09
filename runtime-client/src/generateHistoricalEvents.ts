@@ -3,7 +3,11 @@ import Path from 'node:path';
 import * as ts from 'typescript';
 import { format, resolveConfig } from 'prettier';
 import { createNativeTypeTranslator } from './generation/nativeTypes.js';
-import { hasSameRuntimeMetadata, readRuntimeSource } from './generation/readRuntimeSource.js';
+import {
+  hasSameRuntimeMetadata,
+  readInstalledRuntimeSource,
+  readRuntimeSource,
+} from './generation/readRuntimeSource.js';
 import { writeGeneratedFile } from './generation/writeGeneratedFile.js';
 import type { RuntimeTypeOverrides } from './typeOverrides.js';
 
@@ -125,7 +129,7 @@ async function verifyPinnedRuntimeSource(): Promise<void> {
   };
   const pinnedVersion = packageJson.resolutions?.[npmPackage];
   if (!pinnedVersion) throw new Error(`${npmPackage} is missing from package.json resolutions`);
-  if (pinnedVersion.startsWith('portal:')) return;
+  if (pinnedVersion.startsWith('file:') || pinnedVersion.startsWith('portal:')) return;
 
   const isRegistered = Object.values(sources).some(sourceVersions => {
     return sourceVersions.some(source => source === pinnedVersion);
@@ -144,7 +148,10 @@ async function verifyPinnedRuntimeSource(): Promise<void> {
 }
 
 async function readSourceDeclarations(source: string): Promise<SourceDeclarations> {
-  const contents = await readRuntimeSource(source);
+  const contents =
+    source === process.env.ARGON_RUNTIME_LOCAL_SOURCE && process.env.ARGON_RUNTIME_LOCAL_PACKAGE
+      ? await readInstalledRuntimeSource(process.env.ARGON_RUNTIME_LOCAL_PACKAGE)
+      : await readRuntimeSource(source);
   const sourceFile = ts.createSourceFile('augment-api-events.ts', contents.eventSource, ts.ScriptTarget.Latest, true);
   const eventsInterface = findEventsInterface(sourceFile);
   if (!eventsInterface) throw new Error(`Unable to find AugmentedEvents in ${source}`);

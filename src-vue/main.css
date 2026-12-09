@@ -142,3 +142,30 @@ html[data-e2e-no-motion='1'] *::after {
 [StatsBox] [Stat] {
   @apply text-argon-600 font-mono font-extrabold;
 }
+
+[DashboardOperations][box] {
+  @apply shrink-0 py-0!;
+}
+
+[DashboardRevenue] {
+  @apply h-[16%] shrink-0;
+}
+
+[DashboardOperations] > header,
+[DashboardHeader] {
+  @apply pt-3 pb-2.5;
+}
+
+@media (max-height: 950px) {
+  [DashboardOperations] > header,
+  [DashboardHeader] {
+    @apply py-2;
+  }
+}
+
+@media (max-height: 850px) {
+  [DashboardOperations] > header,
+  [DashboardHeader] {
+    @apply py-1.5;
+  }
+}

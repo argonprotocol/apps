@@ -10,7 +10,6 @@ import type { IE2EOperationInspectState } from '../types.ts';
 
 type IOnboardingUiState = {
   dashboardVisible: boolean;
-  firstAuctionVisible: boolean;
   startingBotVisible: boolean;
   setupInstallingVisible: boolean;
   totalBlocksMined: number | null;
@@ -18,7 +17,6 @@ type IOnboardingUiState = {
 
 interface IOnboardingState extends IE2EOperationInspectState<Record<string, never>, IOnboardingUiState> {
   dashboardVisible: boolean;
-  firstAuctionVisible: boolean;
   startingBotVisible: boolean;
   setupInstallingVisible: boolean;
   totalBlocksMined: number | null;
@@ -29,14 +27,12 @@ export default new OperationalFlow<IMiningFlowContext, IOnboardingState>(import.
   defaultTimeoutMs: 15_000,
   createContext: createMiningFlowContext,
   async inspect({ flow }) {
-    const [dashboard, firstAuction, startingBot, setupInstalling] = await Promise.all([
+    const [dashboard, startingBot, setupInstalling] = await Promise.all([
       flow.isVisible('MiningDashboard'),
-      flow.isVisible('FirstAuction'),
       flow.isVisible('MiningStartingBot'),
       flow.isVisible('MiningIsInstalling'),
     ]);
     const dashboardVisible = dashboard.visible;
-    const firstAuctionVisible = firstAuction.visible;
     const startingBotVisible = startingBot.visible;
     const setupInstallingVisible = setupInstalling.visible;
     const totalBlocksMined = dashboardVisible ? await readTotalBlocksMined(flow) : null;
@@ -46,7 +42,6 @@ export default new OperationalFlow<IMiningFlowContext, IOnboardingState>(import.
       chainState: {},
       uiState: {
         dashboardVisible,
-        firstAuctionVisible,
         startingBotVisible,
         setupInstallingVisible,
         totalBlocksMined,
@@ -54,7 +49,6 @@ export default new OperationalFlow<IMiningFlowContext, IOnboardingState>(import.
       state: isComplete ? 'complete' : 'runnable',
       blockers: isComplete ? ['ALREADY_COMPLETE'] : [],
       dashboardVisible,
-      firstAuctionVisible,
       startingBotVisible,
       setupInstallingVisible,
       totalBlocksMined,
@@ -65,12 +59,7 @@ export default new OperationalFlow<IMiningFlowContext, IOnboardingState>(import.
       return;
     }
 
-    if (
-      state.dashboardVisible ||
-      state.firstAuctionVisible ||
-      state.startingBotVisible ||
-      state.setupInstallingVisible
-    ) {
+    if (state.dashboardVisible || state.startingBotVisible || state.setupInstallingVisible) {
       await flow.run(miningFinalizeSetup, {
         timeoutMs: 15 * 60_000,
         pollMs: 1_000,
@@ -86,7 +75,7 @@ export default new OperationalFlow<IMiningFlowContext, IOnboardingState>(import.
 
     await flow.run(miningActivateTab);
     await flow.run(miningStartRegistration);
-    input.maximumBidArgons ??= '5';
+    input.minimumTenDayReturnPct ??= '50';
     await flow.run(miningCompleteChecklist);
     input.fundingArgons ??= '500';
     await flow.run(miningFundWallet);

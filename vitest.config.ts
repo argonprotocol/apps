@@ -7,6 +7,7 @@ import vue from '@vitejs/plugin-vue';
 import { configDefaults, defineConfig } from 'vitest/config';
 
 const INTEGRATION_TEST_GLOB = '**/__test__/**/*.integration.test.ts';
+const BROWSER_TEST_GLOB = '**/__test__/**/*.browser.test.ts';
 const E2E_TEST_GLOB = 'e2e/__test__/**/*.e2e.test.ts';
 const APP_SETUP_FILE = './vitest.setup.ts';
 const dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -71,13 +72,30 @@ export default defineConfig({
         },
       },
       {
+        resolve: {
+          alias: {
+            'src-vue': path.join(dirname, 'src-vue'),
+          },
+        },
+        test: {
+          name: 'storybook-integration',
+          include: [BROWSER_TEST_GLOB],
+          setupFiles: APP_SETUP_FILE,
+          testTimeout: 240_000,
+          hookTimeout: 120_000,
+          maxWorkers: 3,
+          retry: 0,
+          env: { ROUTER_URL: 'na' },
+        },
+      },
+      {
         plugins: [vue({ template: { transformAssetUrls: { includeAbsolute: false } } })],
         test: {
           name: 'src-vue',
           testTimeout: 30_000,
           hookTimeout: 30_000,
           include: ['src-vue/__test__/**/*.test.ts'],
-          exclude: [INTEGRATION_TEST_GLOB],
+          exclude: [INTEGRATION_TEST_GLOB, BROWSER_TEST_GLOB],
           setupFiles: APP_SETUP_FILE,
           // silent: false
         },

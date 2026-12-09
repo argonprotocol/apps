@@ -1,7 +1,6 @@
 import { JsonExt } from '@argonprotocol/apps-core';
 
 import { LOGGABLE_ARG_KEYS, runCommand } from './commands';
-import { getConfig } from '../stores/config';
 
 const ALLOWED_DRIVER_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
 
@@ -51,22 +50,6 @@ function installClipboardShim(): void {
   };
 
   e2eWindow.__ARGON_E2E_CLIPBOARD_PATCHED__ = true;
-}
-
-export async function initializeE2EState(
-  autoEnableOperations = typeof __ARGON_E2E_AUTO_ENABLE_OPERATIONS__ === 'undefined' ||
-    __ARGON_E2E_AUTO_ENABLE_OPERATIONS__,
-): Promise<void> {
-  const config = getConfig();
-  await config.isLoadedPromise;
-  if (!autoEnableOperations) return;
-
-  // Account import recreates the config database and explicitly dismisses onboarding.
-  if (!config.showWelcomeOverlay || config.bootstrapDetails) {
-    config.showWelcomeOverlay = false;
-    config.hasExtensionOperations = true;
-    await config.save();
-  }
 }
 
 function parseDriverUrl(raw: string): URL | null {
@@ -245,7 +228,6 @@ export async function initE2EClient(): Promise<void> {
   const session = driverUrl.searchParams.get('session');
   if (!session) return;
 
-  await initializeE2EState();
   installClipboardShim();
 
   const socket = new WebSocket(driverUrl.toString());

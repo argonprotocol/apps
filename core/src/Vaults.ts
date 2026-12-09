@@ -33,6 +33,7 @@ import {
   calculateAggregateReturn,
   calculateAnnualPercentageRate,
   calculateAnnualPercentageYield,
+  type IAnnualizedReturnInput,
 } from './FinancialReturns.js';
 
 const VAULT_REVENUE_BACKFILL_BATCH_FRAMES = 20;
@@ -61,6 +62,7 @@ export class Vaults {
     upstreamBitcoinTarget?: bigint;
     upstreamBondTarget?: bigint;
     upstreamParticipationFactor?: BigNumber;
+    argonotParticipationFactor?: BigNumber;
     rewards?: TreasuryRewards;
   } = {
     isLoaded: false,
@@ -196,8 +198,18 @@ export class Vaults {
         this.updateRewardConfigOnFinalization(client);
         return false;
       }
-      const [factor, blockNumber, rewards] = await Promise.all([
+
+      if (
+        !('argonotParticipationFactor' in api.query.treasury) &&
+        'argonotParticipationFactor' in client.query.treasury
+      ) {
+        this.updateRewardConfigOnFinalization(client);
+        return false;
+      }
+
+      const [factor, argonotFactor, blockNumber, rewards] = await Promise.all([
         api.query.treasury.upstreamParticipationFactor?.(),
+        api.query.treasury.argonotParticipationFactor?.(),
         api.query.system.number(),
         TreasuryRewards.read(api),
       ]);
@@ -212,7 +224,10 @@ export class Vaults {
         upstreamBondTarget: rewardConstants?.upstreamBondTarget,
         rewards,
       });
-      this.setUpstreamParticipation(factor ?? undefined, blockNumber);
+      this.setParticipationFactors(
+        { upstreamParticipationFactor: factor ?? undefined, argonotParticipationFactor: argonotFactor ?? undefined },
+        blockNumber,
+      );
       return true;
     } catch (error) {
       if (revision !== this.rewardConfigRevision) return false;
@@ -228,7 +243,14 @@ export class Vaults {
     for (const { event } of events) {
       if (event.section !== 'treasury' || event.method !== 'RewardEconomicsConfigured') continue;
       if (!('upstreamParticipationFactor' in event.data)) continue;
-      this.setUpstreamParticipation(event.data.upstreamParticipationFactor, block.blockNumber);
+      this.setParticipationFactors(
+        {
+          upstreamParticipationFactor: event.data.upstreamParticipationFactor,
+          argonotParticipationFactor:
+            'argonotParticipationFactor' in event.data ? event.data.argonotParticipationFactor : undefined,
+        },
+        block.blockNumber,
+      );
     }
   }
 
@@ -791,43 +813,17 @@ export class Vaults {
   }
 
   public calculateArgonBondsApr(vaultId?: number): number | undefined {
-    const sharedPoolFrames = this.stats?.argonBondsByFrame;
-    if (sharedPoolFrames?.length) {
-      const oldestFrameId = this.syncedToFrame - NetworkConfig.framesPerCohort + 1;
-      const frames = sharedPoolFrames.filter(
-        frame => frame.frameId >= oldestFrameId && frame.frameId <= this.syncedToFrame,
-      );
-      if (!frames.length) return;
-      let participatingCapital = 0n;
-      let distributions = 0n;
-      for (const frame of frames) {
-        if (frame.participatingBonds === undefined) return;
-        participatingCapital += frame.participatingBonds * BondLot.bondsToMicrogons(1);
-        distributions += frame.poolDistributed;
-      }
-      return calculateAnnualPercentageRate({
-        startingValue: participatingCapital,
-        endingValue: participatingCapital + distributions,
-        periodDays: 1,
-      });
-    }
+    const input = this.calculateArgonBondsReturn(vaultId);
+    if (!input) return;
 
-    const frames = this.selectReturnFrames(this.stats, vaultId);
-    const positions = frames.map(frame => {
-      const externalEarnings = frame.treasuryPool.totalEarnings - frame.treasuryPool.vaultEarnings;
-      const startingCapital = frame.treasuryPool.externalCapital + frame.treasuryPool.vaultCapital;
-      return {
-        startingCapital,
-        endingCapital: startingCapital + externalEarnings,
-      };
-    });
-    const result = calculateAggregateReturn(positions);
+    return calculateAnnualPercentageRate(input);
+  }
 
-    return calculateAnnualPercentageRate({
-      startingValue: result.eligibleCapitalInvested,
-      endingValue: result.eligibleCapitalInvested + result.totalProfits,
-      periodDays: 1,
-    });
+  public calculateArgonBondsApy(vaultId?: number): number | undefined {
+    const input = this.calculateArgonBondsReturn(vaultId);
+    if (!input) return;
+
+    return calculateAnnualPercentageYield(input);
   }
 
   public calculateTreasuryYearlyRevenue({
@@ -870,25 +866,11 @@ export class Vaults {
   }
 
   public calculateArgonotStakingApr(): number {
-    if (!this.stats) return 0;
+    return calculateAnnualPercentageRate(this.calculateArgonotStakingReturn());
+  }
 
-    const oldestFrameId = this.stats.synchedToFrame - NetworkConfig.framesPerCohort + 1;
-    const positions = this.stats.argonotStakingByFrame
-      .filter(frame => frame.frameId >= oldestFrameId && frame.frameId <= this.stats!.synchedToFrame)
-      .map(frame => {
-        const startingCapital = BigInt(frame.participatingBonds) * frame.microgonsPerArgonot;
-        return {
-          startingCapital,
-          endingCapital: startingCapital + frame.poolDistributed,
-        };
-      });
-    const result = calculateAggregateReturn(positions);
-
-    return calculateAnnualPercentageRate({
-      startingValue: result.eligibleCapitalInvested,
-      endingValue: result.eligibleCapitalInvested + result.totalProfits,
-      periodDays: 1,
-    });
+  public calculateArgonotStakingApy(): number {
+    return calculateAnnualPercentageYield(this.calculateArgonotStakingReturn());
   }
 
   public calculateApr(): number {
@@ -929,6 +911,67 @@ export class Vaults {
       endingValue: result.eligibleCapitalInvested + result.totalProfits,
       periodDays: 1,
     });
+  }
+
+  private calculateArgonBondsReturn(vaultId?: number): IAnnualizedReturnInput | undefined {
+    const sharedPoolFrames = this.stats?.argonBondsByFrame;
+    if (sharedPoolFrames?.length) {
+      const oldestFrameId = this.syncedToFrame - NetworkConfig.framesPerCohort + 1;
+      const frames = sharedPoolFrames.filter(
+        frame => frame.frameId >= oldestFrameId && frame.frameId <= this.syncedToFrame,
+      );
+      if (!frames.length) return;
+      let participatingCapital = 0n;
+      let distributions = 0n;
+      for (const frame of frames) {
+        if (frame.participatingBonds === undefined) return;
+        participatingCapital += frame.participatingBonds * BondLot.bondsToMicrogons(1);
+        distributions += frame.poolDistributed;
+      }
+      return {
+        startingValue: participatingCapital,
+        endingValue: participatingCapital + distributions,
+        periodDays: 1,
+      };
+    }
+
+    const frames = this.selectReturnFrames(this.stats, vaultId);
+    const positions = frames.map(frame => {
+      const externalEarnings = frame.treasuryPool.totalEarnings - frame.treasuryPool.vaultEarnings;
+      const startingCapital = frame.treasuryPool.externalCapital + frame.treasuryPool.vaultCapital;
+      return {
+        startingCapital,
+        endingCapital: startingCapital + externalEarnings,
+      };
+    });
+    const result = calculateAggregateReturn(positions);
+
+    return {
+      startingValue: result.eligibleCapitalInvested,
+      endingValue: result.eligibleCapitalInvested + result.totalProfits,
+      periodDays: 1,
+    };
+  }
+
+  private calculateArgonotStakingReturn(): IAnnualizedReturnInput {
+    const syncedToFrame = this.stats?.synchedToFrame ?? 0;
+    const oldestFrameId = syncedToFrame - NetworkConfig.framesPerCohort + 1;
+    const positions = (this.stats?.argonotStakingByFrame ?? [])
+      .filter(frame => frame.frameId >= oldestFrameId && frame.frameId <= syncedToFrame)
+      .map(frame => {
+        const startingCapital = BigInt(frame.participatingBonds) * frame.microgonsPerArgonot;
+        return {
+          startingCapital,
+          endingCapital: startingCapital + frame.poolDistributed,
+        };
+      });
+    const result = calculateAggregateReturn(positions);
+
+    return {
+      startingValue: result.eligibleCapitalInvested,
+      endingValue: result.eligibleCapitalInvested + result.totalProfits,
+      periodDays: 1,
+    };
   }
 
   private calculateVaultReturn(vaultId?: number) {
@@ -1034,10 +1077,17 @@ export class Vaults {
     });
   }
 
-  private setUpstreamParticipation(factor: BigNumber | undefined, blockNumber: number): void {
+  private setParticipationFactors(
+    {
+      upstreamParticipationFactor,
+      argonotParticipationFactor,
+    }: Pick<Vaults['currentState'], 'upstreamParticipationFactor' | 'argonotParticipationFactor'>,
+    blockNumber: number,
+  ): void {
     if (blockNumber < this.rewardConfigBlockNumber) return;
     this.rewardConfigBlockNumber = blockNumber;
-    this.currentState.upstreamParticipationFactor = factor;
+    this.currentState.upstreamParticipationFactor = upstreamParticipationFactor;
+    this.currentState.argonotParticipationFactor = argonotParticipationFactor;
   }
 
   protected async loadStatsFromFile(): Promise<IAllVaultStats | void> {

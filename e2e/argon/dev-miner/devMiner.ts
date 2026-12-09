@@ -2,8 +2,7 @@ import { parseArgs } from 'node:util';
 import BigNumber from 'bignumber.js';
 import { keyringFromSuri, MICROGONS_PER_ARGON, waitForLoad } from '@argonprotocol/mainchain';
 import { Accountset, getRange, miniSecretFromUri } from '../../../core/src/Accountset.js';
-import { CohortBidder } from '../../../core/src/CohortBidder.js';
-import type { CohortBidderBase } from '../../../core/src/CohortBidderBase.js';
+import { RangeCohortBidder } from '../../../core/src/RangeCohortBidder.js';
 import { createDeferred } from '../../../core/src/Deferred.js';
 import { MainchainClients } from '../../../core/src/MainchainClients.js';
 import { Mining } from '../../../core/src/Mining.js';
@@ -88,7 +87,7 @@ async function bidContinuously(accountset: Accountset, miningFrames: MiningFrame
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
 
-  const bidders = new Map<number, Promise<CohortBidderBase>>();
+  const bidders = new Map<number, Promise<RangeCohortBidder>>();
   const treasuryPositions = new TreasuryPositions();
   let collection: Promise<void> | undefined;
   let unsubscribe: (() => void) | undefined;
@@ -105,11 +104,10 @@ async function bidContinuously(accountset: Accountset, miningFrames: MiningFrame
           }
           const seats = await mining.fetchNextCohortSize();
           const subaccounts = await accountset.getAvailableMinerAccounts(seats);
-          const bidder = await CohortBidder.create(accountset, miningFrames, frameId, subaccounts, {
+          const bidder = new RangeCohortBidder(accountset, miningFrames, frameId, subaccounts, {
             minBid: 0n,
             maxBid,
-            bidIncrement: 10_000n,
-            bidDelay: 0,
+            maxSeats: subaccounts.length,
           });
           if (!shutdown.signal.aborted) await bidder.start();
           return bidder;

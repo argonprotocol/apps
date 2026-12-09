@@ -92,6 +92,7 @@ export class ArgonBonds {
     vaultId: 0,
     currentFrameId: 0,
     distributableBidPool: 0n,
+    fullBidPool: undefined as bigint | undefined,
     bondPoolPercent: 0,
     totalActiveBonds: 0,
     vaultsById: {} as Record<number, IVaultArgonBondState>,
@@ -412,10 +413,10 @@ export class ArgonBonds {
     const refreshes: Promise<void>[] = [this.refreshBondLots(client, refreshVersion)];
     if (this.isGlobalSubscribed) {
       refreshes.push(
-        TreasuryBonds.getDistributableBidPool(client).then(value => {
+        TreasuryBonds.getBidPool(client).then(pool => {
           if (refreshVersion < this.lastBidPoolRefreshVersion) return;
           this.lastBidPoolRefreshVersion = refreshVersion;
-          this.data.distributableBidPool = value;
+          Object.assign(this.data, pool);
         }),
       );
     }
@@ -430,10 +431,10 @@ export class ArgonBonds {
     client ??= await getMainchainClient(false);
     await this.miningFrames.blockWatch.start();
     this.data.currentFrameId = this.miningFrames.blockWatch.bestBlockHeader.frameId ?? this.data.currentFrameId;
-    const distributableBidPool = await TreasuryBonds.getDistributableBidPool(client);
+    const pool = await TreasuryBonds.getBidPool(client);
     if (refreshVersion >= this.lastBidPoolRefreshVersion) {
       this.lastBidPoolRefreshVersion = refreshVersion;
-      this.data.distributableBidPool = distributableBidPool;
+      Object.assign(this.data, pool);
     }
     this.data.bondPoolPercent = TreasuryBonds.getBidPoolPercentForVaults(client);
     this.isGlobalSubscribed = true;
@@ -508,7 +509,7 @@ export class ArgonBonds {
   }
 
   public getVaultBonds(vaultId: number): IVaultArgonBondState {
-    return (this.data.vaultsById[vaultId] ??= {
+    this.data.vaultsById[vaultId] ??= {
       bondLots: [],
       regularBonds: 0,
       flexibleBonds: 0,
@@ -524,7 +525,8 @@ export class ArgonBonds {
         bondLots: [],
       },
       isLoaded: false,
-    });
+    };
+    return this.data.vaultsById[vaultId];
   }
 
   public async importHistoryBlock(block: IBlockHeaderInfo, events: readonly RuntimeSystemEventRecord[]): Promise<void> {
@@ -778,12 +780,7 @@ export class ArgonBonds {
         ) {
           refreshBonds = true;
           refreshMarket = true;
-          if (
-            event.method === 'FrameEarningsAllocated'
-              ? event.data.bidPoolAllocated > 0n
-              : event.data.bidPoolDistributed > 0n
-          )
-            refreshBidPool = true;
+          refreshBidPool = true;
         } else if (event.section === 'treasury' && event.method === 'FrameVaultCapitalLocked') {
           refreshMarket = true;
         } else if (
@@ -814,12 +811,10 @@ export class ArgonBonds {
     }
 
     if (refreshBidPool && this.isGlobalSubscribed) {
-      const distributableBidPool = await TreasuryBonds.getDistributableBidPool(
-        await this.miningFrames.blockWatch.getApi(latestBlock),
-      );
+      const pool = await TreasuryBonds.getBidPool(await this.miningFrames.blockWatch.getApi(latestBlock));
       if (refreshVersion >= this.lastBidPoolRefreshVersion) {
         this.lastBidPoolRefreshVersion = refreshVersion;
-        this.data.distributableBidPool = distributableBidPool;
+        Object.assign(this.data, pool);
       }
     }
     if (!latestRefreshBlock) return;

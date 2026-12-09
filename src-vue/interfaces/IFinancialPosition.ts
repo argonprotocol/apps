@@ -164,6 +164,14 @@ interface IBondFinancialPositionBase extends IFinancialInvestmentPositionBase {
 export type IBondFinancialPosition = IBondFinancialPositionBase &
   ({ bondLot: BondLot; history?: never } | { bondLot?: never; history: IBondLotHistoryRecord });
 
+export interface IVaultFrameEarnings {
+  frameId: number;
+  date?: Date;
+  earningsMicrogons?: bigint;
+  apy?: number;
+  collectionStatus: 'collected' | 'waiting' | 'missed' | 'unavailable' | 'none';
+}
+
 export interface IVaultFinancialPosition extends IFinancialInvestmentPositionBase {
   kind: 'vault';
   group: 'vaulting';
@@ -173,6 +181,7 @@ export interface IVaultFinancialPosition extends IFinancialInvestmentPositionBas
   uncollectedRevenue: bigint;
   capitalHistory: readonly IVaultCapitalHistoryRecord[];
   revenueHistory: readonly IVaultRevenueEventsRecord[];
+  frameEarnings?: readonly IVaultFrameEarnings[];
   returnIsComplete?: boolean;
   performanceEndingCapital?: bigint;
 }

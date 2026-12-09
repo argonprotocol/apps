@@ -4,6 +4,7 @@ import { SKIP_E2E } from '@argonprotocol/testing';
 import {
   Accountset,
   type ArgonClient,
+  BotActivityType,
   getRange,
   MainchainClients,
   NetworkConfig,
@@ -11,6 +12,7 @@ import {
   MiningFrames,
   RangeCohortBidder,
   TransactionEvents,
+  type IMiningBidTransaction,
   type TxResult,
   TxSubmitter,
 } from '@argonprotocol/apps-core';
@@ -49,6 +51,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     // finality, and the competing batch to fit in the same auction.
     network = await startArgonTestNetwork(`range-bidder-${randomUUID()}`, {
       ticksBetweenSlots: 40,
+      runtimeWasmPath: process.env.ARGON_TEST_RUNTIME_WASM,
       profiles: ['bob', 'price-oracle'],
       registerTeardown: false,
     });
@@ -57,6 +60,11 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     const fundingStartedAt = Date.now();
     clients = new MainchainClients(network.archiveUrl, () => false);
     client = await clients.get(false);
+    const miningSlot = client.consts.miningSlot;
+    console.info('[Range cohort bidder] Runtime capability', {
+      specVersion: client.runtimeVersion.specVersion,
+      sharedBidBudget: 'sharedBidBudgetVersion' in miningSlot ? miningSlot.sharedBidBudgetVersion : undefined,
+    });
     NetworkConfig.setNetwork('dev-docker');
     await NetworkConfig.updateConfig(client);
     NetworkConfig.setRuntimeOverride('dev-docker', network.networkConfigOverride);
@@ -74,33 +82,29 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       sessionMiniSecretOrMnemonic,
     });
 
-    if ('auctionRulesStartAt' in client.query.miningSlot) {
-      rival = new Accountset({
-        client,
-        txSubmitter: rivalAccount,
-        subaccountRange: getRange(0, 49),
-        sessionMiniSecretOrMnemonic: mnemonicGenerate(),
-      });
-      await sudoFundWallet({
-        client,
-        address: rivalAccount.address,
-        microgons: 100_000_000n,
-        micronots:
-          (await client.query.miningSlot.argonotsPerMiningSeat()) * BigInt(client.consts.mint.maxPossibleMiners),
-      });
-    }
+    rival = new Accountset({
+      client,
+      txSubmitter: rivalAccount,
+      subaccountRange: getRange(0, 49),
+      sessionMiniSecretOrMnemonic: mnemonicGenerate(),
+    });
+    await sudoFundWallet({
+      client,
+      address: rivalAccount.address,
+      microgons: 100_000_000n,
+      micronots: (await client.query.miningSlot.argonotsPerMiningSeat()) * BigInt(client.consts.mint.maxPossibleMiners),
+    });
+
     console.info(`[Range cohort bidder] Accounts funded after ${Date.now() - fundingStartedAt}ms`);
 
-    if (rival) {
-      const keyRegistrationStartedAt = Date.now();
-      await accountset.registerKeys(network.archiveUrl);
-      await rival.registerKeys(network.archiveUrl);
-      console.info(`[Range cohort bidder] Keys registered after ${Date.now() - keyRegistrationStartedAt}ms`);
+    const keyRegistrationStartedAt = Date.now();
+    await accountset.registerKeys(network.archiveUrl);
+    await rival.registerKeys(network.archiveUrl);
+    console.info(`[Range cohort bidder] Keys registered after ${Date.now() - keyRegistrationStartedAt}ms`);
 
-      const framesStartedAt = Date.now();
-      await frames.load();
-      console.info(`[Range cohort bidder] Frames loaded after ${Date.now() - framesStartedAt}ms`);
-    }
+    const framesStartedAt = Date.now();
+    await frames.load();
+    console.info(`[Range cohort bidder] Frames loaded after ${Date.now() - framesStartedAt}ms`);
   }, 5 * 60_000);
 
   afterEach(() => vi.restoreAllMocks());
@@ -112,11 +116,264 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     await network?.stop();
   });
 
+  it('keeps high maximums while adding seats and funds survivors after prices rise', async () => {
+    const miningSlot = client.consts.miningSlot;
+    expect('sharedBidBudgetVersion' in miningSlot && miningSlot.sharedBidBudgetVersion).toBe(1);
+    const funding = fundingAccount.derive('//shared-wallet');
+    const accounts = new Accountset({
+      client,
+      txSubmitter: funding,
+      subaccountRange: getRange(0, 7),
+      sessionMiniSecretOrMnemonic,
+    });
+    const stake = await client.query.miningSlot.argonotsPerMiningSeat();
+    await sudoFundWallet({
+      client,
+      address: funding.address,
+      microgons: 100_000_000n,
+      micronots: stake * BigInt(client.consts.mint.maxPossibleMiners),
+    });
+    await accounts.registerKeys(network.archiveUrl);
+    const frameId = await prepareNextAuction();
+    const seats = await accounts.getAvailableMinerAccounts(4);
+    expect(seats).toHaveLength(4);
+    const addresses = new Set(seats.map(seat => seat.address));
+    const maximum = 10_000_000n;
+    const opening = 1_000_000n;
+    const initial = await accounts.createMiningBidTx({
+      subaccounts: seats.slice(0, 3),
+      bidAmount: opening,
+      maxBid: maximum,
+      frameId,
+    });
+    const committed = await initial.submit({ useLatestNonce: true, tip: 600_000n });
+    await committed.waitForInFirstBlock;
+    expect(committed.extrinsicError).toBeUndefined();
+    const reveal = await accounts.createMiningBidMaxTx({
+      bids: seats.slice(0, 3).map(({ address }) => ({
+        address,
+        maxBid: maximum,
+        salt: accounts.miningBidCommitment({ address, bidAmount: opening, maxBid: maximum, frameId }).salt,
+      })),
+      frameId,
+    });
+    const revealed = await reveal.submit({ useLatestNonce: true, tip: 600_000n });
+    await revealed.waitForFinalizedBlock;
+    expect(revealed.extrinsicError).toBeUndefined();
+    await waitFor(
+      30_000,
+      'three canonical shared-wallet bids',
+      async () =>
+        (await client.query.miningSlot.bidsForNextSlotCohort()).filter(bid => addresses.has(bid.accountId)).length ===
+        3,
+    );
+    await sudoSubmitAndFinalize(client, client.tx.balances.forceSetBalance(funding.address, 15_000_000n));
+    const bidder = new RangeCohortBidder(accounts, frames, frameId, seats, {
+      minBid: opening,
+      maxBid: maximum,
+      maxSeats: 4,
+      tipPerTransaction: 600_000n,
+    });
+    bidders.push(bidder);
+    try {
+      await bidder.start();
+      await waitFor(45_000, 'four winning shared-wallet seats', () => bidder.myWinningBids.length === 4);
+      const beforeSnapshot = await waitFor(30_000, 'all four finalized high standing maximums', async () => {
+        const hash = await client.rpc.chain.getFinalizedHead();
+        const api = runtimeClient(await client.at(hash));
+        const standing = await api.query.miningSlot.standingBids.multi(seats.map(seat => seat.address));
+        if (standing.every(bid => bid?.max === maximum)) return { hash, api };
+      });
+      await bidder.stop(false);
+      const before = await beforeSnapshot.api.query.miningSlot.bidsForNextSlotCohort();
+      const paid = before.filter(bid => addresses.has(bid.accountId)).reduce((sum, bid) => sum + bid.bid, 0n);
+      const balanceBefore = await beforeSnapshot.api.query.system.account(funding.address);
+      const availableBefore = Mining.availableBidBalance(balanceBefore, client.consts.balances.existentialDeposit);
+      const stakeBefore = (await beforeSnapshot.api.query.ownership.account(funding.address)).free;
+      const budget = availableBefore + paid;
+      const increment = client.consts.miningSlot.bidIncrements;
+      const higherPrice = (budget / 3n / increment) * increment - increment;
+      expect(higherPrice).toBeLessThan(maximum);
+      const cohort = await client.query.miningSlot.nextCohortSize();
+      await sudoSubmitAndFinalize(client, client.tx.balances.forceSetBalance(rival.fundingAccountId, 1_000_000_000n));
+      const competingSeats = await rival.getAvailableMinerAccounts(cohort - 2);
+      const competition = await rival.createMiningBidTx({
+        subaccounts: competingSeats,
+        bidAmount: higherPrice,
+        frameId,
+      });
+      const competed = await competition.submit({ useLatestNonce: true, tip: 600_000n });
+      await competed.waitForFinalizedBlock;
+      expect(competed.extrinsicError).toBeUndefined();
+      const afterSnapshot = await waitFor(30_000, 'three finalized affordable shared-wallet survivors', async () => {
+        const hash = await client.rpc.chain.getFinalizedHead();
+        const api = runtimeClient(await client.at(hash));
+        const winners = await api.query.miningSlot.bidsForNextSlotCohort();
+        if (winners.filter(bid => addresses.has(bid.accountId)).length === 3) return { hash, api, winners };
+      });
+      const { winners, api: afterApi } = afterSnapshot;
+      const ours = winners.filter(bid => addresses.has(bid.accountId));
+      expect(ours.every(bid => bid.bid > opening)).toBe(true);
+      const previousPaid = new Map(before.map(bid => [bid.accountId, bid.bid]));
+      const increases = ours.reduce((sum, bid) => sum + bid.bid - previousPaid.get(bid.accountId)!, 0n);
+      expect(increases).toBeGreaterThan(availableBefore);
+      const standing = await afterApi.query.miningSlot.standingBids.multi(ours.map(bid => bid.accountId));
+      expect(standing.every(bid => bid?.max === maximum)).toBe(true);
+      const beforeHeight = (await client.rpc.chain.getHeader(beforeSnapshot.hash)).number.toNumber();
+      const afterHeight = (await client.rpc.chain.getHeader(afterSnapshot.hash)).number.toNumber();
+      let fees = 0n;
+      let dust = 0n;
+      // Repricing can reap a sub-deposit remainder; reconcile actual finalized debits.
+      for (let height = beforeHeight + 1; height <= afterHeight; height += 1) {
+        const api = runtimeClient(await client.at(await client.rpc.chain.getBlockHash(height)));
+        for (const { event } of await api.query.system.events()) {
+          if (
+            event.section === 'transactionPayment' &&
+            event.method === 'TransactionFeePaid' &&
+            event.data.who === funding.address
+          ) {
+            fees += event.data.actualFee;
+          }
+          if (event.section === 'balances' && event.method === 'DustLost' && event.data.account === funding.address) {
+            dust += event.data.amount;
+          }
+        }
+      }
+      const balanceAfter = await afterApi.query.system.account(funding.address);
+      expect(balanceAfter.data.free + ours.reduce((sum, bid) => sum + bid.bid, 0n)).toBe(
+        balanceBefore.data.free + paid - fees - dust,
+      );
+      expect((await afterApi.query.ownership.account(funding.address)).free).toBe(stakeBefore + stake);
+      expect(winners).toHaveLength(cohort);
+    } finally {
+      await bidder.stop(false);
+    }
+  }, 300_000);
+
+  it('publishes all six batch seats in the submission block before revealing their maxima', async () => {
+    const batchFunding = fundingAccount.derive('//batch-pricing');
+    const batchRivalFunding = rivalAccount.derive('//batch-pricing');
+    const batchAccounts = new Accountset({
+      client,
+      txSubmitter: batchFunding,
+      subaccountRange: getRange(0, 6),
+      sessionMiniSecretOrMnemonic: mnemonicGenerate(),
+    });
+    const batchRival = new Accountset({
+      client,
+      txSubmitter: batchRivalFunding,
+      subaccountRange: getRange(0, client.consts.mint.maxPossibleMiners),
+      sessionMiniSecretOrMnemonic: mnemonicGenerate(),
+    });
+    const batchFunders = [batchFunding, batchRivalFunding];
+    for (const account of batchFunders) {
+      await sudoFundWallet({
+        client,
+        address: account.address,
+        microgons: 100_000_000n,
+        micronots:
+          (await client.query.miningSlot.argonotsPerMiningSeat()) * BigInt(client.consts.mint.maxPossibleMiners),
+      });
+    }
+    await batchAccounts.registerKeys(network.archiveUrl);
+    await batchRival.registerKeys(network.archiveUrl);
+    const frameId = await prepareNextAuction();
+    expect(await client.query.miningSlot.liveAuctionStartAt()).toBeLessThanOrEqual(frameId);
+    const cohortSize = await client.query.miningSlot.nextCohortSize();
+    expect(cohortSize).toBeGreaterThanOrEqual(6);
+    // The previous auction can raise collateral as this frame starts.
+    const requiredStake = (await client.query.miningSlot.argonotsPerMiningSeat()) * BigInt(cohortSize);
+    const balances = await client.query.ownership.account.multi(batchFunders.map(account => account.address));
+    const topups = [];
+    for (const [index, account] of batchFunders.entries()) {
+      if (balances[index].free >= requiredStake) continue;
+      topups.push(client.tx.ownership.forceSetBalance(account.address, requiredStake));
+    }
+    if (topups.length) await sudoSubmitAndFinalize(client, client.tx.utility.batchAll(topups));
+    const rivals = await batchRival.getAvailableMinerAccounts(cohortSize);
+    const keys = batchRival.keys();
+    const rivalBids = new TxSubmitter(
+      client,
+      client.tx.utility.batch(
+        rivals.map(({ address }, index) =>
+          Mining.createBidTx(client, {
+            address,
+            frameId,
+            bidAmount: index < 6 ? BigInt(index + 1) * 100_000n : 2_000_000n,
+            keys: { grandpa: keys.gran.rawPublicKey, blockSealAuthority: keys.seal.rawPublicKey },
+          }),
+        ),
+      ),
+      batchRival.txSigner,
+    );
+    const seeded = await rivalBids.submit({ useLatestNonce: true, tip: 600_000n });
+    await seeded.waitForFinalizedBlock;
+    expect(seeded.extrinsicError).toBeUndefined();
+    expect(await client.query.miningSlot.bidsForNextSlotCohort()).toHaveLength(cohortSize);
+
+    const seats = await batchAccounts.getAvailableMinerAccounts(6);
+    expect(seats).toHaveLength(6);
+    const addresses = new Set(seats.map(seat => seat.address));
+    const publishedWinningBlocks: number[] = [];
+    const bidder = new RangeCohortBidder(
+      batchAccounts,
+      frames,
+      frameId,
+      seats,
+      {
+        minBid: 0n,
+        maxBid: 1_000_000n,
+        maxSeats: 6,
+        tipPerTransaction: 600_000n,
+      },
+      {
+        onBidsUpdated: ({ bids, atBlockNumber }) => {
+          if (bids.filter(bid => addresses.has(bid.address)).length === 6) publishedWinningBlocks.push(atBlockNumber);
+        },
+      },
+    );
+    bidders.push(bidder);
+    try {
+      await bidder.start();
+      const commitment = await waitFor(30_000, 'batch inclusion', () => {
+        const result = bidder.pendingBidTxResult;
+        if (result?.blockHash && result.blockNumber !== undefined) return result;
+      });
+      const inclusionBlock = commitment.blockNumber!;
+      const included = runtimeClient(await client.at(commitment.blockHash!));
+      const [pending, winners] = await Promise.all([
+        included.query.miningSlot.pendingBids.multi(seats.map(seat => seat.address)),
+        included.query.miningSlot.bidsForNextSlotCohort(),
+      ]);
+      expect(pending).toHaveLength(6);
+      for (const bid of pending ?? []) {
+        expect(bid).toMatchObject({
+          block: inclusionBlock,
+          max: null,
+          bid: 600_000n + client.consts.miningSlot.bidIncrements,
+        });
+        expect(bid?.maxHash).not.toBeNull();
+      }
+      expect(
+        winners
+          .filter(winner => addresses.has(winner.accountId))
+          .map(winner => winner.accountId)
+          .sort(),
+      ).toEqual([...addresses].sort());
+      await waitFor(10_000, 'six published winners before reveal', () =>
+        publishedWinningBlocks.some(block => block >= inclusionBlock && block < inclusionBlock + 3),
+      );
+      await commitment.waitForFinalizedBlock;
+      expect(commitment.extrinsicError).toBeUndefined();
+    } finally {
+      await bidder.stop(false);
+    }
+  }, 360_000);
+
   it.for([
     { outcome: 'wins at the clearing price', rivalBid: 400_000n },
     { outcome: 'loses above its ceiling', rivalBid: 2_000_000n },
-  ])('$outcome', { timeout: 300_000 }, async ({ rivalBid }, context) => {
-    if (!('auctionRulesStartAt' in client.query.miningSlot)) context.skip();
+  ])('$outcome', { timeout: 360_000 }, async ({ rivalBid }) => {
     const frameId = await prepareNextAuction();
     const cohortSize = await client.query.miningSlot.nextCohortSize();
     expect(cohortSize).toBeGreaterThan(1);
@@ -125,7 +382,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     expect(seats).toHaveLength(1);
     expect(rivalSeats).toHaveLength(cohortSize);
 
-    expect(await Mining.usesRangeBidding(client, frameId)).toBe(true);
+    await Mining.assertRangeBidding(client, frameId);
 
     const capacities: ICohortBidCapacity[] = [];
     const bidder = new RangeCohortBidder(
@@ -133,7 +390,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       frames,
       frameId,
       seats,
-      { minBid: 10_000n, maxBid: 1_000_000n, tipPerTransaction: 600_000n },
+      { minBid: 0n, maxBid: 1_000_000n, tipPerTransaction: 600_000n },
       { onBidParamsAdjusted: capacity => capacities.push(capacity) },
     );
     bidders.push(bidder);
@@ -143,7 +400,32 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     const at = client.raw.at.bind(client.raw);
     vi.spyOn(client.raw, 'at').mockImplementation(async (...args) => {
       const api = await at(...args);
-      // Snapshot proxies can differ while sharing the same underlying query function.
+      const pendingBids = api.query.miningSlot.pendingBids.multi;
+      if (!vi.isMockFunction(pendingBids)) {
+        vi.spyOn(api.query.miningSlot.pendingBids, 'multi').mockImplementation(
+          new Proxy(pendingBids, {
+            async apply(readPending, receiver, queryArgs: [unknown[], ...unknown[]]): Promise<unknown> {
+              // Preserve the native callback overload; this scenario delays promise-based reads.
+              if (queryArgs.length > 1) return Reflect.apply(readPending, receiver, queryArgs);
+
+              const height = frames.blockWatch.bestBlockHeader.blockNumber;
+              const result = await readPending(queryArgs[0]);
+              const hasUnrevealedBid = result.some(entry => {
+                const bid = entry.unwrapOr(null);
+                return bid?.miner.toString() === seats[0].address && bid.max.isNone;
+              });
+              // Delay the full auction observation, leaving the final per-bid revalidation native.
+              if (hasUnrevealedBid && queryArgs[0].length === Object.keys(accountset.subAccountsByAddress).length) {
+                await waitFor(10_000, 'canonical head to advance during pending bid read', () => {
+                  return frames.blockWatch.bestBlockHeader.blockNumber > height;
+                });
+              }
+              return result;
+            },
+          }),
+        );
+      }
+      // Logged snapshot proxies can differ while sharing the same underlying query.
       const nextFrameId = api.query.miningSlot.nextFrameId;
       if (!vi.isMockFunction(nextFrameId)) {
         vi.spyOn(api.query.miningSlot, 'nextFrameId').mockImplementation(async (...queryArgs) => {
@@ -171,7 +453,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
 
     // Once the ceiling is established, competition must change price without another bid from us.
     expect(await established.api.query.miningSlot.bidsForNextSlotCohort()).toMatchObject([
-      { accountId: seats[0].address, bid: 10_000n },
+      { accountId: seats[0].address, bid: 0n },
     ]);
     expect(await established.api.query.miningSlot.standingBids(seats[0].address)).toMatchObject({
       max: 1_000_000n,
@@ -239,9 +521,132 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     expect(revealedMiners).toEqual([]);
   });
 
+  it('raises an existing bid to a custom low after funding and a transport retry, preserving its ceiling and collateral', async () => {
+    const funding = fundingAccount.derive('//custom-low');
+    const accounts = new Accountset({
+      client,
+      txSubmitter: funding,
+      subaccountRange: getRange(0, 1),
+      sessionMiniSecretOrMnemonic,
+    });
+    await sudoFundWallet({
+      client,
+      address: funding.address,
+      microgons: 500_000_000n,
+      micronots: await client.query.miningSlot.argonotsPerMiningSeat(),
+    });
+    await accounts.registerKeys(network.archiveUrl);
+    const frameId = await prepareNextAuction();
+    const seats = await accounts.getAvailableMinerAccounts(1);
+    expect(seats).toHaveLength(1);
+    const directory = await mkdtemp(Path.join(tmpdir(), 'range-bid-custom-low-'));
+    const storage = new Storage(directory);
+    const history = new History(storage, frameId);
+    const maximum = 1_000_000n;
+    const floor = 150_000n;
+    let capacity: ICohortBidCapacity | undefined;
+    const callbacks = {
+      loadBidMaxima: () => history.getBidMaxima(frameId),
+      onBidMaximaPrepared: (maxima: Record<string, bigint>) => history.saveBidMaxima(frameId, maxima),
+      onBidParamsAdjusted: (value: ICohortBidCapacity) => (capacity = value),
+      onBidsSubmitted: (submission: Omit<Parameters<History['handleBidsSubmitted']>[0], 'frameId'>) =>
+        history.handleBidsSubmitted({ ...submission, frameId }),
+    };
+    const initial = new RangeCohortBidder(
+      accounts,
+      frames,
+      frameId,
+      seats,
+      { minBid: 10_000n, maxBid: maximum, maxSeats: 1, tipPerTransaction: 600_000n },
+      callbacks,
+    );
+    bidders.push(initial);
+    try {
+      await initial.start();
+      await waitFor(30_000, 'settled initial automatic bid', async () => {
+        return (await client.query.miningSlot.standingBids(seats[0].address))?.max === maximum;
+      });
+      await initial.stop(false);
+      const before = (await client.query.miningSlot.bidsForNextSlotCohort()).find(
+        bid => bid.accountId === seats[0].address,
+      )!;
+      expect(before.bid).toBe(10_000n);
+      const staked = (await client.query.ownership.account(funding.address)).reserved;
+      const maxima = await history.getBidMaxima(frameId);
+      await sudoFundWallet({
+        client,
+        address: funding.address,
+        microgons: client.consts.balances.existentialDeposit,
+        micronots: 0n,
+      });
+      const raised = new RangeCohortBidder(
+        accounts,
+        frames,
+        frameId,
+        seats,
+        { minBid: floor, maxBid: maximum, maxSeats: 1, tipPerTransaction: 600_000n },
+        callbacks,
+      );
+      bidders.push(raised);
+      await raised.start();
+      await waitFor(30_000, 'funding shortfall with the original seat retained', () => {
+        return (
+          capacity?.reason === 'insufficient-argon-balance' && raised.myWinningBids[0]?.bidMicrogons === before.bid
+        );
+      });
+      expect(raised.bidsAttempted).toBe(0);
+
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- invoked with its original receiver below
+      const submitSigned = TxSubmitter.prototype.submitSigned;
+      let transportFailed = false;
+      vi.spyOn(TxSubmitter.prototype, 'submitSigned').mockImplementation(function (this: TxSubmitter, ...args) {
+        if (this.address === funding.address && !transportFailed) {
+          transportFailed = true;
+          return Promise.reject(new Error('Temporary custom-low transport failure'));
+        }
+        return submitSigned.apply(this, args);
+      });
+      await sudoFundWallet({ client, address: funding.address, microgons: 10_000_000n, micronots: 0n });
+      await waitFor(45_000, 'raised existing bid after funding and retry', () => {
+        return raised.myWinningBids[0]?.bidMicrogons === floor && !raised.isBidInProgress;
+      });
+      expect(transportFailed).toBe(true);
+      const standing = (await client.query.miningSlot.standingBids(seats[0].address))!;
+      expect(standing.max).toBe(maximum);
+      expect(standing.fixed).toBe(false);
+      expect(await client.query.miningSlot.pendingBids(seats[0].address)).toBeNull();
+      expect(await history.getBidMaxima(frameId)).toEqual(maxima);
+      expect(await client.query.ownership.account(funding.address)).toMatchObject({ free: 0n, reserved: staked });
+      expect(raised.myWinningBids.map(bid => bid.address)).toEqual([seats[0].address]);
+      expect(raised.bidsAttempted).toBe(1);
+      await waitFor(30_000, 'persisted custom-low increase and its fee', async () => {
+        const saved = await storage.historyFile(frameId).get();
+        return saved.activities.some(
+          activity =>
+            activity.type === BotActivityType.BidsSubmitted &&
+            activity.data.microgonsPerSeat === floor &&
+            activity.data.maxMicrogonsPerSeat === maximum &&
+            activity.data.submittedCount === 1 &&
+            activity.data.txFeePlusTip > 0n,
+        );
+      });
+      const after = await client.query.system.account(funding.address);
+      expect(after.data.free).toBe(10_000_000n - (floor - before.bid) - raised.txFees);
+      raised.updateBiddingOptions({ minBid: 0n, maxBid: maximum, maxSeats: 1, tipPerTransaction: 600_000n }, seats);
+      await waitFor(30_000, 'automatic pricing resumes without reducing the paid bid', () => {
+        return raised.auctionSnapshot?.minimumBid === 0n && !raised.isBidInProgress;
+      });
+      expect(raised.myWinningBids[0]?.bidMicrogons).toBe(floor);
+      expect(raised.bidsAttempted).toBe(1);
+    } finally {
+      await Promise.allSettled(bidders.map(bidder => bidder.stop(false)));
+      await storage.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }, 300_000);
+
   // Account setup, a fresh auction, and its finalized activation share the overall deadline.
-  it('raises a standing ceiling using existing stake and retains it when settings are lowered', async context => {
-    if (!('auctionRulesStartAt' in client.query.miningSlot)) context.skip();
+  it('updates a standing maximum without changing its paid bid or collateral', async () => {
     // This account has no active seat, so mining rewards cannot replenish its zero free stake.
     const renewalFunding = fundingAccount.derive('//ceiling-update');
     const renewalAccountset = new Accountset({
@@ -260,7 +665,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     const frameId = await prepareNextAuction();
     const seats = await renewalAccountset.getAvailableMinerAccounts(1);
     expect(seats).toHaveLength(1);
-    expect(await Mining.usesRangeBidding(client, frameId)).toBe(true);
+    await Mining.assertRangeBidding(client, frameId);
 
     const directory = await mkdtemp(Path.join(tmpdir(), 'range-bid-renewal-'));
     const storage = new Storage(directory);
@@ -268,6 +673,8 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     const callbacks = {
       loadBidMaxima: () => history.getBidMaxima(frameId),
       onBidMaximaPrepared: (maxima: Record<string, bigint>) => history.saveBidMaxima(frameId, maxima),
+      onBidsSubmitted: (submission: Omit<Parameters<History['handleBidsSubmitted']>[0], 'frameId'>) =>
+        history.handleBidsSubmitted({ ...submission, frameId }),
     };
     const initial = new RangeCohortBidder(
       renewalAccountset,
@@ -291,32 +698,22 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       await initial.stop(false);
 
       const maxBid = 1_500_000n;
-      const commit = await renewalAccountset.createMiningBidTx({
-        subaccounts: seats,
-        frameId,
-        bidAmount: 10_000n,
-        maxBid,
-      });
-      const commitment = renewalAccountset.miningBidCommitment({
-        address: seats[0].address,
-        frameId,
-        bidAmount: 10_000n,
-        maxBid,
-      });
-      const reveal = await renewalAccountset.createMiningBidMaxTx({
-        bids: [{ address: seats[0].address, maxBid, salt: commitment.salt }],
-        frameId,
-      });
+      const update = new TxSubmitter(
+        client,
+        client.tx.utility.batch([client.tx.miningSlot.bidMax(maxBid, null, seats[0].address, frameId)]),
+        renewalAccountset.txSigner,
+      );
       const tip = 600_000n;
-      const fees = (await commit.feeEstimate(tip)) + (await reveal.feeEstimate(tip)) + 2n * tip;
+      const fees = (await update.feeEstimate(tip)) + tip;
       const currentBid = (await client.query.miningSlot.bidsForNextSlotCohort()).find(
         bid => bid.accountId === seats[0].address,
       )!;
       const staked = (await client.query.ownership.account(renewalFunding.address)).reserved;
+      const preparedMaxima = await history.getBidMaxima(frameId);
       await sudoFundWallet({
         client,
         address: renewalFunding.address,
-        microgons: maxBid - currentBid.bid + fees + client.consts.balances.existentialDeposit + 100_000n,
+        microgons: maxBid - currentBid.bid + fees + client.consts.balances.existentialDeposit + 5_000_000n,
         micronots: 0n,
       });
       expect((await client.query.ownership.account(renewalFunding.address)).reserved).toBe(staked);
@@ -334,13 +731,39 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
         callbacks,
       );
       bidders.push(increased);
+      // The next header must retry a transport failure without replacing the standing bid.
+      vi.spyOn(TxSubmitter.prototype, 'submitSigned').mockRejectedValueOnce(
+        new Error('Temporary bid transport failure'),
+      );
       await increased.start();
       await waitFor(30_000, 'increased standing ceiling without new collateral', async () => {
         return (await client.query.miningSlot.standingBids(seats[0].address))?.max === maxBid;
       });
       expect((await client.query.ownership.account(renewalFunding.address)).free).toBe(0n);
       expect((await client.query.ownership.account(renewalFunding.address)).reserved).toBe(staked);
-      expect((await history.getBidMaxima(frameId))[commitment.maxHash]).toBe(maxBid);
+      const updatedBid = (await client.query.miningSlot.bidsForNextSlotCohort()).find(
+        bid => bid.accountId === seats[0].address,
+      )!;
+      expect(updatedBid.bid).toBe(currentBid.bid);
+      expect(await client.query.miningSlot.pendingBids(seats[0].address)).toBeNull();
+      expect(await history.getBidMaxima(frameId)).toEqual(preparedMaxima);
+      expect(increased.bidsAttempted).toBe(1);
+      await waitFor(30_000, 'persisted maximum update', async () => {
+        const saved = await storage.historyFile(frameId).get();
+        return Mining.summarizeBidHistory(saved)?.maximumMicrogons === maxBid;
+      });
+      const saved = await storage.historyFile(frameId).get();
+      expect(saved.activities).toContainEqual(
+        expect.objectContaining({
+          type: 'BidsSubmitted',
+          data: expect.objectContaining({
+            kind: 'maximum',
+            microgonsPerSeat: currentBid.bid,
+            maxMicrogonsPerSeat: maxBid,
+            submittedCount: 1,
+          }),
+        }),
+      );
       await increased.stop(false);
 
       expect(await client.query.miningSlot.auctionAdmissionClosed()).toBe(false);
@@ -358,15 +781,47 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       );
       bidders.push(lowered);
       await lowered.start();
-      const lowerStartedAt = lowered.latestBlockNumber;
-      await waitFor(30_000, 'lowered settings to observe subsequent blocks', () => {
-        return lowered.latestBlockNumber >= lowerStartedAt + 2;
+      await waitFor(30_000, 'lowered standing ceiling', async () => {
+        return (await client.query.miningSlot.standingBids(seats[0].address))?.max === 500_000n;
       });
-      const observedHash = await client.rpc.chain.getBlockHash(lowered.latestBlockNumber);
-      const observed = runtimeClient(await client.at(observedHash));
-      expect((await observed.query.miningSlot.standingBids(seats[0].address))?.max).toBe(maxBid);
+      await waitFor(30_000, 'persisted lower maximum with no pending update', async () => {
+        const saved = await storage.historyFile(frameId).get();
+        return (
+          saved.activities.some(
+            activity =>
+              activity.type === BotActivityType.BidsSubmitted &&
+              activity.data.kind === 'maximum' &&
+              activity.data.microgonsPerSeat === currentBid.bid &&
+              activity.data.maxMicrogonsPerSeat === 500_000n,
+          ) && !lowered.isBidInProgress
+        );
+      });
+      expect(lowered.bidsAttempted).toBe(1);
+
+      lowered.updateBiddingOptions({ minBid: 10_000n, maxBid: 0n, tipPerTransaction: tip }, seats);
+      await waitFor(30_000, 'standing ceiling clamped to the current paid bid', async () => {
+        return (await client.query.miningSlot.standingBids(seats[0].address))?.max === currentBid.bid;
+      });
+      await waitFor(30_000, 'persisted paid floor with no pending update', async () => {
+        const saved = await storage.historyFile(frameId).get();
+        return (
+          saved.activities.some(
+            activity =>
+              activity.type === BotActivityType.BidsSubmitted &&
+              activity.data.kind === 'maximum' &&
+              activity.data.microgonsPerSeat === currentBid.bid &&
+              activity.data.maxMicrogonsPerSeat === currentBid.bid,
+          ) && !lowered.isBidInProgress
+        );
+      });
+      expect(
+        (await client.query.miningSlot.bidsForNextSlotCohort()).find(bid => bid.accountId === seats[0].address)?.bid,
+      ).toBe(currentBid.bid);
+      expect((await client.query.ownership.account(renewalFunding.address)).reserved).toBe(staked);
+      expect(await client.query.miningSlot.pendingBids(seats[0].address)).toBeNull();
+      expect(await history.getBidMaxima(frameId)).toEqual(preparedMaxima);
       const winners = await lowered.stop(true);
-      expect(lowered.bidsAttempted).toBe(0);
+      expect(lowered.bidsAttempted).toBe(2);
       expect(winners.map(winner => winner.address)).toEqual([seats[0].address]);
     } finally {
       await Promise.allSettled(bidders.map(bidder => bidder.stop(false)));
@@ -375,42 +830,72 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     }
   }, 300_000);
 
-  it('reveals the original maximum after restart with a lower ceiling and no new seat goal', async context => {
-    if (!('auctionRulesStartAt' in client.query.miningSlot)) context.skip();
+  it('reveals the original maximum after restart with a lower ceiling and no new seat goal', async () => {
+    const funding = fundingAccount.derive('//affordable-restart');
+    const accounts = new Accountset({
+      client,
+      txSubmitter: funding,
+      subaccountRange: getRange(0, 49),
+      sessionMiniSecretOrMnemonic,
+    });
+    await sudoFundWallet({
+      client,
+      address: funding.address,
+      microgons: 50_000_000n,
+      micronots: (await client.query.miningSlot.argonotsPerMiningSeat()) * BigInt(client.consts.mint.maxPossibleMiners),
+    });
+    await accounts.registerKeys(network.archiveUrl);
+    await sudoSubmitAndFinalize(client, client.tx.balances.forceSetBalance(funding.address, 6_000_000n));
     const frameId = await prepareNextAuction();
-    if (!(await Mining.usesRangeBidding(client, frameId))) context.skip();
-
-    const seats = await accountset.getAvailableMinerAccounts(5);
-    expect(seats).toHaveLength(5);
+    await Mining.assertRangeBidding(client, frameId);
+    const seats = await accounts.getAvailableMinerAccounts(1);
+    expect(seats).toHaveLength(1);
 
     const directory = await mkdtemp(Path.join(tmpdir(), 'range-bid-restart-'));
     const storage = new Storage(directory);
     const history = new History(storage, frameId);
-    const maxima: Record<string, bigint> = {};
-    for (const { address } of seats) {
-      const { maxHash } = accountset.miningBidCommitment({ address, frameId, bidAmount: 10_000n, maxBid: 1_000_000n });
-      maxima[maxHash] = 1_000_000n;
-    }
-    await history.saveBidMaxima(frameId, maxima);
+    const initial = new RangeCohortBidder(
+      accounts,
+      frames,
+      frameId,
+      seats,
+      { minBid: 10_000n, maxBid: 10_000_000n, tipPerTransaction: 600_000n },
+      {
+        loadBidMaxima: () => history.getBidMaxima(frameId),
+        onBidMaximaPrepared: maxima => history.saveBidMaxima(frameId, maxima),
+      },
+    );
+    bidders.push(initial);
     let restoredStorage: Storage | undefined;
 
     try {
-      const submission = await accountset.createMiningBidTx({
-        bidAmount: 10_000n,
-        maxBid: 1_000_000n,
-        frameId,
-        subaccounts: seats,
-      });
-      const commitment = await submission.submit({ useLatestNonce: true, tip: 600_000n });
+      await initial.start();
+      const commitment = await waitFor(30_000, 'affordable bid commitment', async () => initial.pendingBidTxResult);
+      await initial.stop(false);
       await commitment.waitForInFirstBlock;
       expect(commitment.extrinsicError).toBeUndefined();
+      const maxima = await history.getBidMaxima(frameId);
+      const [committedMaximum] = Object.values(maxima);
+      expect(Object.values(maxima)).toHaveLength(1);
+      expect(committedMaximum).toBe(10_000_000n);
+      const committed = runtimeClient(await client.at(commitment.blockHash!));
+      const pending = await committed.query.miningSlot.pendingBids(seats[0].address);
+      expect(pending?.maxHash).toBe(Object.keys(maxima)[0]);
+      expect(pending?.maxHash).toBe(
+        accounts.miningBidCommitment({
+          address: seats[0].address,
+          frameId,
+          bidAmount: 10_000n,
+          maxBid: committedMaximum,
+        }).maxHash,
+      );
       await storage.close();
       restoredStorage = new Storage(directory);
       const restoredHistory = new History(restoredStorage, frameId);
 
       const restarted = new Accountset({
         client,
-        txSubmitter: fundingAccount,
+        txSubmitter: funding,
         subaccountRange: getRange(0, 49),
         sessionMiniSecretOrMnemonic,
       });
@@ -442,7 +927,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
         for (const { event } of events) {
           if (client.events.miningSlot.BidRevealed.is(event)) {
             revealedMiners.add(event.data.accountId.toString());
-            expect(height).toBeGreaterThanOrEqual(commitment.blockNumber! + 4);
+            expect(height).toBeGreaterThan(commitment.blockNumber!);
           }
         }
       }
@@ -450,185 +935,232 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       const settledHash = await client.rpc.chain.getBlockHash(commitment.blockNumber! + revealBlocks);
       const settled = runtimeClient(await client.at(settledHash));
       const standing = await settled.query.miningSlot.standingBids.multi(seats.map(seat => seat.address));
-      for (const bid of standing ?? []) expect(bid?.max).toBe(1_000_000n);
+      for (const bid of standing ?? []) expect(bid?.max).toBe(committedMaximum);
+      const settledBid = (await settled.query.miningSlot.bidsForNextSlotCohort()).find(
+        bid => bid.accountId === seats[0].address,
+      )!;
+      const { maxima: maximaByMiner } = await Mining.fetchAuctionFunding({
+        client: settled,
+        bids: [settledBid],
+        fundingAccountId: funding.address,
+      });
+      const available =
+        Mining.availableBidBalance(
+          await settled.query.system.account(funding.address),
+          settled.consts.balances.existentialDeposit,
+        ) + settledBid.bid;
+      const fundedMaximum = available - (available % settled.consts.miningSlot.bidIncrements);
+      expect(maximaByMiner.get(seats[0].address)).toEqual({
+        maxMicrogons: committedMaximum,
+        fundedMaxMicrogons: fundedMaximum,
+      });
+      expect(fundedMaximum).toBeLessThan(committedMaximum);
       expect(bidder.bidsAttempted).toBe(0);
     } finally {
       await storage.close();
       await restoredStorage?.close();
       await rm(directory, { recursive: true, force: true });
     }
-  }, 300_000);
+  }, 360_000);
 
-  it.for([5, 1])(
-    'funds %i sponsored seats below the configured ceiling at the entry price',
-    { timeout: 300_000 },
-    async (expectedSeats, context) => {
-      if (!('auctionRulesStartAt' in client.query.miningSlot)) context.skip();
-      const limitedFunding = fundingAccount.derive(`//affordable-sponsored-${expectedSeats}`);
-      await sudoFundWallet({
-        client,
-        address: limitedFunding.address,
-        microgons: 50_000_000n,
-        micronots:
-          (await client.query.miningSlot.argonotsPerMiningSeat()) * BigInt(client.consts.mint.maxPossibleMiners),
-      });
-      const proxyAccount = createKeyringPair({});
-      const proxyAccountset = new Accountset({
-        client,
-        fundingAccountId: limitedFunding.address,
-        isProxy: true,
-        txSubmitter: proxyAccount,
-        subaccountRange: getRange(0, 49),
-        sessionMiniSecretOrMnemonic,
-      });
-      const setup = await proxyAccountset.planMiningBidProxySetup();
-      if (setup.kind !== 'tx') throw new Error(`Expected proxy setup transaction, got ${setup.kind}`);
-      const setupResult = await new TxSubmitter(client, setup.tx, limitedFunding).submit({ useLatestNonce: true });
-      await setupResult.waitForFinalizedBlock;
-      await sudoSubmitAndFinalize(client, client.tx.balances.forceSetBalance(limitedFunding.address, 4_000_000n));
-
-      const frameId = await prepareNextAuction();
-      if (!(await Mining.usesRangeBidding(client, frameId))) context.skip();
-
-      if (expectedSeats === 1) {
-        const cohortSize = await client.query.miningSlot.nextCohortSize();
-        const rivalSeats = await rival.getAvailableMinerAccounts(cohortSize - 1);
-        expect(rivalSeats).toHaveLength(cohortSize - 1);
-        const challenge = await rival.createMiningBidTx({
-          bidAmount: 2_000_000n,
-          frameId,
-          subaccounts: rivalSeats,
-        });
-        const result = await challenge.submit({ useLatestNonce: true, tip: 600_000n });
-        await result.waitForFinalizedBlock;
-        expect(result.extrinsicError).toBeUndefined();
-        expect(await client.query.miningSlot.bidsForNextSlotCohort()).toHaveLength(cohortSize - 1);
-      }
-
-      const seats = await proxyAccountset.getAvailableMinerAccounts(5);
-      expect(seats).toHaveLength(5);
-      const winningSeats = seats.slice(0, expectedSeats);
-      const tip = 600_000n;
-      const configuredMaximum = 5_000_000n;
-      const openingBid = client.consts.miningSlot.bidIncrements;
-      const commit = await proxyAccountset.createMiningBidTx({
-        subaccounts: winningSeats,
-        bidAmount: openingBid,
-        maxBid: configuredMaximum,
-        frameId,
-      });
-      const reveal = await proxyAccountset.createMiningBidMaxTx({
-        frameId,
-        bids: winningSeats.map(({ address }) => ({
-          address,
-          maxBid: configuredMaximum,
-          salt: proxyAccountset.miningBidCommitment({
-            address,
-            bidAmount: openingBid,
-            maxBid: configuredMaximum,
-            frameId,
-          }).salt,
-        })),
-      });
-      const available = Mining.availableBidBalance(
-        await client.query.system.account(limitedFunding.address),
-        client.consts.balances.existentialDeposit,
-      );
-      const estimatedFees = (await commit.feeEstimate(tip)) + (await reveal.feeEstimate(tip)) + 2n * tip;
-      const perSeatBudget = (available - estimatedFees) / BigInt(expectedSeats);
-      const maxBid = perSeatBudget - (perSeatBudget % openingBid);
-      expect(maxBid).toBeGreaterThan(openingBid);
-      expect(maxBid).toBeLessThan(configuredMaximum);
-      const submittedBids: IBotActivityBidsSubmitted[] = [];
-      const bidder = new RangeCohortBidder(
-        proxyAccountset,
-        frames,
-        frameId,
-        seats,
-        { minBid: 3_000_000n, maxBid: configuredMaximum, tipPerTransaction: tip },
-        { onBidsSubmitted: bid => submittedBids.push(bid) },
-      );
-      bidders.push(bidder);
-
-      const startingBlock = (await client.rpc.chain.getHeader()).number.toNumber();
+  it('observes a sponsored maximum and admits additional seats before that transaction expires', async () => {
+    const funding = fundingAccount.derive('//sponsored-progression');
+    const proxy = createKeyringPair({});
+    const accounts = new Accountset({
+      client,
+      fundingAccountId: funding.address,
+      isProxy: true,
+      txSubmitter: proxy,
+      subaccountRange: getRange(0, 7),
+      sessionMiniSecretOrMnemonic,
+    });
+    const stake = await client.query.miningSlot.argonotsPerMiningSeat();
+    await sudoFundWallet({ client, address: funding.address, microgons: 100_000_000n, micronots: stake * 8n });
+    const setup = await accounts.planMiningBidProxySetup();
+    if (setup.kind !== 'tx') throw new Error(`Expected proxy setup transaction, got ${setup.kind}`);
+    await (
+      await new TxSubmitter(client, setup.tx, funding).submit({ useLatestNonce: true })
+    ).waitForFinalizedBlock;
+    const frameId = await prepareNextAuction();
+    const seats = await accounts.getAvailableMinerAccounts(4);
+    const prepared: IMiningBidTransaction[] = [];
+    const includedAt = new Map<string, number>();
+    const finalizedAt = new Map<string, number>();
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- invoked with its original receiver below
+    const submitSigned = TxSubmitter.prototype.submitSigned;
+    vi.spyOn(TxSubmitter.prototype, 'submitSigned').mockImplementation(async function (this: TxSubmitter, ...args) {
+      const result = await submitSigned.apply(this, args);
+      void result.waitForInFirstBlock
+        .then(() => includedAt.set(result.extrinsic.signedHash, frames.blockWatch.bestBlockHeader.blockNumber))
+        .catch(() => undefined);
+      void result.waitForFinalizedBlock
+        .then(() => finalizedAt.set(result.extrinsic.signedHash, frames.blockWatch.bestBlockHeader.blockNumber))
+        .catch(() => undefined);
+      return result;
+    });
+    const bidder = new RangeCohortBidder(
+      accounts,
+      frames,
+      frameId,
+      seats,
+      { minBid: 10_000n, maxBid: 1_000_000n, maxSeats: 1, tipPerTransaction: 600_000n },
+      {
+        onBidTransactionPrepared: async ({ transaction }) => {
+          prepared.push(transaction);
+        },
+      },
+    );
+    bidders.push(bidder);
+    try {
       await bidder.start();
-      const commitment = await waitFor(30_000, 'proxy commitment submission', async () => bidder.pendingBidTxResult);
-      const winners = await bidder.stop(true);
-      expect(winners.map(winner => winner.address).sort()).toEqual(winningSeats.map(seat => seat.address).sort());
-      expect(winners.every(winner => winner.bidMicrogons === openingBid)).toBe(true);
-      await commitment.waitForFinalizedBlock;
+      await waitFor(
+        30_000,
+        'one sponsored standing bid',
+        async () => (await client.query.miningSlot.standingBids(seats[0].address))?.max === 1_000_000n,
+      );
+      bidder.updateBiddingOptions({ ...bidder.options, maxBid: 2_000_000n, maxSeats: 4 }, seats);
+      const maximum = await waitFor(30_000, 'sponsored maximum transaction', () =>
+        prepared.find(transaction => transaction.kind === 'maximum'),
+      );
+      await waitFor(45_000, 'four fully revealed sponsored bids', async () => {
+        const standing = await client.query.miningSlot.standingBids.multi(seats.map(seat => seat.address));
+        return (
+          bidder.myWinningBids.length === 4 &&
+          standing.every(bid => bid?.max === 2_000_000n) &&
+          finalizedAt.has(maximum.hash)
+        );
+      });
+      expect(includedAt.get(maximum.hash)).toBeLessThan(maximum.expiresAtBlock);
+      const additional = prepared.find(
+        transaction => transaction.kind === 'bid' && transaction.preparedAtBlock >= maximum.preparedAtBlock,
+      );
+      expect(additional).toBeDefined();
+      expect(additional!.preparedAtBlock).toBeLessThan(maximum.expiresAtBlock);
+      expect(bidder.myWinningBids.map(bid => bid.address).sort()).toEqual(seats.map(seat => seat.address).sort());
+    } finally {
+      await bidder.stop(false);
+    }
+  }, 120_000);
 
-      const committedApi = runtimeClient(await client.at(commitment.blockHash!));
-      const pending = await committedApi.query.miningSlot.pendingBids.multi(winningSeats.map(seat => seat.address));
-      expect(pending).toHaveLength(expectedSeats);
-      for (const [index, { address }] of winningSeats.entries()) {
-        expect(pending?.[index]).toMatchObject({
-          miner: address,
-          funding: limitedFunding.address,
-          frame: frameId,
-          bid: 10_000n,
-          max: null,
-          maxHash: proxyAccountset.miningBidCommitment({
-            address,
-            bidAmount: 10_000n,
-            maxBid,
-            frameId,
-          }).maxHash,
-        });
-      }
+  it('broadcasts the first sponsored reveal at commitment inclusion and accounts for both transaction fees', async () => {
+    const proxyAccount = createKeyringPair({});
+    const proxyAccountset = new Accountset({
+      client,
+      fundingAccountId: fundingAccount.address,
+      isProxy: true,
+      txSubmitter: proxyAccount,
+      subaccountRange: getRange(0, 49),
+      sessionMiniSecretOrMnemonic,
+    });
+    const setup = await proxyAccountset.planMiningBidProxySetup();
+    if (setup.kind !== 'tx') throw new Error(`Expected proxy setup transaction, got ${setup.kind}`);
+    const setupResult = await new TxSubmitter(client, setup.tx, fundingAccount).submit({ useLatestNonce: true });
+    await setupResult.waitForFinalizedBlock;
 
-      const constants = client.consts.miningSlot;
-      if (!('bidRevealBlocks' in constants)) throw new Error('Range bidding reveal window is unavailable');
-      const settlementHash = await client.rpc.chain.getBlockHash(commitment.blockNumber! + constants.bidRevealBlocks);
-      const settlementApi = runtimeClient(await client.at(settlementHash));
-      const standing = await settlementApi.query.miningSlot.standingBids.multi(winningSeats.map(seat => seat.address));
-      expect(standing).toHaveLength(expectedSeats);
-      for (const index of winningSeats.keys()) {
-        expect(standing?.[index]).toMatchObject({
-          max: maxBid,
-          fixed: false,
-          submittedAt: commitment.blockNumber,
-        });
-      }
+    const frameId = await prepareNextAuction();
+    await Mining.assertRangeBidding(client, frameId);
 
-      const finalizedHash = await client.rpc.chain.getFinalizedHead();
-      const finalizedBlock = (await client.rpc.chain.getHeader(finalizedHash)).number.toNumber();
-      const transactionFees: bigint[] = [];
-      for (let height = startingBlock; height <= finalizedBlock; height += 1) {
-        const hash = await client.rpc.chain.getBlockHash(height);
-        const [block, api] = await Promise.all([client.rpc.chain.getBlock(hash), client.raw.at(hash)]);
-        const events = await api.query.system.events();
-        for (const { phase, event } of events) {
-          if (!phase.isApplyExtrinsic) continue;
-          const extrinsic = block.block.extrinsics[phase.asApplyExtrinsic.toNumber()];
-          if (!extrinsic.isSigned || !extrinsic.signer.eq(proxyAccount.address)) continue;
-          if (client.events.transactionPayment.TransactionFeePaid.is(event)) {
-            expect(event.data.who.eq(limitedFunding.address)).toBe(true);
-            transactionFees.push(event.data.actualFee.toBigInt());
-          }
+    const seats = await proxyAccountset.getAvailableMinerAccounts(5);
+    expect(seats).toHaveLength(5);
+    const submittedBids: IBotActivityBidsSubmitted[] = [];
+    const reveals: IMiningBidTransaction[] = [];
+    const bidder = new RangeCohortBidder(
+      proxyAccountset,
+      frames,
+      frameId,
+      seats,
+      { minBid: 10_000n, maxBid: 1_000_000n, tipPerTransaction: 600_000n },
+      {
+        onBidsSubmitted: bid => submittedBids.push(bid),
+        onBidTransactionPrepared: async ({ transaction }) => {
+          if (transaction.kind === 'reveal') reveals.push(transaction);
+        },
+        onBidTransactionSubmitted: async ({ hash, submittedAtBlock }) => {
+          const reveal = reveals.find(transaction => transaction.hash === hash);
+          if (reveal) reveal.submittedAtBlock = submittedAtBlock;
+        },
+      },
+    );
+    bidders.push(bidder);
+
+    const startingBlock = (await client.rpc.chain.getHeader()).number.toNumber();
+    await bidder.start();
+    const commitment = await waitFor(30_000, 'proxy commitment submission', async () => bidder.pendingBidTxResult);
+    const winners = await bidder.stop(true);
+    expect(winners.map(winner => winner.address).sort()).toEqual(seats.map(seat => seat.address).sort());
+    await commitment.waitForFinalizedBlock;
+    expect(reveals).toHaveLength(1);
+    expect(reveals[0].preparedAtBlock).toBe(commitment.blockNumber);
+    expect(reveals[0].submittedAtBlock).toBe(commitment.blockNumber);
+
+    const committedApi = runtimeClient(await client.at(commitment.blockHash!));
+    const pending = await committedApi.query.miningSlot.pendingBids.multi(seats.map(seat => seat.address));
+    expect(pending).toHaveLength(5);
+    for (const [index, { address }] of seats.entries()) {
+      expect(pending?.[index]).toMatchObject({
+        miner: address,
+        funding: fundingAccount.address,
+        frame: frameId,
+        bid: 10_000n,
+        max: null,
+        maxHash: proxyAccountset.miningBidCommitment({
+          address,
+          bidAmount: 10_000n,
+          maxBid: 1_000_000n,
+          frameId,
+        }).maxHash,
+      });
+    }
+
+    const constants = client.consts.miningSlot;
+    if (!('bidRevealBlocks' in constants)) throw new Error('Range bidding reveal window is unavailable');
+    const settlementHash = await client.rpc.chain.getBlockHash(commitment.blockNumber! + constants.bidRevealBlocks);
+    const settlementApi = runtimeClient(await client.at(settlementHash));
+    const standing = await settlementApi.query.miningSlot.standingBids.multi(seats.map(seat => seat.address));
+    expect(standing).toHaveLength(5);
+    for (const index of seats.keys()) {
+      expect(standing?.[index]).toMatchObject({
+        max: 1_000_000n,
+        fixed: false,
+        submittedAt: commitment.blockNumber,
+      });
+    }
+
+    const finalizedHash = await client.rpc.chain.getFinalizedHead();
+    const finalizedBlock = (await client.rpc.chain.getHeader(finalizedHash)).number.toNumber();
+    const transactionFees: bigint[] = [];
+    let revealedAtBlock: number | undefined;
+    for (let height = startingBlock; height <= finalizedBlock; height += 1) {
+      const hash = await client.rpc.chain.getBlockHash(height);
+      const [block, api] = await Promise.all([client.rpc.chain.getBlock(hash), client.raw.at(hash)]);
+      const events = await api.query.system.events();
+      for (const { phase, event } of events) {
+        if (!phase.isApplyExtrinsic) continue;
+        const extrinsic = block.block.extrinsics[phase.asApplyExtrinsic.toNumber()];
+        if (!extrinsic.isSigned || !extrinsic.signer.eq(proxyAccount.address)) continue;
+        if (extrinsic.hash.toHex() === reveals[0].hash) revealedAtBlock = height;
+        if (client.events.transactionPayment.TransactionFeePaid.is(event)) {
+          expect(event.data.who.eq(fundingAccount.address)).toBe(true);
+          transactionFees.push(event.data.actualFee.toBigInt());
         }
       }
+    }
 
-      expect(transactionFees).toHaveLength(2);
-      expect(transactionFees.every(fee => fee <= 1_000_000n)).toBe(true);
-      const totalFees = transactionFees.reduce((total, fee) => total + fee, 0n);
-      expect(totalFees).toBeGreaterThan(1_000_000n);
-      expect(maxBid * BigInt(expectedSeats) + totalFees).toBeLessThanOrEqual(available);
-      expect(bidder.txFees).toBe(totalFees);
-      expect(submittedBids).toEqual([
-        expect.objectContaining({
-          microgonsPerSeat: openingBid,
-          maxMicrogonsPerSeat: maxBid,
-          submittedCount: expectedSeats,
-        }),
-      ]);
-      const proxyBalance = await client.query.system.account(proxyAccount.address);
-      expect(proxyBalance.data.free).toBe(1_000_000n);
-    },
-  );
+    expect(transactionFees).toHaveLength(2);
+    expect(revealedAtBlock).toBeGreaterThan(commitment.blockNumber!);
+    expect(revealedAtBlock).toBeLessThanOrEqual(commitment.blockNumber! + constants.bidRevealBlocks);
+    expect(transactionFees.every(fee => fee <= 1_000_000n)).toBe(true);
+    const totalFees = transactionFees.reduce((total, fee) => total + fee, 0n);
+    expect(totalFees).toBeGreaterThan(1_000_000n);
+    expect(bidder.txFees).toBe(totalFees);
+    expect(submittedBids).toEqual([
+      expect.objectContaining({ microgonsPerSeat: 10_000n, maxMicrogonsPerSeat: 1_000_000n, submittedCount: 5 }),
+    ]);
+    const proxyBalance = await client.query.system.account(proxyAccount.address);
+    expect(proxyBalance.data.free).toBe(1_000_000n);
+  }, 180_000);
 
-  it('retries a fee-rejected sponsored reveal in the last legal block after funding arrives', async context => {
-    if (!('auctionRulesStartAt' in client.query.miningSlot)) context.skip();
+  it('retries a fee-rejected sponsored reveal after funding arrives within its deadline', async () => {
     const funding = fundingAccount.derive('//reveal-retry');
     const proxy = createKeyringPair({});
     const accounts = new Accountset({
@@ -721,7 +1253,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       expect(refillResult!.blockNumber).toBeLessThanOrEqual(deadline);
 
       const receipts = [];
-      for (const height of [deadline - 1, deadline]) {
+      for (let height = commitment.blockNumber! + 1; height <= deadline; height += 1) {
         const header = await frames.blockWatch.getHeader(height);
         const block = await frames.blockWatch.getBlock(header);
         for (const extrinsic of block.block.extrinsics) {
@@ -735,14 +1267,15 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
           );
         }
       }
-      expect(attempts).toHaveLength(2);
+      expect(attempts.length).toBeGreaterThanOrEqual(2);
       expect(attempts[0].submissionError?.message).toMatch(/payment|pay.*fee/i);
-      expect(attempts[0].extrinsic.submittedAtBlockNumber).toBe(deadline - 2);
-      expect(attempts[1].submissionError).toBeUndefined();
-      expect(attempts[1].extrinsic.nonce).toBe(attempts[0].extrinsic.nonce);
+      const successfulAttempt = attempts.at(-1)!;
+      expect(successfulAttempt.submissionError).toBeUndefined();
+      expect(successfulAttempt.extrinsic.nonce).toBe(attempts[0].extrinsic.nonce);
       expect(await settled.query.miningSlot.standingBids(seats[0].address)).toMatchObject({ max: 5_000_000n });
       expect(receipts).toHaveLength(1);
-      expect(receipts[0].blockNumber).toBe(deadline);
+      expect(receipts[0].blockNumber).toBeGreaterThan(commitment.blockNumber!);
+      expect(receipts[0].blockNumber).toBeLessThanOrEqual(deadline);
       expect(receipts[0].error).toBeUndefined();
 
       expect(await settled.query.miningSlot.bidsForNextSlotCohort()).toMatchObject([
@@ -773,8 +1306,8 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     }
 
     const startingFrame = await client.query.miningSlot.nextFrameId();
-    // Reward ticks can span extra compute blocks; leave time for a loaded runner to finish the frame.
-    return await waitFor(180_000, 'next open auction', async () => {
+    // Empty-bootstrap frames advance through compute blocks, whose wall-clock spacing can vary.
+    return await waitFor(240_000, 'next open auction', async () => {
       const header = frames.blockWatch.bestBlockHeader;
       const api = runtimeClient(await client.at(header.blockHash));
       const [frameId, open] = await Promise.all([

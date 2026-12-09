@@ -8,7 +8,7 @@ import { IOtherToken } from './Wallet.ts';
 declare module 'numeral' {
   interface Numeral {
     formatCurrency(symbol: string, hideDecimalsAt?: number): string;
-    formatPercent(decimalPlaces?: number): string;
+    formatPercent(decimalPlaces?: number, flexibleDecimals?: boolean): string;
     formatIfElse(condition: ICondition, ifFormat: string, elseFormat: string): string;
     formatIfElseCapped(condition: ICondition, ifFormat: string, elseFormat: string, max: number): string;
     formatCapped(format: string, max: number): string;
@@ -65,11 +65,14 @@ numeralOriginal.fn.formatCurrency = function (symbol, hideDecimalsAt = Infinity)
 };
 
 // Input is already expressed in percentage points, e.g. 50 means 50%.
-numeralOriginal.fn.formatPercent = function (decimalPlaces = 1) {
+numeralOriginal.fn.formatPercent = function (decimalPlaces = 1, flexibleDecimals = false) {
   const minimum = 10 ** -decimalPlaces;
   if (this._value > 0 && this._value < minimum) return `<${minimum.toFixed(decimalPlaces)}%`;
 
-  const format = decimalPlaces > 0 ? `0,0.${'0'.repeat(decimalPlaces)}` : '0,0';
+  let format = '0,0';
+  if (decimalPlaces > 0) {
+    format = flexibleDecimals ? `0,0.[${'0'.repeat(decimalPlaces)}]` : `0,0.${'0'.repeat(decimalPlaces)}`;
+  }
   return `${this.format(format)}%`;
 };
 

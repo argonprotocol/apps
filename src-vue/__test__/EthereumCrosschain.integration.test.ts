@@ -321,6 +321,7 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
       miningFrames,
       globalCouncil,
       mintingAuthorities,
+    () => { throw new Error('Flexible-asset reads are not used by this fixture.'); },
     );
     Object.assign(vaults, {
       load: async () => {},

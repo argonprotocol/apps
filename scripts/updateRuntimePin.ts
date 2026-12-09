@@ -33,9 +33,9 @@ const DEV_RUNTIME_PACKAGE_PATHS: Record<RuntimePackage, string> = {
   '@argonprotocol/bitcoin': Path.join(WORKSPACE_MAINCHAIN_PATH, 'bitcoin/nodejs/package.json'),
 };
 const DEV_RUNTIME_PACKAGE_RESOLUTIONS: Record<RuntimePackage, string> = {
-  '@argonprotocol/mainchain': 'portal:../mainchain/client/nodejs',
-  '@argonprotocol/testing': 'portal:../mainchain/testing/nodejs',
-  '@argonprotocol/bitcoin': 'portal:../mainchain/bitcoin/nodejs',
+  '@argonprotocol/mainchain': 'file:.yarn/local-mainchain/mainchain',
+  '@argonprotocol/testing': 'file:.yarn/local-mainchain/testing',
+  '@argonprotocol/bitcoin': 'file:.yarn/local-mainchain/bitcoin',
 };
 const RUNTIME_MANIFEST_SECTIONS = [
   'dependencies',
@@ -117,6 +117,7 @@ async function main(): Promise<void> {
   });
 
   const compatibilityResult = await updateRuntimeCompatibilityTypes(rootPackageJsonRaw);
+  if (resolvedPin.runtimePackageResolutions) snapshotDevRuntimePackages();
 
   if (envResult.changedKeys.length) {
     Fs.writeFileSync(ARGON_ENV_PATH, envResult.next, 'utf8');
@@ -167,6 +168,12 @@ async function main(): Promise<void> {
     console.info(`- main repo commit: ${resolvedPin.mainRepoCommitHash}`);
   }
   console.info(`- runtime spec: ${runtimeSpecVersion}`);
+  if (Fs.existsSync(WORKSPACE_MAINCHAIN_PATH)) {
+    console.info(
+      '- note: Rust Docker images must be built separately in ../mainchain; this command only installs JavaScript packages and selects the Docker tag.',
+    );
+  }
+
   console.info('Building yarn');
   execFileSync('yarn', ['install'], {
     cwd: REPO_ROOT,
@@ -305,12 +312,13 @@ async function readCurrentRuntimeInterfaceSources(args: {
   resolution?: string;
   version: string;
 }): Promise<RuntimeInterfaceSources> {
-  const portalPath = args.resolution?.startsWith('portal:')
-    ? Path.resolve(REPO_ROOT, args.resolution.slice('portal:'.length))
+  const { installedPackageDirectory, resolution, version } = args;
+  const snapshotPath = resolution?.startsWith('file:')
+    ? Path.resolve(REPO_ROOT, resolution.slice('file:'.length))
     : null;
   const localPaths = [
-    args.installedPackageDirectory,
-    portalPath,
+    installedPackageDirectory,
+    snapshotPath,
     Path.dirname(DEV_RUNTIME_PACKAGE_PATHS[AUTHORITATIVE_RUNTIME_PACKAGE]),
   ].filter((path): path is string => Boolean(path));
 
@@ -319,7 +327,7 @@ async function readCurrentRuntimeInterfaceSources(args: {
     if (!Fs.existsSync(packageJsonPath)) continue;
 
     const packageJson = JSON.parse(Fs.readFileSync(packageJsonPath, 'utf8')) as { version?: string };
-    if (packageJson.version !== args.version) continue;
+    if (packageJson.version !== version) continue;
 
     const interfacesDirectory = Path.join(localPath, 'src/interfaces');
     if (
@@ -339,14 +347,14 @@ async function readCurrentRuntimeInterfaceSources(args: {
   }
 
   const response = await fetch(
-    `https://registry.npmjs.org/@argonprotocol/mainchain/-/mainchain-${encodeURIComponent(args.version)}.tgz`,
+    `https://registry.npmjs.org/@argonprotocol/mainchain/-/mainchain-${encodeURIComponent(version)}.tgz`,
   );
   if (!response.ok) {
-    throw new Error(`Unable to download ${AUTHORITATIVE_RUNTIME_PACKAGE}@${args.version}: ${response.status}`);
+    throw new Error(`Unable to download ${AUTHORITATIVE_RUNTIME_PACKAGE}@${version}: ${response.status}`);
   }
 
   const archive = gunzipSync(Buffer.from(await response.arrayBuffer()));
-  return readRuntimeInterfaceSourcesFromArchive(archive, args.version);
+  return readRuntimeInterfaceSourcesFromArchive(archive, version);
 }
 
 function readRuntimeInterfaceSourcesFromDirectory(directory: string): RuntimeInterfaceSources {
@@ -515,6 +523,38 @@ async function resolvePinnedRuntimeSpecVersion(commitHash?: string): Promise<num
     }
   }
   throw new Error(`Unable to read Argon runtime spec at ${commitHash}`);
+}
+
+function snapshotDevRuntimePackages(): void {
+  const packages = RUNTIME_PACKAGES.map(runtimePackage => {
+    const directory = Path.dirname(DEV_RUNTIME_PACKAGE_PATHS[runtimePackage]);
+    const { files } = JSON.parse(Fs.readFileSync(Path.join(directory, 'package.json'), 'utf8')) as {
+      files: string[];
+    };
+    if (!Fs.existsSync(Path.join(directory, 'lib/index.js'))) {
+      throw new Error(`Build ${runtimePackage} in ../mainchain before running yarn mainchain:pin dev.`);
+    }
+    return {
+      directory,
+      files: Fs.globSync(['package.json', ...files], { cwd: directory }),
+      snapshotDirectory: Path.resolve(REPO_ROOT, DEV_RUNTIME_PACKAGE_RESOLUTIONS[runtimePackage].slice('file:'.length)),
+    };
+  });
+
+  // Copy only package contents: sibling node_modules would introduce a second codec installation.
+  for (const { directory, files, snapshotDirectory } of packages) {
+    Fs.rmSync(snapshotDirectory, { recursive: true, force: true });
+    Fs.mkdirSync(snapshotDirectory, { recursive: true });
+    for (const file of files) {
+      Fs.cpSync(Path.join(directory, file), Path.join(snapshotDirectory, file), { recursive: true });
+    }
+    if (directory === Path.dirname(DEV_RUNTIME_PACKAGE_PATHS[AUTHORITATIVE_RUNTIME_PACKAGE])) {
+      Fs.copyFileSync(
+        Path.join(directory, 'runtime_version.json'),
+        Path.join(snapshotDirectory, 'runtime_version.json'),
+      );
+    }
+  }
 }
 
 function readDevRuntimePackageVersions(): Record<RuntimePackage, string> {

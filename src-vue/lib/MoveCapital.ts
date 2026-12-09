@@ -1,10 +1,15 @@
 import {
   type ArgonClient,
   bigIntMax,
+  bigIntMin,
   isValidArgonAccountAddress,
   MoveFrom,
   MoveTo,
   MoveToken,
+  Mining,
+  type IBlockHeaderInfo,
+  createTypedEventEmitter,
+  type IMiningCapitalRequest,
 } from '@argonprotocol/apps-core';
 import { nanoid } from 'nanoid';
 import type { AccountSecurity } from './AccountSecurity.ts';
@@ -15,6 +20,9 @@ import { TxAttemptState, type TransactionTracker } from './TransactionTracker.ts
 import type { IWallet } from './Wallet.ts';
 import { existentialDepositMicronots } from './WalletForArgon.ts';
 import type { WalletKeys } from './WalletKeys.ts';
+import { readArgonWalletBalanceValues } from './WalletsForArgon.ts';
+import { getBlockWatch } from '../stores/mainchain.ts';
+import { runtimeClient } from '@argonprotocol/runtime-client';
 import {
   BalanceTransfer,
   type BalanceTransferInput,
@@ -41,6 +49,7 @@ export interface ExternalTransferQuote {
 }
 
 export interface ChangeAllocationInput {
+  miningActivityRevision?: number;
   targetMicrogons: bigint;
   targetMicronots: bigint;
   sourceWallet: IWallet;
@@ -55,10 +64,26 @@ export interface MoveCapitalData {
   loadError?: string;
   pendingExternalTransfer?: TransactionInfo<ITransactionMoveMetadata>;
   pendingAllocationChange?: TransactionInfo<ITransactionMoveMetadata>;
+  latestAllocationChange?: TransactionInfo<ITransactionMoveMetadata>;
+  isPreparingAllocation?: boolean;
   allocationError?: string;
+  allocationSnapshot?: IAllocationSnapshot;
+}
+
+export interface IAllocationSnapshot {
+  blockNumber: number;
+  blockHash: string;
+  sourceAddress: string;
+  allocatedAddress: string;
+  sourceBalance: Awaited<ReturnType<typeof readArgonWalletBalanceValues>>[number];
+  allocatedBalance: Awaited<ReturnType<typeof readArgonWalletBalanceValues>>[number];
+  microgons: bigint;
+  micronots: bigint;
+  lockedMicrogons: bigint;
 }
 
 export class MoveCapital {
+  public readonly events = createTypedEventEmitter<{ 'allocation-updated': () => void }>();
   public data: MoveCapitalData = { isLoaded: false };
   private readonly balanceTransfers: BalanceTransfer;
   private readonly allocationClients = new Map<string, ArgonClient>();
@@ -83,10 +108,21 @@ export class MoveCapital {
       },
       onFinalized: async txInfo => {
         const allocationChange = txInfo.tx.metadataJson.allocationChange;
-        if (allocationChange) await this.continueAllocationChange(txInfo, allocationChange);
+        if (allocationChange) {
+          await this.continueAllocationChange(txInfo, allocationChange);
+          const snapshot = this.data.allocationSnapshot;
+          const wallets = allocationChange.wallets ?? snapshot;
+          if (wallets && allocationChange.legIndex === allocationChange.legs.length - 1) {
+            await this.readAllocation({
+              sourceWallet: { address: wallets.sourceAddress },
+              allocatedWallet: { address: wallets.allocatedAddress },
+              atBlock: await txInfo.getFinalizedBlock(),
+            });
+          }
+        }
       },
-      onPostProcessed: async (txInfo, error) => {
-        this.publishPendingTransfers(txInfo.tx.metadataJson.allocationChange ? error : undefined);
+      onPostProcessed: async () => {
+        this.publishPendingTransfers();
       },
     });
   }
@@ -125,11 +161,57 @@ export class MoveCapital {
     return txInfo;
   }
 
+  public async retryAllocationChange({ allocationId }: { allocationId: string }): Promise<void> {
+    const txInfo = await this.restoreAllocationChange({ allocationId });
+    if (!txInfo) throw new Error('This capital change is no longer available to retry.');
+    this.publishPendingTransfers();
+    try {
+      await txInfo.waitForPostProcessing;
+    } finally {
+      this.publishPendingTransfers();
+    }
+  }
+
   public async getTransferFee(input: BalanceTransferInput): Promise<bigint> {
     if (input.moveTo === MoveTo.External && !isValidArgonAccountAddress(input.externalAddress?.trim() ?? '')) {
       throw new Error('Enter a valid Argon address.');
     }
     return await this.balanceTransfers.estimateFee(input);
+  }
+
+  public getMiningCapitalRequest(): IMiningCapitalRequest | undefined {
+    const transactions = this.getLatestAllocationTransactions();
+    if (!transactions.length) return;
+    const root = this.getAllocationRoot(transactions);
+    const operation = root.tx.metadataJson.allocationChange!;
+    const wallets = operation.wallets;
+    if (
+      operation.miningActivityRevision === undefined ||
+      !wallets ||
+      !operation.legs.some(leg => leg.moveTo === MoveTo.MiningBot || leg.moveFrom === MoveFrom.MiningBot)
+    )
+      return;
+    return {
+      expectedRevision: operation.miningActivityRevision,
+      notice: {
+        allocationId: operation.id,
+        legCount: operation.legs.length,
+        transfers: [...this.getLatestAllocationTxByLeg(transactions)].map(([legIndex, txInfo]) => {
+          const leg = operation.legs[legIndex];
+          return {
+            legIndex,
+            hash: txInfo.tx.extrinsicHash,
+            submittedAtBlockNumber: txInfo.tx.submittedAtBlockHeight,
+            mortalityPeriod: txInfo.tx.mortalityPeriod ?? 0,
+            finalizedAtBlockNumber: txInfo.tx.isFinalized ? txInfo.tx.blockHeight : undefined,
+            sourceAddress: leg.moveFrom === MoveFrom.MiningBot ? wallets.allocatedAddress : wallets.sourceAddress,
+            destinationAddress: leg.moveTo === MoveTo.MiningBot ? wallets.allocatedAddress : wallets.sourceAddress,
+            microgons: leg.assetsToMove.ARGN ?? 0n,
+            micronots: leg.assetsToMove.ARGNOT ?? 0n,
+          };
+        }),
+      },
+    };
   }
 
   public async getExternalTransferQuote(input: ExternalTransferQuoteInput): Promise<ExternalTransferQuote> {
@@ -198,13 +280,61 @@ export class MoveCapital {
   ): Promise<TransactionInfo<ITransactionMoveMetadata> | undefined> {
     if (this.allocationSubmission) return await this.allocationSubmission;
 
+    this.data.isPreparingAllocation = true;
     const submission = this.changeAllocationInner(input);
     this.allocationSubmission = submission;
     try {
       return await submission;
     } finally {
       if (this.allocationSubmission === submission) this.allocationSubmission = undefined;
+      this.data.isPreparingAllocation = false;
     }
+  }
+
+  public async readAllocation({
+    sourceWallet,
+    allocatedWallet,
+    atBlock,
+  }: {
+    sourceWallet: Pick<IWallet, 'address'>;
+    allocatedWallet: Pick<IWallet, 'address'>;
+    atBlock?: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'>;
+  }): Promise<IAllocationSnapshot> {
+    const blockWatch = getBlockWatch();
+    const { block, api } = atBlock
+      ? { block: atBlock, api: runtimeClient(await blockWatch.getApi(atBlock)) }
+      : await blockWatch.getLatestFinalizedSnapshot();
+    const [[sourceBalance, allocatedBalance], bids] = await Promise.all([
+      readArgonWalletBalanceValues(api, [sourceWallet.address, allocatedWallet.address]),
+      Mining.fetchWinningBids(api),
+    ]);
+    const committedMicrogons = bids.reduce(
+      (total, bid) =>
+        (bid.fundingAddress ?? bid.address) === allocatedWallet.address ? total + (bid.microgonsPerSeat ?? 0n) : total,
+      0n,
+    );
+    const snapshot: IAllocationSnapshot = {
+      blockNumber: block.blockNumber,
+      blockHash: block.blockHash,
+      sourceAddress: sourceWallet.address,
+      allocatedAddress: allocatedWallet.address,
+      sourceBalance,
+      allocatedBalance,
+      microgons: allocatedBalance.availableMicrogons + allocatedBalance.reservedMicrogons + committedMicrogons,
+      micronots: allocatedBalance.availableMicronots + allocatedBalance.reservedMicronots,
+      lockedMicrogons: allocatedBalance.reservedMicrogons + committedMicrogons,
+    };
+    const published = this.data.allocationSnapshot;
+    const sameWallets =
+      published &&
+      published.sourceAddress === snapshot.sourceAddress &&
+      published.allocatedAddress === snapshot.allocatedAddress;
+    if (sameWallets && snapshot.blockNumber < published.blockNumber) {
+      if (atBlock) return published;
+      throw new Error('Mining capital is updating on the connected node. Try again shortly.');
+    }
+    this.data.allocationSnapshot = snapshot;
+    return snapshot;
   }
 
   public getPendingAllocationChange(): TransactionInfo<ITransactionMoveMetadata> | undefined {
@@ -222,58 +352,72 @@ export class MoveCapital {
     if (operation.legs.some((_, legIndex) => !latestByLeg.has(legIndex))) return root;
     for (const txInfo of latestByLeg.values()) {
       const isFinalized = txInfo.tx.isFinalized || txInfo.txResult.isFinalized;
-      if (!isFinalized || txInfo.hasPendingPostProcessing) return root;
+      if (!isFinalized || txInfo.hasPendingPostProcessing || txInfo.hasFailedPostProcessing) return root;
     }
   }
 
   private async changeAllocationInner(
     input: ChangeAllocationInput,
   ): Promise<TransactionInfo<ITransactionMoveMetadata> | undefined> {
+    const { targetMicrogons, targetMicronots, sourceWallet, allocatedWallet, allocateFrom, allocateTo, client } = input;
     await this.load();
     const existing = this.getPendingAllocationChange();
     if (existing) return existing;
     this.data.allocationError = undefined;
 
-    const allocatedMicrogons = input.allocatedWallet.availableMicrogons + input.allocatedWallet.reservedMicrogons;
-    const allocatedMicronots = input.allocatedWallet.availableMicronots + input.allocatedWallet.reservedMicronots;
-    if (input.targetMicrogons < input.allocatedWallet.reservedMicrogons) {
-      throw new Error('Allocation cannot be lower than the ARGN currently reserved by this wallet.');
+    const snapshot = await this.readAllocation({ sourceWallet, allocatedWallet });
+    const allocatedMicrogons = snapshot.microgons;
+    const allocatedMicronots = snapshot.micronots;
+    if (targetMicrogons < snapshot.lockedMicrogons) {
+      throw new Error(
+        'Allocation cannot be lower than the ARGN currently reserved by this wallet or committed to bids.',
+      );
     }
-    if (input.targetMicronots < input.allocatedWallet.reservedMicronots) {
+    if (targetMicronots < snapshot.allocatedBalance.reservedMicronots) {
       throw new Error('Allocation cannot be lower than the ARGNOT currently reserved by this wallet.');
     }
 
     const assetsToAllocate: IAssetsToMove = {};
     const assetsToReturn: IAssetsToMove = {};
-    if (input.targetMicrogons > allocatedMicrogons) {
-      assetsToAllocate[MoveToken.ARGN] = input.targetMicrogons - allocatedMicrogons;
-    } else if (input.targetMicrogons < allocatedMicrogons) {
-      assetsToReturn[MoveToken.ARGN] = allocatedMicrogons - input.targetMicrogons;
+    if (targetMicrogons > allocatedMicrogons) {
+      assetsToAllocate[MoveToken.ARGN] = targetMicrogons - allocatedMicrogons;
+    } else if (targetMicrogons < allocatedMicrogons) {
+      assetsToReturn[MoveToken.ARGN] = allocatedMicrogons - targetMicrogons;
     }
-    if (input.targetMicronots > allocatedMicronots) {
-      assetsToAllocate[MoveToken.ARGNOT] = input.targetMicronots - allocatedMicronots;
-    } else if (input.targetMicronots < allocatedMicronots) {
-      assetsToReturn[MoveToken.ARGNOT] = allocatedMicronots - input.targetMicronots;
+    if (targetMicronots > allocatedMicronots) {
+      assetsToAllocate[MoveToken.ARGNOT] = targetMicronots - allocatedMicronots;
+    } else if (targetMicronots < allocatedMicronots) {
+      assetsToReturn[MoveToken.ARGNOT] = allocatedMicronots - targetMicronots;
     }
     if (
       (assetsToAllocate[MoveToken.ARGNOT] ?? 0n) >
-        bigIntMax(input.sourceWallet.availableMicronots - existentialDepositMicronots, 0n) ||
+        bigIntMax(snapshot.sourceBalance.availableMicronots - existentialDepositMicronots, 0n) ||
       (assetsToReturn[MoveToken.ARGNOT] ?? 0n) >
-        bigIntMax(input.allocatedWallet.availableMicronots - existentialDepositMicronots, 0n)
+        bigIntMax(snapshot.allocatedBalance.availableMicronots - existentialDepositMicronots, 0n)
     ) {
       throw new Error('Each wallet must keep its minimum ARGNOT balance.');
     }
 
     const legs: IAllocationChangeLeg[] = [];
     if (assetsToAllocate[MoveToken.ARGN] || assetsToAllocate[MoveToken.ARGNOT]) {
-      legs.push({ moveFrom: input.allocateFrom, moveTo: input.allocateTo, assetsToMove: assetsToAllocate });
+      legs.push({ moveFrom: allocateFrom, moveTo: allocateTo, assetsToMove: assetsToAllocate });
     }
     if (assetsToReturn[MoveToken.ARGN] || assetsToReturn[MoveToken.ARGNOT]) {
-      legs.push({
-        moveFrom: input.allocateTo === MoveTo.MiningBot ? MoveFrom.MiningBot : MoveFrom.DefaultArgon,
-        moveTo: input.allocateFrom === MoveFrom.MiningBot ? MoveTo.MiningBot : MoveTo.DefaultArgon,
+      const returnLeg: IAllocationChangeLeg = {
+        moveFrom: allocateTo === MoveTo.MiningBot ? MoveFrom.MiningBot : MoveFrom.DefaultArgon,
+        moveTo: allocateFrom === MoveFrom.MiningBot ? MoveTo.MiningBot : MoveTo.DefaultArgon,
         assetsToMove: assetsToReturn,
-      });
+      };
+      if (assetsToReturn[MoveToken.ARGN]) {
+        const fee = await this.getTransferFee({ ...returnLeg, client });
+        const maximumReturnMicrogons = snapshot.allocatedBalance.availableMicrogons - fee;
+        // Keep the return leg's fee out of the withdrawal, including a combined ARGNOT transfer.
+        // If the wallet cannot cover the fee, leave the amount for the normal affordability check to reject.
+        if (maximumReturnMicrogons > 0n) {
+          assetsToReturn[MoveToken.ARGN] = bigIntMin(assetsToReturn[MoveToken.ARGN], maximumReturnMicrogons);
+        }
+      }
+      legs.push(returnLeg);
     }
     if (!legs.length) return;
 
@@ -282,22 +426,26 @@ export class MoveCapital {
 
     const allocationChange: IAllocationChange = {
       id: nanoid(),
-      targetMicrogons: input.targetMicrogons,
-      targetMicronots: input.targetMicronots,
+      miningActivityRevision: input.miningActivityRevision,
+      targetMicrogons,
+      targetMicronots,
       legIndex: 0,
       legs,
+      wallets: { sourceAddress: sourceWallet.address, allocatedAddress: allocatedWallet.address },
     };
-    if (input.client) this.allocationClients.set(allocationChange.id, input.client);
-    return await this.move({ ...legs[0], allocationChange, client: input.client });
+    if (client) this.allocationClients.set(allocationChange.id, client);
+    return await this.move({ ...legs[0], allocationChange, client });
   }
 
-  private async restoreAllocationChange(client?: ArgonClient): Promise<void> {
+  private async restoreAllocationChange({ allocationId }: { allocationId?: string } = {}): Promise<
+    TransactionInfo<ITransactionMoveMetadata> | undefined
+  > {
     const operationTransactions = this.getLatestAllocationTransactions();
     if (!operationTransactions.length) return;
 
     const root = this.getAllocationRoot(operationTransactions);
     const operation = root.tx.metadataJson.allocationChange!;
-    if (client) this.allocationClients.set(operation.id, client);
+    if (allocationId && operation.id !== allocationId) return;
     const latestByLeg = this.getLatestAllocationTxByLeg(operationTransactions);
 
     for (let legIndex = 1; legIndex < operation.legs.length; legIndex += 1) {
@@ -310,23 +458,38 @@ export class MoveCapital {
 
     const firstMissingLeg = operation.legs.findIndex((_, legIndex) => !latestByLeg.has(legIndex));
     const lastStartedLeg = firstMissingLeg === -1 ? operation.legs.length - 1 : firstMissingLeg - 1;
-    const activeTxInfo = latestByLeg.get(lastStartedLeg);
+    const orderedAttempts = [...latestByLeg.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, txInfo]) => txInfo);
+    const activeTxInfo =
+      orderedAttempts.find(txInfo => txInfo.hasPendingPostProcessing || txInfo.hasFailedPostProcessing) ??
+      latestByLeg.get(lastStartedLeg);
     if (!activeTxInfo || getTransactionFailureMessage(activeTxInfo)) return;
+    if (allocationId && !activeTxInfo.hasFailedPostProcessing && !activeTxInfo.hasPendingPostProcessing) return;
 
     const attemptState = await this.transactionTracker.getTxAttemptState(activeTxInfo, 0);
-    if (attemptState === TxAttemptState.Replace) {
-      const leg = operation.legs[lastStartedLeg];
+    const currentTransactions = this.getLatestAllocationTransactions();
+    const activeLegIndex = activeTxInfo.tx.metadataJson.allocationChange!.legIndex;
+    if (
+      currentTransactions[0]?.tx.metadataJson.allocationChange?.id !== operation.id ||
+      this.getLatestAllocationTxByLeg(currentTransactions).get(activeLegIndex) !== activeTxInfo ||
+      getTransactionFailureMessage(activeTxInfo)
+    )
+      return;
+    if (!allocationId && attemptState === TxAttemptState.Replace) {
+      const leg = operation.legs[activeLegIndex];
       await this.move({
         ...leg,
-        allocationChange: { ...operation, legIndex: lastStartedLeg },
-        client,
+        allocationChange: { ...operation, legIndex: activeLegIndex },
+        client: this.allocationClients.get(operation.id),
       });
       return;
     }
 
-    if (firstMissingLeg !== -1 && attemptState === TxAttemptState.Finalized) {
+    if (attemptState === TxAttemptState.Finalized && (firstMissingLeg !== -1 || activeTxInfo.hasFailedPostProcessing)) {
       this.balanceTransfers.resume(activeTxInfo);
     }
+    if (activeTxInfo.hasPendingPostProcessing) return activeTxInfo;
   }
 
   private async continueAllocationChange(
@@ -345,7 +508,9 @@ export class MoveCapital {
 
     const continuation = (async () => {
       const existingNext = this.getLatestAllocationTransactions().find(
-        candidate => candidate.tx.metadataJson.allocationChange?.legIndex === nextLegIndex,
+        candidate =>
+          candidate.tx.metadataJson.allocationChange?.id === operation.id &&
+          candidate.tx.metadataJson.allocationChange.legIndex === nextLegIndex,
       );
       const followOnTx = !txInfo.tx.followOnTxId
         ? this.transactionTracker.createIntentForFollowOnTx<ITransactionMoveMetadata>(txInfo)
@@ -360,6 +525,7 @@ export class MoveCapital {
           }));
         followOnTx?.resolve(nextTxInfo);
         this.balanceTransfers.resume(nextTxInfo);
+        this.publishPendingTransfers();
         await nextTxInfo.waitForPostProcessing;
       } catch (error) {
         followOnTx?.reject(error as Error);
@@ -374,7 +540,7 @@ export class MoveCapital {
     }
   }
 
-  private publishPendingTransfers(postProcessingError?: Error): void {
+  private publishPendingTransfers(): void {
     this.data.pendingExternalTransfer = this.balanceTransfers.getPendingTransfer(txInfo => {
       const metadata = txInfo.tx.metadataJson;
       return (
@@ -384,15 +550,14 @@ export class MoveCapital {
       );
     });
     const allocationTransactions = this.getLatestAllocationTransactions();
+    this.data.latestAllocationChange = allocationTransactions.length
+      ? this.getAllocationRoot(allocationTransactions)
+      : undefined;
     this.data.pendingAllocationChange = this.findPendingAllocationChange();
-    const failedAllocation = allocationTransactions.reduce<TransactionInfo<ITransactionMoveMetadata> | undefined>(
-      (latest, txInfo) => {
-        if (!getTransactionFailureMessage(txInfo)) return latest;
-        return !latest || txInfo.tx.id > latest.tx.id ? txInfo : latest;
-      },
-      undefined,
-    );
-    this.data.allocationError = postProcessingError?.message ?? getTransactionFailureMessage(failedAllocation);
+    this.data.allocationError = [...this.getLatestAllocationTxByLeg(allocationTransactions).values()]
+      .map(txInfo => getTransactionFailureMessage(txInfo) ?? txInfo.postProcessingError?.message)
+      .find(error => !!error);
+    this.events.emit('allocation-updated');
   }
 
   private getLatestAllocationTransactions(): TransactionInfo<ITransactionMoveMetadata>[] {

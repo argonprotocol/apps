@@ -1,5 +1,5 @@
-import type { ICohortBidderOptions } from '../CohortBidder.js';
+import type { ICohortBiddingOptions } from '../CohortBidderBase.js';
 
-export type IBidderParams = ICohortBidderOptions & {
+export type IBidderParams = ICohortBiddingOptions & {
   maxSeats: number;
 };

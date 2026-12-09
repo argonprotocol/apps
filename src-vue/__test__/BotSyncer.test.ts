@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { IBotState } from '@argonprotocol/apps-core';
+import { type IBotState } from '@argonprotocol/apps-core';
 import { BotWsClient } from '../lib/BotWsClient.ts';
 import { BotStatus, BotSyncer, type IBotFns } from '../lib/BotSyncer.ts';
 
 type IBotSyncerTestTarget = {
-  runSync(state: { isReady: boolean; isSyncing: boolean; serverError: string; currentFrameId?: number }): Promise<void>;
+  runSync(
+    state: Pick<IBotState, 'isReady' | 'isSyncing' | 'serverError'> & Partial<Pick<IBotState, 'currentFrameId'>>,
+  ): Promise<void>;
   fetchCohort(
     cohortActivationFrameId: number,
   ): Promise<Parameters<import('../lib/db/CohortsTable.ts').CohortsTable['insertOrUpdate']>[0]>;
@@ -253,6 +255,7 @@ function createSyncer(options: { gatewayReady?: boolean } = {}) {
     setServerSyncProgress: vi.fn(),
     setDbSyncProgress: vi.fn(),
     setDbHistoryError: vi.fn(),
+    setServerError: vi.fn(),
     setBotState: vi.fn(),
   };
   const installer = {

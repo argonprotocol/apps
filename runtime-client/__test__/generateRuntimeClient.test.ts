@@ -1,20 +1,18 @@
-import Fs from 'node:fs';
 import Path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { generateRuntimeQueryTypes } from '../src/generation/generateRuntimeQueryTypes.ts';
+import { readInstalledRuntimeSource } from '../src/generation/readRuntimeSource.ts';
 
 const packageRoot = Path.resolve(Path.dirname(fileURLToPath(import.meta.resolve('@argonprotocol/mainchain'))), '..');
 
 describe('runtime query generator', () => {
-  it('emits the full native query surface with typed historical results', () => {
+  it('emits the full native query surface with typed historical results', async () => {
     const output = generateRuntimeQueryTypes([
       {
         specVersion: 158,
         source: '@argonprotocol/mainchain@1.4.12',
-        querySource: Fs.readFileSync(Path.join(packageRoot, 'src/interfaces/augment-api-query.ts'), 'utf8'),
-        lookupSource: Fs.readFileSync(Path.join(packageRoot, 'src/interfaces/types-lookup.ts'), 'utf8'),
-        definitionSource: Fs.readFileSync(Path.join(packageRoot, 'src/interfaces/lookup.ts'), 'utf8'),
+        ...(await readInstalledRuntimeSource(packageRoot)),
       },
     ]);
 

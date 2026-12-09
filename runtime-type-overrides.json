@@ -97,7 +97,8 @@
     "usdcUsdPrice": "FixedU128",
     "utxoId": "number",
     "vaultClaimHeight": "number",
-    "watchForSpentUntilHeight": "number"
+    "watchForSpentUntilHeight": "number",
+    "targetDailyReturn": "FixedU128"
   },
   "queries": {
     "bitcoinFissions.fissionIdsByLockId": "number[]",

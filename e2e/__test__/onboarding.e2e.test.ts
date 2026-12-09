@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { MICROGONS_PER_ARGON } from '@argonprotocol/mainchain';
+import { MyVault } from 'src-vue/lib/MyVault.ts';
 import { FlowSession } from '../FlowSession.ts';
 
 const skipE2E = Boolean(JSON.parse(process.env.SKIP_E2E ?? '0'));
@@ -14,9 +16,13 @@ async function runIsolatedFlow(flowName: OnboardingFlowName): Promise<void> {
 
   try {
     if (flowName === 'Vaulting.flow.onboarding') {
-      const result = await session.run(flowName, { securitizationArgons: '2400', securitizationArgonots: '50' });
+      const securitizationMicrogons = MyVault.minimumSetupSecuritizationMicrogons + 100n * BigInt(MICROGONS_PER_ARGON);
+      const result = await session.run(flowName, {
+        securitizationArgons: (securitizationMicrogons / BigInt(MICROGONS_PER_ARGON)).toString(),
+        securitizationArgonots: '50',
+      });
       expect(result.data.createdVaultCapital).toEqual({
-        argons: '2400000000',
+        argons: securitizationMicrogons.toString(),
         argonots: '50000000',
         configuredArgonots: '50000000',
       });

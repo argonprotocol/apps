@@ -420,7 +420,7 @@ async function submitInvite() {
   isSubmitting.value = true;
 
   try {
-    await Promise.all([myVault.load(true), currency.load(true)]);
+    await Promise.all([myVault.refreshFlexibleAssets(), currency.load(true)]);
     await loadInviteCapacity(true);
     const vault = myVault.createdVault;
     if (!vault) {
@@ -539,7 +539,7 @@ function openSecuritization() {
 
   isOpen.value = false;
   basics.overlayIsOpen = false;
-  basicEmitter.emit('openVaultSettingsOverlay', { returnToInvite: true, fundingAsset: 'ARGN' });
+  basicEmitter.emit('openVaultingArgonCapitalOverlay', { returnToInvite: true });
 }
 
 basicEmitter.on('openMemberInviteOverlay', openOverlay);

@@ -8,8 +8,7 @@ import {
   mergeNetworkConfigOverrides,
 } from './network.ts';
 
-import { execFile, spawn } from 'child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'child_process';
 import { type INetworkConfigOverride, toComposeProjectName } from '@argonprotocol/apps-core';
 import { ensureDevGatewayCerts } from './gatewayCerts.ts';
 import { prepareMacosDevelopmentSigning } from './macosSigning.ts';
@@ -28,7 +27,6 @@ import {
   readDevUpstreamServerPorts,
   waitForDevUpstreamEthereumRelayReady,
 } from '../e2e/scripts/devUpstreamServer.ts';
-import { getComposeArgs } from '../e2e/scripts/devUpstreamCompose.ts';
 import {
   resolveDevUpstreamDir,
   restartDevUpstreamWorker,
@@ -111,16 +109,6 @@ export async function startDesktop(
       Object.assign(tauriEnv, getDevDockerServerEnvVars(composePorts, upstreamProjectName === appProjectName));
     } else {
       console.warn('[tauri-dev] Server env override unavailable, falling back to static server config');
-    }
-
-    if (devDockerArchiveUrl && shouldStartDevUpstream) {
-      options.progress?.('Starting upstream miner');
-      const context = getDevDockerComposeContext();
-      await promisify(execFile)(
-        'docker',
-        [...getComposeArgs(context), 'up', '-d', '--no-deps', '--wait', '--wait-timeout', '180', 'upstream-miner'],
-        { cwd: context.composeDir, env: context.composeEnv },
-      );
     }
 
     if (devEthereumConfig) {

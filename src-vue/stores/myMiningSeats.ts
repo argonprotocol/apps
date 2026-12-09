@@ -4,7 +4,9 @@ import { getDbPromise } from './helpers/dbPromise';
 import { Config, getConfig } from './config';
 import handleFatalError from './helpers/handleFatalError.ts';
 import { Currency, getCurrency } from './currency.ts';
-import { getMiningFrames } from './mainchain.ts';
+import { getMining, getMiningFrames } from './mainchain.ts';
+import { getBot } from './startup.ts';
+import { getWalletKeys } from './wallets.ts';
 
 let myMiningSeats: Vue.Reactive<MyMiningSeats>;
 
@@ -17,7 +19,13 @@ export function getMyMiningSeats(): Vue.Reactive<MyMiningSeats> {
     const config = getConfig();
     const currency = getCurrency();
     const miningFrames = getMiningFrames();
-    myMiningSeats = Vue.reactive(new MyMiningSeats(dbPromise, config as Config, currency, miningFrames));
+    myMiningSeats = Vue.reactive(
+      new MyMiningSeats(dbPromise, config as Config, currency, miningFrames, {
+        mining: getMining(),
+        bot: getBot(),
+        managedByAccount: getWalletKeys().miningBotAddress,
+      }),
+    );
   }
   if (!myMiningSeats.isLoaded) {
     void myMiningSeats.load().catch(handleFatalError.bind('getMyMiningSeats'));

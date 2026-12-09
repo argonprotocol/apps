@@ -34,19 +34,21 @@
       class="absolute top-2 left-0 bottom-0 w-full z-0"
       style="background-image: linear-gradient(to bottom, transparent 100%, #fad1d8 90%)"
     ></div>
-    <div class="flex flex-row items-center whitespace-nowrap pr-2 relative z-10 pt-4">
-      <AlertIcon class="w-7 h-7 mr-2.5 text-argon-button" />
-      <label class="font-bold text-lg truncate grow text-left">FAILED to {{ getLabel(stepLabel, -1) }}</label>
+    <div class="flex flex-row items-center pr-2 relative z-10 pt-4">
+      <AlertIcon class="w-7 h-7 shrink-0 mr-2.5 text-argon-button" />
+      <label class="font-bold text-lg min-w-0 grow whitespace-normal text-left">FAILED to {{ getLabel(stepLabel, -1) }}</label>
+    </div>
+    <div class="relative z-10 mt-3 flex flex-row flex-wrap justify-end gap-2 whitespace-nowrap pr-2">
       <button
         v-if="!isRetrying && stepLabel.key === InstallStepKey.ServerConnect"
         @click="openServerConnectPanel"
-        class="text-argon-button font-bold px-4 py-0.5 border border-argon-button rounded cursor-pointer hover:border-argon-button-hover hover:text-argon-button-hover mr-2"
+        class="text-argon-button font-bold px-4 py-0.5 border border-argon-button rounded cursor-pointer hover:border-argon-button-hover hover:text-argon-button-hover"
       >
         Configure Mining Machine
       </button>
       <button
         @click="retryAll"
-        class="text-argon-button font-bold px-4 py-0.5 border border-argon-button rounded cursor-pointer hover:border-argon-button-hover hover:text-argon-button-hover mr-2"
+        class="text-argon-button font-bold px-4 py-0.5 border border-argon-button rounded cursor-pointer hover:border-argon-button-hover hover:text-argon-button-hover"
       >
         Retry All
       </button>

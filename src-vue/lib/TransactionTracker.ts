@@ -358,10 +358,17 @@ export class TransactionTracker {
 
   public createIntentForFollowOnTx<T>(txInfo: TransactionInfo): IDeferred<TransactionInfo<T>> {
     const deferred = txInfo.registerDeferredFollowOnTx<T>();
-    void deferred.promise.then(async x => {
-      const table = await this.getTable();
-      await table.recordFollowOnTxId(txInfo.tx, x.tx.id);
-    });
+    void deferred.promise
+      .then(
+        async x => {
+          const table = await this.getTable();
+          await table.recordFollowOnTxId(txInfo.tx, x.tx.id);
+        },
+        () => undefined,
+      )
+      .catch(error => {
+        console.error(`[TransactionTracker] Unable to link follow-on transaction for #${txInfo.tx.id}`, error);
+      });
 
     return deferred;
   }

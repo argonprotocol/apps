@@ -29,25 +29,56 @@ it.each([false, true])('caches network auctions (empty: %s)', async emptyAuction
     { accountId: 'our-miner', externalFundingAccount: 'funding-account', bid: 100n, argonots: 10n },
     { accountId: 'another-miner', externalFundingAccount: 'another-account', bid: 120n, argonots: 15n },
   ];
+  const minersByCohort = vi.fn().mockResolvedValue(emptyAuction ? [] : miners);
+  const standingBids = vi.fn(async () => [{ max: 500n }, { max: 300n }]);
   const auctionApi = {
     query: {
       miningSlot: {
-        minersByCohort: vi.fn().mockResolvedValue(emptyAuction ? [] : miners),
+        minersByCohort,
         historicalBidsPerSlot: async () => [{ bidsCount: 0 }, { bidsCount: emptyAuction ? 0 : 5 }],
         nextCohortSize: async () => 30,
       },
     },
   } as unknown as ArgonApi;
   const frameApi = {
+    queryMulti: async (calls: (() => unknown)[]) => Promise.all(calls.map(query => query())),
+    consts: { balances: { existentialDeposit: 10n }, miningSlot: { bidIncrements: 10n } },
     query: {
+      ticks: { currentTick: async () => 100 },
       miningSlot: {
         minersByCohort: { entries: async () => [[{ args: [2] }, miners]] },
-        bidsForNextSlotCohort: async () => [],
+        bidsForNextSlotCohort: async () =>
+          emptyAuction ? [] : miners.map(miner => ({ ...miner, startingFrameId: 4 })),
         nextCohortSize: async () => 12,
         nextFrameId: async () => 4,
+        standingBids: { multi: standingBids },
+        historicalBidsPerSlot: async () => [{ bidsCount: emptyAuction ? 0 : 5 }],
+        frameRewardTicksRemaining: async () => 20,
+        miningConfig: async () => ({ ticksBeforeBidEndForVrfClose: 2 }),
+      },
+      system: {
+        account: {
+          multi: async () => [
+            { providers: 1, data: { free: 150n, reserved: 0n, frozen: 0n } },
+            { providers: 1, data: { free: 250n, reserved: 0n, frozen: 0n } },
+          ],
+        },
       },
     },
   } as unknown as ArgonApi;
+  const liveApi = {
+    ...frameApi,
+    query: {
+      ...frameApi.query,
+      miningSlot: {
+        ...frameApi.query.miningSlot,
+        nextFrameId: async () => 5,
+        bidsForNextSlotCohort: async () =>
+          emptyAuction ? [] : miners.map(miner => ({ ...miner, startingFrameId: 5 })),
+      },
+    },
+  };
+  const liveClient = Promise.resolve({ ...liveApi, at: async () => liveApi });
   const miningFrames = {
     framesById: {
       3: { firstBlockHash: '0x100', firstBlockNumber: 100, firstBlockTick: 100 },
@@ -62,9 +93,15 @@ it.each([false, true])('caches network auctions (empty: %s)', async emptyAuction
       fundingAccountId: 'funding-account',
       subAccountsByAddress: { 'our-miner': { index: 3 } },
     } as unknown as Accountset,
-    {} as MainchainClients,
+    {
+      archiveClientPromise: liveClient,
+      prunedClientOrArchivePromise: liveClient,
+    } as unknown as MainchainClients,
     miningFrames,
-    { finalizedBlockHeader: { tick: 120 } } as BlockWatch,
+    {
+      finalizedBlockHeader: { tick: 120 },
+      bestBlockHeader: { blockHash: '0xlive', blockNumber: 121, frameId: 4 },
+    } as BlockWatch,
     () => 4,
   );
   try {
@@ -83,16 +120,57 @@ it.each([false, true])('caches network auctions (empty: %s)', async emptyAuction
 
     const detail = await history.getDetail(3);
     expect(detail.winningBids.map(bid => bid.address)).toEqual(emptyAuction ? [] : ['our-miner', 'another-miner']);
+    expect(detail.winningBids.map(bid => bid.fundingAddress)).toEqual(
+      emptyAuction ? [] : ['funding-account', 'another-account'],
+    );
     if (!emptyAuction) expect(detail.winningBids[0].subAccountIndex).toBe(3);
     expect(detail.totalBidCount).toBe(emptyAuction ? 0 : 5);
     expect(detail.auctionSeatCount).toBe(12);
     expect(detail.slots.flatMap(slot => slot.seats).filter(seat => seat.miner)).toHaveLength(2);
 
     // Finalized history stays usable without the archive, even with no winners.
-    vi.mocked(auctionApi.query.miningSlot.minersByCohort).mockRejectedValue(new Error('archive offline'));
+    minersByCohort.mockRejectedValue(new Error('archive offline'));
     const cachedDetail = await history.getDetail(3);
     expect(cachedDetail).toMatchObject({ auctionSeatCount: 12, winningBids: detail.winningBids });
     expect((await storage.miningFrameFile(3).get()).auctionSeatCount).toBe(12);
+    const liveDetail = await history.getDetail(4);
+    expect(liveDetail.winningBids.map(bid => [bid.maxMicrogonsPerSeat, bid.fundedMaxMicrogonsPerSeat])).toEqual(
+      emptyAuction
+        ? []
+        : [
+            [500n, 240n],
+            [300n, 300n],
+          ],
+    );
+    standingBids.mockRejectedValueOnce(new Error('Funding RPC must not be repeated for a published snapshot'));
+    const published = await history.getDetail(4, { blockHash: '0xlive', winningBids: liveDetail.winningBids });
+    expect(published.winningBids.map(bid => bid.fundedMaxMicrogonsPerSeat)).toEqual(emptyAuction ? [] : [240n, 300n]);
+    expect(standingBids).toHaveBeenCalledTimes(emptyAuction ? 0 : 1);
+    expect(liveDetail.winningBids.map(bid => ({ address: bid.address, fundingAddress: bid.fundingAddress }))).toEqual(
+      emptyAuction
+        ? []
+        : [
+            { address: 'our-miner', fundingAddress: 'funding-account' },
+            { address: 'another-miner', fundingAddress: 'another-account' },
+          ],
+    );
+    await storage.miningFrameFile(3).mutate(frame => {
+      frame.slots = [];
+    });
+    minersByCohort.mockResolvedValueOnce(
+      emptyAuction ? [] : miners.map(({ externalFundingAccount: _, ...miner }) => miner),
+    );
+    const repaired = await history.getDetail(3);
+    expect(repaired.winningBids.map(bid => bid.fundingAddress)).toEqual(
+      emptyAuction ? [] : ['funding-account', 'another-account'],
+    );
+    // Older complete caches remain usable without a new archive query to discover optional labels.
+    await storage.miningFrameFile(3).mutate(frame => {
+      for (const bid of frame.winningBids) delete bid.fundingAddress;
+    });
+    const olderDetail = await history.getDetail(3);
+    expect(olderDetail.winningBids.map(bid => bid.fundingAddress)).toEqual(emptyAuction ? [] : [undefined, undefined]);
+    expect(olderDetail.totalBidCount).toBe(emptyAuction ? 0 : 5);
   } finally {
     await storage.close();
   }

@@ -43,11 +43,13 @@
       <BootingOverlay v-if="startup.startup?.isRecoveringHistory && !startup.bot?.isSyncing" />
       <ServerConnectPanel />
       <WalletOverlay />
+      <AddressBookOverlay />
       <ConnectorDisconnectOverlay />
       <TransactionsOverlay />
       <CrosschainHistoryOverlay />
       <VaultSettingsPanel />
-      <FlexibleAssetsOverlay />
+      <VaultingArgonCapitalOverlay />
+      <VaultingArgonotCapitalOverlay />
       <MintingAuthorityRequestOverlay />
       <GatewayRelayOverlay />
       <ServerSettingsOverlay />
@@ -98,6 +100,7 @@ import Vaulting from './screens/Vaulting.vue';
 import CrosschainTransfers from './screens/CrosschainTransfers.vue';
 import ServerConnectPanel from './panels/ServerConnectPanel.vue';
 import WalletOverlay from './wallets/WalletOverlay.vue';
+import AddressBookOverlay from './overlays/AddressBookOverlay.vue';
 import ConnectorDisconnectOverlay from './wallets/components/ConnectorDisconnectOverlay.vue';
 import TransactionsOverlay from './overlays/TransactionsOverlay.vue';
 import CrosschainHistoryOverlay from './overlays/CrosschainHistoryOverlay.vue';
@@ -119,7 +122,8 @@ import AlertBars from './navigation/AlertBars.vue';
 import WelcomeTour from './overlays/WelcomeTour.vue';
 import BotEditOverlay from './overlays/BotEditOverlay.vue';
 import VaultSettingsPanel from './panels/VaultSettingsPanel.vue';
-import FlexibleAssetsOverlay from './overlays/FlexibleAssetsOverlay.vue';
+import VaultingArgonCapitalOverlay from './overlays/VaultingArgonCapitalOverlay.vue';
+import VaultingArgonotCapitalOverlay from './overlays/VaultingArgonotCapitalOverlay.vue';
 import MintingAuthorityRequestOverlay from './overlays/MintingAuthorityRequestOverlay.vue';
 import GatewayRelayOverlay from './overlays/GatewayRelayOverlay.vue';
 import ServerSettingsOverlay from './overlays/ServerSettingsOverlay.vue';

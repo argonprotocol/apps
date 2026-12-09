@@ -1,6 +1,6 @@
 <template>
   <div
-    class="Navigation LeftBar z-10 flex h-full max-w-76 min-w-76 flex-col gap-y-1.5 select-none"
+    class="Navigation LeftBar z-20 flex h-full max-w-76 min-w-76 flex-col gap-y-1.5 select-none"
     :class="{ ExtensionEnabled: config.isLoaded && (config.hasExtensionTreasury || config.hasExtensionOperations) }"
   >
     <section DashBox class="w-full px-1">
@@ -27,7 +27,6 @@
                 <WorldNetworkIcon class="w-5.5" />
               </div>
               <div class="grow">Network Economics</div>
-              <!--              <div><span class="rounded-full bg-slate-600/40 px-2 font-bold text-white">0</span></div>-->
             </article>
             <div Selector />
           </li>
@@ -52,6 +51,7 @@
       <div>
         <header class="relative flex flex-row items-center">
           <div class="grow">Treasury</div>
+          <TreasuryMenu />
         </header>
         <ul>
           <li @click="goto(TopTab.BitcoinLocks)" :class="{ Selected: controller.selectedTab === TopTab.BitcoinLocks }">
@@ -112,14 +112,6 @@
               </div>
               <div class="grow">Argonot Stakes</div>
               <div class="opacity-60">{{ currency.symbol }}{{ formatBondValue('ARGNOT') }}</div>
-              <!--              <ArrowCalloutButton-->
-              <!--                v-if="-->
-              <!--                  controller.activeGuideId === OperationalStepId.AcquireArgonotStakes &&-->
-              <!--                  controller.selectedTab !== TopTab.ArgonotStaking-->
-              <!--                "-->
-              <!--                guidance="Open Argonot Stakes to continue this task."-->
-              <!--                class="absolute top-1/2 right-0 z-50 translate-x-[calc(100%+0.75rem)] -translate-y-1/2"-->
-              <!--              />-->
             </article>
             <div Selector LastSelector />
           </li>
@@ -130,15 +122,35 @@
     <section DashBox v-if="config.isLoaded && config.hasExtensionOperations" class="w-full px-1">
       <div>
         <header class="relative flex flex-row items-center">
-          <div class="grow">Operations</div>
-          <ArrowCalloutButton
-            v-if="showOperationsNavigationCallouts"
-            label="New"
-            guidanceTitle="Operations Unlocked"
-            guidance="Mining and Vaulting are now available from the sidebar."
-            :showGuidanceActions="false"
-            class="pointer-events-none absolute top-1/2 right-0 z-50 translate-x-[calc(100%+0.75rem)] -translate-y-1/2"
-          />
+          <div>Operations</div>
+          <NavigationMenuRoot
+            v-if="config.isServerInstalling || config.serverInstaller.errorType"
+            orientation="vertical"
+            class="relative ml-1"
+            :delay-duration="0"
+            :skip-delay-duration="0"
+          >
+            <NavigationMenuList as="div" class="list-none">
+              <ServerMenu />
+            </NavigationMenuList>
+            <NavigationMenuIndicator
+              :style="serverMenuIndicatorZIndex"
+              class="pointer-events-none absolute top-0 left-full flex h-[var(--reka-navigation-menu-indicator-size)] w-3 translate-y-[var(--reka-navigation-menu-indicator-position)] items-center justify-end data-[state=hidden]:opacity-0 data-[state=visible]:opacity-100"
+            >
+              <!-- prettier-ignore -->
+              <div class="relative -right-px h-0 w-0 border-y-[13px] border-r-[13px] border-y-transparent border-r-gray-900/20">
+                <!-- prettier-ignore -->
+                <div class="absolute -top-[11px] left-[2px] h-0 w-0 border-y-[11px] border-r-[11px] border-y-transparent border-r-argon-menu-bg" />
+              </div>
+            </NavigationMenuIndicator>
+            <NavigationMenuViewport
+              align="start"
+              :style="serverMenuZIndex"
+              class="absolute top-[var(--reka-navigation-menu-viewport-top)] left-full ml-3 h-[var(--reka-navigation-menu-viewport-height)] w-[var(--reka-navigation-menu-viewport-width)] normal-case"
+            />
+          </NavigationMenuRoot>
+          <div class="grow" />
+          <OperationsMenu />
         </header>
         <ul>
           <li
@@ -147,7 +159,6 @@
             @click="goto(TopTab.Mining)"
             :class="{
               Selected: controller.selectedTab === TopTab.Mining,
-              'bg-argon-100/40 ring-argon-400/40 ring-1': showOperationsNavigationCallouts,
             }"
           >
             <article class="flex flex-col">
@@ -160,17 +171,24 @@
                 </div>
                 <div class="opacity-60">{{ currency.symbol }}{{ formatFinancialGroupValue('mining') }}</div>
               </div>
-              <div v-if="controller.selectedTab === TopTab.Mining" class="text-md -mb-1.5">
+              <div
+                v-if="
+                  controller.selectedTab === TopTab.Mining && config.miningSetupStatus === MiningSetupStatus.Finished
+                "
+                class="text-md -mb-1.5"
+              >
                 <div class="flex flex-row">
                   <div class="mt-0.5 flex grow flex-row items-center">
                     <div class="Connector" />
                     <button
                       type="button"
                       class="NestedAction flex grow cursor-pointer flex-row items-center border-t border-slate-400/30 text-left"
-                      @click.stop="basicEmitter.emit('openMiningBiddingBotOverlay')"
+                      @click.stop="basicEmitter.emit('openMiningWinningBidsOverlay')"
                     >
                       <div class="NestedActionLabel grow py-1 text-slate-600/80">
-                        {{ numeral(miningAssets.auctionBidCount).format('0,0') }} Current Bids
+                        {{ numeral(miningBreakdown.auctionBidCount).format('0,0') }} Winning Bid{{
+                          miningBreakdown.auctionBidCount === 1 ? '' : 's'
+                        }}
                       </div>
                       <ExternalIcon class="w-3.5 opacity-50" />
                     </button>
@@ -182,10 +200,12 @@
                     <button
                       type="button"
                       class="NestedAction flex grow cursor-pointer flex-row items-center border-t border-slate-400/30 text-left"
-                      @click.stop="basicEmitter.emit('openMiningActiveSeatsOverlay')"
+                      @click.stop="basicEmitter.emit('openMiningSeatsOverlay')"
                     >
                       <div class="NestedActionLabel grow py-1 text-slate-600/80">
-                        {{ numeral(miningAssets.seatActiveCount).format('0,0') }} Active Seats
+                        {{ numeral(miningBreakdown.seatActiveCount).format('0,0') }} Active Seat{{
+                          miningBreakdown.seatActiveCount === 1 ? '' : 's'
+                        }}
                       </div>
                       <ExternalIcon class="w-3.5 opacity-50" />
                     </button>
@@ -194,7 +214,6 @@
               </div>
               <ArrowCalloutButton
                 v-if="
-                  !showOperationsNavigationCallouts &&
                   controller.selectedTab !== TopTab.Mining &&
                   (controller.activeGuideId === OperationalStepId.FirstMiningSeat ||
                     controller.activeGuideId === OperationalStepId.MoreMiningSeats)
@@ -211,7 +230,6 @@
             @click="goto(TopTab.Vaulting)"
             :class="{
               Selected: controller.selectedTab === TopTab.Vaulting,
-              'bg-argon-100/40 ring-argon-400/40 ring-1': showOperationsNavigationCallouts,
             }"
           >
             <article class="flex flex-col">
@@ -222,17 +240,24 @@
                 <div class="grow">Vaulting</div>
                 <div class="opacity-60">{{ currency.symbol }}{{ formatFinancialGroupValue('vaulting') }}</div>
               </div>
-              <div v-if="controller.selectedTab === TopTab.Vaulting" class="text-md -mb-1.5">
+              <div
+                v-if="
+                  controller.selectedTab === TopTab.Vaulting &&
+                  config.vaultingSetupStatus === VaultingSetupStatus.Finished
+                "
+                class="text-md -mb-1.5"
+              >
                 <div class="flex flex-row">
                   <button
                     type="button"
-                    @click.stop="openSecuritization"
+                    @click.stop="basicEmitter.emit('openVaultingMembersOverlay')"
                     class="NestedAction mt-0.5 flex grow cursor-pointer flex-row items-center text-left"
                   >
                     <div class="Connector" />
                     <div class="flex grow flex-row items-center border-t border-slate-400/30">
                       <div class="NestedActionLabel grow py-1 text-slate-600/80">
-                        {{ microgonToArgonNm(vaultingAssets.securityMicrogons).format('0,0.[00]') }} ARGN Securitization
+                        {{ numeral(vaultingBreakdown.memberCount).format('0,0') }}
+                        Member{{ vaultingBreakdown.memberCount === 1 ? '' : 's' }}
                       </div>
                       <ExternalIcon class="w-3.5 opacity-50" />
                     </div>
@@ -241,14 +266,15 @@
                 <div class="flex flex-row">
                   <button
                     type="button"
-                    @click.stop="openSecuritization"
+                    @click.stop="basicEmitter.emit('openVaultingAssetsOverlay')"
                     class="NestedAction flex grow cursor-pointer flex-row items-center text-left"
                   >
                     <div class="Connector" />
                     <div class="flex grow flex-row items-center border-t border-slate-400/30">
                       <div class="NestedActionLabel grow py-1 text-slate-600/80">
-                        {{ micronotToArgonotNm(vaultingAssets.securityMicronots).format('0,0.[00]') }} ARGNOT
-                        Securitization
+                        {{ numeral(vaultingBreakdown.stabilizationAssetCount).format('0,0') }} Stabilization Asset{{
+                          vaultingBreakdown.stabilizationAssetCount === 1 ? '' : 's'
+                        }}
                       </div>
                       <ExternalIcon class="w-3.5 opacity-50" />
                     </div>
@@ -257,7 +283,6 @@
               </div>
               <ArrowCalloutButton
                 v-if="
-                  !showOperationsNavigationCallouts &&
                   controller.selectedTab !== TopTab.Vaulting &&
                   controller.activeGuideId === OperationalStepId.ActivateVault
                 "
@@ -286,7 +311,13 @@
                   }}
                 </div>
               </div>
-              <div v-if="controller.selectedTab === TopTab.Onboarding" class="text-md -mb-1.5">
+              <div
+                v-if="
+                  controller.selectedTab === TopTab.Onboarding &&
+                  config.onboardingSetupStatus === OnboardingSetupStatus.Finished
+                "
+                class="text-md -mb-1.5"
+              >
                 <div class="flex flex-row">
                   <div class="mt-0.5 flex grow flex-row items-center">
                     <div class="Connector" />
@@ -515,7 +546,7 @@
 <script setup lang="ts">
 import * as Vue from 'vue';
 import { NetworkConfig } from '@argonprotocol/apps-core';
-import { TopTab } from '../interfaces/IConfig.ts';
+import { MiningSetupStatus, OnboardingSetupStatus, TopTab, VaultingSetupStatus } from '../interfaces/IConfig.ts';
 import {
   OperationalStepId,
   useCertificationController,
@@ -557,6 +588,11 @@ import { getCrosschainHistory, getMyVault } from '../stores/vaults.ts';
 import { getCrosschainAccessState } from '../lib/CrosschainTransferView.ts';
 import CopyIcon from '../assets/copy.svg';
 import CopyToClipboard from '../components/CopyToClipboard.vue';
+import TreasuryMenu from './TreasuryMenu.vue';
+import OperationsMenu from './OperationsMenu.vue';
+import ServerMenu from './ServerMenu.vue';
+import { NavigationMenuIndicator, NavigationMenuList, NavigationMenuRoot, NavigationMenuViewport } from 'reka-ui';
+import { useFloatingZIndex } from '../overlays/helpers/OverlayZIndex.ts';
 
 defineProps<{ hasStabilizerOpportunity?: boolean }>();
 
@@ -567,14 +603,15 @@ const config = getConfig();
 const wallets = useWallets();
 const currency = getCurrency();
 const financials = useFinancials();
-const miningAssets = useMiningAssetBreakdown();
-const vaultingAssets = useVaultingAssetBreakdown();
+const miningBreakdown = useMiningAssetBreakdown();
+const vaultingBreakdown = useVaultingAssetBreakdown();
 const myVault = getMyVault();
 const crosschainHistory = getCrosschainHistory();
-const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm, micronotToMoneyNm, satToMoneyNm } =
-  createNumeralHelpers(currency);
+const { microgonToArgonNm, microgonToMoneyNm, micronotToMoneyNm, satToMoneyNm } = createNumeralHelpers(currency);
 
-const showOperationsNavigationCallouts = Vue.ref(false);
+const serverMenuZIndex = useFloatingZIndex();
+const serverMenuIndicatorZIndex = useFloatingZIndex(2);
+
 const now = Vue.ref(Date.now());
 const couponExpirationInterval = setInterval(() => {
   now.value = Date.now();
@@ -651,10 +688,6 @@ function formatBondValue(asset: 'ARGN' | 'ARGNOT'): string {
   return microgonToMoneyNm(financials.bondSummariesByAsset[asset].currentValue).format('0,0.00');
 }
 
-function openSecuritization() {
-  basicEmitter.emit('openVaultSettingsOverlay');
-}
-
 function openLink(url: string) {
   void tauriOpenUrl(url);
 }
@@ -664,10 +697,6 @@ function openUpgradeToTreasuryOverlay() {
 }
 
 function goto(tab: TopTab) {
-  if ([TopTab.Mining, TopTab.Vaulting].includes(tab)) {
-    showOperationsNavigationCallouts.value = false;
-  }
-
   if (
     tab === TopTab.Mining &&
     (controller.activeGuideId === OperationalStepId.FirstMiningSeat ||
@@ -682,15 +711,8 @@ function goto(tab: TopTab) {
   controller.setTab(tab);
 }
 
-function highlightOperationsNavigation() {
-  showOperationsNavigationCallouts.value = true;
-}
-
-basicEmitter.on('highlightOperationsNavigation', highlightOperationsNavigation);
-
 Vue.onBeforeUnmount(() => {
   clearInterval(couponExpirationInterval);
-  basicEmitter.off('highlightOperationsNavigation', highlightOperationsNavigation);
 });
 </script>
 

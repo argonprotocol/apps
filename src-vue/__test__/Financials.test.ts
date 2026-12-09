@@ -21,6 +21,7 @@ import {
   type IAllVaultStats,
   type Vault,
   type IVaultFrameStats,
+  type IVaultCapitalEvent,
 } from '@argonprotocol/apps-core';
 import type { IBitcoinLockRecord } from '../interfaces/IBitcoinLockRecord.ts';
 import type { IBitcoinFissionRecord } from '../interfaces/IBitcoinFissionRecord.ts';
@@ -40,8 +41,12 @@ import type { IBondLotHistoryRecord } from '../lib/db/BondLotHistoryTable.ts';
 import type { Currency } from '../lib/Currency.ts';
 import type { IWalletTransferRecord } from '../lib/db/WalletTransfersTable.ts';
 import type { IAccountCollectionRecord } from '../lib/db/AccountCollectionsTable.ts';
+import type { IVaultCapitalHistoryRecord } from '../lib/db/VaultCapitalHistoryTable.ts';
 import { type IArgonAccountBalance, WalletsForArgon } from '../lib/WalletsForArgon.ts';
-import type { IMiningCohortFinancialRecord } from '../interfaces/db/ICohortFrameRecord.ts';
+import type {
+  IMiningCohortFinancialRecord,
+  IMiningCohortFrameFinancialRecord,
+} from '../interfaces/db/ICohortFrameRecord.ts';
 import BitcoinLocks from '../lib/BitcoinLocks.ts';
 import type { BitcoinFissions } from '../lib/BitcoinFissions.ts';
 import {
@@ -53,7 +58,13 @@ import {
 import type { IBitcoinLockSummary } from '../interfaces/IBitcoinLockSummary.ts';
 import { ArgonBondsFinancials } from '../lib/financials/ArgonBonds.ts';
 import type { WalletForArgon } from '../lib/WalletForArgon.ts';
-import { createMiningCollectionReturns, MiningFinancials } from '../lib/financials/MyMiningSeats.ts';
+import {
+  createMiningCollectionReturns,
+  calculateMiningSeatEarningsByCohort,
+  calculateMiningSeatTermReturn,
+  createMiningCohortFinancialPosition,
+  MiningFinancials,
+} from '../lib/financials/MyMiningSeats.ts';
 import { VaultFinancials } from '../lib/financials/MyVault.ts';
 import { ProfitAnalysis } from '../lib/ProfitAnalysis.ts';
 import { calculatePositionReturn, FinancialPositionBook, reduceFinancialPositions } from '../lib/financials/index.ts';
@@ -154,6 +165,61 @@ function readySnapshots(positions: IFinancialPosition[] = []): IFinancialObserve
 }
 
 describe('financial position accounting', () => {
+  it('shows vault principal returned by releases, funding reductions and closure without counting capacity or losses', () => {
+    const events: IVaultCapitalEvent[] = [
+      { eventType: 'created', vaultId: 1, securitization: 100n },
+      { eventType: 'released', vaultId: 1, securitization: 40n },
+      { eventType: 'modified', vaultId: 1, securitization: 100n, securitizationTarget: 80n },
+      { eventType: 'releaseScheduled', vaultId: 1, securitization: 20n, releaseHeight: 100n },
+      { eventType: 'released', vaultId: 1, securitization: 20n },
+      { eventType: 'capitalLost', vaultId: 1, amount: 10n },
+      { eventType: 'modified', vaultId: 1, securitization: 60n, securitizationTarget: 50n },
+      { eventType: 'closed', vaultId: 1, securitizationRemaining: 20n, securitizationReleased: 40n },
+      { eventType: 'released', vaultId: 1, securitization: 20n },
+    ];
+    const capitalHistory: IVaultCapitalHistoryRecord[] = events.map((event, index) => ({
+      ...event,
+      id: index + 1,
+      walletAddress: '5SyntheticVaultOperator',
+      blockNumber: index + 1,
+      blockHash: `0xsynthetic${index + 1}`,
+      createdAt: new Date('2026-08-01T12:00:00Z'),
+    }));
+    const history = VaultFinancials.getCapitalHistory({ securitization: 0n, capitalHistory });
+    expect(history.hasCompleteCapitalHistory).toBe(true);
+    expect(history.transfers.map(({ record, amount }) => [record.id, amount])).toEqual([
+      [9, -20n],
+      [8, -40n],
+      [7, -10n],
+      [5, -20n],
+      [1, 100n],
+    ]);
+
+    // Missing creation turns the first observed balance into a baseline, not a deposit.
+    const partial = VaultFinancials.getCapitalHistory({ securitization: 0n, capitalHistory: capitalHistory.slice(2) });
+    expect(partial.hasCompleteCapitalHistory).toBe(false);
+    expect(partial.transfers.map(transfer => transfer.amount)).toEqual([-20n, -40n, -10n, -20n]);
+  });
+
+  it('shows the explicit vault closure payout even when earlier balances are missing', () => {
+    const capitalHistory: IVaultCapitalHistoryRecord[] = [
+      {
+        id: 1,
+        vaultId: 1,
+        walletAddress: '5SyntheticVaultOperator',
+        eventType: 'closed',
+        securitizationRemaining: 20n,
+        securitizationReleased: 40n,
+        blockNumber: 10,
+        blockHash: '0xsynthetic10',
+        createdAt: new Date('2026-08-01T12:00:00Z'),
+      },
+    ];
+    const history = VaultFinancials.getCapitalHistory({ securitization: 20n, capitalHistory });
+    expect(history.hasCompleteCapitalHistory).toBe(false);
+    expect(history.transfers.map(transfer => transfer.amount)).toEqual([-40n]);
+  });
+
   it('waits for liquid balances before exposing net worth', () => {
     const snapshots: IFinancialGroupSnapshot[] = readySnapshots();
     const liquid = snapshots.find(snapshot => snapshot.group === 'liquid')!;
@@ -612,6 +678,233 @@ describe('financial position accounting', () => {
     });
   });
 
+  it.each(['mainnet', 'dev-docker'] as const)('projects the full mining term with recorded income on %s', network => {
+    const previousNetwork = NetworkConfig.networkName!;
+    onTestFinished(() => NetworkConfig.setNetwork(previousNetwork));
+    NetworkConfig.setNetwork(network);
+    const cohort = createMiningCohort({
+      progress: 30,
+      seatCountWon: 2,
+      microgonsBidPerSeat: 100_000_000n,
+      transactionFeesTotal: 2_000_000n,
+      microgonsToBeMinedPerSeat: 20_000_000n,
+      micronotsToBeMinedPerSeat: 10_000_000n,
+      microgonsMinedTotal: 24_000_000n,
+      microgonsMintedTotal: 20_000_000n,
+      micronotsMinedTotal: 6_000_000n,
+      microgonFeesCollectedTotal: 10_000_000n,
+      closingArgonotPrice: 0n,
+    });
+    const position = createMiningCohortFinancialPosition({
+      cohort,
+      latestFrameId: cohort.id + 3,
+      liveArgonotRateMicrogons: 3_000_000n,
+      frameDates: new Map(),
+    });
+    const returns = calculateMiningSeatTermReturn({ position: position, bidAmount: cohort.microgonsBidPerSeat })!;
+
+    // Recorded income is 72 ARGN. The remaining 70% projects 140 ARGN, including minting.
+    // The entire bid and transaction costs are 202 ARGN; returned collateral is excluded.
+    expect(returns.percent).toBeCloseTo((212 / 202 - 1) * 100, 2);
+    expect(returns.apr).toBeCloseTo((212 / 202 - 1) * (365 / 10) * 100, 6);
+    expect(returns.apy).toBeCloseTo(((212 / 202) ** (365 / 10) - 1) * 100, 6);
+
+    const appreciated = createMiningCohortFinancialPosition({
+      cohort,
+      latestFrameId: cohort.id + 3,
+      liveArgonotRateMicrogons: 4_000_000n,
+      frameDates: new Map(),
+    });
+    expect(
+      calculateMiningSeatTermReturn({ position: appreciated, bidAmount: cohort.microgonsBidPerSeat })?.percent,
+    ).toBeCloseTo((218 / 202 - 1) * 100, 2);
+  });
+
+  it('values seat earnings at each frame close and waits for a missing reward price to be repaired', () => {
+    const cohort = createMiningCohort({
+      id: 12,
+      seatCountWon: 2,
+      closingArgonotPrice: 99_000_000n,
+      argonotPriceAtBid: 88_000_000n,
+      microgonsMinedTotal: 6_000_000n,
+      microgonsMintedTotal: 1_000_000n,
+      microgonFeesCollectedTotal: 1_000_000n,
+      micronotsMinedTotal: 4_000_000n,
+    });
+    const frames: IMiningCohortFrameFinancialRecord[] = [
+      {
+        frameId: 12,
+        microgonsMinedTotal: 2_000_000n,
+        microgonsMintedTotal: 1_000_000n,
+        microgonFeesCollectedTotal: 1_000_000n,
+        micronotsMinedTotal: 2_000_000n,
+        microgonToArgonot: [1_000_000n, 2_000_000n],
+      },
+      {
+        frameId: 13,
+        microgonsMinedTotal: 4_000_000n,
+        microgonsMintedTotal: 0n,
+        microgonFeesCollectedTotal: 0n,
+        micronotsMinedTotal: 2_000_000n,
+        microgonToArgonot: [20_000_000n, 5_000_000n],
+      },
+    ].map(frame => ({
+      ...frame,
+      cohortId: cohort.id,
+      blocksMinedTotal: 1,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-02T00:00:00.000Z',
+    }));
+    // Frame values are 8 and 14 ARGN; two seats share the 22 ARGN earned.
+    expect(calculateMiningSeatEarningsByCohort({ cohorts: [cohort], frames }).get(cohort.id)).toBe(11_000_000n);
+
+    frames[1].microgonToArgonot = [];
+    expect(calculateMiningSeatEarningsByCohort({ cohorts: [cohort], frames }).get(cohort.id)).toBeUndefined();
+    frames[1].microgonToArgonot = [5_000_000n, 6_000_000n];
+    expect(calculateMiningSeatEarningsByCohort({ cohorts: [cohort], frames }).get(cohort.id)).toBe(12_000_000n);
+
+    for (const frame of frames) {
+      frame.microgonsMinedTotal = 1n;
+      frame.microgonsMintedTotal = 0n;
+      frame.microgonFeesCollectedTotal = 0n;
+      frame.micronotsMinedTotal = 0n;
+      frame.microgonToArgonot = [];
+    }
+    cohort.microgonsMinedTotal = 2n;
+    cohort.microgonsMintedTotal = 0n;
+    cohort.microgonFeesCollectedTotal = 0n;
+    cohort.micronotsMinedTotal = 0n;
+    // Sum the two microgons before allocating them; neither frame's half-share is rounded away.
+    expect(calculateMiningSeatEarningsByCohort({ cohorts: [cohort], frames }).get(cohort.id)).toBe(1n);
+  });
+
+  it('keeps mining seat APY at least as high as TDR for a losing term', () => {
+    const cohort = createMiningCohort({
+      seatCountWon: 1,
+      transactionFeesTotal: 0n,
+      microgonsBidPerSeat: 100_000_000n,
+      microgonsMinedTotal: 50_000_000n,
+      microgonsMintedTotal: 0n,
+      microgonFeesCollectedTotal: 0n,
+      micronotsMinedTotal: 0n,
+    });
+    const position = createMiningCohortFinancialPosition({
+      cohort,
+      latestFrameId: cohort.id + NetworkConfig.framesPerCohort,
+      frameDates: new Map(),
+    });
+    const returns = calculateMiningSeatTermReturn({ position, bidAmount: cohort.microgonsBidPerSeat })!;
+    expect(returns.percent).toBe(-50);
+    expect(returns.apy).toBe(-50);
+  });
+
+  it('freezes the final mining term return at the closing mark without projected rewards', () => {
+    const cohort = createMiningCohort({
+      seatCountWon: 2,
+      microgonsBidPerSeat: 100_000_000n,
+      transactionFeesTotal: 2_000_000n,
+      microgonsToBeMinedPerSeat: 20_000_000n,
+      micronotsToBeMinedPerSeat: 10_000_000n,
+      microgonsMinedTotal: 80_000_000n,
+      microgonsMintedTotal: 40_000_000n,
+      micronotsMinedTotal: 20_000_000n,
+      microgonFeesCollectedTotal: 20_000_000n,
+      closingArgonotPrice: 4_000_000n,
+    });
+    const position = createMiningCohortFinancialPosition({
+      cohort,
+      latestFrameId: cohort.id + NetworkConfig.framesPerCohort,
+      liveArgonotRateMicrogons: 9_000_000n,
+      frameDates: new Map(),
+    });
+    const returns = calculateMiningSeatTermReturn({ position: position, bidAmount: cohort.microgonsBidPerSeat })!;
+    expect(returns.percent).toBeCloseTo((220 / 202 - 1) * 100, 2);
+    expect(returns.apy).toBeCloseTo(((220 / 202) ** (365 / 10) - 1) * 100, 6);
+
+    const repriced = createMiningCohortFinancialPosition({
+      cohort,
+      latestFrameId: cohort.id + NetworkConfig.framesPerCohort,
+      liveArgonotRateMicrogons: 1_000_000n,
+      frameDates: new Map(),
+    });
+    expect(calculateMiningSeatTermReturn({ position: repriced, bidAmount: cohort.microgonsBidPerSeat })).toEqual(
+      returns,
+    );
+  });
+
+  it('uses each seat bid rather than the cohort average for projected and final term returns', () => {
+    const cohort = createMiningCohort({
+      progress: 0,
+      seatCountWon: 2,
+      microgonsBidPerSeat: 100_000_000n,
+      microgonsToBeMinedPerSeat: 200_000_000n,
+      microgonsMinedTotal: 0n,
+    });
+    for (const completed of [false, true]) {
+      const position = createMiningCohortFinancialPosition({
+        cohort: { ...cohort, progress: completed ? 100 : 0, microgonsMinedTotal: completed ? 400_000_000n : 0n },
+        latestFrameId: cohort.id + (completed ? NetworkConfig.framesPerCohort : 0),
+        liveArgonotRateMicrogons: 3_000_000n,
+        frameDates: new Map(),
+      });
+      const lowBid = calculateMiningSeatTermReturn({ position, bidAmount: 50_000_000n })!;
+      const highBid = calculateMiningSeatTermReturn({ position, bidAmount: 150_000_000n })!;
+      expect(lowBid.percent).toBe(300);
+      expect(highBid.percent).toBeCloseTo((200 / 150 - 1) * 100, 2);
+      expect(lowBid.apy).toBe((4 ** (365 / 10) - 1) * 100);
+      expect(highBid.apy).toBeCloseTo(((200 / 150) ** (365 / 10) - 1) * 100, 6);
+    }
+
+    const floorPosition = createMiningCohortFinancialPosition({
+      cohort: { ...cohort, microgonsToBeMinedPerSeat: 20_000_000n, micronotsToBeMinedPerSeat: 10_000_000n },
+      latestFrameId: cohort.id,
+      liveArgonotRateMicrogons: 3_000_000n,
+      frameDates: new Map(),
+    });
+    expect(calculateMiningSeatTermReturn({ position: floorPosition, bidAmount: 50_000_000n })?.percent).toBe(0);
+    expect(calculateMiningSeatTermReturn({ position: floorPosition, bidAmount: 150_000_000n })?.percent).toBe(0);
+  });
+
+  it('projects a newly started mining term and leaves unknown reward marks unavailable', () => {
+    const cohort = createMiningCohort({
+      progress: 0,
+      transactionFeesTotal: 1_000_000n,
+      microgonsBidPerSeat: 100_000_000n,
+      microgonsToBeMinedPerSeat: 20_000_000n,
+      micronotsToBeMinedPerSeat: 10_000_000n,
+      microgonsMinedTotal: 0n,
+      closingArgonotPrice: 0n,
+    });
+    const position = createMiningCohortFinancialPosition({
+      cohort,
+      latestFrameId: cohort.id,
+      liveArgonotRateMicrogons: 3_000_000n,
+      frameDates: new Map(),
+    });
+    expect(
+      calculateMiningSeatTermReturn({ position: position, bidAmount: cohort.microgonsBidPerSeat })?.percent,
+    ).toBeCloseTo((100 / 101 - 1) * 100, 2);
+
+    const unpriced = createMiningCohortFinancialPosition({
+      cohort,
+      latestFrameId: cohort.id,
+      frameDates: new Map(),
+    });
+    expect(
+      calculateMiningSeatTermReturn({ position: unpriced, bidAmount: cohort.microgonsBidPerSeat }),
+    ).toBeUndefined();
+
+    const unpricedCompleted = createMiningCohortFinancialPosition({
+      cohort: { ...cohort, progress: 100, micronotsMinedTotal: 10_000_000n },
+      latestFrameId: cohort.id + NetworkConfig.framesPerCohort,
+      liveArgonotRateMicrogons: 3_000_000n,
+      frameDates: new Map(),
+    });
+    expect(
+      calculateMiningSeatTermReturn({ position: unpricedCompleted, bidAmount: cohort.microgonsBidPerSeat }),
+    ).toBeUndefined();
+  });
+
   it('keeps newly activated collateral held while cohort details catch up', () => {
     const positions = miningFinancials.createFinancialPositions({
       cohorts: [
@@ -942,10 +1235,11 @@ describe('financial position accounting', () => {
         },
       },
     };
+    const miningFrames = financialFrames([0, 1, 2, 3, 4, 5]);
     const vault = {
       vaults: {
         operatorNamesByVaultId: {},
-        miningFrames: { getForTick: () => 0, frames: financialFrames([0, 1, 2, 3, 4, 5]).frames },
+        miningFrames: { getForTick: () => 0, frames: miningFrames.frames, framesById: miningFrames.framesById },
         stats,
       },
       get createdVault() {
@@ -1084,8 +1378,8 @@ describe('financial position accounting', () => {
       micronotsMinedTotal: 2_000_000n,
     });
     const cohortFrames = [
-      { frameId: 12, microgonsMinedTotal: 4_000_000n },
-      { frameId: 13, microgonsMinedTotal: 3_000_000n },
+      { frameId: 12, microgonsMinedTotal: 4_000_000n, microgonToArgonot: [1_000_000n] },
+      { frameId: 13, microgonsMinedTotal: 3_000_000n, microgonToArgonot: [4_000_000n] },
     ].map(frame => ({
       cohortId: cohort.id,
       blocksMinedTotal: 1,
@@ -1258,7 +1552,7 @@ describe('financial position accounting', () => {
     ];
     history.financialCohortFrames = [
       ...cohortFrames,
-      { ...cohortFrames[0], frameId: 14, microgonsMinedTotal: 20_000_000n },
+      { ...cohortFrames[0], frameId: 14, microgonsMinedTotal: 20_000_000n, microgonToArgonot: [8_000_000n] },
     ];
     history.financialProcessedFrames = { ...args.processedFrames, 14: true };
     history.financialArgonotPrices.set(14, 8_000_000n);
@@ -2258,7 +2552,7 @@ describe('financial position accounting', () => {
       },
     ]);
     let group = reduceFinancialPositions(book.snapshots).groupSummaries.bitcoin;
-    expect(calculatePositionReturn([positions[0]], group).apy).toBeCloseTo((0.95 ** (365 / 10) - 1) * 100);
+    expect(calculatePositionReturn([positions[0]], group).apy).toBeCloseTo(-5);
     const payment = {
       account: '5owner',
       amounts: { ...emptyCollectAmounts(), bitcoinEarnings: 5n },
@@ -4728,7 +5022,11 @@ describe('financial position accounting', () => {
         vaultCapital: 10_000_000n,
       },
     };
-    const stats = { openedTick: 7 * 1_440, changesByFrame: [frame, { ...frame, frameId: 10 }] };
+    const stats = {
+      openedTick: 7 * 1_440,
+      baseline: { feeRevenue: 0n, bitcoinLocks: 0 },
+      changesByFrame: [frame, { ...frame, frameId: 10 }],
+    };
     const chartBonds = {
       bondLots: [] as BondLot[], // Released lots still own their historical income.
       bondHistory: [{ ...history, releaseFrame: 11 }],
@@ -4747,6 +5045,8 @@ describe('financial position accounting', () => {
       frameProfitPercent: 2.5,
       earningsMicrogons: 2_500_000n,
     });
+    expect(analysis.items.find(item => item.id === 9)?.earningsToDateMicrogons).toBe(2_500_000n);
+    expect(analysis.items.find(item => item.id === 10)?.earningsToDateMicrogons).toBe(5_500_000n);
     // 160 owner-paid income is already outside vault revenue.
     expect(analysis.records.find(record => record.id === 10)).toMatchObject({
       frameProfitPercent: 3,
@@ -4759,14 +5059,21 @@ describe('financial position accounting', () => {
     chartBonds.bondLots.pop();
     analysis.update();
 
-    expect(analysis.items.find(item => item.id === 6)).toMatchObject({ score: null, isFiller: true });
-    expect(analysis.items.find(item => item.id === 8)).toMatchObject({ score: null, isFiller: false });
-    expect(analysis.items.at(-1)).toMatchObject({ id: 11, score: null });
+    expect(analysis.items.find(item => item.id === 6)).toMatchObject({ earningsToDateMicrogons: null, isFiller: true });
+    expect(analysis.items.find(item => item.id === 8)).toMatchObject({
+      earningsToDateMicrogons: 0n,
+      isFiller: false,
+    });
+    expect(analysis.items.at(-1)).toMatchObject({ id: 11, earningsToDateMicrogons: 5_500_000n });
 
     chartBonds.dailyEarnings[0] = { ...flexibleEarnings, earningsMicrogons: undefined } as any;
     analysis.update();
-    expect(analysis.items.find(item => item.id === 9)).toMatchObject({ score: null, isFiller: false });
+    expect(analysis.items.find(item => item.id === 9)).toMatchObject({
+      earningsToDateMicrogons: null,
+      isFiller: false,
+    });
     expect(analysis.records.find(record => record.id === 9)?.earningsMicrogons).toBeUndefined();
+    expect(analysis.items.find(item => item.id === 10)?.earningsToDateMicrogons).toBeNull();
     expect(analysis.records.find(record => record.id === 10)).toMatchObject({
       frameProfitPercent: 3,
       earningsMicrogons: 3_000_000n,
@@ -4778,11 +5085,60 @@ describe('financial position accounting', () => {
       earningsMicrogons: 2_500_000n,
     });
 
+    expect(analysis.items.find(item => item.id === 10)?.earningsToDateMicrogons).toBe(5_500_000n);
+    analysis.update();
+    expect(analysis.items.find(item => item.id === 10)?.earningsToDateMicrogons).toBe(5_500_000n);
+
     stats.changesByFrame = [{ ...frame, treasuryPool: { ...frame.treasuryPool, vaultEarnings: 500_000n } }];
     analysis.update();
-    expect(analysis.items.find(item => item.id === 9)?.score).toBe(0);
+    expect(analysis.items.find(item => item.id === 9)?.earningsToDateMicrogons).toBe(0n);
 
-    // A high return before the visible year must not compress its plotted points.
+    const publishedStats: Pick<IAllVaultStats, 'synchedToFrame' | 'revenueBackfill' | 'vaultsById'> = {
+      synchedToFrame: 10,
+      revenueBackfill: { throughFrame: 9, nextFrame: 10 },
+      vaultsById: { 1: stats },
+    };
+    // A scanned frame without a revenue entry is zero; an unscanned interval is unknown.
+    stats.changesByFrame = [{ ...frame, frameId: 10 }];
+    const backfillAnalysis = new ProfitAnalysis(
+      { vaultId: 1, vaults: { stats: publishedStats }, data: { stats } } as any,
+      { getTickStart: (id: number) => id * 1_440 } as any,
+      { data: chartBonds } as any,
+      11,
+    );
+    backfillAnalysis.update();
+    expect(backfillAnalysis.items.find(item => item.id === 10)?.earningsToDateMicrogons).toBeNull();
+    expect(backfillAnalysis.records.find(record => record.id === 10)?.earningsMicrogons).toBe(3_000_000n);
+    publishedStats.revenueBackfill!.nextFrame = 9;
+    backfillAnalysis.update();
+    expect(backfillAnalysis.items.find(item => item.id === 10)?.earningsToDateMicrogons).toBeNull();
+    delete publishedStats.revenueBackfill;
+    stats.changesByFrame.push(frame);
+    backfillAnalysis.update();
+    expect(backfillAnalysis.items.find(item => item.id === 10)?.earningsToDateMicrogons).toBe(5_500_000n);
+
+    const unavailableAnalysis = new ProfitAnalysis(
+      { vaultId: 1, vaults: {}, createdVault: { openedTick: 7 * 1_440 }, data: { stats: null } } as any,
+      { getTickStart: (id: number) => id * 1_440 } as any,
+      { data: chartBonds } as any,
+      11,
+    );
+    unavailableAnalysis.update();
+    expect(unavailableAnalysis.records.find(record => record.id === 10)?.earningsMicrogons).toBeUndefined();
+    expect(unavailableAnalysis.items.find(item => item.id === 10)?.earningsToDateMicrogons).toBeNull();
+
+    // A zero-capital, zero-income frame must not invalidate later accumulated income.
+    stats.changesByFrame[0] = {
+      ...frame,
+      frameId: 10,
+      securitization: 0n,
+      treasuryPool: { ...frame.treasuryPool, vaultEarnings: 0n },
+    };
+    backfillAnalysis.update();
+    expect(backfillAnalysis.items.find(item => item.id === 10)?.earningsToDateMicrogons).toBe(2_500_000n);
+    expect(backfillAnalysis.records.find(record => record.id === 10)?.earningsMicrogons).toBe(0n);
+
+    // Earnings before the visible year remain in its opening balance.
     stats.changesByFrame = [
       { ...frame, treasuryPool: { ...frame.treasuryPool, vaultEarnings: 100_000_000n } },
       { ...frame, frameId: 10 },
@@ -4794,7 +5150,7 @@ describe('financial position accounting', () => {
       375,
     );
     laterAnalysis.update();
-    expect(laterAnalysis.items[0]).toMatchObject({ id: 10, score: 100 });
+    expect(laterAnalysis.items[0]).toMatchObject({ id: 10, earningsToDateMicrogons: 102_500_000n });
   });
 
   it('partitions transferable and unattributed Argon balances without double counting named holds', async () => {

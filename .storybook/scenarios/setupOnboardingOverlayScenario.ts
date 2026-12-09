@@ -1,5 +1,14 @@
 import * as Vue from 'vue';
-import { bigIntMin, BondLot, type IBitcoinLock, Vault } from '@argonprotocol/apps-core';
+import {
+  bigIntMin,
+  BitcoinLock,
+  BondLot,
+  TreasuryBonds,
+  TxSigner,
+  TxSubmitter,
+  type IBitcoinLock,
+  Vault,
+} from '@argonprotocol/apps-core';
 import type { IMemberInvite } from '@argonprotocol/apps-router';
 
 import BigNumber from 'bignumber.js';
@@ -15,10 +24,18 @@ import {
 } from '../../src-vue/lib/OperationalAccount.ts';
 import { getArgonBonds } from '../../src-vue/stores/argonBonds.ts';
 import { getBitcoinLocks } from '../../src-vue/stores/bitcoin.ts';
+import { getDbPromise } from '../../src-vue/stores/helpers/dbPromise.ts';
+import { getWalletKeys } from '../../src-vue/stores/wallets.ts';
+import { getMiningFrames } from '../../src-vue/stores/mainchain.ts';
+import { MyVault } from '../../src-vue/lib/MyVault.ts';
+import { ArgonBonds } from '../../src-vue/lib/ArgonBonds.ts';
+import { getCurrency } from '../../src-vue/stores/currency.ts';
+import { getConfig } from '../../src-vue/stores/config.ts';
+import { createScenarioTransactionInfo, createExternalBitcoinLock } from './setupBitcoinOverlayScenario.ts';
 import { getMainchainClient } from '../../src-vue/stores/mainchain.ts';
 import { getServerApiClient } from '../../src-vue/stores/server.ts';
 import { getTransactionTracker } from '../../src-vue/stores/transactions.ts';
-import { getMyVault } from '../../src-vue/stores/vaults.ts';
+import { getMyVault, getVaults } from '../../src-vue/stores/vaults.ts';
 import type { TransactionInfo } from '../../src-vue/lib/TransactionInfo.ts';
 import { createScenarioVault } from './createScenarioVault.ts';
 import { setupAppScenario } from './setupAppScenario.ts';
@@ -73,8 +90,6 @@ export function setupFlexibleAssetsScenario(
 ) {
   setupAppScenario({ selectedTab: TopTab.Onboarding });
 
-  if (state === 'empty') return;
-
   const currentMyVault = getMyVault();
   const createdVault = createScenarioVault({
     securitizationLocked: 1_662_500_000n,
@@ -83,66 +98,114 @@ export function setupFlexibleAssetsScenario(
   if (state === 'partiallyDisplaced') createdVault.securitization = 1_282_500_000n;
   if (state === 'fullyDisplaced') createdVault.securitization = 712_500_000n;
   if (state === 'displacementUnavailable') createdVault.flexibleSecuritizationLocked = 0n;
-  mocked(getMyVault).mockReturnValue({
-    ...currentMyVault,
-    data: Vue.shallowReactive({ ...currentMyVault.data, createdVault }),
-    createdVault,
-    vaultId: createdVault.vaultId,
-    load: fn(async () => undefined),
-  } as unknown as ReturnType<typeof getMyVault>);
-
-  if (state === 'loading') {
-    mocked(getMainchainClient).mockReturnValue(new Promise(() => undefined));
-    return;
-  }
+  currentMyVault.data.createdVault = createdVault;
+  currentMyVault.data.metadata = {
+    id: 7,
+    hdPath: 'synthetic-vault',
+    createdAtBlockHeight: 1,
+    isClosed: false,
+    createdAt: new Date('2026-08-01T00:00:00Z'),
+    updatedAt: new Date('2026-08-01T00:00:00Z'),
+  };
 
   const bonds = [createFlexibleBond(71, false), createFlexibleBond(72, true), createFlexibleBond(73, false)];
   const locks = [
     { lockId: 81, securitizedSatoshis: 12_500_000n, securitizationCoverageMicrogons: 475_000_000n, isFlexible: false },
     { lockId: 82, securitizedSatoshis: 25_000_000n, securitizationCoverageMicrogons: 950_000_000n, isFlexible: true },
     { lockId: 83, securitizedSatoshis: 6_250_000n, securitizationCoverageMicrogons: 237_500_000n, isFlexible: false },
-  ] satisfies Pick<IBitcoinLock, 'lockId' | 'securitizedSatoshis' | 'securitizationCoverageMicrogons' | 'isFlexible'>[];
-  mocked(getMainchainClient).mockResolvedValue({} as Awaited<ReturnType<typeof getMainchainClient>>);
+  ].map(lock => ({
+    ...createExternalBitcoinLock().lockDetails,
+    ...lock,
+    vaultId: 7,
+    fundedSatoshis: lock.securitizedSatoshis,
+    ownerAccount: '5SyntheticVaultingWallet',
+  }));
   mocked(getBitcoinLocks).mockReturnValue({
     getAllLocks: fn(() => []),
-    getEligibleFlexibleLocks: fn(async () => locks),
+    getEligibleFlexibleLocks: fn(async () => (state === 'empty' ? [] : locks)),
   } as unknown as ReturnType<typeof getBitcoinLocks>);
-  mocked(getArgonBonds).mockReturnValue({
-    refreshVault: fn(async () => undefined),
-    getVaultBonds: fn(() => ({ bondLots: bonds })),
-    getFlexibleBondDisplacementPercent: fn(() => {
-      if (state === 'displacementUnavailable') return;
-      if (state === 'partiallyDisplaced') return 50;
-      if (state === 'fullyDisplaced') return 100;
-      return 0;
-    }),
-  } as unknown as ReturnType<typeof getArgonBonds>);
+  const assetBonds = new ArgonBonds(getDbPromise(), getConfig(), getCurrency(), getMiningFrames(), getWalletKeys());
+  assetBonds.data = Vue.reactive(assetBonds.data) as ArgonBonds['data'];
+  spyOn(TreasuryBonds, 'getVaultBondState').mockImplementation(async () => ({
+    regularBonds: 0,
+    flexibleBonds: 0,
+    displacedFlexibleBonds: 0,
+    lockedFrameTerms: null,
+    reservedBondSpace: 0,
+    replacementBonds: 0,
+    minimumPurchaseBonds: 1,
+    isAtBondLotLimit: false,
+    bondLots: state === 'empty' ? [] : bonds,
+  }));
+  spyOn(assetBonds, 'getFlexibleBondDisplacementPercent').mockImplementation(() => {
+    if (state === 'displacementUnavailable') return;
+    if (state === 'partiallyDisplaced') return 50;
+    if (state === 'fullyDisplaced') return 100;
+    return 0;
+  });
+  mocked(getArgonBonds).mockReturnValue(assetBonds);
 
+  const client = {
+    query: { treasury: { currentFrameVaultCapital: async () => null } },
+    tx: { bitcoinLocks: { setFlexible: fn() }, treasury: { setBondLotFlexible: fn() }, utility: { batchAll: fn() } },
+  } as unknown as Awaited<ReturnType<typeof getMainchainClient>>;
+  mocked(getMainchainClient).mockResolvedValue(client);
+  setupVaultSettingsDomain({ loading: state === 'loading' });
+  const tracker = getTransactionTracker();
   if (state === 'progress' || state === 'progressError') {
-    mocked(getTransactionTracker).mockReturnValue({
-      load: fn(async () => undefined),
-      findLatestTxInfo: fn(() => ({
-        tx: {
-          accountAddress: '5SyntheticVaultingWallet',
-          extrinsicType: ExtrinsicType.VaultSetFlexibleAssets,
-          status: TransactionStatus.Submitted,
-          metadataJson: {
-            bitcoinChanges: [{ lockId: 81, isBackfill: true }],
-            bondChanges: [{ bondLotId: 71, isBackfill: true }],
-          },
-        },
-        subscribeToProgress: fn((callback: (progress: object, error?: Error) => void) => {
-          queueMicrotask(() =>
-            callback(
-              { progressPct: 54, progressMessage: 'Waiting for Argon finalization…' },
-              state === 'progressError' ? new Error('The transaction was retracted.') : undefined,
-            ),
-          );
-          return fn();
-        }),
-      })),
-    } as unknown as ReturnType<typeof getTransactionTracker>);
+    const info = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.VaultSetFlexibleAssets,
+      metadata: { bitcoinChanges: [{ utxoId: 81, isBackfill: true }], bondChanges: [] },
+      error: state === 'progressError' ? new Error('The transaction could not be completed.') : undefined,
+      progress: { progressPct: 48, confirmations: 2, expectedConfirmations: 5 },
+    });
+    info.tx.accountAddress = '5SyntheticVaultingWallet';
+    tracker.data.txInfos.push(info);
   }
+}
+
+// Both the focused Settings preview and the full vault screen use the actual settings owner.
+export function setupVaultSettingsDomain({ loading = false }: { loading?: boolean } = {}): MyVault {
+  const source = getMyVault();
+  const vault = source.createdVault;
+  const header = { blockNumber: 18_512, blockHash: '0xsynthetic' };
+  const frames = {
+    ...getMiningFrames(),
+    blockWatch: {
+      bestBlockHeader: header,
+      getApi: async () => (loading ? await new Promise<never>(() => undefined) : await getMainchainClient(false)),
+      getHeader: async () => header,
+    },
+  } as unknown as ReturnType<typeof getMiningFrames>;
+  spyOn(Vault, 'get').mockImplementation(async () => {
+    if (!vault) throw new Error('No vault is configured in this scenario.');
+    return vault;
+  });
+  spyOn(Vault, 'getArgonotSecuritization').mockResolvedValue(null);
+  spyOn(BitcoinLock, 'getReleaseRequest').mockResolvedValue(undefined);
+  spyOn(TxSubmitter.prototype, 'canAfford').mockResolvedValue({
+    canAfford: true,
+    availableBalance: 100_000_000n,
+    txFee: 125_000n,
+  });
+  const keys = Object.assign(Object.create(Object.getPrototypeOf(getWalletKeys())), getWalletKeys(), {
+    getVaultingSigner: async () => new TxSigner({ address: '5SyntheticVaultingWallet', signer: {} }),
+  });
+  const myVault = new MyVault(
+    getDbPromise(),
+    getVaults(),
+    keys,
+    getTransactionTracker(),
+    getBitcoinLocks(),
+    frames,
+    source.globalCouncil,
+    source.mintingAuthorities,
+    getArgonBonds,
+  );
+  myVault.data = source.data;
+  myVault.load = source.load;
+  mocked(getMyVault).mockReturnValue(myVault);
+  return myVault;
 }
 
 export function setupMemberInviteScenario(
@@ -175,6 +238,7 @@ export function setupMemberInviteScenario(
     createdVault,
     vaultId: createdVault.vaultId,
     load: fn(async () => undefined),
+    refreshFlexibleAssets: fn(async () => undefined),
     ensureVaultDelegateReady: fn(async () => {
       if (state === 'setupProgress') return createInviteSetupTransaction();
     }),

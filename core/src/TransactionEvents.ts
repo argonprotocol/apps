@@ -24,7 +24,7 @@ export class TransactionEvents {
   public static async getErrorAndFeeForTransaction(args: {
     client: ArgonClient;
     extrinsicIndex: number;
-    events: RuntimeSystemEventRecord[];
+    events: readonly RuntimeSystemEventRecord[];
   }): Promise<{ tip: bigint; fee: bigint; error?: ExtrinsicError; extrinsicEvents: HistoricalEvent[] }> {
     const { client, events, extrinsicIndex } = args;
 
@@ -120,6 +120,8 @@ export class TransactionEvents {
     maxBlocksToCheck?: number;
     blockCache?: IBlockCache;
     ignoreHeaderErrors?: boolean;
+    /** Pin command receipt reads to one node without archive routing or fallback. */
+    client?: ArgonClient;
   }): Promise<
     | {
         blockNumber: number;
@@ -133,7 +135,15 @@ export class TransactionEvents {
       }
     | undefined
   > {
-    const { blockWatch, extrinsicHash, searchStartBlockHeight, bestBlockHeight, blockCache, ignoreHeaderErrors } = args;
+    const {
+      blockWatch,
+      extrinsicHash,
+      searchStartBlockHeight,
+      bestBlockHeight,
+      blockCache,
+      ignoreHeaderErrors,
+      client,
+    } = args;
     if (searchStartBlockHeight > bestBlockHeight) {
       return undefined;
     }
@@ -146,7 +156,13 @@ export class TransactionEvents {
         return undefined;
       }
 
-      const header = await blockWatch.getHeader(blockHeight).catch(error => {
+      const header = await (
+        client
+          ? client.rpc.chain
+              .getBlockHash(blockHeight)
+              .then(hash => ({ blockNumber: blockHeight, blockHash: hash.toHex() }))
+          : blockWatch.getHeader(blockHeight)
+      ).catch(error => {
         if (ignoreHeaderErrors) return null;
         throw error;
       });
@@ -157,6 +173,7 @@ export class TransactionEvents {
         extrinsicHash,
         block: header,
         blockCache,
+        client,
       });
       if (found) {
         return found;
@@ -171,6 +188,7 @@ export class TransactionEvents {
     extrinsicHash: string;
     block: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'>;
     blockCache?: IBlockCache;
+    client?: ArgonClient;
   }): Promise<
     | {
         blockNumber: number;
@@ -185,8 +203,10 @@ export class TransactionEvents {
     | undefined
   > {
     const { blockWatch, extrinsicHash, block, blockCache } = args;
-    const client = await blockWatch.getRpcClient(block.blockNumber);
-    const signedBlock = blockCache?.get(block.blockHash) ?? (await blockWatch.getBlock(block));
+    const client = args.client ?? (await blockWatch.getRpcClient(block.blockNumber));
+    const signedBlock =
+      blockCache?.get(block.blockHash) ??
+      (await (args.client ? client.rpc.chain.getBlock(block.blockHash) : blockWatch.getBlock(block)));
     blockCache?.set(block.blockHash, signedBlock);
     const header = BlockWatch.readHeader(
       signedBlock.block.header,
@@ -196,7 +216,9 @@ export class TransactionEvents {
     for (const [index, extrinsic] of signedBlock.block.extrinsics.entries()) {
       if (u8aToHex(extrinsic.hash) !== extrinsicHash) continue;
 
-      const events = await blockWatch.getEvents(header);
+      const events = args.client
+        ? await (await client.at(block.blockHash)).query.system.events()
+        : await blockWatch.getEvents(header);
       const txEvents = await this.getErrorAndFeeForTransaction({
         client,
         extrinsicIndex: index,

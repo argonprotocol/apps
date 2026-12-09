@@ -34,6 +34,7 @@ export interface StartArgonTestNetworkOptions {
   chainStartTimeoutMs?: number;
   chainStartPollMs?: number;
   ticksBetweenSlots?: number;
+  runtimeWasmPath?: string;
 }
 
 export interface ResolvedTestSessionIdentity {
@@ -197,7 +198,12 @@ export async function startArgonTestNetwork(
       await ensureServerBundle();
       await ensureDockerComposeAssets();
       await stop();
-      await generateChainSpec({ ticksBetweenSlots: options.ticksBetweenSlots, computeDifficulty: 25, env: composeEnv });
+      await generateChainSpec({
+        runtimeWasmPath: options.runtimeWasmPath,
+        ticksBetweenSlots: options.ticksBetweenSlots,
+        computeDifficulty: 25,
+        env: composeEnv,
+      });
     } finally {
       await releaseAssets();
     }

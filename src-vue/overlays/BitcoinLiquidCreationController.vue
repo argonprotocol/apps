@@ -127,12 +127,12 @@ const completedLiquid = Vue.computed<BitcoinLiquid | undefined>(() => {
   return bitcoinFissions.getLiquids().find(liquid => liquid.liquidId === completedLiquidId.value);
 });
 
-function open(options?: { liquidId: number }): void {
+function open(options?: { liquidId: number } | { vaultId: number }): void {
   previewRunId += 1;
   vaultCapacityRunId += 1;
   if (previewTimeout) clearTimeout(previewTimeout);
   state.vaultCapacity = undefined;
-  if (options) {
+  if (options && 'liquidId' in options) {
     openPending(options.liquidId);
     return;
   }
@@ -150,26 +150,30 @@ function open(options?: { liquidId: number }): void {
       lock.lockId == null ? [] : [[lock.lockId, lockAvailability.value[index].unallocatedSatoshis]],
     ),
   );
+  const requestedVaultId = options && 'vaultId' in options ? options.vaultId : undefined;
   selectedVaultIds.value = new Set(
-    activeLocks.value
-      .filter((_, index) => lockAvailability.value[index].unallocatedSatoshis > 0n)
-      .map(lock => lock.vaultId),
+    requestedVaultId !== undefined
+      ? [requestedVaultId]
+      : activeLocks.value
+          .filter((_, index) => lockAvailability.value[index].unallocatedSatoshis > 0n)
+          .map(lock => lock.vaultId),
   );
   state.selectedVaultIds = [...selectedVaultIds.value];
   const ownedVaultId = myVault.createdVault?.vaultId;
   const upstreamVaultId = config.upstreamOperator?.vaultId;
   const hasOwnedAndUpstreamVaults =
     ownedVaultId !== undefined && upstreamVaultId !== undefined && ownedVaultId !== upstreamVaultId;
-  if (selectedVaultIds.value.size > 1 || hasOwnedAndUpstreamVaults) {
+  if (requestedVaultId === undefined && (selectedVaultIds.value.size > 1 || hasOwnedAndUpstreamVaults)) {
     state.stage = 'vaults';
   } else {
     state.stage = 'form';
   }
-  selectedSatoshis.value = totalUnallocatedSatoshis.value;
-  state.sources = createSourcesForAllocations(allocate(totalUnallocatedSatoshis.value));
+  const allocations = allocate(totalUnallocatedSatoshis.value);
+  selectedSatoshis.value = allocations.reduce((total, allocation) => total + allocation.satoshis, 0n);
+  state.sources = createSourcesForAllocations(allocations);
   isOpen.value = true;
   void refreshCoupons();
-  if (state.stage === 'form') void refreshPreview(totalUnallocatedSatoshis.value);
+  if (state.stage === 'form') void refreshPreview(selectedSatoshis.value);
   else void refreshVaultCapacity();
 }
 

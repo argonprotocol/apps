@@ -96,12 +96,15 @@ export class TreasuryBonds {
     return constants.percentForArgonBondPool.toNumber();
   }
 
-  public static async getDistributableBidPool(client: ArgonQueryClient): Promise<bigint> {
+  public static async getBidPool(client: ArgonQueryClient) {
     const bidPoolAccountId = TreasuryRewards.getBidPoolAccountId(client);
     const accountInfo = await client.query.system.account(bidPoolAccountId);
     const revenue = accountInfo.data.free;
     const percentForVaults = TreasuryBonds.getBidPoolPercentForVaults(client);
-    return bigNumberToBigInt(BigNumber(revenue).times(percentForVaults));
+    return {
+      fullBidPool: revenue,
+      distributableBidPool: bigNumberToBigInt(BigNumber(revenue).times(percentForVaults)),
+    };
   }
 
   public static getBondPurchaseCapacity(totalBondCapacityMicrogons: bigint): number {
@@ -153,28 +156,6 @@ export class TreasuryBonds {
     const maximumPurchaseBonds = maximumActiveBonds / 10n;
 
     return maximumPurchaseBonds * unitsPerBond;
-  }
-
-  public static potentialDailyRevenue(args: {
-    distributableBidPool: bigint;
-    globalActiveBonds: number;
-    myActiveBonds: number;
-    fullTreasuryBondCapacity: number;
-    operatorKeepPct: number;
-  }): bigint {
-    const { distributableBidPool, globalActiveBonds, myActiveBonds, fullTreasuryBondCapacity, operatorKeepPct } = args;
-    if (distributableBidPool <= 0n || fullTreasuryBondCapacity <= 0) return 0n;
-
-    const globalWithoutMe = globalActiveBonds - myActiveBonds;
-    const projectedGlobal = globalWithoutMe + fullTreasuryBondCapacity;
-    if (projectedGlobal <= 0) return 0n;
-
-    const grossRevenue = bigNumberToBigInt(
-      BigNumber(distributableBidPool).multipliedBy(
-        BigNumber(fullTreasuryBondCapacity).dividedBy(BigNumber(projectedGlobal)),
-      ),
-    );
-    return bigNumberToBigInt(BigNumber(grossRevenue).multipliedBy(operatorKeepPct).dividedBy(100));
   }
 
   public static argonBondPoolEarnings({
