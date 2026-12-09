@@ -143,7 +143,7 @@ describe('Bitcoin lock release', () => {
           couponFeesPaid: 5n,
         }),
       );
-      await securitizationTerms.recordFinalizedSecuritization(db.bitcoinSecuritizationHistoryTable, {
+      await securitizationTerms.recordFinalizedSecuritization(db, {
         block: historyBlock(100),
         extrinsicIndex: 1,
         lock: originalLock,
@@ -927,7 +927,7 @@ describe('Bitcoin lock release', () => {
     });
     lock.fundingUtxoIds = [input.id];
     await db.execute('UPDATE BitcoinLocks SET fundingUtxoIds = ? WHERE uuid = ?', [[input.id], lock.uuid]);
-    await securitizationTerms.recordFinalizedSecuritization(db.bitcoinSecuritizationHistoryTable, {
+    await securitizationTerms.recordFinalizedSecuritization(db, {
       block: historyBlock(100),
       extrinsicIndex: 1,
       lock: currentLock,

@@ -326,6 +326,7 @@ async function replayBitcoinAccount(args: {
           bitcoinLocks: {
             recovery,
             applyRecoveredHistory: bitcoinLocks.applyRecoveredHistory.bind(bitcoinLocks),
+            prepareRolloverPublication: bitcoinLocks.prepareRolloverPublication.bind(bitcoinLocks),
           },
           bitcoinFissions,
           asOfBlock: blocks.at(-1)?.blockNumber ?? 0,
@@ -339,6 +340,7 @@ async function replayBitcoinAccount(args: {
           bitcoinLocks: {
             recovery,
             applyRecoveredHistory: bitcoinLocks.applyRecoveredHistory.bind(bitcoinLocks),
+            prepareRolloverPublication: bitcoinLocks.prepareRolloverPublication.bind(bitcoinLocks),
           },
           bitcoinFissions,
           asOfBlock: blocks.at(-1)?.blockNumber ?? 0,

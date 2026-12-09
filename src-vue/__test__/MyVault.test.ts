@@ -1,3 +1,4 @@
+import BitcoinMempool from '../lib/BitcoinMempool.ts';
 import { VaultsTable } from '../lib/db/VaultsTable.ts';
 import { EarningsCollect } from '../lib/EarningsCollect.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
@@ -35,13 +36,15 @@ import {
   type ArgonPrimitivesVault,
   type SubmittableExtrinsic,
   type ArgonPrimitivesVaultVaultTerms,
+  u8aToHex,
+  hexToU8a,
 } from '@argonprotocol/mainchain';
 import { getBundledMetadata, runtimeClient, toPlain } from '@argonprotocol/runtime-client';
 import { Metadata, TypeRegistry } from '@polkadot/types';
 import { decorateConstants, decorateExtrinsics } from '@polkadot/types/metadata/decorate';
 import BigNumber from 'bignumber.js';
 import { createCurrentLock, createStore, historyEvent } from './helpers/bitcoin.ts';
-import { BitcoinNetwork, CosignScript, HDKey } from '@argonprotocol/bitcoin';
+import { BitcoinNetwork, CosignScript, HDKey, Transaction, bip39, getBip32Version } from '@argonprotocol/bitcoin';
 import { BitcoinSigner } from '../lib/BitcoinSigner.ts';
 import { createDeferred } from '../../core/src/Deferred.ts';
 import type { IBitcoinLockCosignMetadata } from '../lib/txs/BitcoinLock.cosign.ts';
@@ -52,7 +55,10 @@ import { WalletKeys } from '../lib/WalletKeys.ts';
 import { WalletSecrets } from '../lib/WalletSecrets.ts';
 import { Config } from '../lib/Config.ts';
 import { ServerType } from '../interfaces/IConfig.ts';
-import { signatureVerify } from '@polkadot/util-crypto';
+import { signatureVerify, sha256AsU8a } from '@polkadot/util-crypto';
+import { VaultCollect } from '../lib/txs/Earnings.collect.ts';
+import type { IVaultCollectMetadata } from '../lib/VaultCollectBuilder.ts';
+import { BitcoinOrphanRelease } from '../lib/txs/BitcoinOrphan.release.ts';
 
 it.each(['success', 'endpoint rejected'] as const)(
   'publishes bootstrap during vault creation using the unlocked session (%s)',
@@ -3482,6 +3488,641 @@ it('finishes flexible assets without a panel, retries only the failed refresh, a
   }
 });
 
+it.each([false, true])(
+  'finalizes renewal acceptance before signing and resumes delivery safely (owns lock: %s)',
+  async ownsLock => {
+    const db = await createTestDb();
+    const keys = createMockWalletKeys('test test test test test test test test test test test junk');
+    const hdPath = "m/84'/1'/0'";
+    const vaultKey = HDKey.fromMasterSeed(
+      bip39.mnemonicToSeedSync('test test test test test test test test test test test junk'),
+      getBip32Version(BitcoinNetwork.Regtest),
+    ).derive(hdPath);
+    const ownerKey = HDKey.fromMasterSeed(new Uint8Array(32).fill(9));
+    const lock = new AppsCore.BitcoinLock(
+      createCurrentLock({
+        lockId: 11,
+        vaultId: 7,
+        ownerAccount: ownsLock ? keys.defaultArgonAddress : createCurrentLock().ownerAccount,
+        vaultPubkey: u8aToHex(vaultKey.deriveChild(0).publicKey),
+        vaultClaimPubkey: u8aToHex(vaultKey.deriveChild(1).publicKey),
+        ownerPubkey: u8aToHex(ownerKey.publicKey),
+        vaultXpubSources: { parentFingerprint: vaultKey.identifier!.slice(0, 4), cosignHdIndex: 0, claimHdIndex: 1 },
+        fundingUtxos: [{ utxoRef: { txid: `0x${'11'.repeat(32)}`, vout: 0 }, satoshis: 10_000n }],
+      }),
+    );
+    lock.p2wshScriptHashHex = new CosignScript(lock, BitcoinNetwork.Regtest).calculateScriptPubkey();
+    const successor = new AppsCore.BitcoinLock({
+      ...lock,
+      lockId: 12,
+      vaultClaimHeight: 53_060,
+      openClaimHeight: 57_380,
+      fundedSatoshis: 0n,
+      fundingUtxos: [],
+    });
+    successor.p2wshScriptHashHex = new CosignScript(successor, BitcoinNetwork.Regtest).calculateScriptPubkey();
+    const makeRequest = (fee: bigint, source = lock, nextLock = successor) => {
+      const psbt = new CosignScript(source, BitcoinNetwork.Regtest).getCosignPsbt({
+        utxos: source.fundingUtxos,
+        releaseRequest: {
+          toScriptPubkey: nextLock.p2wshScriptHashHex,
+          destinationSatoshis: source.fundedSatoshis - fee,
+          changeSatoshis: 0n,
+          bitcoinNetworkFee: fee,
+        },
+      });
+      psbt.updateInput(0, { sequence: 0xfffffffd });
+      psbt.sign(ownerKey.privateKey!);
+      return {
+        successorLockId: nextLock.lockId,
+        bitcoinNetworkFee: fee,
+        redemptionAmount: 0n,
+        expectedTransactionId: u8aToHex(sha256AsU8a(sha256AsU8a(psbt.unsignedTx))),
+        ownerSignatures: [psbt.getInput(0).partialSig![0][1]],
+        expiresAtBitcoinHeight: 600,
+      } satisfies AppsCore.IBitcoinLockRollover['request'];
+    };
+    const request = makeRequest(1_000n);
+    const realSigner = vi.spyOn(BitcoinSigner.prototype, 'vaultCosignPsbt');
+    const locks = new Map([
+      [11, lock],
+      [12, successor],
+    ]);
+    const proposals = new Map([[11, request]]);
+    const acceptances = new Map<number, NonNullable<AppsCore.IBitcoinLockRollover['acceptance']>>();
+    const broadcast = vi
+      .spyOn(BitcoinMempool.prototype, 'broadcastTx')
+      .mockRejectedValueOnce(new Error('Synthetic Bitcoin outage'));
+    const bitcoinStatus = vi.spyOn(BitcoinMempool.prototype, 'getTxStatus').mockResolvedValue(undefined);
+    const registry = getOfflineRegistry();
+    const block = {
+      blockNumber: 100,
+      blockHash: `0x${'10'.repeat(32)}`,
+      parentHash: `0x${'09'.repeat(32)}`,
+      blockTime: Date.UTC(2026, 0, 1),
+      frameId: 10,
+      tick: 100,
+      author: 'synthetic',
+      isFinalized: true,
+    };
+    const calls = decorateExtrinsics(registry, registry.metadata, 16);
+    const client = {
+      registry,
+      tx: {
+        bitcoinLocks: {
+          cosignRollover: (lockId: number, txid: string) =>
+            registry.createType('Extrinsic', { method: calls.bitcoinLocks.cosignRollover(lockId, txid) }),
+        },
+      },
+      query: {
+        bitcoinUtxos: { bitcoinNetwork: async () => ({ type: 'Regtest' }) },
+        bitcoinLocks: {
+          lockIdsByVaultId: { keys: async () => [...locks.keys()].map(id => ({ args: [7, id] })) },
+          lockRolloverRequestsById: { multi: async (ids: number[]) => ids.map(id => proposals.get(id) ?? null) },
+          lockRolloverAcceptancesById: {
+            multi: async (ids: number[]) => ids.map(id => acceptances.get(id) ?? null),
+          },
+          pendingLockRolloverSettlements: { multi: async (ids: number[]) => ids.map(() => null) },
+          locksById: { multi: async (ids: number[]) => ids.map(id => locks.get(id)) },
+        },
+        vaults: { pendingCosignsByVault: { keys: async () => [] }, revenuePerFrameByVault: async () => [] },
+      },
+    } as unknown as AppsCore.ArgonClient;
+    // Locks are already normalized protocol objects at the external chain fixture boundary.
+    const getMany = vi
+      .spyOn(AppsCore.BitcoinLock, 'getMany')
+      .mockImplementation(async (_api, ids) => ids.map(id => locks.get(id)));
+    let bestAcceptance: AppsCore.IBitcoinLockRollover['acceptance'] = null;
+    const bestClient = {
+      ...client,
+      query: {
+        ...client.query,
+        bitcoinLocks: {
+          ...client.query.bitcoinLocks,
+          lockRolloverAcceptancesById: {
+            multi: async (ids: number[]) =>
+              ids.map(id => {
+                if (id === 11 && bestAcceptance) return bestAcceptance;
+                return acceptances.get(id) ?? null;
+              }),
+          },
+        },
+      },
+      rpc: { chain: { getFinalizedHead: async () => block.blockHash } },
+      at: async (hash: string) => {
+        if (hash !== block.blockHash) throw new Error('Expected the finalized block hash');
+        return client;
+      },
+    } as unknown as AppsCore.ArgonClient;
+    const readFinalizedClient = mainchainStore.getFinalizedClient;
+    const getClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue(bestClient);
+    const getFinalized = vi
+      .spyOn(mainchainStore, 'getFinalizedClient')
+      .mockImplementation(() => readFinalizedClient(bestClient));
+    const blockWatch = {
+      start: async () => {},
+      events: { on: () => () => {} },
+      bestBlockHeader: block,
+      finalizedBlockHeader: block,
+      getHeader: async () => block,
+      getEventsWithSpec: async () => ({ events: [], api: client, specVersion: 163 }),
+    } as unknown as AppsCore.BlockWatch;
+    const tracker = new AppsCoreTracker(Promise.resolve(db), blockWatch);
+    let restartedTracker: AppsCoreTracker | undefined;
+    try {
+      const { myVault } = createVault({ db, walletKeys: keys, transactionTracker: tracker, finalizedApi: client });
+      vi.spyOn(myVault as unknown as IMyVaultTestTarget, 'updateCollectDeadlines').mockImplementation(() => {});
+      myVault.data.metadata = await db.vaultsTable.insert({ id: 7, hdPath, createdAtBlockHeight: 1, isClosed: false });
+      myVault.data.createdVault = createTestVault({
+        vaultId: 7,
+        operatorAccountId: keys.vaultingAddress,
+        delegateAccountId: null,
+      });
+      await myVault.refreshFinalizedBitcoinCosignState(client, 7);
+      expect(myVault.collectBuilder.getBitcoinSigningRequests()[0].kind).toBe('Rollover');
+      expect(myVault.collectBuilder.getNotice()?.signatureCount).toBe(1);
+      const submission = (await myVault.collectBuilder.buildPendingSubmission({
+        client,
+        finalizedClient: client,
+        moveTo: AppsCore.MoveTo.VaultingSecurity,
+      }))!;
+      expect(submission.txs[0].method.method).toBe('cosignRollover');
+      expect(broadcast).not.toHaveBeenCalled();
+      expect(realSigner).not.toHaveBeenCalled();
+      // The best head can include acceptance before it is finalized. Even an explicit delivery
+      // request must ignore it and re-read the finalized snapshot before using the vault key.
+      bestAcceptance = { request, repaidBitcoinNetworkFee: request.bitcoinNetworkFee, acceptedAtBlockNumber: 100 };
+      await expect(myVault.cosignBitcoinRollovers(submission.metadata.cosignedRollovers)).rejects.toThrow(
+        'renewal is not finalized yet',
+      );
+      expect(realSigner).not.toHaveBeenCalled();
+      expect(broadcast).not.toHaveBeenCalled();
+
+      const tx = await db.transactionsTable.insert({
+        extrinsicHash: `0x${'33'.repeat(32)}`,
+        extrinsicMethodJson: submission.txs[0].method.toJSON(),
+        metadataJson: { ...submission.metadata, collectionPublicationVersion: 1 },
+        extrinsicType: ExtrinsicType.VaultCollect,
+        accountAddress: keys.vaultingAddress,
+        submittedAtBlockHeight: 99,
+        submittedAtTime: new Date(block.blockTime - 1_000),
+        txNonce: 0,
+      });
+      const finalized = createDeferred<Uint8Array>();
+      const events: AppsCore.RuntimeSystemEventRecord['event'][] = [
+        {
+          section: 'bitcoinLocks',
+          method: 'BitcoinLockRolloverAccepted',
+          data: {
+            lockId: 11,
+            successorLockId: 12,
+            expectedTransactionId: request.expectedTransactionId,
+            redemptionAmount: 0n,
+          },
+        },
+      ];
+      const info = new TransactionInfo<IVaultCollectMetadata>({
+        tx,
+        txResult: {
+          waitForFinalizedBlock: finalized.promise,
+          blockNumber: 100,
+          extrinsicIndex: 0,
+          events,
+        } as unknown as AppsCore.TxResult,
+      });
+      const wallets = new WalletsForArgon({
+        walletKeys: keys,
+        dbPromise: Promise.resolve(db),
+        blockWatch,
+        currency: new AppsCore.Currency({ events: { on: () => () => {} } } as unknown as AppsCore.MainchainClients),
+      });
+      const operation = new VaultCollect(myVault, tracker, wallets, ExtrinsicType.VaultCollect);
+      operation.resume(info);
+      // The chain can finalize before the local transaction watcher reports it. Collect must
+      // still await its finalization boundary before starting post-processing and signing.
+      proposals.delete(11);
+      acceptances.set(11, bestAcceptance);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(broadcast).not.toHaveBeenCalled();
+      expect(realSigner).not.toHaveBeenCalled();
+      bestAcceptance = null;
+      await db.transactionsTable.recordInBlock(tx, {
+        blockNumber: 100,
+        blockHash: block.blockHash,
+        blockTime: new Date(block.blockTime),
+        tip: 0n,
+        feePlusTip: 1n,
+        extrinsicIndex: 0,
+        transactionEvents: events,
+      });
+      await db.transactionsTable.markFinalized(tx, { blockNumber: 100, blockTime: new Date(block.blockTime) });
+      finalized.resolve(hexToU8a(block.blockHash));
+      await expect(info.waitForPostProcessing).rejects.toThrow('Synthetic Bitcoin outage');
+      expect(await db.vaultsTable.getCompletedCollectTransactions()).toEqual(new Set());
+      expect(broadcast).toHaveBeenCalledTimes(1);
+      const firstBytes = Transaction.fromRaw(hexToU8a(broadcast.mock.calls[0][0]));
+      expect(`0x${firstBytes.hash}`).toBe(request.expectedTransactionId);
+      expect(firstBytes.getInput(0).sequence).toBe(0xfffffffd);
+      expect(firstBytes.getInput(0).finalScriptWitness!.length).toBeGreaterThan(2);
+      await tracker.shutdown();
+
+      // Another accepted fee version must not strand the saved Collect attempt at its earlier txid.
+      const replacement = makeRequest(2_000n);
+      acceptances.set(11, {
+        request: replacement,
+        repaidBitcoinNetworkFee: replacement.bitcoinNetworkFee,
+        acceptedAtBlockNumber: 101,
+      });
+      restartedTracker = new AppsCoreTracker(Promise.resolve(db), blockWatch);
+      const restarted = createVault({
+        db,
+        walletKeys: keys,
+        transactionTracker: restartedTracker,
+        finalizedApi: client,
+      });
+      vi.spyOn(restarted.myVault as unknown as IMyVaultTestTarget, 'updateCollectDeadlines').mockImplementation(
+        () => {},
+      );
+      restarted.myVault.data.metadata = (await db.vaultsTable.get())!;
+      restarted.myVault.data.createdVault = myVault.data.createdVault;
+      const sent: string[] = [];
+      broadcast.mockClear().mockImplementation(async raw => {
+        const transaction = Transaction.fromRaw(hexToU8a(raw));
+        sent.push(`0x${transaction.hash}`);
+        return `0x${transaction.hash}`;
+      });
+      bitcoinStatus.mockClear().mockImplementation(async txid =>
+        sent.includes(txid)
+          ? {
+              isConfirmed: false,
+              argonBitcoinHeight: 500,
+              transactionBlockHeight: 0,
+              transactionBlockTime: 0,
+            }
+          : undefined,
+      );
+      const restoredOperation = new VaultCollect(
+        restarted.myVault,
+        restartedTracker,
+        wallets,
+        ExtrinsicType.VaultCollect,
+      );
+      await restoredOperation.load();
+      const restoredInfo = restartedTracker.data.txInfos[0];
+      await restoredInfo.waitForPostProcessing;
+      expect(sent).toEqual([replacement.expectedTransactionId]);
+      expect(await db.vaultsTable.getCompletedCollectTransactions()).toEqual(new Set([tx.id]));
+      expect((await db.transactionsTable.fetchAll()).length).toBe(1);
+      await restarted.myVault.refreshFinalizedBitcoinCosignState(client, 7);
+      expect(sent).toHaveLength(1);
+      expect(restarted.myVault.collectBuilder.getNotice()).toBeNull();
+
+      // A finalized acceptance submitted elsewhere reaches the same continuation without a local attempt.
+      proposals.set(11, makeRequest(3_000n));
+      bitcoinStatus.mockClear();
+      await restarted.myVault.refreshBitcoinCosigns();
+      expect(bitcoinStatus).not.toHaveBeenCalled();
+      expect(restarted.myVault.collectBuilder.getNotice()?.signatureCount).toBe(1);
+      expect(sent).toHaveLength(1);
+      proposals.delete(11);
+      const external = makeRequest(3_000n);
+      acceptances.set(11, {
+        request: { ...external, expectedTransactionId: `0x${'ff'.repeat(32)}` },
+        repaidBitcoinNetworkFee: external.bitcoinNetworkFee,
+        acceptedAtBlockNumber: 102,
+      });
+      await restarted.myVault.refreshFinalizedBitcoinCosignState(client, 7);
+      const beforeInvalid = sent.length;
+      await expect(restarted.myVault.cosignBitcoinRollovers()).rejects.toThrow('does not match');
+      expect(sent).toHaveLength(beforeInvalid);
+      acceptances.set(11, {
+        request: external,
+        repaidBitcoinNetworkFee: external.bitcoinNetworkFee,
+        acceptedAtBlockNumber: 102,
+      });
+      await restarted.myVault.refreshBitcoinCosigns();
+      expect(sent).toEqual([replacement.expectedTransactionId, external.expectedTransactionId]);
+      expect((await db.transactionsTable.fetchAll()).length).toBe(1);
+      expect(restarted.myVault.collectBuilder.getNotice()).toBeNull();
+      expect(
+        await restarted.myVault.collectBuilder.buildPendingSubmission({
+          client,
+          finalizedClient: client,
+          moveTo: AppsCore.MoveTo.VaultingSecurity,
+        }),
+      ).toBeUndefined();
+
+      const retry = makeRequest(4_000n);
+      acceptances.set(11, {
+        request: retry,
+        repaidBitcoinNetworkFee: retry.bitcoinNetworkFee,
+        acceptedAtBlockNumber: 103,
+      });
+      await restarted.myVault.refreshFinalizedBitcoinCosignState(client, 7);
+      // Accepted-only work must leave Collect's preparation queue before Bitcoin delivery can enter it.
+      expect(await restarted.collect.collectVault({ moveTo: AppsCore.MoveTo.VaultingSecurity })).toBeUndefined();
+      expect(sent).toContain(retry.expectedTransactionId);
+
+      // One broadcast can succeed before another fails. Only the unfinished lock stays in the vault inbox.
+      const secondLock = new AppsCore.BitcoinLock({
+        ...lock,
+        lockId: 13,
+        fundingUtxos: [{ utxoRef: { txid: `0x${'13'.repeat(32)}`, vout: 0 }, satoshis: 10_000n }],
+      });
+      const secondSuccessor = new AppsCore.BitcoinLock({ ...successor, lockId: 14 });
+      locks.set(13, secondLock);
+      locks.set(14, secondSuccessor);
+      const firstPending = makeRequest(4_500n);
+      const secondPending = makeRequest(1_000n, secondLock, secondSuccessor);
+      acceptances.set(11, {
+        request: firstPending,
+        repaidBitcoinNetworkFee: firstPending.bitcoinNetworkFee,
+        acceptedAtBlockNumber: 104,
+      });
+      acceptances.set(13, {
+        request: secondPending,
+        repaidBitcoinNetworkFee: secondPending.bitcoinNetworkFee,
+        acceptedAtBlockNumber: 104,
+      });
+      await restarted.myVault.refreshFinalizedBitcoinCosignState(client, 7);
+      const deliverBroadcast = broadcast.getMockImplementation()!;
+      broadcast.mockImplementationOnce(deliverBroadcast).mockRejectedValueOnce(new Error('Second Bitcoin outage'));
+      await expect(restarted.myVault.cosignBitcoinRollovers()).rejects.toThrow('Second Bitcoin outage');
+      expect(sent).toContain(firstPending.expectedTransactionId);
+      expect(sent).not.toContain(secondPending.expectedTransactionId);
+      expect(restarted.myVault.data.pendingRollovers.map(entry => entry.lock.lockId)).toEqual([13]);
+      await restarted.myVault.cosignBitcoinRollovers();
+      expect(sent).toContain(secondPending.expectedTransactionId);
+      expect(restarted.myVault.data.pendingRollovers).toEqual([]);
+      acceptances.delete(13);
+      locks.delete(13);
+      locks.delete(14);
+
+      proposals.delete(11);
+      acceptances.delete(11);
+      successor.fundedSatoshis = 7_000n;
+      successor.fundingUtxos = [{ utxoRef: { txid: `0x${'77'.repeat(32)}`, vout: 0 }, satoshis: 7_000n }];
+      const settledLock = vi.spyOn(AppsCore.BitcoinLock, 'get').mockResolvedValue(successor);
+      try {
+        await expect(restarted.myVault.cosignBitcoinRollovers(submission.metadata.cosignedRollovers)).rejects.toThrow(
+          'Cannot verify',
+        );
+        successor.fundingUtxos[0].utxoRef.txid = external.expectedTransactionId;
+        const broadcastCount = sent.length;
+        await restarted.myVault.cosignBitcoinRollovers(submission.metadata.cosignedRollovers);
+        expect(sent).toHaveLength(broadcastCount);
+
+        // A saved attempt can settle before the old lock receives new funding and another successor.
+        const originalFunding = lock.fundingUtxos;
+        lock.fundingUtxos = [{ utxoRef: { txid: `0x${'55'.repeat(32)}`, vout: 0 }, satoshis: 10_000n }];
+        const laterSuccessor = new AppsCore.BitcoinLock({ ...successor, lockId: 15 });
+        locks.set(15, laterSuccessor);
+        const laterRequest = makeRequest(1_000n, lock, laterSuccessor);
+        proposals.set(11, laterRequest);
+        acceptances.set(11, {
+          request: laterRequest,
+          repaidBitcoinNetworkFee: laterRequest.bitcoinNetworkFee,
+          acceptedAtBlockNumber: 105,
+        });
+        await restarted.myVault.cosignBitcoinRollovers(submission.metadata.cosignedRollovers);
+        expect(sent).toHaveLength(broadcastCount);
+        expect(sent).not.toContain(laterRequest.expectedTransactionId);
+        lock.fundingUtxos = originalFunding;
+      } finally {
+        settledLock.mockRestore();
+      }
+    } finally {
+      realSigner.mockRestore();
+      broadcast.mockRestore();
+      bitcoinStatus.mockRestore();
+      getMany.mockRestore();
+      getClient.mockRestore();
+      getFinalized.mockRestore();
+      await tracker.shutdown();
+      await restartedTracker?.shutdown();
+      await db.close();
+    }
+  },
+);
+
+it.each([
+  { initialStatus: BitcoinReleaseStatus.SubmittingRequestOnArgon, hasFinalizedAttempt: false },
+  { initialStatus: BitcoinReleaseStatus.WaitingForVaultCosign, hasFinalizedAttempt: false },
+  { initialStatus: BitcoinReleaseStatus.WaitingForVaultCosign, hasFinalizedAttempt: true },
+])(
+  'waits for finalized orphan terms after restoring $initialStatus (local finalized attempt: $hasFinalizedAttempt)',
+  async ({ initialStatus, hasFinalizedAttempt }) => {
+    const db = await createTestDb();
+    const mnemonic = 'test test test test test test test test test test test junk';
+    const keys = createMockWalletKeys(mnemonic);
+    const hdPath = "m/84'/1'/0'";
+    const vaultKey = HDKey.fromMasterSeed(
+      bip39.mnemonicToSeedSync(mnemonic),
+      getBip32Version(BitcoinNetwork.Regtest),
+    ).derive(hdPath);
+    const currentLock = new AppsCore.BitcoinLock(
+      createCurrentLock({
+        lockId: 11,
+        vaultId: 7,
+        ownerAccount: keys.defaultArgonAddress,
+        vaultPubkey: u8aToHex(vaultKey.deriveChild(0).publicKey),
+        vaultClaimPubkey: u8aToHex(vaultKey.deriveChild(1).publicKey),
+        ownerPubkey: u8aToHex(vaultKey.deriveChild(2).publicKey),
+        vaultXpubSources: { parentFingerprint: vaultKey.identifier!.slice(0, 4), cosignHdIndex: 0, claimHdIndex: 1 },
+      }),
+    );
+    currentLock.p2wshScriptHashHex = new CosignScript(currentLock, BitcoinNetwork.Regtest).calculateScriptPubkey();
+    const toScriptPubkey = `0x0014${'42'.repeat(20)}`;
+    const currentOrphan = {
+      lockId: 11,
+      vaultId: 7,
+      satoshis: 10_000n,
+      recordedArgonBlockNumber: 99,
+      cosignRequest: {
+        toScriptPubkey: hexToU8a(toScriptPubkey),
+        bitcoinNetworkFee: 100n,
+        createdAtArgonBlockNumber: 101,
+      },
+    };
+    let requestFinalized = false;
+    const finalizedApi = {
+      query: { bitcoinLocks: { orphanedUtxosByAccount: async () => (requestFinalized ? currentOrphan : null) } },
+    };
+    const registry = getOfflineRegistry();
+    const calls = decorateExtrinsics(registry, registry.metadata, 16);
+    const orphanSubscriptions = new Set<() => void>();
+    const client = {
+      registry,
+      tx: {
+        bitcoinLocks: {
+          requestOrphanedUtxoRelease: (...args: Parameters<typeof calls.bitcoinLocks.requestOrphanedUtxoRelease>) =>
+            registry.createType('Extrinsic', { method: calls.bitcoinLocks.requestOrphanedUtxoRelease(...args) }),
+        },
+      },
+      query: {
+        bitcoinUtxos: { bitcoinNetwork: async () => ({ type: 'Regtest' }) },
+        bitcoinLocks: {
+          orphanedUtxosByAccount: Object.assign(async () => currentOrphan, {
+            multi: async () => {
+              const unsubscribe = () => {
+                orphanSubscriptions.delete(unsubscribe);
+              };
+              orphanSubscriptions.add(unsubscribe);
+              return unsubscribe;
+            },
+          }),
+        },
+      },
+      rpc: { chain: { getBlockHash: async () => '0x65' } },
+      at: async () => ({ query: { ticks: { currentTick: async () => 101 } } }),
+    } as unknown as AppsCore.ArgonClient;
+    const getClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue(client);
+    const vaultSign = vi.spyOn(BitcoinSigner.prototype, 'vaultCosignPsbt');
+    const broadcast = vi
+      .spyOn(BitcoinMempool.prototype, 'broadcastTx')
+      .mockImplementation(async raw => `0x${Transaction.fromRaw(hexToU8a(raw)).hash}`);
+    const bitcoinStatus = vi.spyOn(BitcoinMempool.prototype, 'getTxStatus').mockResolvedValue(undefined);
+    const bitcoinTip = vi.spyOn(BitcoinMempool.prototype, 'getTipHeight').mockResolvedValue(500);
+    const affordability = vi
+      .spyOn(AppsCore.TxSubmitter.prototype, 'canAfford')
+      .mockResolvedValue({ canAfford: true, availableBalance: 1_000_000n, txFee: 1n });
+    let myVault: MyVault | undefined;
+    let tracker: AppsCoreTracker | undefined;
+    try {
+      await db.vaultsTable.insert({ id: 7, hdPath, createdAtBlockHeight: 1, isClosed: false });
+      const pending = await db.bitcoinLocksTable.insertPending({
+        uuid: 'orphan-finality-lock',
+        vaultId: 7,
+        securitizedSatoshis: 10_000n,
+        hdPath: `${hdPath}/2`,
+        cosignVersion: 'v1',
+        network: 'regtest',
+        status: BitcoinLockStatus.LockPendingFunding,
+      });
+      const lock = await db.bitcoinLocksTable.finalizePending({ uuid: pending.uuid, lock: currentLock });
+      const input = await db.bitcoinUtxosTable.insert({
+        lockId: 11,
+        txid: `0x${'11'.repeat(32)}`,
+        vout: 0,
+        satoshis: 10_000n,
+        network: 'regtest',
+        status: BitcoinUtxoStatus.Orphaned,
+        spendStatus: BitcoinUtxoSpendStatus.Unspent,
+        isOnArgonChain: true,
+        firstSeenAt: new Date('2026-01-01T00:00:00Z'),
+        firstSeenBitcoinHeight: 500,
+      });
+      const initial = createVault({ db, walletKeys: keys, finalizedApi });
+      initial.myVault.bitcoinLocks.data.bitcoinNetwork = BitcoinNetwork.Regtest;
+      initial.myVault.bitcoinLocks.utxoTracking.load([input]);
+      await initial.myVault.bitcoinLocks.releases.createDepositRelease(input, {
+        id: 'orphan-finality-return',
+        sendId: 'orphan-finality-return',
+        kind: BitcoinReleaseKind.Orphan,
+        lockId: 11,
+        status: initialStatus,
+        inputUtxoIds: [input.id],
+        toScriptPubkey,
+        bitcoinNetworkFee: 100n,
+        destinationSatoshis: 9_900n,
+        changeSatoshis: 0n,
+        vaultSignatures: [],
+      });
+
+      if (hasFinalizedAttempt) {
+        const tx = await db.transactionsTable.insert({
+          extrinsicHash: `0x${'66'.repeat(32)}`,
+          extrinsicMethodJson: {},
+          extrinsicType: ExtrinsicType.BitcoinOrphanedUtxoRelease,
+          metadataJson: { releaseId: 'orphan-finality-return' },
+          accountAddress: keys.defaultArgonAddress,
+          submittedAtBlockHeight: 100,
+          submittedAtTime: new Date('2026-01-01T00:00:00Z'),
+          txNonce: 0,
+        });
+        await db.transactionsTable.recordInBlock(tx, {
+          blockNumber: 101,
+          blockHash: `0x${'65'.repeat(32)}`,
+          blockTime: new Date('2026-01-01T00:00:01Z'),
+          tip: 0n,
+          feePlusTip: 1n,
+          extrinsicIndex: 0,
+          transactionEvents: [],
+        });
+        await db.transactionsTable.markFinalized(tx, { blockNumber: 101, blockTime: new Date('2026-01-01T00:00:01Z') });
+      }
+
+      // Restore both owners over the same database. The tracker has not loaded its local history yet.
+      const blockWatch = Object.assign(initial.blockWatch, { start: async () => {} });
+      tracker = new AppsCoreTracker(Promise.resolve(db), blockWatch as unknown as AppsCore.BlockWatch);
+      ({ myVault } = createVault({ db, walletKeys: keys, finalizedApi, transactionTracker: tracker }));
+      myVault.data.metadata = (await db.vaultsTable.get())!;
+      myVault.data.createdVault = createTestVault({
+        vaultId: 7,
+        operatorAccountId: keys.vaultingAddress,
+        delegateAccountId: null,
+      });
+      const bitcoinLocks = myVault.bitcoinLocks;
+      bitcoinLocks.data.bitcoinNetwork = BitcoinNetwork.Regtest;
+      bitcoinLocks.data.locksByLockId[11] = lock;
+      bitcoinLocks.utxoTracking.load(await db.bitcoinUtxosTable.fetchByLockId(11));
+      await bitcoinLocks.releases.load();
+      const release = bitcoinLocks.releases.getById('orphan-finality-return')!;
+      await bitcoinLocks.releases.syncOrphanCosignCounterSubscriptions(client);
+      expect(orphanSubscriptions.size).toBe(initialStatus === BitcoinReleaseStatus.WaitingForVaultCosign ? 1 : 0);
+      await bitcoinLocks.releases.reconcileDepositReleases(lock);
+      expect(vaultSign).not.toHaveBeenCalled();
+      expect(broadcast).not.toHaveBeenCalled();
+      expect(await db.bitcoinReleasesTable.getById(release.id)).toMatchObject({
+        status: hasFinalizedAttempt
+          ? BitcoinReleaseStatus.WaitingForVaultCosign
+          : BitcoinReleaseStatus.SubmittingRequestOnArgon,
+        vaultSignatures: [],
+        toScriptPubkey,
+        bitcoinNetworkFee: 100n,
+        inputUtxoIds: [input.id],
+      });
+      const currentInput = bitcoinLocks.utxoTracking.getUtxoRecordById(input.id)!;
+      expect(bitcoinLocks.releases.canRetryDepositReturn(currentInput)).toBe(!hasFinalizedAttempt);
+      expect(orphanSubscriptions.size).toBe(hasFinalizedAttempt ? 1 : 0);
+      if (!hasFinalizedAttempt) {
+        const prepared = await new BitcoinOrphanRelease(bitcoinLocks, tracker).prepare({
+          lock,
+          record: currentInput,
+          toScriptPubkey: release.toScriptPubkey,
+          bitcoinNetworkFee: release.bitcoinNetworkFee,
+          txSigner: await keys.getDefaultArgonSigner(),
+          client,
+        });
+        expect(prepared.metadata.releaseId).toBe(release.id);
+        expect(prepared.canAfford).toBe(true);
+        expect(vaultSign).not.toHaveBeenCalled();
+      }
+
+      requestFinalized = true;
+      await bitcoinLocks.releases.reconcileDepositReleases(lock);
+      const stored = (await db.bitcoinReleasesTable.getById(release.id))!;
+      expect(stored.status).toBe(BitcoinReleaseStatus.ConfirmingOnBitcoin);
+      expect(stored.vaultSignatures).toHaveLength(1);
+      expect(stored.vaultSignatures[0].length).toBeGreaterThan(64);
+      expect(vaultSign).toHaveBeenCalledTimes(1);
+      const signed = Transaction.fromRaw(hexToU8a(broadcast.mock.calls[0][0]));
+      expect(stored.bitcoinTxid).toBe(`0x${signed.hash}`);
+      expect(signed.getInput(0).finalScriptWitness!.length).toBeGreaterThan(2);
+    } finally {
+      await myVault?.bitcoinLocks.releases.shutdown();
+      await tracker?.shutdown();
+      affordability.mockRestore();
+      vaultSign.mockRestore();
+      broadcast.mockRestore();
+      bitcoinStatus.mockRestore();
+      bitcoinTip.mockRestore();
+      getClient.mockRestore();
+      await db.close();
+    }
+  },
+);
+
 function createVault(args?: {
   txInfos?: TransactionInfo[];
   transactionTracker?: TransactionTracker;
@@ -3642,6 +4283,7 @@ function createVault(args?: {
     walletKeys,
     db: args?.db instanceof Db ? args.db : undefined,
     blockWatch: blockWatch as unknown as AppsCore.BlockWatch,
+    transactionTracker,
   });
   const globalCouncil = {
     data: {

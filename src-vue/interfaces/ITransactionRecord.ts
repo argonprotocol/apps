@@ -22,6 +22,7 @@ export enum ExtrinsicType {
   BitcoinResecuritize = 'BitcoinResecuritize',
   BitcoinRatchet = 'BitcoinRatchet',
   BitcoinRequestRelease = 'BitcoinRequestRelease', // funding UTXO enters release lifecycle on Argon
+  BitcoinRequestRenewal = 'BitcoinRequestRenewal',
   VaultCosignBitcoinRelease = 'VaultCosignBitcoinRelease', // vault cosigns release request before bitcoin broadcast
   VaultCosignOrphanedUtxoRelease = 'VaultCosignOrphanedUtxoRelease',
   BitcoinOrphanedUtxoUseAsFunding = 'BitcoinOrphanedUtxoUseAsFunding', // Historical stored value.

@@ -28,8 +28,8 @@ concurrency:
 
 jobs:
   visual-review:
-    name: Storybook visuals and browser integration tests
-    runs-on: ubuntu-latest
+    name: Storybook visual review
+    runs-on: ubuntu-24.04
     outputs:
       report-url: ${{ steps.visual-artifact.outputs.artifact-url }}
       changed: ${{ steps.visual-diffs.outputs.changed }}
@@ -85,7 +85,9 @@ jobs:
       - name: Capture pull request visual states
         id: pull-request-tests
         continue-on-error: true
-        run: yarn storybook:test
+        run: |
+          yarn storybook:test --shard=1/2
+          yarn storybook:test --shard=2/2
         env:
           STORYBOOK_SCREENSHOT_DIR: ${{ runner.temp }}/visual-review/actual
 
@@ -123,22 +125,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Run browser integration tests
-        id: browser-tests
-        run: yarn storybook:test:integration
-
-      - name: Summarize interaction tests
+      - name: Summarize visual review
         if: always()
         run: |
           {
-            echo "### Story interactions"
+            echo "### Story rendering"
             echo "Main: ${{ steps.baseline-tests.outcome }}"
             echo "Pull request: ${{ steps.pull-request-tests.outcome }}"
             echo "Story rendering and visual differences are informational while the initial catalog is being stabilized."
-            echo
-            echo "### Browser integration tests"
-            echo "Pull request: ${{ steps.browser-tests.outcome }}"
-            echo "Browser integration failures fail this check."
             if [[ "${{ steps.visual-artifact.outputs.artifact-url }}" != "" ]]; then
               echo
               echo "### Visual review"

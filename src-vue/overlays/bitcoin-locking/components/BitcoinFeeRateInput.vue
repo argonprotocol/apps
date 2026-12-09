@@ -9,15 +9,8 @@
 import * as Vue from 'vue';
 import InputMenu from '../../../components/InputMenu.vue';
 import BitcoinLocks from '../../../lib/BitcoinLocks.ts';
-
-interface IBitcoinFeeRateOption {
-  key: string;
-  label: string;
-  time: string;
-  value: bigint;
-}
-
-const FALLBACK_FEE_RATE = 5n;
+import { DEFAULT_BITCOIN_FEE_RATES, type IMempoolFeeRates } from '../../../lib/BitcoinMempool.ts';
+import { getBitcoinLocks } from '../../../stores/bitcoin.ts';
 
 const props = withDefaults(
   defineProps<{
@@ -35,40 +28,32 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: bigint): void;
 }>();
 
-const feeRatesByKey = Vue.ref<Record<string, IBitcoinFeeRateOption>>(createDefaultFeeRates());
-const selectedFeeRateKey = Vue.ref(resolveSelectedKey(props.modelValue ?? FALLBACK_FEE_RATE, feeRatesByKey.value));
+const feeRatesByKey = Vue.ref(DEFAULT_BITCOIN_FEE_RATES);
+const selectedFeeRateKey = Vue.ref(
+  resolveSelectedKey(props.modelValue ?? DEFAULT_BITCOIN_FEE_RATES.medium.feeRate, feeRatesByKey.value),
+);
 
 const feeRates = Vue.computed(() => {
-  return Object.values(feeRatesByKey.value).map(rate => ({
-    name: `${rate.label} = ${rate.time}`,
-    value: rate.key,
-    sats: rate.value,
+  return Object.entries(feeRatesByKey.value).map(([key, rate]) => ({
+    name: `${key.charAt(0).toUpperCase() + key.slice(1)} = ~${rate.estimatedMinutes} min`,
+    value: key,
+    sats: rate.feeRate,
   }));
 });
 
 const selectedFeeRatePerSatVb = Vue.computed(() => {
-  return feeRatesByKey.value[selectedFeeRateKey.value]?.value ?? FALLBACK_FEE_RATE;
+  return feeRatesByKey.value[selectedFeeRateKey.value].feeRate;
 });
 
 Vue.watch(
   () => props.modelValue,
   modelValue => {
     if (typeof modelValue !== 'bigint') return;
-    const nextKey = resolveSelectedKey(modelValue ?? FALLBACK_FEE_RATE, feeRatesByKey.value);
+    const nextKey = resolveSelectedKey(modelValue ?? DEFAULT_BITCOIN_FEE_RATES.medium.feeRate, feeRatesByKey.value);
     if (nextKey !== selectedFeeRateKey.value) {
       selectedFeeRateKey.value = nextKey;
     }
   },
-);
-
-Vue.watch(
-  () => feeRatesByKey.value,
-  rates => {
-    if (!(selectedFeeRateKey.value in rates)) {
-      selectedFeeRateKey.value = resolveSelectedKey(props.modelValue ?? FALLBACK_FEE_RATE, rates);
-    }
-  },
-  { deep: true },
 );
 
 Vue.watch(
@@ -85,38 +70,15 @@ Vue.onMounted(() => {
 
 async function updateFeeRates(): Promise<void> {
   try {
-    const latestFeeRates = await BitcoinLocks.getFeeRates();
-    feeRatesByKey.value = Object.entries(latestFeeRates).reduce(
-      (acc, [key, rate]) => {
-        acc[key] = {
-          key,
-          label: key.charAt(0).toUpperCase() + key.slice(1),
-          time: `~${rate.estimatedMinutes} min`,
-          value: rate.feeRate,
-        };
-        return acc;
-      },
-      {} as Record<string, IBitcoinFeeRateOption>,
-    );
+    const latestFeeRates = await BitcoinLocks.getFeeRates(getBitcoinLocks().bitcoinNetwork);
+    feeRatesByKey.value = latestFeeRates;
   } catch (error) {
     console.warn('Failed to update Bitcoin fee rates, using defaults', error);
   }
 }
 
-function resolveSelectedKey(value: bigint, ratesByKey: Record<string, IBitcoinFeeRateOption>): string {
-  const fallbackKey = 'medium';
-  const match = Object.values(ratesByKey).find(rate => rate.value === value);
-  if (match) return match.key;
-  if (fallbackKey in ratesByKey) return fallbackKey;
-  const firstKey = Object.keys(ratesByKey)[0];
-  return firstKey || fallbackKey;
-}
-
-function createDefaultFeeRates(): Record<string, IBitcoinFeeRateOption> {
-  return {
-    fast: { key: 'fast', label: 'Fast', time: '~10 min', value: 10n },
-    medium: { key: 'medium', label: 'Medium', time: '~30 min', value: 5n },
-    slow: { key: 'slow', label: 'Slow', time: '~60 min', value: 3n },
-  };
+function resolveSelectedKey(value: bigint, ratesByKey: IMempoolFeeRates): keyof IMempoolFeeRates {
+  const match = Object.entries(ratesByKey).find(([, rate]) => rate.feeRate === value);
+  return (match?.[0] as keyof IMempoolFeeRates) ?? 'medium';
 }
 </script>

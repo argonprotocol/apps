@@ -1,4 +1,4 @@
-import { emptyCollectAmounts } from '@argonprotocol/apps-core';
+import { BitcoinLock, emptyCollectAmounts } from '@argonprotocol/apps-core';
 import { useEarnings } from '../../../src-vue/stores/earnings.ts';
 import { useFinancials } from '../../../src-vue/stores/financials.ts';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
@@ -88,6 +88,36 @@ export const BlockedReturns: Story = {
       record.verificationError =
         'The history needed to return this Bitcoin is incomplete. In the wallet that received this Bitcoin, run the Missing Data Scanner under Troubleshooting, then try the return again.';
     }
+  },
+};
+
+export const Renewals: Story = {
+  beforeEach: () => {
+    showReturns();
+    const lock = new BitcoinLock(createExternalBitcoinLock().lockDetails);
+    const successor = new BitcoinLock({
+      ...lock,
+      lockId: 802,
+      fundedSatoshis: 0n,
+      fundingUtxos: [],
+      vaultClaimHeight: lock.vaultClaimHeight + 52_560,
+    });
+    getMyVault().data.pendingRollovers = [
+      {
+        lock,
+        successor,
+        request: {
+          successorLockId: successor.lockId,
+          bitcoinNetworkFee: 1_000n,
+          redemptionAmount: 0n,
+          expectedTransactionId: `0x${'ab'.repeat(32)}`,
+          ownerSignatures: [],
+          expiresAtBitcoinHeight: 900_000,
+        },
+        acceptance: null,
+        settlement: null,
+      },
+    ];
   },
 };
 

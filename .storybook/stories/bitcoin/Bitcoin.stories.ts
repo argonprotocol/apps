@@ -10,6 +10,7 @@ import { BitcoinLockStatus } from '../../../src-vue/interfaces/IBitcoinLockRecor
 import {
   getBitcoinFissions,
   getBitcoinLocks,
+  getBitcoinRenewals,
   getBitcoinTransactionOperations,
 } from '../../../src-vue/stores/bitcoin.ts';
 import { getConfig } from '../../../src-vue/stores/config.ts';
@@ -17,6 +18,11 @@ import { OperationalStepId, useCertificationController } from '../../../src-vue/
 import * as Vue from 'vue';
 import CertificationOverlay from '../../../src-vue/overlays/CertificationOverlay.vue';
 import basicEmitter from '../../../src-vue/emitters/basicEmitter.ts';
+import BitcoinLockRenewalReminderOverlay from '../../../src-vue/overlays/BitcoinLockRenewalReminderOverlay.vue';
+import type { IBitcoinLockExpiryNotice } from '../../../src-vue/lib/Alerts.ts';
+import { createBitcoinRenewalNotices, setPendingBitcoinRenewal } from '../../scenarios/createBitcoinRenewalNotices.ts';
+import { getTransactionTracker } from '../../../src-vue/stores/transactions.ts';
+import type { IBitcoinRenewalProgress } from '../../../src-vue/wallets/walletOverlayState.ts';
 
 const meta = {
   title: 'Bitcoin/Overview',
@@ -121,6 +127,85 @@ export const WalletBitcoinWithoutLiquids: Story = {
 export const Liquids: Story = {
   beforeEach: () => {
     setupBitcoinPortfolioScenario();
+  },
+};
+
+let expiryNotices: IBitcoinLockExpiryNotice[] = [];
+let pendingRenewals: IBitcoinRenewalProgress[] = [];
+
+function setupRenewalNotices(urgent = false) {
+  setupBitcoinPortfolioScenario();
+  pendingRenewals = [];
+  useCertificationController().isLoaded = true;
+  const bitcoinLocks = getBitcoinLocks();
+  const renewals = bitcoinLocks
+    .getAllLocks()
+    .filter(lock => lock.status === BitcoinLockStatus.LockFunded && !lock.isHistoryRecoveryPending)
+    .slice(0, 2)
+    .map((lock, index) => ({
+      lock,
+      actionDueAt: Date.now() + (17 - index * 7) * 24 * 60 * 60_000,
+    }));
+  if (urgent) renewals[1].actionDueAt = Date.now() + 36 * 60 * 60_000;
+  expiryNotices = createBitcoinRenewalNotices(bitcoinLocks, renewals);
+}
+
+export const LocksNeedRenewal: Story = {
+  beforeEach: () => setupRenewalNotices(),
+  render: () => ({
+    components: { AppScreen, Bitcoin },
+    setup: () => ({ expiryNotices }),
+    template: `
+      <AppScreen :bitcoinExpiryNotices="expiryNotices">
+        <Bitcoin />
+      </AppScreen>
+    `,
+  }),
+};
+
+export const RenewalNotifications: Story = {
+  beforeEach: () => {
+    setupRenewalNotices();
+    setPendingBitcoinRenewal(getBitcoinLocks(), expiryNotices[0].lock);
+    pendingRenewals = getBitcoinRenewals(getBitcoinLocks(), getTransactionTracker());
+    expiryNotices = expiryNotices.slice(1);
+  },
+  render: () => ({
+    components: { AppScreen, Bitcoin },
+    setup: () => ({ expiryNotices, pendingRenewals }),
+    template: `
+      <AppScreen interactiveTopBar :bitcoinExpiryNotices="expiryNotices" :bitcoinRenewals="pendingRenewals">
+        <Bitcoin />
+      </AppScreen>
+    `,
+  }),
+  play: async ({ canvas, canvasElement, userEvent }) => {
+    await userEvent.click(await canvas.findByRole('button', { name: /^Notifications/ }));
+    canvasElement.querySelector('.TopBar')!.setAttribute('inert', '');
+    canvasElement.querySelector('.LeftBar')!.setAttribute('inert', '');
+  },
+};
+
+export const UrgentRenewalNotifications: Story = {
+  ...RenewalNotifications,
+  beforeEach: () => setupRenewalNotices(true),
+};
+
+export const DailyRenewalReminder: Story = {
+  beforeEach: () => setupRenewalNotices(),
+  render: () => ({
+    components: { AppScreen, Bitcoin, BitcoinLockRenewalReminderOverlay },
+    setup: () => ({ expiryNotices }),
+    template: `
+      <AppScreen :bitcoinExpiryNotices="expiryNotices">
+        <Bitcoin />
+      </AppScreen>
+      <BitcoinLockRenewalReminderOverlay :notices="expiryNotices" />
+    `,
+  }),
+  play: async () => {
+    const dialog = await within(document.body).findByRole('dialog');
+    dialog.setAttribute('inert', '');
   },
 };
 

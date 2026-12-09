@@ -1,5 +1,6 @@
 import {
   BitcoinFission,
+  bigIntMin,
   readBitcoinGuaranteeFee,
   type ArgonClient,
   type ArgonQueryClient,
@@ -17,13 +18,17 @@ import {
 } from '@argonprotocol/apps-core';
 import { u8aToHex } from '@argonprotocol/mainchain';
 import { runtimeClient } from '@argonprotocol/runtime-client';
+import type { HistoricalEvent } from '@argonprotocol/runtime-client/events';
 
 import { getMainchainClient } from '../stores/mainchain.ts';
 import type { IBitcoinFissionRecord } from '../interfaces/IBitcoinFissionRecord.ts';
+import type { IBitcoinLockRecord } from '../interfaces/IBitcoinLockRecord.ts';
 import type { IBitcoinSecuritizationTerm } from '../interfaces/IBitcoinSecuritizationTerm.ts';
+import { renewedBitcoinLockAt } from './recovery/BitcoinLockReplay.ts';
 import { BitcoinLiquid } from './BitcoinLiquid.ts';
 import type { Db } from './Db.ts';
 import { BitcoinFissionRecovery } from './recovery/BitcoinFissions.ts';
+import type { IHistoricalBitcoinLockRecord, IHistoricalBitcoinLiquidClose } from './recovery/BitcoinLockReplay.ts';
 import type { TransactionInfo } from './TransactionInfo.ts';
 import type { IAccountCollectionRecord } from './db/AccountCollectionsTable.ts';
 import { readBitcoinEarningsBreakdown } from './recovery/BitcoinEarnings.ts';
@@ -150,6 +155,111 @@ export class BitcoinFissions {
     return this.coalescedRefreshPromise;
   }
 
+  public async prepareRecoveredHistory(
+    locks: readonly IHistoricalBitcoinLockRecord[],
+    lockIdByHistoricalUtxoId: ReadonlyMap<number, number>,
+    closes: ReadonlyMap<number, IHistoricalBitcoinLiquidClose>,
+    asOfBlock: number,
+    snapshot?: Awaited<ReturnType<BlockWatch['getLatestFinalizedSnapshot']>>,
+  ) {
+    let currentState: Awaited<ReturnType<BitcoinFissions['loadCurrentState']>> | undefined;
+    if (locks.some(lock => lock.renewedFromLockId != null)) {
+      if (!this.blockWatch) throw new Error('A block watch is required to reconcile recovered Bitcoin renewals.');
+      snapshot ??= await this.blockWatch.getLatestFinalizedSnapshot();
+      const recoveredLocks = locks.map(({ utxoId, ...lock }) => ({
+        ...lock,
+        lockId: lockIdByHistoricalUtxoId.get(utxoId) ?? utxoId,
+      }));
+      currentState = await this.loadCurrentState(snapshot.api, recoveredLocks);
+    }
+    const prepared = await this.recovery.prepareHistoryReplay(
+      locks,
+      lockIdByHistoricalUtxoId,
+      closes,
+      currentState && { fissions: currentState.fissions, asOfBlock },
+    );
+    return { ...prepared, currentState, snapshot };
+  }
+
+  public async saveRecoveredRecord(
+    transaction: Db,
+    recovered: IBitcoinFissionRecord,
+    asOfBlock: number,
+    currentState?: Awaited<ReturnType<BitcoinFissions['loadCurrentState']>>,
+  ): Promise<IBitcoinFissionRecord> {
+    const locks = await transaction.bitcoinLocksTable.fetchAll();
+    const position = {
+      blockNumber: recovered.closedAtArgonBlock ?? asOfBlock,
+      extrinsicIndex: recovered.closedExtrinsicIndex,
+    };
+    recovered = {
+      ...recovered,
+      lockId: renewedBitcoinLockAt(
+        recovered.lockId,
+        { blockNumber: recovered.createdAtArgonBlock, extrinsicIndex: recovered.createdExtrinsicIndex },
+        position,
+        locks,
+      ),
+    };
+    const durable = await transaction.bitcoinFissionsTable.getByFissionId(recovered.ownerAccount, recovered.fissionId);
+    let record = recovered;
+    if (durable) {
+      const hasRepaymentAllocation =
+        (durable.repayments?.length ?? 0) > 0 ||
+        (durable.initialSatoshis !== undefined && durable.satoshis < durable.initialSatoshis);
+      const isMigrationSeed =
+        durable.origin === 'lock-migration' && durable.ratchetNumber === 0 && !hasRepaymentAllocation;
+      const fission = new BitcoinFission(durable);
+      if (durable.origin === 'lock-migration') {
+        // Migration identity is immutable; newer repayment snapshots retain their current allocation.
+        fission.liquidId = recovered.liquidId;
+        if (!hasRepaymentAllocation) fission.satoshis = recovered.satoshis;
+        fission.createdAtArgonBlock = recovered.createdAtArgonBlock;
+      }
+      if (isMigrationSeed) {
+        // Repair migration economics while letting the normal merge preserve a newer saved closure.
+        fission.microgonsAtTargetPerBtc = recovered.microgonsAtTargetPerBtc;
+        fission.liquidityPromised = recovered.liquidityPromised;
+        fission.ratchetNumber = recovered.ratchetNumber;
+        fission.lastUpdatedArgonBlock = durable.closedAtArgonBlock ?? recovered.lastUpdatedArgonBlock;
+      }
+      fission.mergeFinalizedRecord(recovered);
+      if (isMigrationSeed) {
+        // Keep both replayed repayment and newer mints already persisted during replay.
+        for (const ratchet of fission.ratchets) {
+          const replayed = recovered.ratchets.find(
+            prior => prior.source === ratchet.source && prior.sourceRatchetIndex === ratchet.sourceRatchetIndex,
+          );
+          if (replayed?.amountMinted === ratchet.amountMinted) {
+            ratchet.mintPending = bigIntMin(ratchet.mintPending, replayed.mintPending);
+          }
+        }
+      }
+      record = {
+        ...fission,
+        origin: fission.origin ?? durable.origin,
+        createdAtArgonBlock: fission.createdAtArgonBlock ?? durable.createdAtArgonBlock,
+        lastUpdatedArgonBlock: fission.lastUpdatedArgonBlock ?? durable.lastUpdatedArgonBlock,
+        createdAt: fission.createdAt ?? durable.createdAt,
+        updatedAt: fission.updatedAt ?? durable.updatedAt,
+      };
+    }
+    await transaction.bitcoinFissionsTable.replaceRecord(record);
+    transaction.afterCommit(() => {
+      if (currentState) {
+        const current = currentState.fissions.find(fission => fission.fissionId === record.fissionId);
+        const loaded = this.data.fissionsById[record.fissionId];
+        if (current && loaded) current.reconcilePendingMints(loaded.pendingMints);
+        this.updateFinalizedState(current ? [current] : [], [record]);
+        if (!current) this.data.activeFissionIds.delete(record.fissionId);
+      } else {
+        const fission = this.data.fissionsById[record.fissionId];
+        if (fission) fission.lockId = Math.max(fission.lockId, record.lockId);
+      }
+    });
+    return record;
+  }
+
   public async publishRecoveredHistory(records: readonly IBitcoinFissionRecord[]): Promise<void> {
     if (!records.length) return;
     await this.updateRecoveredState(records);
@@ -234,7 +344,9 @@ export class BitcoinFissions {
       events.some(
         ({ event }) =>
           event.section === 'bitcoinFissions' &&
-          (event.method === 'FissionClosed' || event.method === 'FissionClosedByLock'),
+          (event.method === 'FissionClosed' ||
+            event.method === 'FissionClosedByLock' ||
+            event.method === 'FissionRepaid'),
       )
     )
       events = [...(await this.blockWatch.getEvents(block))];
@@ -248,16 +360,75 @@ export class BitcoinFissions {
     block: IBlockHeaderInfo,
     events: readonly RuntimeSystemEventRecord[],
     finalizedClient: ArgonCurrentQueryClient,
+    currentClient: ArgonCurrentQueryClient = finalizedClient,
   ): Promise<void> {
     if (!events.some(({ event }) => BitcoinFission.isOwnedEvent(event, this.ownerAccount))) {
-      await this.refreshCurrentCoalesced(finalizedClient);
+      await this.refreshCurrentCoalesced(currentClient);
       return;
     }
 
     if (this.data.readiness === 'error') await this.load();
     else if (this.data.readiness !== 'ready') await this.currentLoadPromise;
-    await this.recordFinalizedBlock(block, events, finalizedClient, finalizedClient);
+    await this.recordFinalizedBlock(block, events, finalizedClient, currentClient);
     await this.refreshDisbursements();
+  }
+
+  public async recordFinalizedRollover(
+    transaction: Db,
+    {
+      block,
+      event,
+      eventIndex,
+      events,
+    }: {
+      block: IBlockHeaderInfo;
+      event: Extract<HistoricalEvent, { section: 'bitcoinLocks'; method: 'BitcoinLockRolledOver' }>;
+      eventIndex: number;
+      events: readonly RuntimeSystemEventRecord[];
+    },
+  ): Promise<void> {
+    const { lockId, successorLockId } = event.data;
+    const closedBefore = new Set(
+      events.slice(0, eventIndex).flatMap(({ event }) => {
+        if (event.section !== 'bitcoinFissions' || event.data.accountId !== this.ownerAccount) return [];
+        if (event.method !== 'FissionClosed' && event.method !== 'FissionClosedByLock') return [];
+        return [event.data.fissionId];
+      }),
+    );
+    const records = await transaction.bitcoinFissionsTable.fetchAll(this.ownerAccount);
+    for (const record of records) {
+      if (record.lockId !== lockId || record.createdAtArgonBlock >= block.blockNumber) continue;
+      if (record.closedAtArgonBlock !== undefined && record.closedAtArgonBlock < block.blockNumber) continue;
+      if (closedBefore.has(record.fissionId)) continue;
+      record.lockId = successorLockId;
+      for (let index = eventIndex + 1; index < events.length; index += 1) {
+        const closing = events[index].event;
+        if (closing.section !== 'bitcoinFissions' || closing.method !== 'FissionClosedByLock') continue;
+        if (closing.data.accountId !== this.ownerAccount || closing.data.fissionId !== record.fissionId) continue;
+        Object.assign(record, BitcoinFission.applyEventToRecord({ record, block, event: closing, eventIndex: index }));
+      }
+      await transaction.bitcoinFissionsTable.replaceRecord(record);
+    }
+    transaction.afterCommit(() => {
+      for (const record of records) {
+        if (record.lockId !== successorLockId) continue;
+        let fission = this.data.fissionsById[record.fissionId];
+        if (!fission) this.data.fissionsById[record.fissionId] = fission = new BitcoinFission(record);
+        if (record.closedAtArgonBlock === block.blockNumber) {
+          fission.mergeFinalizedRecord(record);
+          this.data.activeFissionIds.delete(record.fissionId);
+        } else if (fission.closedAtArgonBlock === undefined) {
+          this.data.activeFissionIds.add(record.fissionId);
+        }
+      }
+      for (const fission of Object.values(this.data.fissionsById)) {
+        if (fission.lockId !== lockId || fission.createdAtArgonBlock === undefined) continue;
+        if (fission.createdAtArgonBlock >= block.blockNumber) continue;
+        if (fission.closedAtArgonBlock !== undefined && fission.closedAtArgonBlock < block.blockNumber) continue;
+        if (!closedBefore.has(fission.fissionId)) fission.lockId = successorLockId;
+      }
+      this.data.financialRevision += 1;
+    });
   }
 
   private async recordFinalizedBlock(
@@ -285,8 +456,18 @@ export class BitcoinFissions {
         fission.applyCurrentSnapshot(snapshot);
         Object.assign(record, fission);
       }
-      const table = await this.dbPromise.then(db => db.bitcoinFissionsTable);
-      await table.replaceRecords(records);
+      const db = await this.dbPromise;
+      await db.transaction(async transaction => {
+        for (const record of records) {
+          const durable = await transaction.bitcoinFissionsTable.getByFissionId(this.ownerAccount, record.fissionId);
+          if (durable) {
+            const fission = new BitcoinFission(durable);
+            fission.mergeFinalizedRecord(record);
+            Object.assign(record, fission);
+          }
+          await transaction.bitcoinFissionsTable.replaceRecord(record);
+        }
+      });
       this.updateFinalizedState(current, records);
       this.data.pendingRepaymentLiquidIds = pendingRepaymentLiquidIds;
       if (this.blockWatch?.subscriptionClient) {
@@ -415,20 +596,27 @@ export class BitcoinFissions {
     return finalizedRecords;
   }
 
-  public async loadCurrentState(client: ArgonCurrentQueryClient) {
+  public async loadCurrentState(client: ArgonCurrentQueryClient, recoveredLocks?: readonly IBitcoinLockRecord[]) {
     const [fissions, pendingRepaymentLiquidIds] = await Promise.all([
       BitcoinFission.getAllByOwner(client, this.ownerAccount),
       BitcoinFission.getPendingRepaymentLiquidIds(client, this.ownerAccount),
     ]);
-    await this.loadPendingMints(client, fissions);
+    await this.loadPendingMints(client, fissions, recoveredLocks);
     return { fissions, pendingRepaymentLiquidIds };
   }
 
-  private async loadPendingMints(client: ArgonCurrentQueryClient, fissions: readonly BitcoinFission[]): Promise<void> {
-    const lockIds = [...new Set(fissions.map(fission => fission.lockId))];
-    const pendingMints = (
-      await Promise.all(lockIds.map(lockId => BitcoinFission.pendingMintsForLock(client, lockId)))
-    ).flat();
+  private async loadPendingMints(
+    client: ArgonCurrentQueryClient,
+    fissions: readonly BitcoinFission[],
+    recoveredLocks: readonly IBitcoinLockRecord[] = [],
+  ): Promise<void> {
+    const lockIds = new Set(fissions.map(fission => fission.lockId));
+    const locks = [...recoveredLocks, ...(await (await this.dbPromise).bitcoinLocksTable.fetchAll())];
+    for (const lockId of lockIds) {
+      const sourceLockId = locks.find(lock => lock.lockId === lockId)?.renewedFromLockId;
+      if (sourceLockId !== undefined) lockIds.add(sourceLockId);
+    }
+    const pendingMints = await BitcoinFission.pendingMintsForLocks(client, [...lockIds]);
     const pendingMintsByFissionId = new Map<number, IBitcoinPendingMint[]>();
     for (const mint of pendingMints) {
       if (mint.ownerAccount !== this.ownerAccount) continue;
@@ -524,7 +712,11 @@ export class BitcoinFissions {
     for (const fission of this.getRecords()) {
       if (!retainedIds.has(fission.fissionId)) delete this.data.fissionsById[fission.fissionId];
     }
-    for (const record of recordsWithKnownLifecycle) this.updateFissionFromRecord(record);
+    for (const record of recordsWithKnownLifecycle) {
+      const fission = this.data.fissionsById[record.fissionId];
+      if (fission) fission.mergeFinalizedRecord(record);
+      else this.data.fissionsById[record.fissionId] = new BitcoinFission(record);
+    }
     for (const snapshot of current) {
       const fission = this.data.fissionsById[snapshot.fissionId];
       if (fission) fission.applyCurrentSnapshot(snapshot);
@@ -573,7 +765,7 @@ export class BitcoinFissions {
       const fission = this.data.fissionsById[record.fissionId];
       if (!fission) this.data.fissionsById[record.fissionId] = new BitcoinFission(record);
       else if (this.data.activeFissionIds.has(record.fissionId)) fission.enrichHistory(record);
-      else fission.applyStoredRecord(record);
+      else fission.mergeFinalizedRecord(record);
     }
 
     const client = this.blockWatch?.subscriptionClient;
@@ -607,7 +799,7 @@ export class BitcoinFissions {
       return;
     }
 
-    fission.applyStoredRecord(record);
+    fission.mergeFinalizedRecord(record);
   }
 
   private updateFissionsFromCurrent(currentFissions: readonly BitcoinFission[]): void {
@@ -707,6 +899,7 @@ export function createBitcoinLiquids(args: {
   fissions: readonly BitcoinFission[];
   terms?: readonly IBitcoinSecuritizationTerm[];
   securitizationCostsByLiquidId?: ReadonlyMap<number, bigint>;
+  locks?: readonly IBitcoinLockRecord[];
 }): BitcoinLiquid[] {
   const { fissions, terms, securitizationCostsByLiquidId } = args;
   const fissionsByLiquidId = new Map<number, BitcoinFission[]>();
@@ -722,6 +915,7 @@ export function createBitcoinLiquids(args: {
         liquidId,
         fissions: liquidFissions,
         terms,
+        locks: args.locks,
         securitizationCost: securitizationCostsByLiquidId?.get(liquidId),
       }),
     );

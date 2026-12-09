@@ -75,7 +75,7 @@
 
         <details
           v-if="bitcoinSigningRequests.length"
-          :open="bitcoinSigningRequests.some(request => request.mailbox?.verificationError)">
+          :open="bitcoinSigningRequests.some(request => request.verificationError)">
           <summary class="cursor-pointer underline decoration-dotted underline-offset-2">View cosigning requests</summary>
           <div class="mt-3 flex max-h-96 flex-col gap-3 overflow-y-auto">
             <div
@@ -83,15 +83,17 @@
               :key="request.mailbox?.request.releaseId ?? `${request.kind}-${index}`"
               class="rounded-md border border-slate-200 bg-slate-50 px-4 py-3">
               <p>
-                <strong>{{ request.ownerName }}</strong> is returning
+                <strong>{{ request.ownerName }}</strong>
+                <template v-if="request.kind === 'Rollover'"> is renewing </template>
+                <template v-else> is returning </template>
                 <strong>{{ satToBtcNm(request.releaseRequest.destinationSatoshis + request.releaseRequest.bitcoinNetworkFee).format('0,0.[00000000]') }}</strong>{{ ' ' }}
                 <strong>BTC</strong>
-                <span class="text-slate-600">
+                <span v-if="request.kind !== 'Rollover'" class="text-slate-600">
                   ({{ currency.symbol }}{{ microgonToMoneyNm(request.securitizationReleased ?? 0n).format('0,0') }} securitization)
                 </span>
               </p>
-              <p v-if="request.mailbox?.verificationError" role="alert" class="text-argon-error mt-2">
-                <strong>Cannot sign yet:</strong> {{ request.mailbox.verificationError }}
+              <p v-if="request.verificationError" role="alert" class="text-argon-error mt-2">
+                <strong>Cannot sign:</strong> {{ request.verificationError }}
               </p>
             </div>
           </div>

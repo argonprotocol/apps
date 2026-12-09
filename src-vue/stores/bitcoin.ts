@@ -1,4 +1,7 @@
 import * as Vue from 'vue';
+import dayjs from 'dayjs';
+import { useDocumentVisibility, useWindowFocus } from '@vueuse/core';
+import { isTauri } from '@tauri-apps/api/core';
 import type { IBitcoinLockCouponStatus } from '@argonprotocol/apps-router';
 import { BitcoinPrices, BitcoinFees, type Vault } from '@argonprotocol/apps-core';
 
@@ -11,6 +14,7 @@ import { BitcoinLiquidRatchet } from '../lib/txs/BitcoinLiquid.ratchet.ts';
 import { BitcoinOrphanRelease } from '../lib/txs/BitcoinOrphan.release.ts';
 import { BitcoinLockCreate } from '../lib/txs/BitcoinLock.create.ts';
 import { BitcoinLockRelease } from '../lib/txs/BitcoinLock.release.ts';
+import { BitcoinLockRenew } from '../lib/txs/BitcoinLock.renew.ts';
 import { BitcoinLockResecuritize } from '../lib/txs/BitcoinLock.resecuritize.ts';
 import type { TransactionOperations } from '../lib/txs/index.ts';
 import { getDbPromise } from './helpers/dbPromise';
@@ -22,9 +26,160 @@ import { getUpstreamOperatorClient } from './upstreamOperator.ts';
 import { getVaults } from './vaults.ts';
 import { getWalletKeys, getWalletsForArgon } from './wallets.ts';
 import type { WalletKeys } from '../lib/WalletKeys.ts';
+import type { TransactionTracker } from '../lib/TransactionTracker.ts';
+import { getTransactionFailureMessage } from '../lib/TransactionInfo.ts';
+import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
+import type { IBitcoinLockRenewMetadata } from '../lib/txs/BitcoinLock.renew.ts';
+import type { IBitcoinRenewalProgress } from '../wallets/walletOverlayState.ts';
+import type { IBitcoinLockExpiryNotice } from '../lib/Alerts.ts';
+import basicEmitter from '../emitters/basicEmitter.ts';
+import { isAnyOverlayOpen } from '../overlays/helpers/OverlayZIndex.ts';
+import { ensureNotificationPermission, notifyBitcoinLockRenewal } from '../lib/SystemNotifications.ts';
 
 const bitcoinPrices = new BitcoinPrices();
 const bitcoinFees = new BitcoinFees();
+
+export function getBitcoinRenewals(bitcoinLocks: BitcoinLocks, tracker: TransactionTracker): IBitcoinRenewalProgress[] {
+  const renewals = new Map<number, IBitcoinRenewalProgress>();
+  for (const rollover of bitcoinLocks.data.pendingRollovers ?? []) {
+    const lock = bitcoinLocks.getLockById(rollover.lock.lockId);
+    if (!lock || !bitcoinLocks.isLockFunded(lock)) continue;
+    const progress = {
+      progressPct: 33,
+      stepLabel: 'Waiting for cosigner',
+      detail: 'Your renewal request is confirmed on Argon. Your cosigner needs to accept and sign it.',
+      error: '',
+    };
+    if (rollover.acceptance?.request.expectedTransactionId === rollover.request.expectedTransactionId) {
+      progress.progressPct = 66;
+      progress.stepLabel = 'Waiting for Bitcoin confirmation';
+      progress.detail =
+        'Your cosigner accepted the renewal. Waiting for Bitcoin and Argon to confirm the renewed lock.';
+    }
+    renewals.set(rollover.lock.lockId, { lock, progress });
+  }
+
+  const latestAttempts = new Set<number>();
+  for (const info of [...tracker.data.txInfos].sort((left, right) => right.tx.id - left.tx.id)) {
+    if (info.tx.extrinsicType !== ExtrinsicType.BitcoinRequestRenewal) continue;
+    const { lockId } = info.tx.metadataJson as IBitcoinLockRenewMetadata;
+    if (latestAttempts.has(lockId)) continue;
+    latestAttempts.add(lockId);
+    if (getTransactionFailureMessage(info)) continue;
+    if (info.tx.isFinalized && info.isPostProcessed && !info.hasFailedPostProcessing) continue;
+    if (info.tx.isFinalized && renewals.has(lockId) && !info.hasFailedPostProcessing) continue;
+    const lock = bitcoinLocks.getLockById(lockId);
+    if (!lock || !bitcoinLocks.isLockFunded(lock) || lock.ownerAccount !== info.tx.accountAddress) continue;
+    const status = info.getStatus();
+    renewals.set(lockId, {
+      lock,
+      progress: {
+        progressPct: status.progressPct / 3,
+        stepLabel: 'Submitting renewal request',
+        detail: 'Waiting for confirmation on Argon.',
+        error: info.postProcessingError?.message ?? status.error?.message ?? '',
+      },
+    });
+  }
+  return [...renewals.values()];
+}
+
+export function useBitcoinLockRenewalReminder(
+  notices: Readonly<Vue.Ref<IBitcoinLockExpiryNotice[]>>,
+  ready: Readonly<Vue.Ref<boolean>>,
+) {
+  const scope = Vue.getCurrentScope();
+  const config = getConfig();
+  const isFocused = useWindowFocus();
+  const visibility = useDocumentVisibility();
+  const foreground = Vue.computed(() => ready.value && isFocused.value && visibility.value === 'visible');
+  const isOpen = Vue.ref(false);
+  const isSaving = Vue.ref(false);
+  const isNotifying = Vue.ref(false);
+  let shouldCheck = false;
+  let shownDay = '';
+
+  Vue.onMounted(() => {
+    Vue.watch(
+      [foreground, isAnyOverlayOpen, () => notices.value.length, isSaving, isNotifying],
+      async ([isForeground], previous) => {
+        if (!notices.value.length) isOpen.value = false;
+        if (!isForeground) return;
+        if (!previous?.[0]) shouldCheck = true;
+        if (!shouldCheck || isSaving.value || isNotifying.value) return;
+        if (!notices.value.length) {
+          shouldCheck = false;
+          return;
+        }
+        if (isAnyOverlayOpen.value && !isOpen.value) return;
+        shouldCheck = false;
+        const today = dayjs().format('YYYY-MM-DD');
+        if (config.lastBitcoinLockRenewalReminderDay === today) return;
+        if (config.lastBitcoinLockRenewalNotificationDay === today) return;
+
+        if (shownDay !== today) {
+          shownDay = today;
+          isOpen.value = true;
+          void Vue.nextTick()
+            .then(() => ensureNotificationPermission(() => scope?.active === true && isOpen.value && foreground.value))
+            .catch(error => console.warn('[Bitcoin] Unable to request notification permission', error));
+        }
+        isSaving.value = true;
+        try {
+          await config.saveBitcoinLockRenewalReminderDay(today);
+        } catch (error) {
+          console.warn('[Bitcoin] Unable to save the renewal reminder day; retrying on next app opening', error);
+        } finally {
+          isSaving.value = false;
+        }
+      },
+      { immediate: true, flush: 'post' },
+    );
+
+    let attemptedNotificationDay = '';
+    Vue.watch(
+      [foreground, ready, notices],
+      async ([isForeground]) => {
+        if (isForeground) {
+          attemptedNotificationDay = '';
+          return;
+        }
+        if (!ready.value || isNotifying.value || !notices.value.length || !isTauri()) return;
+        const today = dayjs().format('YYYY-MM-DD');
+        if (shownDay === today || config.lastBitcoinLockRenewalReminderDay === today) return;
+        if (config.lastBitcoinLockRenewalNotificationDay === today || attemptedNotificationDay === today) return;
+        attemptedNotificationDay = today;
+        isNotifying.value = true;
+        try {
+          await notifyBitcoinLockRenewal(
+            () => {
+              if (!scope?.active || !ready.value) return;
+              const day = dayjs().format('YYYY-MM-DD');
+              if (shownDay === day) return;
+              // A committed desktop reminder finishes its channel if focus returned during the write.
+              if (foreground.value && config.lastBitcoinLockRenewalNotificationDay !== day) return;
+              return notices.value[0];
+            },
+            getCurrency(),
+            config,
+          );
+        } catch (error) {
+          console.warn('[Bitcoin] Unable to dispatch the renewal notification; retrying on next app opening', error);
+        } finally {
+          isNotifying.value = false;
+        }
+      },
+      { immediate: true, flush: 'post' },
+    );
+  });
+
+  function close(): void {
+    isOpen.value = false;
+  }
+  basicEmitter.on('closeAllOverlays', close);
+  Vue.onScopeDispose(() => basicEmitter.off('closeAllOverlays', close));
+  return Vue.reactive({ isOpen, close });
+}
 
 export function getBitcoinPrices() {
   return bitcoinPrices;
@@ -59,6 +214,7 @@ export function getBitcoinLocks(): BitcoinLocks {
     locks.releases.data = Vue.reactive(locks.releases.data) as BitcoinReleases['data'];
     locks.cooperativeReleases.data = Vue.reactive(locks.cooperativeReleases.data);
     locks.utxoTracking.data = Vue.reactive(locks.utxoTracking.data) as any;
+    locks.fissions = getBitcoinFissions();
   }
   void locks.load().catch(error => {
     console.error('[BitcoinLocks] Unable to load current state', error);
@@ -94,7 +250,7 @@ function connectBitcoinCurrentState(): void {
   if (!locks || !fissions || unsubscribeFissionStateRefresh) return;
 
   unsubscribeFissionStateRefresh = locks.events.on('fissions:changed', change => {
-    return fissions.syncFinalizedBlock(change.block, change.events, change.client);
+    return fissions.syncFinalizedBlock(change.block, change.events, change.client, change.currentClient);
   });
 }
 
@@ -136,6 +292,7 @@ export function getBitcoinTransactionOperations(): TransactionOperations {
       bitcoinOrphanRelease: new BitcoinOrphanRelease(bitcoinLocks, transactionTracker),
       bitcoinLockCreate: new BitcoinLockCreate(bitcoinLocks, transactionTracker, currency, upstreamOperatorClient),
       bitcoinLockRelease: new BitcoinLockRelease(bitcoinLocks, transactionTracker),
+      bitcoinLockRenew: new BitcoinLockRenew(bitcoinFissions, transactionTracker),
       bitcoinLockResecuritize,
     };
   }

@@ -95,9 +95,10 @@ export class EarningsCollect {
         },
       }),
     ]);
+    if (argonResult.status === 'rejected') throw argonResult.reason;
+    await this.myVault.cosignBitcoinRollovers();
     void this.myVault.refreshBitcoinCosigns();
     void cooperativeReleases.refresh({ vaultId: this.myVault.vaultId!, server: this.getServer() });
-    if (argonResult.status === 'rejected') throw argonResult.reason;
     return argonResult.value;
   }
 

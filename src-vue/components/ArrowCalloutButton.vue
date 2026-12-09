@@ -6,7 +6,7 @@
       aria-hidden="true"
     >
       <span
-        class="arrow-callout__point-fill absolute inset-y-[var(--arrow-callout-point-inset)] right-0 left-[var(--arrow-callout-point-inset)] block bg-[var(--arrow-callout-fill)]"
+        class="arrow-callout__point-fill absolute inset-y-[var(--arrow-callout-point-inset)] -right-px left-[var(--arrow-callout-point-inset)] block bg-[var(--arrow-callout-fill)]"
       />
     </span>
     <span
@@ -21,7 +21,7 @@
       aria-hidden="true"
     >
       <span
-        class="arrow-callout__point-fill arrow-callout__point-fill--right absolute inset-y-[var(--arrow-callout-point-inset)] right-[var(--arrow-callout-point-inset)] left-0 block bg-[var(--arrow-callout-fill)]"
+        class="arrow-callout__point-fill arrow-callout__point-fill--right absolute inset-y-[var(--arrow-callout-point-inset)] right-[var(--arrow-callout-point-inset)] -left-px block bg-[var(--arrow-callout-fill)]"
       />
     </span>
 

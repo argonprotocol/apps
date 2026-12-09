@@ -1,6 +1,7 @@
 import type { AddressTxsUtxo } from '@mempool/mempool.js/lib/interfaces/bitcoin/addresses';
 import type { Tx, TxOutspend, TxStatus } from '@mempool/mempool.js/lib/interfaces/bitcoin/transactions';
 import { createDeferred, fetch } from '@argonprotocol/apps-core';
+import { BitcoinNetwork } from '@argonprotocol/bitcoin';
 
 export interface IMempoolTxStatus {
   isConfirmed: boolean;
@@ -20,6 +21,12 @@ export interface IMempoolFeeRates {
   medium: IMempoolFeeRate;
   slow: IMempoolFeeRate;
 }
+
+export const DEFAULT_BITCOIN_FEE_RATES: IMempoolFeeRates = {
+  fast: { feeRate: 10n, estimatedMinutes: 10 },
+  medium: { feeRate: 5n, estimatedMinutes: 30 },
+  slow: { feeRate: 3n, estimatedMinutes: 60 },
+};
 
 interface IMempoolFeeResponse {
   fastestFee: number;
@@ -139,7 +146,10 @@ export default class BitcoinMempool {
     return this.convertBoundaryTxid(mempoolTxid, 'argon');
   }
 
-  public async getFeeRates(): Promise<IMempoolFeeRates> {
+  public async getFeeRates(network: BitcoinNetwork): Promise<IMempoolFeeRates> {
+    if (network === BitcoinNetwork.Regtest) {
+      return DEFAULT_BITCOIN_FEE_RATES;
+    }
     const data = await this.fetchJson<IMempoolFeeResponse>('v1/fees/recommended');
     return {
       fast: { feeRate: BigInt(data.fastestFee), estimatedMinutes: 10 },

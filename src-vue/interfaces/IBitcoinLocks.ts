@@ -1,3 +1,4 @@
+import type { IBitcoinLockRollover } from '@argonprotocol/apps-core';
 import type { IBitcoinLockRecord } from './IBitcoinLockRecord.ts';
 import type { IBitcoinUtxoRecord } from './IBitcoinUtxoRecord.ts';
 
@@ -23,4 +24,11 @@ export interface IBitcoinVaultUnlockStateDetails {
     lock: IBitcoinLockRecord;
     fundingUtxos: IBitcoinUtxoRecord[];
   }>;
+}
+
+/** Frozen Bitcoin transaction evidence retained by its submitted Argon attempt. */
+export interface IBitcoinLockRolloverTransaction
+  extends Pick<IBitcoinLockRollover['request'], 'successorLockId' | 'expectedTransactionId'> {
+  lockId: number;
+  unsignedBitcoinTransaction: string;
 }

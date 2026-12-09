@@ -61,6 +61,7 @@ describe('Bitcoin securitization history', () => {
         }),
       ];
       const blockWatch = {
+        finalizedBlockHeader: historyBlock(201),
         getApi: async (block: { blockNumber: number }) => apiAt(block.blockNumber),
         getHeader: async (height: number) => historyBlock(height),
         getFinalizedApi: async () => apiAt(201),
@@ -88,7 +89,7 @@ describe('Bitcoin securitization history', () => {
         });
         const record = await db.bitcoinLocksTable.finalizePending({ uuid: pending.uuid, lock });
         store.data.locksByLockId[lock.lockId] = record;
-        await recordFinalizedSecuritization(db.bitcoinSecuritizationHistoryTable, {
+        await recordFinalizedSecuritization(db, {
           block: historyBlock(100),
           extrinsicIndex: 1,
           lock,
@@ -124,7 +125,7 @@ describe('Bitcoin securitization history', () => {
           await store.recovery.beginHistoryReplay({ purpose: 'financial-backfill' });
           await store.recovery.recoverBlock(historyBlock(200), events);
           const unit = store.recovery.prepareHistoryReplayUnit(lock.lockId)!;
-          await store.applyRecoveredHistory(unit, 200);
+          await store.applyRecoveredHistory([unit], 200);
           await store.recovery.finishHistoryReplay(new Set());
         }
         expect(await db.bitcoinLocksTable.getByLockId(lock.lockId)).toMatchObject({
@@ -150,7 +151,7 @@ describe('Bitcoin securitization history', () => {
     const db = await createTestDb();
     const lock = createCurrentLock({ ownerAccount, securityFees: 99n, securitizedSatoshis: 50n });
     const table = db.bitcoinSecuritizationHistoryTable;
-    await recordFinalizedSecuritization(table, {
+    await recordFinalizedSecuritization(db, {
       block: historyBlock(100),
       extrinsicIndex: 1,
       lock: { ...lock, securityFees: 10n },
@@ -198,7 +199,7 @@ describe('Bitcoin securitization history', () => {
       }),
     ].map(record => record.event);
     for (let delivery = 0; delivery < 2; delivery += 1) {
-      await recordFinalizedSecuritization(table, {
+      await recordFinalizedSecuritization(db, {
         block: historyBlock(200),
         extrinsicIndex: 2,
         lock,
@@ -263,7 +264,7 @@ describe('Bitcoin securitization history', () => {
       addedNetSecurityFee: 8n,
       securitizedSatoshis: 200n,
     });
-    await store.applyRecoveredHistory(unit, 200);
+    await store.applyRecoveredHistory([unit], 200);
     expect((await table.getPublishedSnapshot(ownerAccount))?.terms[1].cumulativeNetSecurityFee).toBe(18n);
     await store.recovery.finishHistoryReplay(new Set());
 
@@ -283,15 +284,17 @@ describe('Bitcoin securitization history', () => {
       },
     ];
     await store.applyRecoveredHistory(
-      {
-        lock: unit.lock,
-        lockId: lock.lockId,
-        utxos: [],
-        releases: [],
-        fissions: [],
-        hdKeys: [],
-        securitizationTerms: recoveredTerms,
-      },
+      [
+        {
+          lock: unit.lock,
+          lockId: lock.lockId,
+          utxos: [],
+          releases: [],
+          fissions: [],
+          hdKeys: [],
+          securitizationTerms: recoveredTerms,
+        },
+      ],
       150,
     );
     let ordered = (await table.getPublishedSnapshot(ownerAccount))!.terms;
@@ -314,7 +317,7 @@ describe('Bitcoin securitization history', () => {
       }),
     ].map(record => record.event);
     for (let delivery = 0; delivery < 2; delivery += 1) {
-      await recordFinalizedSecuritization(table, {
+      await recordFinalizedSecuritization(db, {
         block: historyBlock(125),
         extrinsicIndex: 2,
         lock,
@@ -368,7 +371,7 @@ describe('Bitcoin securitization history', () => {
       store.data.locksByLockId[current.lockId] = lock;
 
       // The app first observed a resecuritization; recovery has the earlier creation too.
-      await recordFinalizedSecuritization(table, {
+      await recordFinalizedSecuritization(db, {
         block: historyBlock(200),
         extrinsicIndex: 2,
         lock: createCurrentLock({ securityFees: 20n }),
@@ -405,13 +408,13 @@ describe('Bitcoin securitization history', () => {
           }),
         ],
       };
-      await recordFinalizedSecuritization(table, {
+      await recordFinalizedSecuritization(db, {
         block: historyBlock(400),
         extrinsicIndex: 2,
         lock: current,
         origin: 'resecuritized',
       });
-      await store.applyRecoveredHistory(recoveredUnit, 300);
+      await store.applyRecoveredHistory([recoveredUnit], 300);
       const newer = (await table.getPublishedSnapshot(ownerAccount))!;
       expect(newer.asOfBlock).toBe(400);
       expect(newer.terms.map(term => [term.termIndex, term.startTick, term.endTick, term.addedNetSecurityFee])).toEqual(
@@ -424,7 +427,7 @@ describe('Bitcoin securitization history', () => {
       expect((await db.bitcoinLocksTable.getByLockId(current.lockId))?.securitizationTick).toBe(400);
 
       // An incremental replay can be seeded with published terms beyond its recovered block.
-      await store.applyRecoveredHistory({ ...recoveredUnit, securitizationTerms: newer.terms }, 300);
+      await store.applyRecoveredHistory([{ ...recoveredUnit, securitizationTerms: newer.terms }], 300);
       expect((await table.getPublishedSnapshot(ownerAccount))?.terms).toEqual(newer.terms);
     } finally {
       await db.close();
@@ -434,13 +437,13 @@ describe('Bitcoin securitization history', () => {
   it('records finalized Lock terms as they change', async () => {
     const db = await createTestDb();
     const table = db.bitcoinSecuritizationHistoryTable;
-    await recordFinalizedSecuritization(table, {
+    await recordFinalizedSecuritization(db, {
       block: historyBlock(159),
       extrinsicIndex: 2,
       lock: createCurrentLock({ securityFees: 20n, couponFeesPaid: 5n }),
       origin: 'created',
     });
-    await recordFinalizedSecuritization(table, {
+    await recordFinalizedSecuritization(db, {
       block: historyBlock(200),
       extrinsicIndex: 3,
       lock: createCurrentLock({
@@ -472,7 +475,7 @@ describe('Bitcoin securitization history', () => {
       }),
     ]);
 
-    await recordFinalizedSecuritization(table, {
+    await recordFinalizedSecuritization(db, {
       block: historyBlock(200),
       extrinsicIndex: 3,
       lock: createCurrentLock({
@@ -490,7 +493,7 @@ describe('Bitcoin securitization history', () => {
   it('continues reduced securitization after a partial release without reallocating its fee', async () => {
     const db = await createTestDb();
     const table = db.bitcoinSecuritizationHistoryTable;
-    await recordFinalizedSecuritization(table, {
+    await recordFinalizedSecuritization(db, {
       block: historyBlock(159),
       extrinsicIndex: 2,
       lock: createCurrentLock({
@@ -501,7 +504,7 @@ describe('Bitcoin securitization history', () => {
       }),
       origin: 'created',
     });
-    await recordFinalizedSecuritization(table, {
+    await recordFinalizedSecuritization(db, {
       block: historyBlock(220),
       extrinsicIndex: 4,
       lock: createCurrentLock({
@@ -547,13 +550,13 @@ describe('Bitcoin securitization history', () => {
       couponFeesPaid: 5n,
     });
 
-    await recordFinalizedSecuritization(table, {
+    await recordFinalizedSecuritization(db, {
       block: historyBlock(159),
       extrinsicIndex: 2,
       lock,
       origin: 'created',
     });
-    await recordFinalizedSecuritization(table, {
+    await recordFinalizedSecuritization(db, {
       block: historyBlock(220),
       extrinsicIndex: 4,
       lock: createCurrentLock({ ...lock, fundedSatoshis: 10_000n }),

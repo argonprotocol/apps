@@ -1,5 +1,15 @@
 import './helpers/mocks.ts';
-import { expect, it, vi } from 'vitest';
+import { expect, it, vi, onTestFinished } from 'vitest';
+import { nextTick, reactive, ref } from 'vue';
+import { useDocumentVisibility, useWindowFocus } from '@vueuse/core';
+import * as configStore from '../stores/config.ts';
+import { useBitcoinLockRenewalReminder } from '../stores/bitcoin.ts';
+import { reserveOverlayZIndex, releaseOverlayZIndex } from '../overlays/helpers/OverlayZIndex.ts';
+import { createVueTestRenderer } from './helpers/vueRenderer.ts';
+import { createLock } from './helpers/bitcoin.ts';
+import { BitcoinLockStatus } from '../interfaces/IBitcoinLockRecord.ts';
+import type { IBitcoinLockExpiryNotice } from '../lib/Alerts.ts';
+import basicEmitter from '../emitters/basicEmitter.ts';
 import { Config } from '../lib/Config';
 import { AddressBook } from '../lib/AddressBook.ts';
 import { encodeAddress } from '@polkadot/util-crypto';
@@ -957,4 +967,114 @@ it('preserves a wiped remote server connection for reinstallation', async () => 
     await db.close();
     await replacementDb.close();
   }
+});
+
+vi.mock('@vueuse/core', async importOriginal => ({
+  ...(await importOriginal()),
+  useWindowFocus: vi.fn(),
+  useDocumentVisibility: vi.fn(),
+}));
+
+it('reminds on daily app opening, defers dialogs, and persists the displayed day across restarts and write retry', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 11, 7, 23, 55));
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const focused = ref(true);
+  vi.mocked(useWindowFocus).mockReturnValue(focused);
+  vi.mocked(useDocumentVisibility).mockReturnValue(ref<DocumentVisibilityState>('visible'));
+  const db = await createTestDb();
+  onTestFinished(() => db.close());
+  instanceChecks.delete(Config.prototype.constructor);
+  let config = reactive(new Config(Promise.resolve(db)));
+  await config.load();
+  const configAccessor = vi.spyOn(configStore, 'getConfig').mockReturnValue(config);
+  onTestFinished(() => configAccessor.mockRestore());
+  const ready = ref(false);
+  const notice: IBitcoinLockExpiryNotice = {
+    lock: createLock({
+      uuid: 'daily-renewal',
+      utxoId: 7,
+      status: BitcoinLockStatus.LockFunded,
+      createdAt: '2026-01-01',
+    }),
+    actionDueAt: new Date(2026, 11, 24).valueOf(),
+  };
+  const notices = ref<IBitcoinLockExpiryNotice[]>([]);
+  const { root, renderer } = createVueTestRenderer();
+  let reminder!: ReturnType<typeof useBitcoinLockRenewalReminder>;
+  const reminderApp = {
+    setup() {
+      reminder = useBitcoinLockRenewalReminder(notices, ready);
+      return () => null;
+    },
+  };
+  let app = renderer.createApp(reminderApp);
+  onTestFinished(() => app.unmount());
+  let otherDialog = reserveOverlayZIndex();
+  onTestFinished(() => releaseOverlayZIndex(otherDialog));
+  app.mount(root);
+  await nextTick();
+  expect(reminder.isOpen).toBe(false);
+  ready.value = true;
+  await nextTick();
+  expect(reminder.isOpen).toBe(false);
+  notices.value = [notice];
+  releaseOverlayZIndex(otherDialog);
+  await nextTick();
+  expect(reminder.isOpen).toBe(false);
+  otherDialog = reserveOverlayZIndex();
+  focused.value = false;
+  await nextTick();
+  focused.value = true;
+  await nextTick();
+  expect(reminder.isOpen).toBe(false);
+  releaseOverlayZIndex(otherDialog);
+  await vi.waitFor(() => expect(reminder.isOpen).toBe(true));
+  await vi.waitFor(() => expect(config.lastBitcoinLockRenewalReminderDay).toBe('2026-12-07'));
+  basicEmitter.emit('closeAllOverlays');
+  focused.value = false;
+  await nextTick();
+  focused.value = true;
+  await nextTick();
+  expect(reminder.isOpen).toBe(false);
+
+  app.unmount();
+  instanceChecks.delete(Config.prototype.constructor);
+  config = reactive(new Config(Promise.resolve(db)));
+  await config.load();
+  configAccessor.mockReturnValue(config);
+  app = renderer.createApp(reminderApp);
+  app.mount(root);
+  await nextTick();
+  expect(reminder.isOpen).toBe(false);
+  vi.setSystemTime(new Date(2026, 11, 8, 0, 5));
+  await nextTick();
+  expect(reminder.isOpen).toBe(false);
+
+  await db.execute(`CREATE TRIGGER reject_reminder_day BEFORE INSERT ON Config
+    WHEN NEW.key = 'lastBitcoinLockRenewalReminderDay'
+    BEGIN SELECT RAISE(ABORT, 'test reminder write failed'); END`);
+  const saveDay = vi.spyOn(config, 'saveBitcoinLockRenewalReminderDay');
+  focused.value = false;
+  await nextTick();
+  focused.value = true;
+  await vi.waitFor(() => expect(reminder.isOpen).toBe(true));
+  await expect(saveDay.mock.results[0].value).rejects.toThrow('test reminder write failed');
+  expect(config.lastBitcoinLockRenewalReminderDay).toBe('2026-12-07');
+  expect(JSON.parse((await db.configTable.fetchAllAsObject()).lastBitcoinLockRenewalReminderDay!)).toBe('2026-12-07');
+  notices.value = [];
+  await nextTick();
+  expect(reminder.isOpen).toBe(false);
+  notices.value = [notice];
+  await nextTick();
+  expect(reminder.isOpen).toBe(false);
+  await db.execute('DROP TRIGGER reject_reminder_day');
+  focused.value = false;
+  await nextTick();
+  focused.value = true;
+  await vi.waitFor(() => expect(config.lastBitcoinLockRenewalReminderDay).toBe('2026-12-08'));
+  expect(reminder.isOpen).toBe(false);
+  expect(JSON.parse((await db.configTable.fetchAllAsObject()).lastBitcoinLockRenewalReminderDay!)).toBe('2026-12-08');
 });

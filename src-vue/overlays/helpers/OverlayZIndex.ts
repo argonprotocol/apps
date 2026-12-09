@@ -4,6 +4,7 @@ const OVERLAY_BACKDROP_Z_INDEX = 1000;
 const OVERLAY_Z_INDEX_STEP = 6;
 const ROOT_FLOATING_Z_INDEX = OVERLAY_BACKDROP_Z_INDEX - OVERLAY_Z_INDEX_STEP;
 const openOverlayZIndexes = Vue.reactive(new Set<number>());
+export const isAnyOverlayOpen = Vue.computed(() => openOverlayZIndexes.size > 0);
 const overlayContentZIndexKey = Symbol('overlay-content-z-index') as Vue.InjectionKey<
   Vue.Ref<number> | Vue.ComputedRef<number>
 >;

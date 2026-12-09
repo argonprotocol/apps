@@ -25,6 +25,7 @@ import BigNumber from 'bignumber.js';
 import { BitcoinNetwork } from '@argonprotocol/bitcoin';
 import { BitcoinCooperativeReleases } from '../../src-vue/lib/BitcoinCooperativeReleases.ts';
 import { VaultCollectBuilder } from '../../src-vue/lib/VaultCollectBuilder.ts';
+import { MyVault } from '../../src-vue/lib/MyVault.ts';
 import { BitcoinFissions } from '../../src-vue/lib/BitcoinFissions.ts';
 import { createPinia, setActivePinia } from 'pinia';
 import { fn, mocked } from 'storybook/test';
@@ -274,6 +275,7 @@ export function setupAppScenario({
     },
     pendingCollectRevenue: 0n,
     pendingCosignLocksById: new Map(),
+    pendingRollovers: [],
     pendingOrphanCosignCount: 0,
     pendingOrphanCosignRequests: [],
     isRefreshingBitcoinCosigns: false,
@@ -307,6 +309,7 @@ export function setupAppScenario({
     data: Vue.reactive({
       readiness: 'ready' as const,
       pendingLocks: [],
+      pendingRollovers: [],
       locksByLockId: {},
       oracleBitcoinBlockHeight: 0,
       bitcoinNetwork: BitcoinNetwork.Bitcoin,
@@ -314,6 +317,7 @@ export function setupAppScenario({
       isReconciliationPending: false,
     }),
     getAllLocks: fn(() => []),
+    isCurrentLockStateUnavailable: fn(() => false),
     getLockById: fn(() => undefined),
     findMissingDeposits: fn(async () => undefined),
     load: fn(async () => undefined),
@@ -666,6 +670,8 @@ export function setupAppScenario({
   });
   mocked(getMyVault, { partial: true }).mockReturnValue({
     data: reactiveMyVaultData,
+    walletKeys: getWalletKeys(),
+    cosignBitcoinRollovers: fn(async () => undefined),
     get vaults() {
       return getVaults();
     },

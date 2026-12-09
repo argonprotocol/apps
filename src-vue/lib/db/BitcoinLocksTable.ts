@@ -84,6 +84,13 @@ export class BitcoinLocksTable extends BaseTable {
     return rawRecords[0].lockId;
   }
 
+  public async updateRenewal(record: IBitcoinLockRecord): Promise<void> {
+    await this.db.execute(
+      'UPDATE BitcoinLocks SET renewedFromLockId = ?, renewedAtArgonBlock = ? WHERE uuid = ?',
+      toSqlParams([record.renewedFromLockId, record.renewedAtArgonBlock, record.uuid]),
+    );
+  }
+
   public async insertPending(
     lock: Pick<
       IBitcoinLockRecord,
@@ -237,6 +244,7 @@ export class BitcoinLocksTable extends BaseTable {
         fundHoldExtensionsByBitcoinExpirationHeight = ?, createdAtArgonBlock = ?,
         removalBlockNumber = ?, removalBlockHash = ?, removalBlockTime = ?, removalExtrinsicIndex = ?,
         removalReason = ?, btcPriceAtRemovalMicrogons = ?,
+        renewedFromLockId = COALESCE(renewedFromLockId, ?), renewedAtArgonBlock = COALESCE(renewedAtArgonBlock, ?),
         createdAt = COALESCE(?, createdAt), updatedAt = CURRENT_TIMESTAMP
        WHERE uuid = ? RETURNING *`,
       toSqlParams([
@@ -265,6 +273,8 @@ export class BitcoinLocksTable extends BaseTable {
         lock.removalExtrinsicIndex,
         lock.removalReason,
         lock.btcPriceAtRemovalMicrogons,
+        lock.renewedFromLockId,
+        lock.renewedAtArgonBlock,
         createdAt,
         lock.uuid,
       ]),

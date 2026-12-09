@@ -16,7 +16,6 @@ import {
 } from '../interfaces/IBitcoinUtxoRecord.ts';
 import { createLock, createStore } from './helpers/bitcoin.ts';
 import {
-  closeWalletView,
   getBitcoinDepositAttention,
   getInitialAddWalletOverlayState,
   getInitialWalletOverlayState,
@@ -83,20 +82,15 @@ describe('wallet overlay state', () => {
     });
   });
 
-  it('returns a directly opened Add Ethereum view to the main panel', () => {
+  it('opens Add Ethereum directly', () => {
     const state = getInitialAddWalletOverlayState('choice');
     expect(state).toEqual({
       centerView: { type: 'addEthereum', initialStep: 'choice' },
       showBack: false,
     });
-    expect(closeWalletView(state)).toEqual({
-      centerView: { type: 'main' },
-      activeConnector: undefined,
-      showBack: false,
-    });
   });
 
-  it('returns an in-overlay Add Ethereum view to the main panel', () => {
+  it('opens Add Ethereum within the overlay', () => {
     const state = getInitialWalletOverlayState(bitcoinWallet);
 
     expect(showAddWalletInOverlay(state, 'external')).toEqual({
@@ -104,29 +98,7 @@ describe('wallet overlay state', () => {
       activeConnector: undefined,
       showBack: false,
     });
-    expect(closeWalletView(showAddWalletInOverlay(state, 'external'))).toEqual({
-      centerView: { type: 'main' },
-      activeConnector: undefined,
-      showBack: false,
-    });
   });
-
-  it('closes the overlay from the main panel', () => {
-    expect(closeWalletView(getInitialWalletOverlayState())).toBeUndefined();
-  });
-
-  it.each(['send', 'receive', 'privateKey'] as const)(
-    'returns the %s panel to main while preserving the active connector',
-    view => {
-      const state = showWalletView(getInitialWalletOverlayState(bitcoinWallet), view, bitcoinWallet);
-
-      expect(closeWalletView(state)).toEqual({
-        centerView: { type: 'main' },
-        activeConnector: bitcoinWallet,
-        showBack: false,
-      });
-    },
-  );
 
   it('returns to main and targets the newly added Ethereum connector', () => {
     const addState = showAddWalletInOverlay(getInitialWalletOverlayState(), 'external');
@@ -176,7 +148,7 @@ describe('wallet overlay state', () => {
       activeConnector: undefined,
       showBack: true,
     });
-    expect(closeWalletView(state)).toEqual({
+    expect(showWalletView(state, 'main', state.activeConnector)).toEqual({
       centerView: { type: 'main' },
       activeConnector: undefined,
       showBack: false,
@@ -232,12 +204,11 @@ describe('wallet overlay state', () => {
       { type: 'unattachedBitcoin', recordId: newer.id },
       undefined,
     );
-    expect(closeWalletView(detail)?.centerView).toEqual({ type: 'main' });
     expect(showWalletView(detail, 'main', undefined).centerView).toEqual({ type: 'main' });
 
     const list = showWalletView(detail, 'unattachedBitcoinList', undefined);
     expect(list.centerView).toEqual({ type: 'unattachedBitcoinList' });
-    expect(closeWalletView(list)?.centerView).toEqual({ type: 'main' });
+    expect(showWalletView(list, 'main', undefined).centerView).toEqual({ type: 'main' });
 
     const history = computed(() => wallet.getUnattachedDeposits({ includeReturned: true }));
     expect(history.value.map(record => record.id)).toEqual([202, 201]);

@@ -187,14 +187,16 @@ describe('BitcoinUtxoTracking', () => {
     restarted.data.locksByLockId[1] = lock;
     restarted.utxoTracking.load(await db.bitcoinUtxosTable.fetchAll());
     await restarted.applyRecoveredHistory(
-      {
-        lockId: 1,
-        utxos: [{ ...deposit, status: BitcoinUtxoStatus.SeenOnMempool }],
-        releases: [],
-        fissions: [],
-        hdKeys: [],
-        securitizationTerms: [],
-      },
+      [
+        {
+          lockId: 1,
+          utxos: [{ ...deposit, status: BitcoinUtxoStatus.SeenOnMempool }],
+          releases: [],
+          fissions: [],
+          hdKeys: [],
+          securitizationTerms: [],
+        },
+      ],
       1,
     );
     expect(restarted.utxoTracking.getUtxoRecordById(deposit.id)?.status).toBe('Unattached');
@@ -411,21 +413,23 @@ describe('BitcoinUtxoTracking', () => {
     expect(receipt.value.map(record => record.satoshis)).toEqual([5_000_000n]);
     const recoveredDeposit = { ...deposit };
     await restarted.applyRecoveredHistory(
-      { lockId: 1, utxos: [recoveredDeposit], releases: [], fissions: [], hdKeys: [], securitizationTerms: [] },
+      [{ lockId: 1, utxos: [recoveredDeposit], releases: [], fissions: [], hdKeys: [], securitizationTerms: [] }],
       1,
     );
     expect(receipt.value.map(record => record.satoshis)).toEqual([5_000_000n]);
 
     const historicalTxid = 'd'.repeat(64);
     await restarted.applyRecoveredHistory(
-      {
-        lockId: 1,
-        utxos: [{ ...recoveredDeposit, id: 999, txid: historicalTxid }],
-        releases: [],
-        fissions: [],
-        hdKeys: [],
-        securitizationTerms: [],
-      },
+      [
+        {
+          lockId: 1,
+          utxos: [{ ...recoveredDeposit, id: 999, txid: historicalTxid }],
+          releases: [],
+          fissions: [],
+          hdKeys: [],
+          securitizationTerms: [],
+        },
+      ],
       1,
     );
     expect((await db.bitcoinUtxosTable.getByLockOutpoint(1, historicalTxid, 0))?.isDepositAcknowledged).toBe(true);
@@ -443,7 +447,7 @@ describe('BitcoinUtxoTracking', () => {
     expect(receipt.value).toEqual([]);
 
     await restarted.applyRecoveredHistory(
-      { lockId: 1, utxos: [recoveredDeposit], releases: [], fissions: [], hdKeys: [], securitizationTerms: [] },
+      [{ lockId: 1, utxos: [recoveredDeposit], releases: [], fissions: [], hdKeys: [], securitizationTerms: [] }],
       1,
     );
     await restarted.utxoTracking.syncFundingUtxos(restoredLock, acceptedLock);
@@ -544,14 +548,16 @@ describe('BitcoinUtxoTracking', () => {
     restarted.data.locksByLockId[lock.lockId!] = lock;
     restarted.utxoTracking.load(await db.bitcoinUtxosTable.fetchAll());
     await restarted.applyRecoveredHistory(
-      {
-        lockId: lock.lockId!,
-        utxos: [historicalObservation],
-        releases: [],
-        fissions: [],
-        hdKeys: [],
-        securitizationTerms: [],
-      },
+      [
+        {
+          lockId: lock.lockId!,
+          utxos: [historicalObservation],
+          releases: [],
+          fissions: [],
+          hdKeys: [],
+          securitizationTerms: [],
+        },
+      ],
       1,
     );
     minimumSatoshis.mockResolvedValue(500n);
@@ -651,14 +657,16 @@ describe('BitcoinUtxoTracking', () => {
     restarted.utxoTracking.load(await db.bitcoinUtxosTable.fetchAll());
     await restarted.releases.load();
     await restarted.applyRecoveredHistory(
-      {
-        lockId: lock.lockId!,
-        utxos: [historicalOrphan],
-        releases: [],
-        fissions: [],
-        hdKeys: [],
-        securitizationTerms: [],
-      },
+      [
+        {
+          lockId: lock.lockId!,
+          utxos: [historicalOrphan],
+          releases: [],
+          fissions: [],
+          hdKeys: [],
+          securitizationTerms: [],
+        },
+      ],
       1,
     );
     const restartedWallet = new WalletForBitcoin(
@@ -885,11 +893,11 @@ describe('BitcoinUtxoTracking', () => {
     const currentClient = vi.spyOn(mainchain, 'getMainchainClient').mockResolvedValue(client);
     try {
       entries.mockRejectedValueOnce(new Error('Current orphan snapshot unavailable'));
-      await expect(store.applyRecoveredHistory(unit, 110)).rejects.toThrow('Current orphan snapshot unavailable');
+      await expect(store.applyRecoveredHistory([unit], 110)).rejects.toThrow('Current orphan snapshot unavailable');
       expect(await db.bitcoinUtxosTable.fetchAll()).toEqual([]);
       expect(wallet.getUnattachedDeposits()).toEqual([]);
 
-      await store.applyRecoveredHistory(unit, 110);
+      await store.applyRecoveredHistory([unit], 110);
       expect(await db.bitcoinUtxosTable.fetchAll()).toEqual([
         expect.objectContaining({ status: BitcoinUtxoStatus.Orphaned, isOnArgonChain: false }),
       ]);

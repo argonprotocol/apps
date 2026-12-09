@@ -50,6 +50,7 @@
 </template>
 
 <script setup lang="ts">
+import { DEFAULT_BITCOIN_FEE_RATES } from '../../lib/BitcoinMempool.ts';
 import * as Vue from 'vue';
 import { bigIntMax, UnitOfMeasurement } from '@argonprotocol/apps-core';
 
@@ -78,7 +79,7 @@ const { microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
 const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
 
 const destinationAddress = Vue.ref('');
-const feeRatePerSatVb = Vue.ref(5n);
+const feeRatePerSatVb = Vue.ref(DEFAULT_BITCOIN_FEE_RATES.medium.feeRate);
 const isSubmitting = Vue.ref(false);
 const requestError = Vue.ref('');
 const argonFeeQuote = Vue.ref<{ canAfford: boolean; availableBalance: bigint; txFee: bigint; bitcoinFee: bigint }>();

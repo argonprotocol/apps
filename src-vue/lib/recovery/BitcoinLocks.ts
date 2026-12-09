@@ -39,6 +39,7 @@ import {
   type IHistoricalBitcoinLiquidClose,
   type IHistoricalBitcoinLockRecord,
 } from './BitcoinLockReplay.ts';
+import { bitcoinGuaranteeLockAt, reconcileSecuritizationTerms } from '../BitcoinSecuritizationTerms.ts';
 import { assignIfUnset } from '../Utils.ts';
 import {
   getHistoricalBitcoinFundingUtxos,
@@ -380,7 +381,7 @@ export class BitcoinLockRecovery {
     }
 
     return {
-      records: preparedRecords,
+      records: records.filter(lock => replay.lockIdByHistoricalUtxoId.has(lock.utxoId)),
       unitLockIds: new Set([
         ...replay.dirtyLockIds,
         ...replay.utxos.records.map(utxo => utxo.lockId),
@@ -525,6 +526,79 @@ export class BitcoinLockRecovery {
         event.section === 'bitcoinLocks' ? bitcoinRecoveryEventPolicies[event.method] : undefined;
       const isUnknownBitcoinLockEvent = event.section === 'bitcoinLocks' && !bitcoinLockPolicy;
       if (bitcoinLockPolicy === 'ignore' || bitcoinLockPolicy === 'preserve') continue;
+
+      if (event.section === 'bitcoinLocks' && event.method === 'BitcoinLockRolledOver') {
+        const { lockId, successorLockId, utxoRef } = event.data;
+        replay.currentHistoricalUtxoId = lockId;
+        const parent = await this.blockWatch.getApi({
+          blockNumber: block.blockNumber - 1,
+          blockHash: block.parentHash,
+        });
+        const sourceBefore = await getHistoricalBitcoinLock(parent, lockId);
+        if (!sourceBefore || sourceBefore.ownerAccount !== this.walletKeys.defaultArgonAddress) continue;
+        let source = this.getRecoveryLock(lockId);
+        if (!source)
+          source = await this.recoverLock({
+            lock: sourceBefore,
+            createdAtArgonBlockHeight: sourceBefore.createdAtArgonBlock,
+          });
+        let successor = await getHistoricalBitcoinLock(api, successorLockId);
+        let funding = await getHistoricalBitcoinFundingUtxos(api, successorLockId, successor?.fundedSatoshis ?? 0n);
+        if (!successor) {
+          const receive = await getHistoricalBitcoinLock(parent, successorLockId);
+          const settlement = await parent.query.bitcoinLocks.pendingLockRolloverSettlements(lockId);
+          if (!receive || !settlement)
+            throw new Error(`Bitcoin lock ${successorLockId} settlement history is unavailable.`);
+          const guarantee = sourceBefore.cosignerGuarantee;
+          if (!guarantee) throw new Error(`Bitcoin lock ${lockId} guarantee history is unavailable.`);
+          const securitizedSatoshis = bigIntMin(
+            settlement.satoshis - (sourceBefore.fissionedSatoshis ?? 0n),
+            guarantee.basis.satoshis,
+          );
+          let securitizationCoverageMicrogons = 0n;
+          if (guarantee.basis.satoshis > 0n)
+            securitizationCoverageMicrogons =
+              (guarantee.guaranteedMicrogons * securitizedSatoshis) / guarantee.basis.satoshis;
+          successor = {
+            ...sourceBefore,
+            ...toBitcoinLockScriptDetails(toBitcoinLockDetails(receive)),
+            utxoId: successorLockId,
+            createdAtArgonBlock: receive.createdAtArgonBlock,
+            fundedSatoshis: settlement.satoshis,
+            securitizedSatoshis,
+            securitizationCoverageMicrogons,
+          };
+          funding = [{ utxoRef: { txid: utxoRef.txid, vout: utxoRef.outputIndex }, satoshis: settlement.satoshis }];
+        }
+        const renewed = await this.recoverLock({
+          lock: successor,
+          createdAtArgonBlockHeight: successor.createdAtArgonBlock,
+          renewedFromLockId: lockId,
+          renewedAtArgonBlock: block.blockNumber,
+        });
+        await this.syncRecoveredFundingUtxos(renewed, funding);
+        const consumed = await getHistoricalBitcoinFundingUtxos(parent, lockId, sourceBefore.fundedSatoshis);
+        for (const input of consumed) {
+          const record = await this.upsertRecoveredUtxo(source, {
+            txid: input.utxoRef.txid,
+            vout: input.utxoRef.vout,
+            satoshis: input.satoshis,
+          });
+          record.status = BitcoinUtxoStatus.FundingUtxo;
+          record.spendStatus = BitcoinUtxoSpendStatus.Spent;
+          record.isDepositAcknowledged = true;
+        }
+        const after = await getHistoricalBitcoinLock(api, lockId);
+        if (after) this.applyHistoricalLockSnapshot(source, after);
+        source.fissionedSatoshis = after?.fissionedSatoshis ?? 0n;
+        await this.syncRecoveredFundingUtxos(
+          source,
+          await getHistoricalBitcoinFundingUtxos(api, lockId, after?.fundedSatoshis ?? 0n),
+        );
+        this.applyRecoveredRecord(source);
+        this.applyRecoveredRecord(renewed);
+        continue;
+      }
 
       const utxoId = this.readUtxoId(event);
       if (isBitcoinMint && utxoId === undefined) {
@@ -1094,6 +1168,10 @@ export class BitcoinLockRecovery {
 
         const recovered = this.createDetachedRecord(record);
         const phase = eventRecords[eventIndex].phase;
+        if (bitcoinWasReleased) {
+          for (const input of this.getRecoveredFundingUtxos(recovered))
+            input.spendStatus = BitcoinUtxoSpendStatus.Spent;
+        }
         if (bitcoinWasReleased && release) {
           Object.assign(release, {
             status: BitcoinReleaseStatus.Complete,
@@ -1194,47 +1272,58 @@ export class BitcoinLockRecovery {
     createdAtArgonBlockHeight: number;
     finalFee?: bigint;
     lockQueueOwnerUuid?: string;
+    renewedFromLockId?: IBitcoinLockRecord['renewedFromLockId'];
+    renewedAtArgonBlock?: IBitcoinLockRecord['renewedAtArgonBlock'];
   }): Promise<IHistoricalBitcoinLockRecord> {
-    const lockDetails = toBitcoinLockDetails(args.lock);
-    const lockId = this.resolveHistoricalLockId(args.lock);
+    const { lock, createdAtArgonBlockHeight, finalFee, lockQueueOwnerUuid, renewedFromLockId, renewedAtArgonBlock } =
+      args;
+    const lockDetails = toBitcoinLockDetails(lock);
+    const lockId = this.resolveHistoricalLockId(lock);
     const liveRecord = this.locksByLockId[lockId];
     if (this.historyReplay && liveRecord) {
-      await this.prepareHistoryRecoveryLock(liveRecord, args.lockQueueOwnerUuid);
+      await this.prepareHistoryRecoveryLock(liveRecord, lockQueueOwnerUuid);
     }
 
     const table = await this.getTable();
     const existing = await table.getByLockId(lockId);
     if (existing) {
-      const recovered = this.createDetachedRecord(this.getRecoveryLock(args.lock.utxoId) ?? existing);
-      if (!this.hasCompleteRatchetEconomics(recovered, args.lock.liquidityPromised, args.lock.lockedTargetPrice)) {
+      const recovered = this.createDetachedRecord(this.getRecoveryLock(lock.utxoId) ?? existing);
+      if (!this.hasCompleteRatchetEconomics(recovered, lock.liquidityPromised, lock.lockedTargetPrice)) {
         const recoveredTransactionFees = recovered.ratchets.every(ratchet => ratchet.txFee !== undefined)
           ? recovered.ratchets.reduce((total, ratchet) => total + (ratchet.txFee ?? 0n), 0n)
           : undefined;
-        const knownTransactionFees =
-          args.finalFee === undefined
-            ? recoveredTransactionFees
-            : recoveredTransactionFees === undefined
-              ? args.finalFee
-              : bigIntMax(args.finalFee, recoveredTransactionFees);
+        let knownTransactionFees = recoveredTransactionFees;
+        if (finalFee !== undefined) {
+          knownTransactionFees = finalFee;
+          if (recoveredTransactionFees !== undefined)
+            knownTransactionFees = bigIntMax(finalFee, recoveredTransactionFees);
+        }
         const knownSecurityFees = recovered.ratchets.reduce((total, ratchet) => total + ratchet.securityFee, 0n);
-        recovered.satoshis = args.lock.fundedSatoshis || args.lock.securitizedSatoshis;
-        recovered.liquidityPromised = args.lock.liquidityPromised;
-        recovered.lockedTargetPrice = args.lock.lockedTargetPrice;
-        this.applyHistoricalLockSnapshot(recovered, args.lock);
+        recovered.satoshis = lock.fundedSatoshis || lock.securitizedSatoshis;
+        recovered.liquidityPromised = lock.liquidityPromised;
+        recovered.lockedTargetPrice = lock.lockedTargetPrice;
+        this.applyHistoricalLockSnapshot(recovered, lock);
         // This chain snapshot restores current actions; event replay can replace it with full ratchet history.
         recovered.ratchets = [
           {
-            mintAmount: args.lock.liquidityPromised,
-            mintPending: args.lock.liquidityPromised,
-            liquidityPromised: args.lock.liquidityPromised,
-            lockedTargetPrice: args.lock.lockedTargetPrice,
-            securityFee: bigIntMax(args.lock.securityFees, knownSecurityFees),
+            mintAmount: lock.liquidityPromised,
+            mintPending: lock.liquidityPromised,
+            liquidityPromised: lock.liquidityPromised,
+            lockedTargetPrice: lock.lockedTargetPrice,
+            securityFee: bigIntMax(lock.securityFees, knownSecurityFees),
             txFee: knownTransactionFees,
             burned: 0n,
-            blockHeight: args.lock.createdAtArgonBlock || args.createdAtArgonBlockHeight,
-            oracleBitcoinBlockHeight: args.lock.createdAtHeight,
+            blockHeight: lock.createdAtArgonBlock || createdAtArgonBlockHeight,
+            oracleBitcoinBlockHeight: lock.createdAtHeight,
           },
         ];
+        await this.saveRecoveredHistory(table, recovered);
+        this.applyRecoveredRecord(recovered);
+      }
+      if (renewedFromLockId != null) {
+        recovered.renewedFromLockId ??= renewedFromLockId;
+        recovered.renewedAtArgonBlock ??= renewedAtArgonBlock;
+        recovered.ratchets = [];
         await this.saveRecoveredHistory(table, recovered);
         this.applyRecoveredRecord(recovered);
       }
@@ -1243,10 +1332,10 @@ export class BitcoinLockRecovery {
 
     let derivedPubkey: Awaited<ReturnType<typeof deriveBitcoinLockHdKey>> | undefined;
     if (this.walletKeys.canSign) {
-      derivedPubkey = await this.findDerivedPubkeyForOwner(args.lock.vaultId, args.lock.ownerPubkey);
-      if (!derivedPubkey) throw new Error(`Unable to recover the HD path for Bitcoin lock ${args.lock.utxoId}`);
+      derivedPubkey = await this.findDerivedPubkeyForOwner(lock.vaultId, lock.ownerPubkey);
+      if (!derivedPubkey) throw new Error(`Unable to recover the HD path for Bitcoin lock ${lock.utxoId}`);
       if (this.historyReplay) {
-        const scopeKey = args.lock.vaultId.toString();
+        const scopeKey = lock.vaultId.toString();
         this.historyReplay.hdKeys.set(`${scopeKey}:${derivedPubkey.hdIndex}`, {
           keyRole: 'bitcoinLock',
           scopeKey,
@@ -1256,21 +1345,20 @@ export class BitcoinLockRecovery {
           publicKeyHex: u8aToHex(derivedPubkey.ownerBitcoinPubkey),
         });
       } else {
-        await this.trackDerivedBitcoinLockKey(args.lock.vaultId, derivedPubkey);
+        await this.trackDerivedBitcoinLockKey(lock.vaultId, derivedPubkey);
       }
     }
 
-    let record: IBitcoinLockRecord | IHistoricalBitcoinLockRecord | undefined = derivedPubkey
-      ? await table.findPendingByHdPath(derivedPubkey.hdPath)
-      : undefined;
+    let record: IBitcoinLockRecord | IHistoricalBitcoinLockRecord | undefined =
+      derivedPubkey && renewedFromLockId == null ? await table.findPendingByHdPath(derivedPubkey.hdPath) : undefined;
     let recoveredUuid = record?.uuid;
-    if (!recoveredUuid && derivedPubkey) {
+    if (!recoveredUuid && derivedPubkey && renewedFromLockId == null) {
       const db = await this.dbPromise;
       const transaction = (await db.transactionsTable.fetchAll()).find(candidate => {
         if (candidate.extrinsicType !== ExtrinsicType.BitcoinRequestLock) return false;
 
         const metadata = candidate.metadataJson as Partial<IBitcoinRequestLockMetadata> | undefined;
-        return metadata?.bitcoin?.hdPath === derivedPubkey.hdPath && metadata.bitcoin.vaultId === args.lock.vaultId;
+        return metadata?.bitcoin?.hdPath === derivedPubkey.hdPath && metadata.bitcoin.vaultId === lock.vaultId;
       });
       const metadata = transaction?.metadataJson as Partial<IBitcoinRequestLockMetadata> | undefined;
       recoveredUuid = metadata?.bitcoin?.uuid;
@@ -1280,8 +1368,8 @@ export class BitcoinLockRecovery {
     if (!record && !this.historyReplay) {
       record = await this.insertPending({
         uuid: recoveredUuid,
-        vaultId: args.lock.vaultId,
-        securitizedSatoshis: args.lock.securitizedSatoshis,
+        vaultId: lock.vaultId,
+        securitizedSatoshis: lock.securitizedSatoshis,
         hdPath: derivedPubkey?.hdPath ?? '',
       });
     }
@@ -1292,51 +1380,54 @@ export class BitcoinLockRecovery {
         ? this.createDetachedRecord(record)
         : {
             uuid: record?.uuid ?? recoveredUuid,
-            utxoId: args.lock.utxoId,
+            utxoId: lock.utxoId,
             status: record?.status ?? BitcoinLockStatus.LockIsProcessingOnArgon,
-            securitizedSatoshis: args.lock.securitizedSatoshis,
-            fundedSatoshis: args.lock.fundedSatoshis,
+            securitizedSatoshis: lock.securitizedSatoshis,
+            fundedSatoshis: lock.fundedSatoshis,
             fundingUtxoIds: record?.fundingUtxoIds ?? [],
             activeReleaseId: record?.activeReleaseId,
-            ownerAccount: args.lock.ownerAccount,
-            securitizationRatio: args.lock.securitizationRatio,
-            securityFees: args.lock.securityFees,
-            couponFeesPaid: args.lock.couponFeesPaid,
+            ownerAccount: lock.ownerAccount,
+            securitizationRatio: lock.securitizationRatio,
+            securityFees: lock.securityFees,
+            couponFeesPaid: lock.couponFeesPaid,
             scriptDetails: toBitcoinLockScriptDetails(lockDetails),
-            securitizationHoldExpirationBitcoinHeight: args.lock.securitizationHoldExpirationBitcoinHeight,
-            isFlexible: args.lock.isFlexible,
-            fundHoldExtensionsByBitcoinExpirationHeight: args.lock.fundHoldExtensionsByBitcoinExpirationHeight,
-            createdAtArgonBlock: args.lock.createdAtArgonBlock,
-            satoshis: args.lock.securitizedSatoshis,
+            securitizationHoldExpirationBitcoinHeight: lock.securitizationHoldExpirationBitcoinHeight,
+            isFlexible: lock.isFlexible,
+            fundHoldExtensionsByBitcoinExpirationHeight: lock.fundHoldExtensionsByBitcoinExpirationHeight,
+            createdAtArgonBlock: lock.createdAtArgonBlock,
+            satoshis: lock.securitizedSatoshis,
             liquidityPromised: 0n,
             lockedTargetPrice: 0n,
             ratchets: [],
             cosignVersion: record?.cosignVersion ?? 'v1',
             network: record?.network ?? this.getBitcoinNetwork(),
             hdPath: record?.hdPath ?? derivedPubkey?.hdPath ?? '',
-            vaultId: args.lock.vaultId,
+            vaultId: lock.vaultId,
             createdAt: record?.createdAt ?? now,
             updatedAt: record?.updatedAt ?? now,
           };
     if (historicalRecord.status === BitcoinLockStatus.LockIsProcessingOnArgon) {
       historicalRecord.status = BitcoinLockStatus.LockPendingFunding;
-      historicalRecord.utxoId = args.lock.utxoId;
-      historicalRecord.liquidityPromised = args.lock.liquidityPromised;
-      historicalRecord.lockedTargetPrice = args.lock.lockedTargetPrice;
-      this.applyHistoricalLockSnapshot(historicalRecord, args.lock);
+      historicalRecord.utxoId = lock.utxoId;
+      historicalRecord.liquidityPromised = lock.liquidityPromised;
+      historicalRecord.lockedTargetPrice = lock.lockedTargetPrice;
+      this.applyHistoricalLockSnapshot(historicalRecord, lock);
       historicalRecord.ratchets = [
         {
-          mintAmount: args.lock.liquidityPromised,
-          mintPending: args.lock.liquidityPromised,
-          lockedTargetPrice: args.lock.lockedTargetPrice,
-          blockHeight: args.createdAtArgonBlockHeight,
+          mintAmount: lock.liquidityPromised,
+          mintPending: lock.liquidityPromised,
+          lockedTargetPrice: lock.lockedTargetPrice,
+          blockHeight: createdAtArgonBlockHeight,
           burned: 0n,
           securityFee: lockDetails.securityFees,
-          txFee: args.finalFee,
+          txFee: finalFee,
           oracleBitcoinBlockHeight: lockDetails.createdAtHeight,
         },
       ];
     }
+    historicalRecord.renewedFromLockId ??= renewedFromLockId;
+    historicalRecord.renewedAtArgonBlock ??= renewedAtArgonBlock;
+    if (renewedFromLockId != null) historicalRecord.ratchets = [];
     await this.saveRecoveredHistory(table, historicalRecord);
     const recovered = this.createDetachedRecord(historicalRecord);
     this.applyRecoveredRecord(recovered);
@@ -1359,7 +1450,7 @@ export class BitcoinLockRecovery {
   public async findMissingActiveLockIds(api: ArgonQueryClient): Promise<number[]> {
     const utxoIds = await this.findActiveLockIds(api);
     if (api.runtimeVersion.specVersion.toNumber() >= 159) {
-      return utxoIds.filter(utxoId => !this.locksByLockId[utxoId]);
+      return utxoIds.filter(utxoId => !this.getRecoveryLock(utxoId));
     }
 
     const missing: number[] = [];
@@ -2042,7 +2133,24 @@ export class BitcoinLockRecovery {
     const existing = terms.find(
       term => term.startBlockHash === block.blockHash && term.startExtrinsicIndex === extrinsicIndex,
     );
-    const previous = existing ? terms[terms.indexOf(existing) - 1] : terms.at(-1);
+    const lineage = Object.entries(replay.locksByLockId).map(([lockId, record]) => ({
+      lockId: Number(lockId),
+      renewedFromLockId: record.renewedFromLockId,
+      renewedAtArgonBlock: record.renewedAtArgonBlock,
+    }));
+    const allTerms = [...replay.securitizationTermsByLockId.values()]
+      .flat()
+      .toSorted(
+        (a, b) =>
+          a.startBlockNumber - b.startBlockNumber || (a.startExtrinsicIndex ?? -1) - (b.startExtrinsicIndex ?? -1),
+      );
+    const previous = allTerms.findLast(
+      term =>
+        term !== existing &&
+        bitcoinGuaranteeLockAt(term, { blockNumber: block.blockNumber, extrinsicIndex }, lineage) === lockId &&
+        (term.startBlockNumber < block.blockNumber ||
+          (term.startBlockNumber === block.blockNumber && (term.startExtrinsicIndex ?? -1) < (extrinsicIndex ?? -1))),
+    );
     const observedNetSecurityFee = bigIntMax(lock.securityFees - lock.couponFeesPaid, 0n);
     let cumulativeNetSecurityFee =
       origin === 'partial-release' && previous ? previous.cumulativeNetSecurityFee : observedNetSecurityFee;
@@ -2078,6 +2186,7 @@ export class BitcoinLockRecovery {
     if (existing) terms[terms.indexOf(existing)] = term;
     else terms.push(term);
     replay.securitizationTermsByLockId.set(lockId, terms);
+    reconcileSecuritizationTerms([...replay.securitizationTermsByLockId.values()].flat(), lineage);
   }
 
   private updateCurrentSecuritizationTerm(lock: IHistoricalBitcoinLock, updateFees = true): void {
@@ -2127,9 +2236,21 @@ export class BitcoinLockRecovery {
     const utxoId = this.readUtxoId(record.event);
     if (!replay || utxoId === undefined) return;
 
-    const term = replay.securitizationTermsByLockId.get(this.getCanonicalLockId(utxoId))?.at(-1);
-    if (!term) return;
     const phase = record.phase;
+    const extrinsicIndex = phase.type === 'ApplyExtrinsic' ? phase.value : undefined;
+    const lineage = Object.entries(replay.locksByLockId).map(([lockId, record]) => ({
+      lockId: Number(lockId),
+      renewedFromLockId: record.renewedFromLockId,
+      renewedAtArgonBlock: record.renewedAtArgonBlock,
+    }));
+    const term = [...replay.securitizationTermsByLockId.values()]
+      .flat()
+      .findLast(
+        term =>
+          bitcoinGuaranteeLockAt(term, { blockNumber: block.blockNumber, extrinsicIndex }, lineage) ===
+          this.getCanonicalLockId(utxoId),
+      );
+    if (!term) return;
     Object.assign(term, {
       endTick: block.tick,
       endBlockNumber: block.blockNumber,

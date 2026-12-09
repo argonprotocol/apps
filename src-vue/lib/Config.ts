@@ -90,6 +90,12 @@ export class Config implements IConfig {
         dbFields.ethereumExecutionRpcUrl,
       ) as IConfig['ethereumExecutionRpcUrl'],
       stabilizerBuyAlert: Config.getDefault(dbFields.stabilizerBuyAlert) as IConfig['stabilizerBuyAlert'],
+      lastBitcoinLockRenewalReminderDay: Config.getDefault(
+        dbFields.lastBitcoinLockRenewalReminderDay,
+      ) as IConfig['lastBitcoinLockRenewalReminderDay'],
+      lastBitcoinLockRenewalNotificationDay: Config.getDefault(
+        dbFields.lastBitcoinLockRenewalNotificationDay,
+      ) as IConfig['lastBitcoinLockRenewalNotificationDay'],
       upstreamOperator: Config.getDefault(dbFields.upstreamOperator) as IConfig['upstreamOperator'],
       serverDetails: {
         ipAddress: '',
@@ -386,6 +392,14 @@ export class Config implements IConfig {
   }
   public set stabilizerBuyAlert(value: IConfig['stabilizerBuyAlert']) {
     this.setField('stabilizerBuyAlert', value);
+  }
+
+  public get lastBitcoinLockRenewalReminderDay(): string {
+    return this.getField('lastBitcoinLockRenewalReminderDay');
+  }
+
+  public get lastBitcoinLockRenewalNotificationDay(): string {
+    return this.getField('lastBitcoinLockRenewalNotificationDay');
   }
 
   public get showWelcomeOverlay(): IConfig['showWelcomeOverlay'] {
@@ -727,6 +741,22 @@ export class Config implements IConfig {
     this._fieldsToSave.delete(dbFields.serverDetails);
   }
 
+  public async saveBitcoinLockRenewalReminderDay(day: string): Promise<void> {
+    const serialized = JsonExt.stringify(day);
+    await this._db.configTable.insertOrReplace({ lastBitcoinLockRenewalReminderDay: serialized });
+    this._loadedData.lastBitcoinLockRenewalReminderDay = day;
+    this._rawData.lastBitcoinLockRenewalReminderDay = serialized;
+    this._fieldsToSave.delete(dbFields.lastBitcoinLockRenewalReminderDay);
+  }
+
+  public async saveBitcoinLockRenewalNotificationDay(day: string): Promise<void> {
+    const serialized = JsonExt.stringify(day);
+    await this._db.configTable.insertOrReplace({ lastBitcoinLockRenewalNotificationDay: serialized });
+    this._loadedData.lastBitcoinLockRenewalNotificationDay = day;
+    this._rawData.lastBitcoinLockRenewalNotificationDay = serialized;
+    this._fieldsToSave.delete(dbFields.lastBitcoinLockRenewalNotificationDay);
+  }
+
   public async save() {
     await this.commitChanges();
   }
@@ -806,6 +836,8 @@ export class Config implements IConfig {
 
 const dbFields = {
   experimental: 'experimental',
+  lastBitcoinLockRenewalReminderDay: 'lastBitcoinLockRenewalReminderDay',
+  lastBitcoinLockRenewalNotificationDay: 'lastBitcoinLockRenewalNotificationDay',
   miningSetupStatus: 'miningSetupStatus',
   vaultingSetupStatus: 'vaultingSetupStatus',
   onboardingSetupStatus: 'onboardingSetupStatus',
@@ -851,6 +883,8 @@ const dbFields = {
 
 const defaults: IConfigDefaults = {
   experimental: () => ({}),
+  lastBitcoinLockRenewalReminderDay: () => '',
+  lastBitcoinLockRenewalNotificationDay: () => '',
   miningSetupStatus: () => MiningSetupStatus.None,
   vaultingSetupStatus: () => VaultingSetupStatus.None,
   onboardingSetupStatus: () => OnboardingSetupStatus.None,

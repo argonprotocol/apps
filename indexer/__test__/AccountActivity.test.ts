@@ -830,6 +830,11 @@ const indexedBitcoinLockMethods = [
   'BitcoinLockRatcheted',
   'BitcoinLockResecuritized',
   'BitcoinLockGuaranteeSet',
+  'BitcoinLockRolloverRequested',
+  'BitcoinLockRolloverAccepted',
+  'BitcoinLockRolloverCancelled',
+  'BitcoinLockRolloverExpired',
+  'BitcoinLockRolledOver',
   'BitcoinLockTerminated',
   'BitcoinSpentAfterRelease',
   'BitcoinUtxoCosignRequested',
@@ -841,6 +846,7 @@ const indexedBitcoinLockMethods = [
   'UtxoFundedFromCandidate',
 ];
 const ignoredBitcoinLockMethods = [
+  'BitcoinLockRolloverSettlementError',
   'CosignOverdueError',
   'LockExpirationError',
   'OrphanedUtxoCleanupScheduleOverflow',

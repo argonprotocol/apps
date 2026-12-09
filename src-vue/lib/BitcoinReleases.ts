@@ -47,6 +47,7 @@ import { getHistoricalBitcoinLockDetails, readBitcoinReleaseChange } from './rec
 import { getTransactionFailureMessage, type TransactionInfo } from './TransactionInfo.ts';
 import type { TransactionTracker } from './TransactionTracker.ts';
 import { ExtrinsicType, TransactionStatus } from './db/TransactionsTable.ts';
+import type { IBitcoinOrphanReleaseMetadata } from './txs/BitcoinOrphan.release.ts';
 import { isWalletSigningUnavailableError, type WalletKeys } from './WalletKeys.ts';
 import { assignIfUnset } from './Utils.ts';
 import { findAddressActivity } from './IndexerClient.ts';
@@ -967,9 +968,14 @@ export default class BitcoinReleases {
       return;
     }
 
+    const myVault = this.bitcoinLocks.myVault;
+    if (myVault?.vaultId !== lock.vaultId) return;
+
     const utxo = this.getInputUtxos(release)[0];
     if (!utxo || utxo.activeReleaseId !== release.id) return;
-    const signature = await this.bitcoinLocks.myVault?.createVaultSignatureForMyOrphanedUtxoRelease({
+    if (!(await this.syncOrphanRequestFromChain(lock, utxo, release))) return;
+
+    const signature = await myVault.createVaultSignatureForMyOrphanedUtxoRelease({
       lock,
       txid: utxo.txid,
       vout: utxo.vout,
@@ -1229,7 +1235,7 @@ export default class BitcoinReleases {
           await transaction.bitcoinLocksTable.clearActiveRelease(lockDraft, BitcoinLockStatus.LockFunded);
 
           // Record the historical guarantee even when the current Lock has changed since settlement.
-          await recordFinalizedSecuritization(transaction.bitcoinSecuritizationHistoryTable, {
+          await recordFinalizedSecuritization(transaction, {
             block,
             extrinsicIndex,
             lock: settlementLock,
@@ -1248,7 +1254,7 @@ export default class BitcoinReleases {
             btcPriceAtRemovalMicrogons: removalPrice,
           });
           await transaction.bitcoinLocksTable.clearActiveRelease(lockDraft, BitcoinLockStatus.Releasing);
-          await closeFinalizedSecuritization(transaction.bitcoinSecuritizationHistoryTable, {
+          await closeFinalizedSecuritization(transaction, {
             ownerAccount: lockDraft.ownerAccount ?? this.walletKeys.defaultArgonAddress,
             lockId: release.lockId,
             block,
@@ -1459,7 +1465,7 @@ export default class BitcoinReleases {
       await transaction.bitcoinLocksTable.setReleased(lockDraft);
       for (const utxo of utxoDrafts) await transaction.bitcoinUtxosTable.setSpent(utxo, release.id);
       if (finalizedBlock) {
-        await closeFinalizedSecuritization(transaction.bitcoinSecuritizationHistoryTable, {
+        await closeFinalizedSecuritization(transaction, {
           ownerAccount: this.walletKeys.defaultArgonAddress,
           lockId: release.lockId,
           block: finalizedBlock,
@@ -1631,15 +1637,41 @@ export default class BitcoinReleases {
     utxo: IBitcoinUtxoRecord,
     release: IBitcoinReleaseRecord,
   ): Promise<boolean> {
-    if (release.status !== BitcoinReleaseStatus.SubmittingRequestOnArgon) return true;
-
-    const client = await getMainchainClient(true);
     if (!lock.ownerAccount) return false;
-    const orphan = await client.query.bitcoinLocks.orphanedUtxosByAccount(lock.ownerAccount, {
+    const finalizedClient = await this.blockWatch.getFinalizedApi();
+    const orphan = await finalizedClient.query.bitcoinLocks.orphanedUtxosByAccount(lock.ownerAccount, {
       txid: utxo.txid,
       outputIndex: utxo.vout,
     });
-    if (!orphan || orphan.lockId !== lock.lockId || !orphan.cosignRequest) return false;
+    if (!orphan || orphan.lockId !== lock.lockId || !orphan.cosignRequest) {
+      if (release.status !== BitcoinReleaseStatus.WaitingForVaultCosign) return false;
+      const localAttempt = await this.transactionTracker.findLatestTxAttempt<IBitcoinOrphanReleaseMetadata>({
+        extrinsicType: ExtrinsicType.BitcoinOrphanedUtxoRelease,
+        waitForConfirmations: 2,
+        matches: info => info.tx.metadataJson.releaseId === release.id,
+      });
+      if (localAttempt && !getTransactionFailureMessage(localAttempt.txInfo)) return false;
+
+      // Older versions could persist Waiting from a request that never finalized.
+      // Restore the existing retry action without weakening the normal progress guard.
+      const db = await this.dbPromise;
+      const retryable = await db.transaction(async transaction => {
+        const current = await transaction.bitcoinReleasesTable.getById(release.id);
+        if (current?.status !== BitcoinReleaseStatus.WaitingForVaultCosign) return;
+        if (current.vaultSignatures.length || current.bitcoinTxid) return;
+        await transaction.bitcoinReleasesTable.update(current, {
+          status: BitcoinReleaseStatus.SubmittingRequestOnArgon,
+          statusError: 'This return request has not finalized on Argon. Retry to submit the saved request again.',
+        });
+        return current;
+      });
+      if (retryable) {
+        Object.assign(release, retryable);
+        this.data.releasesById[release.id] = release;
+        await this.syncOrphanCosignCounterSubscriptions(await getMainchainClient(true));
+      }
+      return false;
+    }
 
     const request = orphan.cosignRequest;
     if (
@@ -1649,6 +1681,9 @@ export default class BitcoinReleases {
       throw new Error(`Bitcoin release ${release.id} does not match the runtime orphan return request`);
     }
 
+    if (release.status !== BitcoinReleaseStatus.SubmittingRequestOnArgon) return true;
+
+    const client = await getMainchainClient(true);
     const blockHash = await client.rpc.chain.getBlockHash(request.createdAtArgonBlockNumber);
     const api = await client.at(blockHash);
     const currentTick = await api.query.ticks.currentTick();

@@ -320,7 +320,7 @@ import ProgressBar from '../../components/ProgressBar.vue';
 import { BitcoinReleaseKind, BitcoinReleaseStatus } from '../../interfaces/IBitcoinReleaseRecord.ts';
 import { getBitcoinNetworkName, validateBitcoinAddressForNetwork } from '../../lib/BitcoinAddressValidation.ts';
 import BitcoinLocks from '../../lib/BitcoinLocks.ts';
-import BitcoinMempool from '../../lib/BitcoinMempool.ts';
+import BitcoinMempool, { DEFAULT_BITCOIN_FEE_RATES } from '../../lib/BitcoinMempool.ts';
 import type { IBitcoinLockRecord } from '../../lib/db/BitcoinLocksTable.ts';
 import { TransactionStatus } from '../../lib/db/TransactionsTable.ts';
 import { BitcoinUtxoStatus, BitcoinUtxoSpendStatus, type IBitcoinUtxoRecord } from '../../lib/db/BitcoinUtxosTable.ts';
@@ -360,7 +360,7 @@ const { microgonToArgonNm, microgonToMoneyNm, satToBtcNm } = createNumeralHelper
 const mempool = new BitcoinMempool(ESPLORA_HOST);
 
 const destinationAddress = Vue.ref('');
-const feeRatePerSatVb = Vue.ref(5n);
+const feeRatePerSatVb = Vue.ref(DEFAULT_BITCOIN_FEE_RATES.medium.feeRate);
 const isSubmitting = Vue.ref(false);
 const requestError = Vue.ref('');
 const isCheckingDeposit = Vue.ref(true);

@@ -197,6 +197,7 @@ describe('Stabilizer buy auction position', () => {
         },
         query: {
           ticks: { currentTick: async () => 20, genesisTicker: async () => ({ tickDurationMillis: 60_000 }) },
+          miningSlot: { miningConfig: async () => ({ ticksBetweenSlots: 1_440 }) },
           bitcoinFissions: {
             liquidTicksByOwnerAndId: async () => ({
               createdAtTick: lastChangeTick === null ? null : 1n,

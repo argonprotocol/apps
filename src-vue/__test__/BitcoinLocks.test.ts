@@ -24,6 +24,7 @@ import type { TransactionInfo } from '../lib/TransactionInfo.ts';
 import type { UpstreamOperatorClient } from '../lib/UpstreamOperatorClient.ts';
 import { createMockWalletKeys } from './helpers/wallet.ts';
 import { BitcoinLockCreate } from '../lib/txs/BitcoinLock.create.ts';
+import { BITCOIN_BLOCK_MILLIS } from '../lib/Env.ts';
 
 vi.mock('../stores/mainchain.ts', () => ({
   getMainchainClient: vi.fn(async () => ({})),
@@ -279,50 +280,71 @@ describe('BitcoinLocks fee coupon recovery', () => {
   });
 });
 
-it('keeps a funding expiration estimate stable until the oracle Bitcoin height changes', async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date('2026-08-11T18:00:00Z'));
+it.each([
+  { ticksPerFrame: 1_440, tickDurationMillis: 60_000, requestMarginMillis: 864_000_000 },
+  { ticksPerFrame: 10, tickDurationMillis: 2_000, requestMarginMillis: 200_000 },
+])(
+  'projects claim deadlines with $ticksPerFrame ticks per frame and keeps funding estimates stable',
+  async ({ ticksPerFrame, tickDurationMillis, requestMarginMillis }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-08-11T18:00:00Z'));
 
-  const db = await createTestDb();
-  const archiveClient = {
-    consts: { bitcoinLocks: { argonTicksPerDay: 1_440 } },
-    query: {
-      bitcoinLocks: {
-        utxoIdsByOwnerAccount: { keys: vi.fn(async () => []) },
+    const db = await createTestDb();
+    const archiveClient = {
+      query: {
+        bitcoinLocks: {
+          lockIdsByOwnerAccount: { keys: vi.fn(async () => []) },
+        },
+        bitcoinUtxos: { confirmedBitcoinBlockTip: async () => ({ blockHeight: 100 }) },
       },
-    },
-  };
-  const blockWatch = {
-    start: async () => undefined,
-    events: { on: () => () => undefined },
-    finalizedBlockHeader: { blockNumber: 0, blockHash: '0x0' },
-    bestBlockHeader: { blockNumber: 0, blockHash: '0x0' },
-    getFinalizedApi: vi.fn(async () => archiveClient),
-  };
-  vi.mocked(getMainchainClient).mockResolvedValue(archiveClient as never);
-  vi.spyOn(BitcoinLock, 'getConfig').mockResolvedValue(createBitcoinLockConfig({ securitizationHoldBlocks: 6 }));
-  const store = createStore({ blockWatch: blockWatch as never, db });
+    };
+    const blockWatch = {
+      start: async () => undefined,
+      events: { on: () => () => undefined },
+      finalizedBlockHeader: { blockNumber: 0, blockHash: '0x0' },
+      bestBlockHeader: { blockNumber: 0, blockHash: '0x0' },
+      getFinalizedApi: vi.fn(async () => archiveClient),
+    };
+    vi.mocked(getMainchainClient).mockResolvedValue(archiveClient as never);
+    const config = createBitcoinLockConfig({
+      securitizationHoldBlocks: 6,
+      lockReleaseCosignDeadlineFrames: 10,
+      ticksPerFrame,
+      tickDurationMillis,
+    });
+    vi.spyOn(BitcoinLock, 'getConfig').mockResolvedValue(config);
+    const store = createStore({ blockWatch: blockWatch as never, db });
 
-  await store.load();
-  store.data.oracleBitcoinBlockHeight = 100;
+    await store.load();
+    store.data.oracleBitcoinBlockHeight = 100;
 
-  const lock = createLock({
-    uuid: 'pending-lock',
-    status: BitcoinLockStatus.LockPendingFunding,
-    createdAt: '2026-08-11T18:00:00Z',
-  });
-  const initialExpiration = store.getSecuritizationHoldExpirationTime(lock);
+    const lock = createLock({
+      uuid: 'pending-lock',
+      status: BitcoinLockStatus.LockPendingFunding,
+      createdAt: '2026-08-11T18:00:00Z',
+    });
+    const initialExpiration = store.getSecuritizationHoldExpirationTime(lock);
 
-  await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(2_000);
 
-  expect(store.getSecuritizationHoldExpirationTime(lock)).toBe(initialExpiration);
+    expect(store.getSecuritizationHoldExpirationTime(lock)).toBe(initialExpiration);
 
-  store.data.oracleBitcoinBlockHeight = 101;
+    store.data.oracleBitcoinBlockHeight = 101;
 
-  expect(store.getSecuritizationHoldExpirationTime(lock)).not.toBe(initialExpiration);
+    expect(store.getSecuritizationHoldExpirationTime(lock)).not.toBe(initialExpiration);
 
-  store.unsubscribeFromArgonBlocks();
-});
+    lock.scriptDetails!.vaultClaimHeight = 121;
+    const expiration = Date.now() + 20 * BITCOIN_BLOCK_MILLIS;
+    expect(store.getLockExpirationTime(lock)).toBe(expiration);
+    expect(store.unlockDeadlineTime(lock)).toBe(expiration - requestMarginMillis);
+
+    lock.scriptDetails!.vaultClaimHeight = 100;
+    expect(store.getLockExpirationTime(lock)).toBe(Date.now() - BITCOIN_BLOCK_MILLIS);
+    expect(store.unlockDeadlineTime(lock)).toBe(0);
+
+    store.unsubscribeFromArgonBlocks();
+  },
+);
 
 describe('BitcoinLocks capacity owners', () => {
   let store: BitcoinLocks;

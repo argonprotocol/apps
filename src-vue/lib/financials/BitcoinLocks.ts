@@ -1,3 +1,5 @@
+import { bitcoinLockAt } from '../recovery/BitcoinLockReplay.ts';
+import { bitcoinGuaranteeLockAt } from '../BitcoinSecuritizationTerms.ts';
 import { BitcoinLockStatus } from '../db/BitcoinLocksTable.ts';
 import {
   createFinancialPosition,
@@ -300,6 +302,7 @@ export function createBitcoinLiquidPositions(
   const costAllocation = allocateBitcoinCosignerGuaranteeCosts({
     terms: currentCoverageTerms,
     fissions,
+    locks: summaries.map(summary => summary.record),
   });
   const summariesByLockId = new Map<number, IBitcoinLockSummary>();
   for (const summary of summaries) {
@@ -311,6 +314,7 @@ export function createBitcoinLiquidPositions(
     fissions,
     terms: currentCoverageTerms,
     securitizationCostsByLiquidId: costAllocation.costByLiquidId,
+    locks: summaries.map(summary => summary.record),
   })) {
     const { liquidId, fissions: liquidFissions } = liquid;
     const locks = liquidFissions.flatMap(fission => {
@@ -543,6 +547,13 @@ function mergeCurrentCoverageTerms(args: {
 
     const terms = termsByLockId.get(lockId) ?? [];
     if (terms.length) continue;
+    const records = args.summaries.map(summary => summary.record);
+    if (
+      args.terms.some(
+        term => bitcoinGuaranteeLockAt(term, { blockNumber: Number.MAX_SAFE_INTEGER }, records) === lockId,
+      )
+    )
+      continue;
 
     const fissions = fissionsByLockId.get(lockId) ?? [];
     if (new Set(fissions.map(fission => fission.liquidId)).size !== 1) continue;
@@ -809,6 +820,11 @@ function createBitcoinPositionsAtCheckpoint({
       ...fission,
       ratchets,
       repayments,
+      lockId: bitcoinLockAt(
+        fission.lockId,
+        cutoff,
+        summaries.map(summary => summary.record),
+      ),
       initialSatoshis: fission.originalSatoshis,
       satoshis: fission.originalSatoshis - repayments.reduce((sum, repayment) => sum + repayment.satoshis, 0n),
       microgonsAtTargetPerBtc: latest.microgonsAtTargetPerBtc,

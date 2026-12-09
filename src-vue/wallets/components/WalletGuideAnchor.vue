@@ -18,6 +18,8 @@
           :autoOpenGuidance="props.open && props.autoOpenGuidance"
           :label="props.label"
           :guidance="props.guidance"
+          :guidanceTitle="props.guidanceTitle"
+          :showGuidanceActions="props.showGuidanceActions"
           :guidanceAlign="props.guidanceAlign"
           :position="props.guidancePosition"
           :showArrow="props.side !== 'top'"
@@ -36,15 +38,20 @@ import ArrowCalloutButton from '../../components/ArrowCalloutButton.vue';
 import { computed } from 'vue';
 import { provideOverlayContentZIndex, useFloatingZIndex } from '../../overlays/helpers/OverlayZIndex.ts';
 
-const props = defineProps<{
-  open: boolean;
-  autoOpenGuidance?: boolean;
-  guidance: string;
-  guidanceAlign?: 'center' | 'end';
-  label?: string;
-  side?: 'right' | 'left' | 'top';
-  guidancePosition?: 'top' | 'bottom' | 'right';
-}>();
+const props = withDefaults(
+  defineProps<{
+    open: boolean;
+    autoOpenGuidance?: boolean;
+    guidance: string;
+    guidanceTitle?: string;
+    showGuidanceActions?: boolean;
+    guidanceAlign?: 'center' | 'end';
+    label?: string;
+    side?: 'right' | 'left' | 'top';
+    guidancePosition?: 'top' | 'bottom' | 'right';
+  }>(),
+  { showGuidanceActions: true },
+);
 const emit = defineEmits<{ (event: 'close'): void }>();
 const floatingZIndex = useFloatingZIndex();
 provideOverlayContentZIndex(computed(() => floatingZIndex.value.zIndex));

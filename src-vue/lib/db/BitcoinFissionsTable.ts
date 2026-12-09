@@ -1,4 +1,4 @@
-import { bigIntMin, BitcoinFission, convertBitcoinTargetValueToPricePerBtc } from '@argonprotocol/apps-core';
+import { convertBitcoinTargetValueToPricePerBtc } from '@argonprotocol/apps-core';
 
 import { convertFromSqliteFields, toSqlParams } from '../Utils.ts';
 import type { IBitcoinFissionRatchetRecord, IBitcoinFissionRecord } from '../../interfaces/IBitcoinFissionRecord.ts';
@@ -168,57 +168,6 @@ export class BitcoinFissionsTable extends BaseTable {
       ...record,
       ratchets,
     });
-  }
-
-  public async saveRecoveredRecord(recovered: IBitcoinFissionRecord): Promise<IBitcoinFissionRecord> {
-    const durable = await this.getByFissionId(recovered.ownerAccount, recovered.fissionId);
-    if (!durable) {
-      await this.replaceRecord(recovered);
-      return recovered;
-    }
-
-    const hasRepaymentAllocation =
-      (durable.repayments?.length ?? 0) > 0 ||
-      (durable.initialSatoshis !== undefined && durable.satoshis < durable.initialSatoshis);
-    const isMigrationSeed =
-      durable.origin === 'lock-migration' && durable.ratchetNumber === 0 && !hasRepaymentAllocation;
-    const fission = new BitcoinFission(durable);
-    if (durable.origin === 'lock-migration') {
-      // Migration identity is immutable; newer repayment snapshots retain their current allocation.
-      fission.liquidId = recovered.liquidId;
-      fission.lockId = recovered.lockId;
-      if (!hasRepaymentAllocation) fission.satoshis = recovered.satoshis;
-      fission.createdAtArgonBlock = recovered.createdAtArgonBlock;
-    }
-    if (isMigrationSeed) {
-      // Repair migration economics while letting the normal merge preserve a newer saved closure.
-      fission.microgonsAtTargetPerBtc = recovered.microgonsAtTargetPerBtc;
-      fission.liquidityPromised = recovered.liquidityPromised;
-      fission.ratchetNumber = recovered.ratchetNumber;
-      fission.lastUpdatedArgonBlock = durable.closedAtArgonBlock ?? recovered.lastUpdatedArgonBlock;
-    }
-    fission.mergeFinalizedRecord(recovered);
-    if (isMigrationSeed) {
-      // Keep both replayed repayment and newer mints already persisted during replay.
-      for (const ratchet of fission.ratchets) {
-        const replayed = recovered.ratchets.find(
-          prior => prior.source === ratchet.source && prior.sourceRatchetIndex === ratchet.sourceRatchetIndex,
-        );
-        if (replayed?.amountMinted === ratchet.amountMinted) {
-          ratchet.mintPending = bigIntMin(ratchet.mintPending, replayed.mintPending);
-        }
-      }
-    }
-    const record: IBitcoinFissionRecord = {
-      ...fission,
-      origin: fission.origin ?? durable.origin,
-      createdAtArgonBlock: fission.createdAtArgonBlock ?? durable.createdAtArgonBlock,
-      lastUpdatedArgonBlock: fission.lastUpdatedArgonBlock ?? durable.lastUpdatedArgonBlock,
-      createdAt: fission.createdAt ?? durable.createdAt,
-      updatedAt: fission.updatedAt ?? durable.updatedAt,
-    };
-    await this.replaceRecord(record);
-    return record;
   }
 
   public async updateMintPending(

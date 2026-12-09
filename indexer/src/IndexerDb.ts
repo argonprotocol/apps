@@ -20,6 +20,7 @@ export interface IAccountActivityBlock {
   vaultOwners: { vaultId: number; address: string }[];
   bitcoinLocks?: { utxoId: number; mask: number }[];
   bitcoinLockOwners?: { utxoId: number; address: string }[];
+  bitcoinLockSuccessors?: { lockId: number; successorLockId: number }[];
   mintingAuthorities?: { destinationSigningKey: string; mask: number }[];
   mintingAuthorityOwners?: { destinationSigningKey: string; address: string }[];
 }
@@ -120,6 +121,12 @@ export class IndexerDb {
         for (const { utxoId, address } of block.bitcoinLockOwners ?? []) {
           this.statements.insertBitcoinLockOwner.run({ utxoId, accountId: address });
           pendingBitcoinLockOwners.set(utxoId, address);
+        }
+        for (const { lockId, successorLockId } of block.bitcoinLockSuccessors ?? []) {
+          const accountId = pendingBitcoinLockOwners.get(lockId) ?? this.bitcoinLockOwners.get(lockId);
+          if (!accountId) throw new AccountActivityCoverageError(`Bitcoin lock ${lockId} renewal has no known owner`);
+          this.statements.insertBitcoinLockOwner.run({ utxoId: successorLockId, accountId });
+          pendingBitcoinLockOwners.set(successorLockId, accountId);
         }
         for (const { destinationSigningKey, address } of block.mintingAuthorityOwners ?? []) {
           this.statements.insertMintingAuthorityOwner.run({ destinationSigningKey, accountId: address });
@@ -288,13 +295,16 @@ export class IndexerDb {
       firstAffectedSpec = 158;
     } else if (sync.definitionVersion === 4 || sync.definitionVersion === 5) {
       firstAffectedSpec = 161;
+    } else if (sync.definitionVersion === 6) {
+      firstAffectedSpec = 163;
     } else {
       return;
     }
 
     // Definition 4 adds bond flexibility history in spec 158. Definition 5
     // adds stabilizer purchases and rewards, and definition 6 adds pool activity,
-    // both introduced in spec 161. Replay only the
+    // both introduced in spec 161. Definition 7 propagates Bitcoin renewal
+    // ownership from spec 163. Replay only the
     // interval whose account classification could have been incomplete.
     const firstAffectedBlock = this.database
       .prepare(`SELECT MIN(blockNumber) AS blockNumber FROM Blocks WHERE specVersion >= ?`)

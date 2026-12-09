@@ -203,6 +203,7 @@
 </template>
 
 <script setup lang="ts">
+import { DEFAULT_BITCOIN_FEE_RATES } from '../../lib/BitcoinMempool.ts';
 import * as Vue from 'vue';
 import {
   bigIntMax,
@@ -508,14 +509,19 @@ const sliderValue = Vue.computed<number[]>({
   },
 });
 
-const bitcoinFeeRateOptions = Vue.ref<IOption[]>([
-  { name: 'Fast = ~10 min', value: 'fast', sats: 10n },
-  { name: 'Medium = ~30 min', value: 'medium', sats: 5n },
-  { name: 'Slow = ~60 min', value: 'slow', sats: 3n },
-]);
+const bitcoinFeeRates = Vue.ref(DEFAULT_BITCOIN_FEE_RATES);
+const bitcoinFeeRateOptions = Vue.computed<IOption[]>(() =>
+  Object.entries(bitcoinFeeRates.value).map(([key, rate]) => ({
+    name: `${key.charAt(0).toUpperCase() + key.slice(1)} = ~${rate.estimatedMinutes} min`,
+    value: key,
+    sats: rate.feeRate,
+  })),
+);
 const selectedBitcoinFeeRateKey = Vue.ref('medium');
 const bitcoinFeeRatePerSatVb = Vue.computed(
-  () => bitcoinFeeRateOptions.value.find(option => option.value === selectedBitcoinFeeRateKey.value)?.sats ?? 5n,
+  () =>
+    bitcoinFeeRateOptions.value.find(option => option.value === selectedBitcoinFeeRateKey.value)?.sats ??
+    DEFAULT_BITCOIN_FEE_RATES.medium.feeRate,
 );
 
 const bitcoinFeeEstimate = Vue.shallowRef<Awaited<ReturnType<typeof estimateBitcoinTransfer>>>();
@@ -919,13 +925,9 @@ Vue.onMounted(() => {
     console.warn('Failed to load the minimum retained Bitcoin amount', error);
   });
 
-  void BitcoinLocks.getFeeRates()
+  void BitcoinLocks.getFeeRates(bitcoinLocks.bitcoinNetwork)
     .then(latestFeeRates => {
-      bitcoinFeeRateOptions.value = Object.entries(latestFeeRates).map(([key, rate]) => ({
-        name: `${key.charAt(0).toUpperCase() + key.slice(1)} = ~${rate.estimatedMinutes} min`,
-        value: key,
-        sats: rate.feeRate,
-      }));
+      bitcoinFeeRates.value = latestFeeRates;
     })
     .catch(error => {
       console.warn('Failed to update Bitcoin fee rates, using defaults', error);

@@ -1,4 +1,5 @@
 import { PriceIndex } from '@argonprotocol/mainchain';
+import { CosignScript, Transaction, type BitcoinNetwork } from '@argonprotocol/bitcoin';
 import type {
   CurrentRuntimeQueries,
   LiveQueryRecord,
@@ -8,6 +9,7 @@ import type {
 import type { HistoricalEvent } from '@argonprotocol/runtime-client/events';
 import { toRuntimeEvent } from '@argonprotocol/runtime-client';
 import { hexToU8a, u8aToHex } from '@polkadot/util';
+import { sha256AsU8a } from '@polkadot/util-crypto';
 import BigNumber from 'bignumber.js';
 import type { BlockWatch, IBlockHeaderInfo } from './BlockWatch.js';
 import type { BitcoinLockFeeCoupon } from './interfaces/IBitcoinLockCoupon.js';
@@ -18,6 +20,7 @@ import type { TxSigner } from './TxSigner.js';
 import { bigIntMin, bigIntMax, bigNumberToBigInt } from './utils.js';
 import { Vault } from './Vault.js';
 import type { BitcoinFission, IBitcoinFission } from './BitcoinFission.js';
+import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 
 export const SATS_PER_BTC = 100_000_000n;
 
@@ -56,6 +59,14 @@ type BitcoinLockInitializationTerms =
       feeCoupon?: undefined;
       microgonsAtTargetPerBtc?: bigint;
     };
+
+export interface IBitcoinLockRollover {
+  lock: BitcoinLock;
+  successor: BitcoinLock;
+  request: NonNullable<LiveQueryRecord<'bitcoinLocks', 'lockRolloverRequestsById'>>;
+  acceptance: LiveQueryRecord<'bitcoinLocks', 'lockRolloverAcceptancesById'>;
+  settlement: LiveQueryRecord<'bitcoinLocks', 'pendingLockRolloverSettlements'>;
+}
 
 export class BitcoinLock implements IBitcoinLock {
   public lockId: number;
@@ -139,6 +150,223 @@ export class BitcoinLock implements IBitcoinLock {
     return (locks ?? []).map((lock, index) => {
       if (!lock) return;
       return BitcoinLock.fromRuntime(lockIds[index], lock);
+    });
+  }
+
+  public static hasRolloverState(client: ArgonCurrentQueryClient): boolean {
+    const queries = client.query?.bitcoinLocks;
+    return !!queries && 'lockRolloverRequestsById' in queries && 'lockRolloverAcceptancesById' in queries;
+  }
+
+  public static async getRollovers({
+    client,
+    vaultId,
+    lockIds,
+  }: {
+    client: ArgonCurrentQueryClient;
+    vaultId: number;
+    lockIds?: number[];
+  }): Promise<IBitcoinLockRollover[]> {
+    const queries = client.query.bitcoinLocks;
+    if (!queries || !('lockRolloverRequestsById' in queries) || !('lockRolloverAcceptancesById' in queries)) return [];
+    lockIds ??= (await queries.lockIdsByVaultId.keys(vaultId)).map(key => key.args[1]);
+    if (!lockIds.length) return [];
+
+    const [requests, acceptances] = await Promise.all([
+      queries.lockRolloverRequestsById.multi(lockIds),
+      queries.lockRolloverAcceptancesById.multi(lockIds),
+    ]);
+    const pending = lockIds.flatMap((lockId, index) => {
+      const acceptance = acceptances?.[index] ?? null;
+      // A fee update may coexist with an earlier accepted transaction. Only accepted state permits signing.
+      const request = requests?.[index] ?? acceptance?.request;
+      if (!request) return [];
+      return [{ lockId, request, acceptance }];
+    });
+    if (!pending.length) return [];
+
+    const [locks, successors, settlements] = await Promise.all([
+      BitcoinLock.getMany(
+        client,
+        pending.map(entry => entry.lockId),
+      ),
+      BitcoinLock.getMany(
+        client,
+        pending.map(entry => entry.request.successorLockId),
+      ),
+      queries.pendingLockRolloverSettlements.multi(pending.map(entry => entry.lockId)),
+    ]);
+    return pending.map((entry, index) => {
+      const lock = locks[index];
+      const successor = successors[index];
+      if (!lock || !successor || lock.vaultId !== vaultId || successor.vaultId !== vaultId) {
+        throw new Error(`Renewal for Bitcoin Lock ${entry.lockId} is unavailable. Refresh and retry.`);
+      }
+      return {
+        lock,
+        successor,
+        request: entry.request,
+        acceptance: entry.acceptance,
+        settlement: settlements?.[index] ?? null,
+      };
+    });
+  }
+
+  public static createRolloverCosignTx({
+    client,
+    lockId,
+    expectedTransactionId,
+  }: {
+    client: ArgonClient;
+    lockId: number;
+    expectedTransactionId: string;
+  }) {
+    const calls = client.tx.bitcoinLocks as
+      | ArgonClient['tx']['bitcoinLocks']
+      | PreviousRuntimeSpec.Transactions<'promise'>['bitcoinLocks'];
+    if (!('cosignRollover' in calls)) throw new Error('This network must be upgraded before Bitcoin locks can renew.');
+    return calls.cosignRollover(lockId, expectedTransactionId);
+  }
+
+  public static createRolloverRequestTx({
+    client,
+    lockId,
+    quote,
+    ownerSignatures,
+  }: {
+    client: ArgonClient;
+    lockId: number;
+    quote: Pick<
+      ReturnType<typeof BitcoinLock.quoteRollover>,
+      'vaultClaimHeight' | 'bitcoinNetworkFee' | 'microgonsAtTargetPerBtc' | 'redemptionAmount'
+    >;
+    ownerSignatures: Uint8Array[];
+  }) {
+    const calls = client.tx.bitcoinLocks as
+      | ArgonClient['tx']['bitcoinLocks']
+      | PreviousRuntimeSpec.Transactions<'promise'>['bitcoinLocks'];
+    if (!('requestRollover' in calls)) throw new Error('This network must be upgraded before Bitcoin locks can renew.');
+    return calls.requestRollover(
+      lockId,
+      quote.vaultClaimHeight,
+      quote.bitcoinNetworkFee,
+      quote.microgonsAtTargetPerBtc,
+      quote.redemptionAmount,
+      ownerSignatures.map(signature => u8aToHex(signature)),
+    );
+  }
+
+  /** Supply the Lock, Fissions, prices and constants from the same finalized snapshot. */
+  public static quoteRollover(args: {
+    lock: BitcoinLock;
+    lockFissions: readonly Pick<BitcoinFission, 'fissionId' | 'satoshis' | 'microgonsAtTargetPerBtc'>[];
+    currentBitcoinHeight: number;
+    consts: ArgonCurrentQueryClient['consts'];
+    minimumSatoshis: bigint;
+    network: BitcoinNetwork;
+    feeRatePerSatVb: bigint;
+    priceIndex: PriceIndex;
+    microgonsAtTargetPerBtc: bigint;
+  }) {
+    const {
+      lock,
+      lockFissions,
+      currentBitcoinHeight,
+      consts,
+      minimumSatoshis,
+      network,
+      feeRatePerSatVb,
+      priceIndex,
+      microgonsAtTargetPerBtc,
+    } = args;
+    if (!lock.fundingUtxos.length) throw new Error('This Bitcoin lock has no confirmed funding to renew.');
+    if (feeRatePerSatVb <= 0n) throw new Error('The Bitcoin fee rate must be positive.');
+
+    const vaultClaimHeight = currentBitcoinHeight + consts.vaults.bitcoinLockDurationBlocks;
+    const openClaimHeight = vaultClaimHeight + consts.bitcoinLocks.lockReclamationBlocks;
+    const successorScript = new CosignScript(
+      { ...lock, createdAtHeight: currentBitcoinHeight, vaultClaimHeight, openClaimHeight },
+      network,
+    ).calculateScriptPubkey();
+    const script = new CosignScript(lock, network);
+    const bitcoinNetworkFee = script.calculateFee(feeRatePerSatVb, lock.fundingUtxos.length, successorScript, false);
+    if (lock.fundedSatoshis - bitcoinNetworkFee < minimumSatoshis)
+      throw new Error('The Bitcoin remaining after the network fee is below the minimum lock amount.');
+
+    const psbt = script.getCosignPsbt({
+      utxos: lock.fundingUtxos,
+      releaseRequest: {
+        toScriptPubkey: successorScript,
+        destinationSatoshis: lock.fundedSatoshis - bitcoinNetworkFee,
+        changeSatoshis: 0n,
+        bitcoinNetworkFee,
+      },
+    });
+    for (let index = 0; index < psbt.inputsLength; index += 1) {
+      psbt.updateInput(index, { sequence: 0xfffffffd });
+    }
+
+    // Native repayment visits FissionIdsByLockId in ascending order and applies each Fission's price cap.
+    let remainingSatoshis = bigIntMin(bitcoinNetworkFee, lock.fissionedSatoshis);
+    let redemptionAmount = 0n;
+    for (const fission of lockFissions.toSorted((a, b) => a.fissionId - b.fissionId)) {
+      if (remainingSatoshis === 0n) break;
+      const satoshis = bigIntMin(remainingSatoshis, fission.satoshis);
+      redemptionAmount += BitcoinLock.calculateRedemptionAmount(
+        priceIndex,
+        (satoshis * microgonsAtTargetPerBtc) / SATS_PER_BTC,
+        (satoshis * fission.microgonsAtTargetPerBtc) / SATS_PER_BTC,
+      );
+      remainingSatoshis -= satoshis;
+    }
+    if (remainingSatoshis > 0n) throw new Error('This lock’s Liquid backing is incomplete. Refresh and try again.');
+
+    return {
+      currentVaultClaimHeight: lock.vaultClaimHeight,
+      vaultClaimHeight,
+      openClaimHeight,
+      psbt,
+      bitcoinNetworkFee,
+      microgonsAtTargetPerBtc,
+      redemptionAmount,
+    };
+  }
+
+  public static createRolloverPsbt({
+    lock,
+    successor,
+    request,
+    network,
+  }: Pick<IBitcoinLockRollover, 'lock' | 'successor' | 'request'> & { network: BitcoinNetwork }) {
+    const script = new CosignScript(lock, network);
+    const psbt = script.getCosignPsbt({
+      utxos: lock.fundingUtxos,
+      releaseRequest: {
+        toScriptPubkey: successor.p2wshScriptHashHex,
+        destinationSatoshis: lock.fundedSatoshis - request.bitcoinNetworkFee,
+        changeSatoshis: 0n,
+        bitcoinNetworkFee: request.bitcoinNetworkFee,
+      },
+    });
+    for (let index = 0; index < psbt.inputsLength; index += 1) {
+      psbt.updateInput(index, { sequence: 0xfffffffd });
+    }
+    if (u8aToHex(sha256AsU8a(sha256AsU8a(psbt.unsignedTx))) !== request.expectedTransactionId) {
+      throw new Error(`Bitcoin Lock ${lock.lockId} renewal does not match its approved transaction.`);
+    }
+    return psbt;
+  }
+
+  public static isRolloverFunding(
+    unsignedBitcoinTransaction: string,
+    fundingUtxos: IBitcoinLockFundingUtxo[],
+  ): boolean {
+    const approved = Transaction.fromRaw(hexToU8a(unsignedBitcoinTransaction));
+    return fundingUtxos.some(({ utxoRef, satoshis }) => {
+      if (utxoRef.vout !== 0) return false;
+      // Mainchain accepts fee replacements with the same inputs and successor script.
+      approved.updateOutput(0, { amount: satoshis });
+      return u8aToHex(sha256AsU8a(sha256AsU8a(approved.unsignedTx))) === utxoRef.txid;
     });
   }
 
@@ -422,13 +650,20 @@ export class BitcoinLock implements IBitcoinLock {
   }
 
   public static async getConfig(client: ArgonQueryClient): Promise<IBitcoinLockConfig> {
-    const bitcoinNetwork = await client.query.bitcoinUtxos.bitcoinNetwork();
+    const [bitcoinNetwork, ticker, miningConfig] = await Promise.all([
+      client.query.bitcoinUtxos.bitcoinNetwork(),
+      client.query.ticks.genesisTicker(),
+      client.query.miningSlot.miningConfig(),
+    ]);
+    const ticksPerFrame =
+      'ticksBetweenSlots' in miningConfig ? miningConfig.ticksBetweenSlots : miningConfig.blocksBetweenSlots;
+    if (ticksPerFrame === undefined) throw new Error('Runtime mining configuration has no frame duration');
     return {
       lockReleaseCosignDeadlineFrames: client.consts.bitcoinLocks.lockReleaseCosignDeadlineFrames,
       securitizationHoldBlocks: client.consts.bitcoinLocks.securitizationHoldBlocks,
-      argonTicksPerDay: client.consts.bitcoinLocks.argonTicksPerDay,
       ticksPerBitcoinBlock: client.consts.bitcoinLocks.ticksPerBitcoinBlock,
-      tickDurationMillis: await client.query.ticks.genesisTicker().then(x => x.tickDurationMillis),
+      ticksPerFrame,
+      tickDurationMillis: ticker.tickDurationMillis,
       bitcoinNetwork,
     };
   }
@@ -440,7 +675,7 @@ export class BitcoinLock implements IBitcoinLock {
     config: IBitcoinLockConfig;
   }): boolean {
     const { lock, currentBitcoinHeight, holdFrames, config } = args;
-    const requiredTicks = BigInt(holdFrames + config.lockReleaseCosignDeadlineFrames) * BigInt(config.argonTicksPerDay);
+    const requiredTicks = BigInt(holdFrames + config.lockReleaseCosignDeadlineFrames) * BigInt(config.ticksPerFrame);
     const remainingTicks =
       BigInt(Math.max(lock.vaultClaimHeight - currentBitcoinHeight, 0)) * config.ticksPerBitcoinBlock;
     return requiredTicks < remainingTicks;
@@ -776,8 +1011,8 @@ export class BitcoinLock implements IBitcoinLock {
 export interface IBitcoinLockConfig {
   lockReleaseCosignDeadlineFrames: number;
   securitizationHoldBlocks: number;
-  argonTicksPerDay: number;
   ticksPerBitcoinBlock: bigint;
+  ticksPerFrame: number;
   tickDurationMillis: number;
   bitcoinNetwork: BitcoinUtxosBitcoinNetworkResultSpec100;
 }

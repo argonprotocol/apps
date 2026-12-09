@@ -1,3 +1,5 @@
+import { bitcoinLockAt } from './recovery/BitcoinLockReplay.ts';
+import type { IBitcoinLockRecord } from '../interfaces/IBitcoinLockRecord.ts';
 import { bigIntMax, bigIntMin, BitcoinFission, BitcoinLock, SATOSHIS_PER_BITCOIN } from '@argonprotocol/apps-core';
 import type { PriceIndex } from '@argonprotocol/mainchain';
 
@@ -67,9 +69,10 @@ export class BitcoinLiquid {
     fissions: readonly BitcoinFission[];
     terms?: readonly IBitcoinSecuritizationTerm[];
     securitizationCost?: bigint;
+    locks?: readonly IBitcoinLockRecord[];
   }): BitcoinLiquid {
     const { liquidId, fissions, terms = [], securitizationCost } = args;
-    return createBitcoinLiquid(liquidId, [...fissions], terms, securitizationCost);
+    return createBitcoinLiquid(liquidId, [...fissions], terms, securitizationCost, args.locks ?? []);
   }
 
   public get transactionFees(): bigint | undefined {
@@ -308,6 +311,7 @@ function createBitcoinLiquid(
   fissions: BitcoinFission[],
   terms: readonly IBitcoinSecuritizationTerm[],
   securitizationCost?: bigint,
+  locks: readonly IBitcoinLockRecord[] = [],
 ): BitcoinLiquid {
   const fragmentsByTransaction = new Map<string, FissionHistoryFragment[]>();
   for (const fission of fissions) {
@@ -433,7 +437,7 @@ function createBitcoinLiquid(
               return (
                 term.startBlockNumber === first.blockNumber &&
                 term.startExtrinsicIndex === first.extrinsicIndex &&
-                fragments.some(({ fission }) => fission.lockId === term.lockId)
+                fragments.some(({ fission }) => bitcoinLockAt(fission.lockId, first, locks) === term.lockId)
               );
             });
       const securityFee = hasHistoricalSecurityFees

@@ -198,13 +198,15 @@ export class BitcoinFission implements IBitcoinFission {
       record.feeHistoryCompleteThroughBlock != null &&
       record.feeHistoryCompleteThroughBlock >= record.lastUpdatedArgonBlock;
     if (event.method === 'FissionRepaid') {
-      const repayments = record.repayments ?? [];
-      if (
-        repayments.some(
-          repayment => repayment.blockHash === block.blockHash && repayment.eventIndex === args.eventIndex,
-        )
-      )
+      const repayments = record.repayments?.map(repayment => ({ ...repayment })) ?? [];
+      const recorded = repayments.find(
+        repayment => repayment.blockHash === block.blockHash && repayment.eventIndex === args.eventIndex,
+      );
+      if (recorded) {
+        recorded.extrinsicIndex ??= extrinsicIndex;
+        record.repayments = repayments;
         return record;
+      }
 
       const { accountId: _accountId, fissionId: _fissionId, ...repayment } = event.data;
       record.repayments = [
@@ -216,6 +218,7 @@ export class BitcoinFission implements IBitcoinFission {
           blockTime,
           tick: block.tick,
           eventIndex: args.eventIndex,
+          extrinsicIndex,
         },
       ].sort((left, right) => left.blockNumber - right.blockNumber || left.eventIndex - right.eventIndex);
       if (block.blockNumber < record.lastUpdatedArgonBlock) return record;
@@ -305,6 +308,7 @@ export class BitcoinFission implements IBitcoinFission {
   }
 
   public applyCurrentSnapshot(current: BitcoinFission): void {
+    if (current.lockId < this.lockId) return;
     this.applyCurrentFields(current);
     this.reconcilePendingMints(current.pendingMints);
     this.closedAtArgonBlock = undefined;
@@ -369,6 +373,7 @@ export class BitcoinFission implements IBitcoinFission {
   }
 
   public mergeFinalizedRecord(record: IBitcoinFission): void {
+    const lockId = Math.max(this.lockId, record.lockId);
     const recoveredCloseIsAtLaterBlock =
       record.closedAtArgonBlock !== undefined &&
       (this.closedAtArgonBlock === undefined || record.closedAtArgonBlock > this.closedAtArgonBlock);
@@ -414,10 +419,14 @@ export class BitcoinFission implements IBitcoinFission {
       this.btcPriceAtCloseMicrogons = record.btcPriceAtCloseMicrogons ?? this.btcPriceAtCloseMicrogons;
     }
     if (recoveredCloseIsNewer || recoveredCurrentIsNewer) this.updatedAt = record.updatedAt;
+    // A renewal moves backing to a newly allocated Lock; old history cannot move it back.
+    this.lockId = lockId;
   }
 
   public applyStoredRecord(record: IBitcoinFission): void {
+    const lockId = Math.max(this.lockId, record.lockId);
     Object.assign(this, record, {
+      lockId,
       ratchets: record.ratchets ?? [],
       repayments: record.repayments ?? [],
       pendingMints: this.pendingMints,
@@ -583,9 +592,17 @@ export class BitcoinFission implements IBitcoinFission {
     return fissionId ?? 0;
   }
 
-  public static async pendingMintsForLock(client: ArgonQueryClient, lockId: number): Promise<IBitcoinPendingMint[]> {
-    const pendingIndices = await client.query.mint.pendingMintIndicesByLockId(lockId);
-    if (!pendingIndices) return [];
+  public static async pendingMintsForLocks(
+    client: ArgonQueryClient,
+    lockIds: number[],
+  ): Promise<IBitcoinPendingMint[]> {
+    if (!lockIds.length) return [];
+    const pendingIndices = [
+      ...new Set(
+        ((await client.query.mint.pendingMintIndicesByLockId.multi(lockIds)) ?? []).flatMap(indices => indices ?? []),
+      ),
+    ];
+    if (!pendingIndices.length) return [];
     const pendingMints = await client.query.mint.pendingBitcoinMintsByIndex.multi(pendingIndices);
 
     return (pendingMints ?? []).flatMap((rawMint, index) => {
@@ -704,6 +721,7 @@ export type IBitcoinFissionRepayment = Omit<
   Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash' | 'tick'> & {
     blockTime: Date;
     eventIndex: number;
+    extrinsicIndex?: number;
   };
 
 export interface IBitcoinFissionRatchetAmounts {

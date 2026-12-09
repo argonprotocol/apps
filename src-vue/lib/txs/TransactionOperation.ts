@@ -159,13 +159,13 @@ export abstract class TransactionOperation<Input, Metadata, Build extends Transa
       throw error;
     }
 
-    const followOnTx =
-      existing?.txAttemptState === TxAttemptState.Replace && !existing.txInfo.tx.followOnTxId
-        ? this.transactionTracker.createIntentForFollowOnTx<Metadata>(existing.txInfo)
-        : undefined;
+    let followOnTx: ReturnType<TransactionTracker['createIntentForFollowOnTx']> | undefined;
     let txInfo: TransactionInfo<Metadata>;
     try {
       await this.beforeSubmit?.(prepared);
+      if (existing?.txAttemptState === TxAttemptState.Replace && !existing.txInfo.tx.followOnTxId) {
+        followOnTx = this.transactionTracker.createIntentForFollowOnTx<Metadata>(existing.txInfo);
+      }
       txInfo = await this.transactionTracker.submitAndWatch({
         client: prepared.client,
         tx: prepared.tx,

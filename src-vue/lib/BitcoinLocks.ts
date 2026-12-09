@@ -1,4 +1,6 @@
 import { getHistoricalBitcoinLockGuarantee } from './recovery/BitcoinLockHistory.ts';
+import { findAddressActivity } from './IndexerClient.ts';
+import { restoreFinancialHistory } from './recovery/index.ts';
 import { getMainchainClient } from '../stores/mainchain.ts';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc.js';
@@ -13,11 +15,17 @@ import {
 import { Address, OutScript } from '@scure/btc-signer';
 import { formatArgons, hexToU8a, u8aEq, u8aToHex } from '@argonprotocol/mainchain';
 import { runtimeClient, toRuntimeEvent } from '@argonprotocol/runtime-client';
+import type { HistoricalEvent } from '@argonprotocol/runtime-client/events';
 import { Db } from './Db.ts';
 import { BitcoinLocksTable, BitcoinLockStatus, IBitcoinLockBlockExtrinsicError } from './db/BitcoinLocksTable.ts';
 import type { IBitcoinLockRecord } from '../interfaces/IBitcoinLockRecord.ts';
 import { BitcoinReleaseStatus, type IBitcoinReleaseRecord } from '../interfaces/IBitcoinReleaseRecord.ts';
-import type { IBitcoinUnlockReleaseState, IBitcoinVaultUnlockStateDetails } from '../interfaces/IBitcoinLocks.ts';
+import type {
+  IBitcoinLockRolloverTransaction,
+  IBitcoinUnlockReleaseState,
+  IBitcoinVaultUnlockStateDetails,
+} from '../interfaces/IBitcoinLocks.ts';
+import type { BitcoinSigner } from './BitcoinSigner.ts';
 import BitcoinUtxoTracking from './BitcoinUtxoTracking.ts';
 import BitcoinReleases from './BitcoinReleases.ts';
 import { BitcoinCooperativeReleases } from './BitcoinCooperativeReleases.ts';
@@ -30,6 +38,8 @@ import {
 import { BlockProgress } from './BlockProgress.ts';
 import { BITCOIN_BLOCK_MILLIS, ESPLORA_HOST } from './Env.ts';
 import {
+  AccountActivityKind,
+  ACCOUNT_ACTIVITY_DEFINITION_VERSION,
   type ArgonCurrentQueryClient,
   bigIntMax,
   BitcoinLock,
@@ -39,10 +49,12 @@ import {
   Currency as CurrencyBase,
   getPercent,
   type IBitcoinLock,
+  type IBitcoinLockRollover,
   type IBitcoinLockConfig,
   type IBitcoinLockCouponUseRecord,
   IBlockHeaderInfo,
   IDeferred,
+  JsonExt,
   MiningFrames,
   NetworkConfig,
   type RuntimeSystemEventRecord,
@@ -102,12 +114,17 @@ export default class BitcoinLocks {
     'fissions:changed': (change: {
       block: IBlockHeaderInfo;
       client: ArgonCurrentQueryClient;
+      currentClient: ArgonCurrentQueryClient;
       events: readonly RuntimeSystemEventRecord[];
     }) => Promise<void>;
   }>();
 
   public data: {
     pendingLocks: IBitcoinLockRecord[];
+    pendingRollovers?: (Omit<IBitcoinLockRollover, 'lock' | 'successor'> & {
+      lock: IBitcoinLock;
+      successor: IBitcoinLock;
+    })[];
     locksByLockId: { [lockId: number]: IBitcoinLockRecord };
     oracleBitcoinBlockHeight: number;
     bitcoinNetwork: BitcoinNetwork;
@@ -135,6 +152,7 @@ export default class BitcoinLocks {
   }
 
   public myVault?: MyVault;
+  public fissions?: BitcoinFissions;
   public readonly utxoTracking: BitcoinUtxoTracking;
   public readonly releases: BitcoinReleases;
   public readonly cooperativeReleases: BitcoinCooperativeReleases;
@@ -146,6 +164,7 @@ export default class BitcoinLocks {
   #waitForLoad?: IDeferred;
   #currency: CurrencyBase;
   #transactionTracker: TransactionTracker;
+  #mempool: BitcoinMempool;
   #blockQueue = new SingleFileQueue();
   #bitcoinKeyAllocationQueue = new SingleFileQueue();
   #txQueueByUuid: { [uuid: string]: SingleFileQueue } = {};
@@ -154,7 +173,7 @@ export default class BitcoinLocks {
   #historyRecoveryWaitersByUuid: Record<string, IDeferred<void>> = {};
   #currentLockSyncPromise?: Promise<IBitcoinLock[]>;
   #failedCurrentLockIds = new Set<number>();
-  #mempool: BitcoinMempool;
+  #pendingRolloversBlockNumber = 0;
   #securitizationHoldExpirationEstimateByCreatedHeight = new Map<
     number,
     { oracleBitcoinBlockHeight: number; expirationTime: number }
@@ -169,6 +188,7 @@ export default class BitcoinLocks {
     upstreamOperator?: UpstreamOperatorClient,
   ) {
     this.#currency = currency;
+    this.#mempool = mempool;
     this.#transactionTracker = transactionTracker;
     this.data = {
       pendingLocks: [],
@@ -179,7 +199,6 @@ export default class BitcoinLocks {
       financialRevision: 0,
       isReconciliationPending: false,
     };
-    this.#mempool = mempool;
     this.utxoTracking = new BitcoinUtxoTracking({
       dbPromise,
       getBitcoinNetwork: () => this.bitcoinNetwork,
@@ -374,21 +393,122 @@ export default class BitcoinLocks {
     );
   }
 
+  public async getRolloverSigningRequests(
+    client: ArgonCurrentQueryClient,
+    vaultId: number,
+  ): Promise<IBitcoinLockRollover[]> {
+    const requests: IBitcoinLockRollover[] = [];
+    for (const rollover of await BitcoinLock.getRollovers({ client, vaultId })) {
+      if (rollover.settlement) continue;
+      if (rollover.request.expectedTransactionId === rollover.acceptance?.request.expectedTransactionId) {
+        const status = await this.#mempool.getTxStatus(
+          rollover.request.expectedTransactionId,
+          this.data.oracleBitcoinBlockHeight,
+        );
+        if (status) continue;
+      }
+      requests.push(rollover);
+    }
+    return requests;
+  }
+
+  public async deliverRolloverTransactions({
+    client,
+    vaultId,
+    rollovers,
+    signer,
+    network,
+  }: {
+    client: ArgonCurrentQueryClient;
+    vaultId: number;
+    rollovers: (IBitcoinLockRollover | IBitcoinLockRolloverTransaction)[];
+    signer: BitcoinSigner;
+    network: BitcoinNetwork;
+  }): Promise<{ completedTransactionIds: ReadonlySet<string>; error?: unknown }> {
+    const completedTransactionIds = new Set<string>();
+    try {
+      const identities = rollovers.map(rollover => {
+        if ('unsignedBitcoinTransaction' in rollover) return rollover;
+        const { lock, successor, acceptance } = rollover;
+        if (!acceptance) throw new Error(`Bitcoin Lock ${lock.lockId} renewal is not finalized yet.`);
+        const request = acceptance.request;
+        const psbt = BitcoinLock.createRolloverPsbt({ lock, successor, request, network });
+        return {
+          lockId: lock.lockId,
+          successorLockId: successor.lockId,
+          expectedTransactionId: request.expectedTransactionId,
+          unsignedBitcoinTransaction: u8aToHex(psbt.unsignedTx),
+        };
+      });
+      const current = await BitcoinLock.getRollovers({
+        client,
+        vaultId,
+        lockIds: identities.map(entry => entry.lockId),
+      });
+      for (const identity of identities) {
+        const rollover = current.find(entry => entry.lock.lockId === identity.lockId);
+        if (!rollover || rollover.successor.lockId !== identity.successorLockId) {
+          const successor = await BitcoinLock.get(client, identity.successorLockId);
+          if (
+            successor &&
+            successor.vaultId === vaultId &&
+            BitcoinLock.isRolloverFunding(identity.unsignedBitcoinTransaction, successor.fundingUtxos)
+          ) {
+            completedTransactionIds.add(identity.expectedTransactionId);
+            continue;
+          }
+          if (rollover) throw new Error(`Bitcoin Lock ${identity.lockId} renewal changed its successor.`);
+          throw new Error(
+            `Cannot verify Bitcoin Lock ${identity.lockId} renewal settlement. Refresh or review this lock in your wallet.`,
+          );
+        }
+        if (rollover.settlement) {
+          completedTransactionIds.add(identity.expectedTransactionId);
+          continue;
+        }
+        const { acceptance, lock, successor } = rollover;
+        if (!acceptance) throw new Error(`Bitcoin Lock ${lock.lockId} renewal is not finalized yet.`);
+        // Fee revisions retain the successor. Deliver the currently accepted transaction.
+        const request = acceptance.request;
+        const status = await this.#mempool.getTxStatus(
+          request.expectedTransactionId,
+          this.data.oracleBitcoinBlockHeight,
+        );
+        if (!status) {
+          const psbt = BitcoinLock.createRolloverPsbt({ lock, successor, request, network });
+          for (let index = 0; index < psbt.inputsLength; index += 1) {
+            psbt.updateInput(index, { partialSig: [[hexToU8a(lock.ownerPubkey), request.ownerSignatures[index]]] });
+          }
+          const transaction = signer.vaultCosignPsbt(lock, psbt, true);
+          const txid = await this.#mempool.broadcastTx(u8aToHex(transaction.toBytes(true, true), undefined, false));
+          if (txid !== request.expectedTransactionId)
+            throw new Error('Bitcoin renewal broadcast returned a different transaction ID.');
+        }
+        completedTransactionIds.add(request.expectedTransactionId);
+      }
+      return { completedTransactionIds };
+    } catch (error) {
+      return { completedTransactionIds, error };
+    }
+  }
+
+  public getLockExpirationTime(lock: Pick<IBitcoinLockRecord, 'uuid' | 'scriptDetails'>): number {
+    const expirationBlock = lock.scriptDetails?.vaultClaimHeight;
+    if (expirationBlock === undefined) throw new Error(`Bitcoin lock ${lock.uuid} has no script details.`);
+    return Date.now() + (expirationBlock - this.oracleBitcoinBlockHeight) * BITCOIN_BLOCK_MILLIS;
+  }
+
   public unlockDeadlineTime(lock: IBitcoinLockRecord): number {
     if (!this.#config) {
       throw new Error('Bitcoin lock configuration is not loaded for expiration time.');
     }
-    const oracleBitcoinBlockHeight = this.oracleBitcoinBlockHeight;
-    const expirationBlock = lock.scriptDetails?.vaultClaimHeight;
-    if (expirationBlock === undefined) throw new Error(`Bitcoin lock ${lock.uuid} has no script details.`);
-    if (expirationBlock <= oracleBitcoinBlockHeight) {
+    const expirationTime = this.getLockExpirationTime(lock);
+    if (lock.scriptDetails!.vaultClaimHeight <= this.oracleBitcoinBlockHeight) {
       return 0; // Already expired
     }
-    const lockReleaseCosignDeadlineFrames = this.#config?.lockReleaseCosignDeadlineFrames ?? 0;
-    const releaseOffset =
-      this.#config.tickDurationMillis * this.#config.argonTicksPerDay * lockReleaseCosignDeadlineFrames;
-    const expirationDateMillis = (expirationBlock - oracleBitcoinBlockHeight) * BITCOIN_BLOCK_MILLIS;
-    return Date.now() + expirationDateMillis - releaseOffset;
+    const { tickDurationMillis, ticksPerFrame, lockReleaseCosignDeadlineFrames } = this.#config;
+    const releaseOffset = tickDurationMillis * ticksPerFrame * lockReleaseCosignDeadlineFrames;
+    return expirationTime - releaseOffset;
   }
 
   public getSecuritizationHoldExpirationTime(
@@ -599,6 +719,8 @@ export default class BitcoinLocks {
 
   public syncCurrentLocks(options?: { requireComplete?: boolean }): Promise<IBitcoinLock[]> {
     this.#currentLockSyncPromise ??= (async () => {
+      const lockBaselines = await (await this.dbPromise).bitcoinLocksTable.fetchAll();
+      const block = this.blockWatch.finalizedBlockHeader;
       const api = await this.blockWatch.getFinalizedApi();
       const lockIds = await BitcoinLock.idsByOwner(api, this.walletKeys.defaultArgonAddress);
       const activeLockIds = new Set(lockIds);
@@ -625,13 +747,139 @@ export default class BitcoinLocks {
       }
       if (resumedReleases.length) this.resumeAfterHistoryRecovery(resumedReleases, true);
 
-      for (const lockId of lockIds) {
-        try {
+      const snapshots = await Promise.allSettled(
+        lockIds.map(async lockId => {
           const lock = await BitcoinLock.get(api, lockId);
           if (!lock) throw new Error(`Current Bitcoin lock ${lockId} is unavailable from finalized chain state`);
-
+          return lock;
+        }),
+      );
+      const current = snapshots.flatMap(result => (result.status === 'fulfilled' ? [result.value] : []));
+      const origins = new Map<number, number>();
+      const blockedKeys = new Set<string>();
+      const requestBlocks: number[] = [];
+      for (const lock of current) {
+        if (!BitcoinLock.hasRolloverState(api)) break;
+        const known = this.locksByLockId[lock.lockId];
+        if (known?.renewedFromLockId != null) continue;
+        const sharesOlderKey =
+          current.some(
+            other =>
+              other.lockId !== lock.lockId &&
+              other.vaultId === lock.vaultId &&
+              other.ownerPubkey === lock.ownerPubkey &&
+              other.createdAtHeight < lock.createdAtHeight,
+          ) ||
+          Object.values(this.locksByLockId).some(
+            other =>
+              other.lockId !== lock.lockId &&
+              other.vaultId === lock.vaultId &&
+              other.scriptDetails?.ownerPubkey === lock.ownerPubkey &&
+              other.scriptDetails.createdAtHeight < lock.createdAtHeight,
+          );
+        if (!sharesOlderKey && known) continue;
+        try {
+          const request = await this.getRolloverRequest(lock);
+          if (request) {
+            origins.set(lock.lockId, request.data.lockId);
+            requestBlocks.push(lock.createdAtArgonBlock);
+          }
+        } catch (error) {
+          blockedKeys.add(`${lock.vaultId}:${lock.ownerPubkey}`);
+          this.#failedCurrentLockIds.add(lock.lockId);
+          console.warn(`Unable to establish Bitcoin lock ${lock.lockId} renewal identity:`, error);
+        }
+      }
+      const needsSettlement =
+        current.some(lock => origins.has(lock.lockId) && lock.fundedSatoshis > 0n) ||
+        current.some(
+          lock =>
+            origins.has(lock.lockId) &&
+            (this.locksByLockId[origins.get(lock.lockId)!]?.fundedSatoshis ?? 0n) > 0n &&
+            current.find(other => other.lockId === origins.get(lock.lockId))?.fundedSatoshis === 0n,
+        );
+      if (needsSettlement && requestBlocks.length) {
+        try {
+          const missingSource = [...origins.values()].some(lockId => !this.locksByLockId[lockId]);
+          if (missingSource) {
+            if (this.recovery.hasPendingHistoryRecovery)
+              throw new Error('Run Find Missing Data to finish recovering this Bitcoin renewal.');
+            if (!this.fissions) throw new Error('Bitcoin Fissions must be connected before recovering a renewal.');
+            await restoreFinancialHistory({
+              db: await this.dbPromise,
+              blockWatch: this.blockWatch,
+              accountId: this.walletKeys.defaultArgonAddress,
+              bitcoinLocks: this,
+              bitcoinFissions: this.fissions,
+              enabledDomains: ['bitcoin'],
+              recoverMissingCheckpointsFor: ['bitcoin'],
+              force: true,
+              minimumAsOfBlock: block.blockNumber,
+            });
+          } else {
+            const activity = await findAddressActivity(this.walletKeys.defaultArgonAddress, {
+              afterBlock: Math.min(...requestBlocks) - 1,
+              toBlock: block.blockNumber,
+              activityMask: AccountActivityKind.BitcoinLock,
+            });
+            if (activity.definitionVersion < ACCOUNT_ACTIVITY_DEFINITION_VERSION)
+              throw new Error('Upgrade and rebuild the activity indexer before restoring Bitcoin renewals.');
+            if (activity.coverage.gaps.length || activity.coverage.toBlock < block.blockNumber)
+              throw new Error('Bitcoin renewal history is still being indexed. Retry when indexing has completed.');
+            const history = await Promise.all(
+              activity.blocks.map(async entry => {
+                const block = await this.blockWatch.getHeader(entry.blockNumber);
+                return { block, events: await this.blockWatch.getEvents(block) };
+              }),
+            );
+            const hasSettlement = history.some(({ events }) =>
+              events.some(
+                ({ event }) =>
+                  event.section === 'bitcoinLocks' &&
+                  event.method === 'BitcoinLockRolledOver' &&
+                  origins.get(event.data.successorLockId) === event.data.lockId,
+              ),
+            );
+            if (!hasSettlement)
+              throw new Error('Run Find Missing Data in your wallet to restore the confirmed Bitcoin renewal.');
+            await this.recordFinalizedRollovers({
+              blocks: history,
+              snapshot: { block, api },
+              currentLocks: current,
+              lockBaselines,
+            });
+            for (const { block, events } of history) {
+              await this.fissions?.syncFinalizedBlock(
+                block,
+                events,
+                runtimeClient(await this.blockWatch.getApi(block)),
+                api,
+              );
+            }
+          }
+        } catch (error) {
+          for (const lock of current) {
+            if (!origins.has(lock.lockId)) continue;
+            blockedKeys.add(`${lock.vaultId}:${lock.ownerPubkey}`);
+            this.#failedCurrentLockIds.add(lock.lockId);
+            this.#failedCurrentLockIds.add(origins.get(lock.lockId)!);
+          }
+          for (const lock of Object.values(this.locksByLockId)) {
+            if (blockedKeys.has(`${lock.vaultId}:${lock.scriptDetails?.ownerPubkey}`))
+              this.#failedCurrentLockIds.add(lock.lockId!);
+          }
+          console.warn('Unable to reconcile confirmed Bitcoin renewals:', error);
+        }
+      }
+      const snapshotById = new Map(lockIds.map((lockId, index) => [lockId, snapshots[index]]));
+      for (const lockId of lockIds.toSorted((left, right) => left - right)) {
+        const result = snapshotById.get(lockId)!;
+        try {
+          if (result.status === 'rejected') throw result.reason;
+          const lock = result.value;
+          if (blockedKeys.has(`${lock.vaultId}:${lock.ownerPubkey}`)) continue;
+          await this.loadCurrentLock(lock, origins.get(lockId));
           this.#failedCurrentLockIds.delete(lockId);
-          await this.loadCurrentLock(lock);
           locks.push(lock);
         } catch (error) {
           this.#failedCurrentLockIds.add(lockId);
@@ -639,6 +887,7 @@ export default class BitcoinLocks {
         }
       }
 
+      await this.refreshPendingRollovers(api, block.blockNumber);
       return locks.sort((left, right) => right.createdAtArgonBlock - left.createdAtArgonBlock);
     })().finally(() => {
       this.#currentLockSyncPromise = undefined;
@@ -651,128 +900,192 @@ export default class BitcoinLocks {
     });
   }
 
+  public async prepareRolloverPublication(lockIds: number[]) {
+    const lockBaselines = await (await this.dbPromise).bitcoinLocksTable.fetchAll();
+    const snapshot = await this.blockWatch.getLatestFinalizedSnapshot();
+    const currentLocks = await BitcoinLock.getMany(snapshot.api, lockIds);
+    return { lockBaselines, snapshot, currentLocks: currentLocks.filter(lock => lock !== undefined) };
+  }
+
   public async applyRecoveredHistory(
-    unit: IBitcoinHistoryReplayUnit,
+    units: readonly IBitcoinHistoryReplayUnit[],
     asOfBlock: number,
-    bitcoinFissions?: Pick<BitcoinFissions, 'publishRecoveredHistory'>,
+    bitcoinFissions?: Pick<
+      BitcoinFissions,
+      'publishRecoveredHistory' | 'saveRecoveredRecord' | 'prepareRecoveredHistory'
+    >,
+    preparedFissions?: Awaited<ReturnType<BitcoinFissions['prepareRecoveredHistory']>>,
+    preparedRollovers?: Awaited<ReturnType<BitcoinLocks['prepareRolloverPublication']>>,
   ): Promise<void> {
     const db = await this.dbPromise;
-    const storedUtxos = await db.bitcoinUtxosTable.fetchByLockId(unit.lockId);
-    const needsCurrentOrphans = unit.utxos.some(
-      recovered =>
-        recovered.status === BitcoinUtxoStatus.Orphaned &&
-        !storedUtxos.some(stored => stored.txid === recovered.txid && stored.vout === recovered.vout),
-    );
-    let availableOrphans: Set<string> | undefined;
-    if (needsCurrentOrphans) {
-      const lock =
-        unit.lock ?? this.locksByLockId[unit.lockId] ?? (await db.bitcoinLocksTable.getByLockId(unit.lockId));
-      if (!lock?.ownerAccount) throw new Error('Use Find Missing Data to restore the owner of this Bitcoin deposit.');
-      const client = await this.blockWatch.getFinalizedApi();
-      const entries = await client.query.bitcoinLocks.orphanedUtxosByAccount.entries(lock.ownerAccount);
-      if (!entries) throw new Error('Unable to check current Bitcoin deposits. Please retry Find Missing Data.');
-      availableOrphans = new Set();
-      for (const [key, orphan] of entries) {
-        if (orphan?.lockId !== unit.lockId) continue;
-        const { txid, outputIndex } = key.args[1];
-        availableOrphans.add(`${txid}:${outputIndex}`);
+    const domain = bitcoinFissions ?? this.fissions;
+    const availableOrphansByLockId = new Map<number, Set<string>>();
+    for (const unit of units) {
+      const storedUtxos = await db.bitcoinUtxosTable.fetchByLockId(unit.lockId);
+      const needsCurrentOrphans = unit.utxos.some(
+        recovered =>
+          recovered.status === BitcoinUtxoStatus.Orphaned &&
+          !storedUtxos.some(stored => stored.txid === recovered.txid && stored.vout === recovered.vout),
+      );
+      let availableOrphans: Set<string> | undefined;
+      if (needsCurrentOrphans) {
+        const lock =
+          unit.lock ?? this.locksByLockId[unit.lockId] ?? (await db.bitcoinLocksTable.getByLockId(unit.lockId));
+        if (!lock?.ownerAccount) throw new Error('Use Find Missing Data to restore the owner of this Bitcoin deposit.');
+        const client = await this.blockWatch.getFinalizedApi();
+        const entries = await client.query.bitcoinLocks.orphanedUtxosByAccount.entries(lock.ownerAccount);
+        if (!entries) throw new Error('Unable to check current Bitcoin deposits. Please retry Find Missing Data.');
+        availableOrphans = new Set();
+        for (const [key, orphan] of entries) {
+          if (orphan?.lockId !== unit.lockId) continue;
+          const { txid, outputIndex } = key.args[1];
+          availableOrphans.add(`${txid}:${outputIndex}`);
+        }
       }
+      if (availableOrphans) availableOrphansByLockId.set(unit.lockId, availableOrphans);
     }
-    const publication = await db.transaction(async transaction => {
-      const utxos: IBitcoinUtxoRecord[] = [];
-      const persistedUtxoIdByReplayId = new Map<number, number>();
-      for (const recovered of unit.utxos) {
-        const durable = await transaction.bitcoinUtxosTable.getByLockOutpoint(
-          recovered.lockId,
-          recovered.txid,
-          recovered.vout,
+
+    const isRenewalFamily = units.some(unit => unit.lock?.renewedFromLockId != null);
+    if (isRenewalFamily) {
+      preparedRollovers ??= await this.prepareRolloverPublication(units.map(unit => unit.lockId));
+      if (preparedRollovers.snapshot.block.blockNumber < asOfBlock)
+        throw new Error('Bitcoin history is newer than the finalized snapshot.');
+    }
+    const currentById = new Map((preparedRollovers?.currentLocks ?? []).map(lock => [lock.lockId, lock]));
+    const fissions: IBitcoinFissionRecord[] = [];
+    await db.transaction(async transaction => {
+      if (isRenewalFamily && preparedRollovers) {
+        await this.verifyRolloverPublication(
+          transaction,
+          units.map(unit => unit.lockId),
+          preparedRollovers.lockBaselines,
         );
-        if (!durable && recovered.status === BitcoinUtxoStatus.Orphaned) {
-          // History restores classification; only current finalized storage establishes availability.
-          if (!availableOrphans)
-            throw new Error('Unable to check current Bitcoin deposits. Please retry Find Missing Data.');
-          recovered.isOnArgonChain = availableOrphans.has(`${recovered.txid}:${recovered.vout}`);
-        }
-        const persisted = durable
-          ? this.utxoTracking.mergeRecovered(durable, recovered)
-          : await transaction.bitcoinUtxosTable.insert({ ...recovered, isDepositAcknowledged: true });
-        if (durable) await transaction.bitcoinUtxosTable.saveRecoveredHistory(persisted);
-        utxos.push(persisted);
-        persistedUtxoIdByReplayId.set(recovered.id, persisted.id);
       }
-
-      const releases: IBitcoinReleaseRecord[] = [];
-      for (const recovered of unit.releases) {
-        recovered.inputUtxoIds = recovered.inputUtxoIds.map(id => persistedUtxoIdByReplayId.get(id) ?? id);
-        const durable = await transaction.bitcoinReleasesTable.getById(recovered.id);
-        if (durable) {
-          this.releases.mergeRecovered(durable, recovered);
-          await transaction.bitcoinReleasesTable.update(durable, durable);
-          releases.push(durable);
-        } else {
-          releases.push(await transaction.bitcoinReleasesTable.insert(recovered));
-        }
-      }
-
-      let lock: IBitcoinLockRecord | undefined;
-      if (unit.lock) {
-        const recovered = unit.lock;
-        recovered.fundingUtxoIds = recovered.fundingUtxoIds.map(id => persistedUtxoIdByReplayId.get(id) ?? id);
-        const current = this.locksByLockId[unit.lockId];
-        let stored = await transaction.bitcoinLocksTable.getByLockId(unit.lockId);
-        if (!stored) stored = await transaction.bitcoinLocksTable.findPendingByHdPath(recovered.hdPath);
-        const isNewRecord = !stored && !current;
-        if (!stored) {
-          stored = await transaction.bitcoinLocksTable.insertPending({
-            uuid: recovered.uuid,
-            status: BitcoinLockStatus.LockIsProcessingOnArgon,
-            securitizedSatoshis: recovered.securitizedSatoshis,
-            cosignVersion: recovered.cosignVersion,
-            network: recovered.network,
-            hdPath: recovered.hdPath,
-            vaultId: recovered.vaultId,
-          });
-          if (current) Object.assign(stored, current);
-        }
-        lock = isNewRecord ? Object.assign(stored, recovered) : this.mergeRecoveredLock(stored, recovered, asOfBlock);
-        lock.lockId = unit.lockId;
-        const completedActiveRelease = releases.find(release => {
-          return release.id === lock?.activeReleaseId && release.status === BitcoinReleaseStatus.Complete;
-        });
-        if (completedActiveRelease) {
-          lock.activeReleaseId = undefined;
-          if (!lock.removalReason) lock.status = recovered.status;
-        }
-        const activeRelease = releases.find(release => {
-          return (
-            release.id === lock?.activeReleaseId &&
-            release.status !== BitcoinReleaseStatus.Complete &&
-            release.status !== BitcoinReleaseStatus.Cancelled
+      const publications: {
+        lock?: IBitcoinLockRecord;
+        utxos: IBitcoinUtxoRecord[];
+        releases: IBitcoinReleaseRecord[];
+      }[] = [];
+      for (const unit of units) {
+        const availableOrphans = availableOrphansByLockId.get(unit.lockId);
+        const utxos: IBitcoinUtxoRecord[] = [];
+        const persistedUtxoIdByReplayId = new Map<number, number>();
+        for (const recovered of unit.utxos) {
+          const durable = await transaction.bitcoinUtxosTable.getByLockOutpoint(
+            recovered.lockId,
+            recovered.txid,
+            recovered.vout,
           );
-        });
-        if (activeRelease && !lock.removalReason) {
-          for (const id of activeRelease.inputUtxoIds) {
-            const input = utxos.find(utxo => utxo.id === id);
-            if (
-              !input ||
-              input.spendStatus === BitcoinUtxoSpendStatus.Spent ||
-              (input.activeReleaseId && input.activeReleaseId !== activeRelease.id)
-            ) {
-              throw new Error(`Bitcoin release ${activeRelease.id} cannot repair its input reservations`);
-            }
-            await transaction.bitcoinUtxosTable.setActiveRelease(input, activeRelease.id);
+          if (!durable && recovered.status === BitcoinUtxoStatus.Orphaned) {
+            // History restores classification; only current finalized storage establishes availability.
+            if (!availableOrphans)
+              throw new Error('Unable to check current Bitcoin deposits. Please retry Find Missing Data.');
+            recovered.isOnArgonChain = availableOrphans.has(`${recovered.txid}:${recovered.vout}`);
+          }
+          const persisted = durable
+            ? this.utxoTracking.mergeRecovered(durable, recovered)
+            : await transaction.bitcoinUtxosTable.insert({ ...recovered, isDepositAcknowledged: true });
+          if (durable) await transaction.bitcoinUtxosTable.saveRecoveredHistory(persisted);
+          utxos.push(persisted);
+          persistedUtxoIdByReplayId.set(recovered.id, persisted.id);
+        }
+
+        const releases: IBitcoinReleaseRecord[] = [];
+        for (const recovered of unit.releases) {
+          recovered.inputUtxoIds = recovered.inputUtxoIds.map(id => persistedUtxoIdByReplayId.get(id) ?? id);
+          const durable = await transaction.bitcoinReleasesTable.getById(recovered.id);
+          if (durable) {
+            this.releases.mergeRecovered(durable, recovered);
+            await transaction.bitcoinReleasesTable.update(durable, durable);
+            releases.push(durable);
+          } else {
+            releases.push(await transaction.bitcoinReleasesTable.insert(recovered));
           }
         }
-        await transaction.bitcoinLocksTable.saveRecoveredHistory(lock, lock.createdAt);
-        for (const hdKey of unit.hdKeys) await transaction.walletHdKeysTable.upsert(hdKey);
 
+        let lock: IBitcoinLockRecord | undefined;
+        if (unit.lock) {
+          const recovered = unit.lock;
+          recovered.fundingUtxoIds = recovered.fundingUtxoIds.map(id => persistedUtxoIdByReplayId.get(id) ?? id);
+          const current = this.locksByLockId[unit.lockId];
+          let stored = await transaction.bitcoinLocksTable.getByLockId(unit.lockId);
+          if (!stored && recovered.renewedFromLockId == null)
+            stored = await transaction.bitcoinLocksTable.findPendingByHdPath(recovered.hdPath);
+          const isNewRecord = !stored && !current;
+          if (!stored) {
+            stored = await transaction.bitcoinLocksTable.insertPending({
+              uuid: recovered.uuid,
+              status: BitcoinLockStatus.LockIsProcessingOnArgon,
+              securitizedSatoshis: recovered.securitizedSatoshis,
+              cosignVersion: recovered.cosignVersion,
+              network: recovered.network,
+              hdPath: recovered.hdPath,
+              vaultId: recovered.vaultId,
+            });
+            if (current) Object.assign(stored, current);
+          }
+          lock = isNewRecord ? Object.assign(stored, recovered) : this.mergeRecoveredLock(stored, recovered, asOfBlock);
+          lock.lockId = unit.lockId;
+          const completedActiveRelease = releases.find(release => {
+            return release.id === lock?.activeReleaseId && release.status === BitcoinReleaseStatus.Complete;
+          });
+          if (completedActiveRelease) {
+            lock.activeReleaseId = undefined;
+            if (!lock.removalReason) lock.status = recovered.status;
+          }
+          const activeRelease = releases.find(release => {
+            return (
+              release.id === lock?.activeReleaseId &&
+              release.status !== BitcoinReleaseStatus.Complete &&
+              release.status !== BitcoinReleaseStatus.Cancelled
+            );
+          });
+          if (activeRelease && !lock.removalReason) {
+            for (const id of activeRelease.inputUtxoIds) {
+              const input = utxos.find(utxo => utxo.id === id);
+              if (
+                !input ||
+                input.spendStatus === BitcoinUtxoSpendStatus.Spent ||
+                (input.activeReleaseId && input.activeReleaseId !== activeRelease.id)
+              ) {
+                throw new Error(`Bitcoin release ${activeRelease.id} cannot repair its input reservations`);
+              }
+              await transaction.bitcoinUtxosTable.setActiveRelease(input, activeRelease.id);
+            }
+          }
+          await transaction.bitcoinLocksTable.saveRecoveredHistory(lock, lock.createdAt);
+          if (isRenewalFamily) {
+            const native = currentById.get(unit.lockId);
+            if (native) {
+              const funding = await this.utxoTracking.persistFundingUtxos(transaction, lock, native);
+              utxos.push(...funding);
+              for (const previous of await transaction.bitcoinUtxosTable.fetchByLockId(unit.lockId)) {
+                if (previous.status !== BitcoinUtxoStatus.FundingUtxo || previous.activeReleaseId) continue;
+                if (funding.some(utxo => utxo.id === previous.id)) continue;
+                await transaction.bitcoinUtxosTable.setSpent(previous);
+                utxos.push(previous);
+              }
+            } else {
+              if (!recovered.removalReason)
+                throw new Error(`Bitcoin lock ${unit.lockId} is no longer current. Retry Find Missing Data.`);
+              lock.status = recovered.status;
+              lock.fundedSatoshis = recovered.fundedSatoshis;
+              await transaction.bitcoinLocksTable.saveRecoveredHistory(lock, lock.createdAt);
+            }
+          }
+          for (const hdKey of unit.hdKeys) await transaction.walletHdKeysTable.upsert(hdKey);
+        }
+        publications.push({ lock, utxos, releases });
+      }
+      if (units.some(unit => unit.lock)) {
         const publishedTerms = await transaction.bitcoinSecuritizationHistoryTable.getPublishedSnapshot(
           this.walletKeys.defaultArgonAddress,
         );
         const terms = mergeRecoveredSecuritizationTerms(
           publishedTerms?.terms ?? [],
-          unit.securitizationTerms,
+          units.flatMap(unit => unit.securitizationTerms),
           asOfBlock,
+          await transaction.bitcoinLocksTable.fetchAll(),
         );
         const snapshot = await transaction.bitcoinSecuritizationHistoryTable.createSnapshot(
           this.walletKeys.defaultArgonAddress,
@@ -781,21 +1094,192 @@ export default class BitcoinLocks {
         );
         await transaction.bitcoinSecuritizationHistoryTable.publishSnapshot(snapshot);
       }
-
-      const fissions: IBitcoinFissionRecord[] = [];
-      for (const recovered of unit.fissions) {
-        fissions.push(await transaction.bitcoinFissionsTable.saveRecoveredRecord(recovered));
+      for (const recovered of units.flatMap(unit => unit.fissions)) {
+        if (!domain) throw new Error('Bitcoin Fissions must be connected before publishing recovered history.');
+        fissions.push(
+          await domain.saveRecoveredRecord(transaction, recovered, asOfBlock, preparedFissions?.currentState),
+        );
       }
-      return { lock, utxos, releases, fissions };
+      transaction.afterCommit(() => {
+        for (const publication of publications) {
+          this.utxoTracking.publishRecovered(publication.utxos);
+          this.releases.publishRecovered(publication.releases);
+          if (!publication.lock) continue;
+          const current = this.locksByLockId[publication.lock.lockId!];
+          if (isRenewalFamily && current) Object.assign(current, publication.lock);
+          else this.publishRecoveredLock(publication.lock, asOfBlock);
+          this.#failedCurrentLockIds.delete(publication.lock.lockId!);
+        }
+        this.publishFinancialRevision();
+      });
     });
-    this.utxoTracking.publishRecovered(publication.utxos);
-    this.releases.publishRecovered(publication.releases);
-    if (publication.lock) this.publishRecoveredLock(publication.lock, asOfBlock);
-    await bitcoinFissions?.publishRecoveredHistory(publication.fissions);
-    this.publishFinancialRevision();
+    await domain?.publishRecoveredHistory(fissions);
   }
 
-  private async loadCurrentLock(lock: IBitcoinLock): Promise<IBitcoinLockRecord> {
+  public async recordFinalizedRollovers({
+    blocks,
+    snapshot,
+    currentLocks = [],
+    lockBaselines,
+  }: {
+    blocks: readonly { block: IBlockHeaderInfo; events: readonly RuntimeSystemEventRecord[] }[];
+    snapshot: Awaited<ReturnType<BlockWatch['getLatestFinalizedSnapshot']>>;
+    currentLocks?: readonly IBitcoinLock[];
+    lockBaselines: readonly IBitcoinLockRecord[];
+  }): Promise<void> {
+    if (!this.fissions) throw new Error('Bitcoin Fissions must be connected before syncing a renewal.');
+    const db = await this.dbPromise;
+    const stored = await db.bitcoinLocksTable.fetchAll();
+    const ownedIds = new Set(
+      stored.filter(lock => lock.ownerAccount === this.walletKeys.defaultArgonAddress).map(lock => lock.lockId),
+    );
+    for (const lock of currentLocks) {
+      if (lock.ownerAccount === this.walletKeys.defaultArgonAddress) ownedIds.add(lock.lockId);
+    }
+    const facts = blocks
+      .toSorted((a, b) => a.block.blockNumber - b.block.blockNumber)
+      .flatMap(({ block, events }) => {
+        if (snapshot.block.blockNumber < block.blockNumber)
+          throw new Error('Bitcoin renewal is newer than the available finalized snapshot.');
+        return events.flatMap(({ event }, eventIndex) => {
+          if (event.section !== 'bitcoinLocks' || event.method !== 'BitcoinLockRolledOver') return [];
+          if (!ownedIds.has(event.data.lockId) && !ownedIds.has(event.data.successorLockId)) return [];
+          ownedIds.add(event.data.successorLockId);
+          return [{ block, events, event, eventIndex }];
+        });
+      });
+    if (!facts.length)
+      throw new Error('Run Find Missing Data in your wallet to restore the Bitcoin lock before syncing its renewal.');
+
+    const ids = [...new Set(facts.flatMap(({ event }) => [event.data.lockId, event.data.successorLockId]))];
+    try {
+      const byId = new Map(currentLocks.map(lock => [lock.lockId, lock]));
+      const missingIds = ids.filter(id => !byId.has(id));
+      if (missingIds.length) {
+        const current = await BitcoinLock.getMany(snapshot.api, missingIds);
+        for (const [index, id] of missingIds.entries()) {
+          const lock = current[index];
+          if (lock) byId.set(id, lock);
+        }
+      }
+      const hasMissingHistory = facts.some(({ event }) => {
+        const { lockId, successorLockId, utxoRef } = event.data;
+        if (!stored.some(record => record.lockId === lockId)) return true;
+        if (!byId.has(lockId)) return true;
+        const successor = byId.get(successorLockId);
+        return !successor?.fundingUtxos.some(
+          utxo => utxo.utxoRef.txid === utxoRef.txid && utxo.utxoRef.vout === utxoRef.outputIndex,
+        );
+      });
+      if (hasMissingHistory) {
+        if (this.recovery.hasPendingHistoryRecovery)
+          throw new Error('Run Find Missing Data to finish recovering this Bitcoin renewal.');
+        await restoreFinancialHistory({
+          db,
+          blockWatch: this.blockWatch,
+          accountId: this.walletKeys.defaultArgonAddress,
+          bitcoinLocks: this,
+          bitcoinFissions: this.fissions,
+          enabledDomains: ['bitcoin'],
+          recoverMissingCheckpointsFor: ['bitcoin'],
+          force: true,
+          minimumAsOfBlock: snapshot.block.blockNumber,
+        });
+        return;
+      }
+
+      await db.transaction(async transaction => {
+        await this.verifyRolloverPublication(transaction, ids, lockBaselines);
+        const records = new Map<number, IBitcoinLockRecord>();
+        const utxos = new Map<number, IBitcoinUtxoRecord>();
+        for (const { block, events, event, eventIndex } of facts) {
+          const { lockId, successorLockId, utxoRef } = event.data;
+          const source = byId.get(lockId)!;
+          const successor = byId.get(successorLockId)!;
+          if (
+            source.ownerAccount !== this.walletKeys.defaultArgonAddress ||
+            successor.ownerAccount !== source.ownerAccount
+          )
+            throw new Error(`Bitcoin lock ${lockId} renewal belongs to another account.`);
+          const sourceRecord = (await transaction.bitcoinLocksTable.getByLockId(lockId))!;
+          let renewedRecord = await transaction.bitcoinLocksTable.getByLockId(successorLockId);
+          if (!renewedRecord) {
+            const pending = await transaction.bitcoinLocksTable.insertPending({
+              uuid: BitcoinLocksTable.createUuid(),
+              vaultId: successor.vaultId,
+              securitizedSatoshis: successor.securitizedSatoshis,
+              hdPath: sourceRecord.hdPath,
+              status: BitcoinLockStatus.LockIsProcessingOnArgon,
+              cosignVersion: sourceRecord.cosignVersion,
+              network: sourceRecord.network,
+            });
+            renewedRecord = await transaction.bitcoinLocksTable.finalizePending({
+              uuid: pending.uuid,
+              lock: successor,
+            });
+          }
+          renewedRecord.renewedFromLockId ??= lockId;
+          renewedRecord.renewedAtArgonBlock ??= block.blockNumber;
+          await transaction.bitcoinLocksTable.updateRenewal(renewedRecord);
+          await this.fissions!.recordFinalizedRollover(transaction, { block, event, eventIndex, events });
+
+          const sourceFunding = await this.utxoTracking.persistFundingUtxos(transaction, sourceRecord, source);
+          const renewedFunding = await this.utxoTracking.persistFundingUtxos(transaction, renewedRecord, successor);
+          const rolloverOutput = renewedFunding.find(
+            utxo => utxo.txid === utxoRef.txid && utxo.vout === utxoRef.outputIndex,
+          )!;
+          if (!rolloverOutput.isDepositAcknowledged)
+            await transaction.bitcoinUtxosTable.acknowledgeDeposit(rolloverOutput);
+          rolloverOutput.isDepositAcknowledged = true;
+          for (const record of [...sourceFunding, ...renewedFunding]) utxos.set(record.id, record);
+          for (const previous of await transaction.bitcoinUtxosTable.fetchByLockId(lockId)) {
+            if (previous.status !== BitcoinUtxoStatus.FundingUtxo || previous.activeReleaseId) continue;
+            if (sourceFunding.some(utxo => utxo.id === previous.id)) continue;
+            if (previous.spendStatus !== BitcoinUtxoSpendStatus.Spent)
+              await transaction.bitcoinUtxosTable.setSpent(previous);
+            utxos.set(previous.id, previous);
+          }
+          records.set(lockId, sourceRecord);
+          records.set(successorLockId, renewedRecord);
+        }
+        transaction.afterCommit(() => {
+          for (const record of utxos.values()) this.utxoTracking.publishUtxo(record);
+          for (const record of records.values()) {
+            const loaded = this.locksByLockId[record.lockId!];
+            if (loaded) Object.assign(loaded, record);
+            else this.locksByLockId[record.lockId!] = record;
+            const pendingIndex = this.data.pendingLocks.findIndex(pending => pending.uuid === record.uuid);
+            if (pendingIndex >= 0) this.data.pendingLocks.splice(pendingIndex, 1);
+            this.#failedCurrentLockIds.delete(record.lockId!);
+          }
+          this.publishFinancialRevision();
+        });
+      });
+    } catch (error) {
+      for (const lockId of ids) this.#failedCurrentLockIds.add(lockId);
+      throw error;
+    }
+  }
+
+  private async getRolloverRequest(
+    lock: IBitcoinLock,
+  ): Promise<
+    Extract<HistoricalEvent, { section: 'bitcoinLocks'; method: 'BitcoinLockRolloverRequested' }> | undefined
+  > {
+    if (lock.createdAtArgonBlock <= 0) return;
+    const block = await this.blockWatch.getHeader(lock.createdAtArgonBlock);
+    const events = await this.blockWatch.getEvents(block);
+    for (const { event } of events) {
+      if (
+        event.section === 'bitcoinLocks' &&
+        event.method === 'BitcoinLockRolloverRequested' &&
+        event.data.successorLockId === lock.lockId
+      )
+        return event;
+    }
+  }
+
+  private async loadCurrentLock(lock: IBitcoinLock, rolloverSourceLockId?: number): Promise<IBitcoinLockRecord> {
     const loaded = this.locksByLockId[lock.lockId];
     if (loaded) {
       await this.utxoTracking.syncFundingUtxos(loaded, lock);
@@ -811,11 +1295,12 @@ export default class BitcoinLocks {
       await this.trackDerivedBitcoinLockKey(lock.vaultId, derivedPubkey);
     }
 
-    record ??= derivedPubkey ? await table.findPendingByHdPath(derivedPubkey.hdPath) : undefined;
+    if (rolloverSourceLockId === undefined)
+      record ??= derivedPubkey ? await table.findPendingByHdPath(derivedPubkey.hdPath) : undefined;
     if (!record) {
       const db = await this.dbPromise;
       let recoveredUuid: string | undefined;
-      if (derivedPubkey) {
+      if (derivedPubkey && rolloverSourceLockId === undefined) {
         const transaction = (await db.transactionsTable.fetchAll()).find(candidate => {
           if (candidate.extrinsicType !== ExtrinsicType.BitcoinRequestLock) return false;
 
@@ -862,6 +1347,7 @@ export default class BitcoinLocks {
     }
 
     try {
+      const blockNumber = this.blockWatch.finalizedBlockHeader.blockNumber;
       const finalizedApi = await this.blockWatch.getFinalizedApi();
       const bitcoinTip = await finalizedApi.query.bitcoinUtxos.confirmedBitcoinBlockTip();
       this.data.oracleBitcoinBlockHeight = Number(bitcoinTip?.blockHeight ?? 0);
@@ -873,7 +1359,7 @@ export default class BitcoinLocks {
         });
       const results = await Promise.allSettled(
         Object.values(this.locksByLockId).map(async lock => {
-          if (this.isHistoryRecoveryPendingForLock(lock)) return;
+          if (this.isHistoryRecoveryPendingForLock(lock) || this.#failedCurrentLockIds.has(lock.lockId!)) return;
           await this.runInQueueForLock(
             lock,
             async () => {
@@ -891,6 +1377,7 @@ export default class BitcoinLocks {
         }),
       );
       await this.releases.syncDepositBitcoinProcessing(this.oracleBitcoinBlockHeight);
+      await this.refreshPendingRollovers(finalizedApi, blockNumber);
       this.publishFinancialRevision();
       for (const result of results) {
         if (result.status === 'rejected') failures.push(result.reason);
@@ -905,7 +1392,12 @@ export default class BitcoinLocks {
   }
 
   private async checkForMissingBitcoinLockState(lock: IBitcoinLockRecord): Promise<void> {
-    if (this.isHistoryRecoveryPendingForLock(lock) || this.isTerminalLock(lock) || !lock.lockId) {
+    if (
+      this.isHistoryRecoveryPendingForLock(lock) ||
+      this.isTerminalLock(lock) ||
+      !lock.lockId ||
+      this.#failedCurrentLockIds.has(lock.lockId)
+    ) {
       return;
     }
     const finalizedApi = await this.blockWatch.getFinalizedApi();
@@ -1149,7 +1641,7 @@ export default class BitcoinLocks {
         const db = await this.dbPromise;
         const record = await db.transaction(async transaction => {
           const finalized = await transaction.bitcoinLocksTable.finalizePending({ uuid, lock });
-          await recordFinalizedSecuritization(transaction.bitcoinSecuritizationHistoryTable, {
+          await recordFinalizedSecuritization(transaction, {
             block,
             extrinsicIndex,
             lock,
@@ -1258,7 +1750,13 @@ export default class BitcoinLocks {
     return this.utxoTracking.getLockProcessingDetails(lock);
   }
 
+  public isCurrentLockStateUnavailable(lock: Pick<IBitcoinLockRecord, 'lockId'>): boolean {
+    return lock.lockId !== undefined && this.#failedCurrentLockIds.has(lock.lockId);
+  }
+
   public getLockProcessingError(lock: IBitcoinLockRecord): string {
+    if (this.isCurrentLockStateUnavailable(lock))
+      return 'Bitcoin lock status could not be refreshed. Run Find Missing Data in your wallet to retry.';
     if (lock.blockExtrinsicErrorJson?.message) {
       return BitcoinLocks.formatBlockExtrinsicError(lock.blockExtrinsicErrorJson);
     }
@@ -1462,7 +1960,7 @@ export default class BitcoinLocks {
         const db = await this.dbPromise;
         await db.transaction(async transaction => {
           if (currentLock) await transaction.bitcoinLocksTable.updateFromCurrentLock(updated, currentLock);
-          await recordFinalizedSecuritization(transaction.bitcoinSecuritizationHistoryTable, {
+          await recordFinalizedSecuritization(transaction, {
             block,
             extrinsicIndex,
             lock: finalizedLock,
@@ -1587,13 +2085,30 @@ export default class BitcoinLocks {
             );
           }
           if (event.section !== 'bitcoinLocks') return false;
+          if (event.method === 'BitcoinLockRolledOver') return !!this.locksByLockId[event.data.lockId];
           if (event.method === 'BitcoinLockBurned') return !!this.locksByLockId[event.data.utxoId];
           if (event.method === 'BitcoinLockTerminated' || event.method === 'BitcoinSpentAfterRelease') {
             return event.data.lockId !== undefined && !!this.locksByLockId[event.data.lockId];
           }
           return false;
         });
+      const hasRolloverSettlement = events.some(
+        ({ event }) =>
+          event.section === 'bitcoinLocks' &&
+          event.method === 'BitcoinLockRolledOver' &&
+          this.locksByLockId[event.data.lockId],
+      );
+      let lockBaselines: IBitcoinLockRecord[] = [];
+      if (hasRolloverSettlement) lockBaselines = await (await this.dbPromise).bitcoinLocksTable.fetchAll();
+      const currentBlock = this.blockWatch.finalizedBlockHeader;
       const currentApi = await this.blockWatch.getFinalizedApi();
+      if (hasRolloverSettlement) {
+        await this.recordFinalizedRollovers({
+          blocks: [{ block: header, events }],
+          snapshot: { block: currentBlock, api: currentApi },
+          lockBaselines,
+        });
+      }
       const bitcoinTip = await currentApi.query.bitcoinUtxos.confirmedBitcoinBlockTip();
       this.data.oracleBitcoinBlockHeight = Number(bitcoinTip?.blockHeight ?? 0n);
 
@@ -1608,6 +2123,7 @@ export default class BitcoinLocks {
       const depositReleaseLockIds = new Set(this.releases.getActiveDepositReleases().map(release => release.lockId));
       const promises = Object.values(this.data.locksByLockId)
         .map(lockRecord => {
+          if (this.#failedCurrentLockIds.has(lockRecord.lockId!)) return;
           if (this.isTerminalLock(lockRecord) && !depositReleaseLockIds.has(lockRecord.lockId!)) {
             return undefined;
           }
@@ -1716,7 +2232,7 @@ export default class BitcoinLocks {
                 const updated = { ...lockRecord };
                 const db = await this.dbPromise;
                 await db.transaction(async transaction => {
-                  await recordFinalizedSecuritization(transaction.bitcoinSecuritizationHistoryTable, {
+                  await recordFinalizedSecuritization(transaction, {
                     block: header,
                     extrinsicIndex,
                     lock,
@@ -1724,7 +2240,7 @@ export default class BitcoinLocks {
                     ...payment,
                   });
                   if (isRemoved) {
-                    await closeFinalizedSecuritization(transaction.bitcoinSecuritizationHistoryTable, {
+                    await closeFinalizedSecuritization(transaction, {
                       ownerAccount: lock.ownerAccount,
                       lockId: lock.lockId,
                       block: header,
@@ -1775,8 +2291,34 @@ export default class BitcoinLocks {
         });
       }
       await Promise.all(promises);
+      const hasRenewalStateEvent = runtimeEvents.some(({ event }) => {
+        if (event.section !== 'bitcoinLocks') return false;
+        if (event.method === 'BitcoinLockBurned') return !!this.locksByLockId[event.data.utxoId];
+        if (
+          event.method === 'BitcoinLockRolloverRequested' ||
+          event.method === 'BitcoinLockRolloverAccepted' ||
+          event.method === 'BitcoinLockRolloverCancelled' ||
+          event.method === 'BitcoinLockRolloverExpired' ||
+          event.method === 'BitcoinLockRolloverSettlementError' ||
+          event.method === 'BitcoinLockRolledOver' ||
+          event.method === 'BitcoinLockTerminated' ||
+          event.method === 'BitcoinSpentAfterRelease'
+        ) {
+          return event.data.lockId !== undefined && !!this.locksByLockId[event.data.lockId];
+        }
+        return false;
+      });
+      if (
+        !this.data.pendingRollovers ||
+        hasRenewalStateEvent ||
+        (hasNewOracleBitcoinBlockHeight && this.data.pendingRollovers.length > 0)
+      ) {
+        await this.refreshPendingRollovers(currentApi, currentBlock.blockNumber);
+      }
       if (hasFissionRefreshEvent) {
-        await Promise.all(this.events.emit('fissions:changed', { block: header, client: clientAt, events }));
+        await Promise.all(
+          this.events.emit('fissions:changed', { block: header, client: clientAt, currentClient: currentApi, events }),
+        );
       }
       this.data.latestArgonBlock = {
         blockNumber: header.blockNumber,
@@ -1796,11 +2338,34 @@ export default class BitcoinLocks {
     }
   }
 
+  private async refreshPendingRollovers(client: ArgonCurrentQueryClient, blockNumber: number): Promise<void> {
+    const retainedRollovers = (this.data.pendingRollovers ?? []).filter(
+      entry =>
+        this.#failedCurrentLockIds.has(entry.lock.lockId) || this.#failedCurrentLockIds.has(entry.successor.lockId),
+    );
+    const unavailableLockIds = new Set(retainedRollovers.flatMap(entry => [entry.lock.lockId, entry.successor.lockId]));
+    const lockIdsByVault = new Map<number, number[]>();
+    for (const lock of this.getAllLocks({ includeHistoryRecoveryPending: true })) {
+      if (lock.lockId === undefined || !this.isLockFunded(lock)) continue;
+      if (this.#failedCurrentLockIds.has(lock.lockId) || unavailableLockIds.has(lock.lockId)) continue;
+      const lockIds = lockIdsByVault.get(lock.vaultId) ?? [];
+      lockIds.push(lock.lockId);
+      lockIdsByVault.set(lock.vaultId, lockIds);
+    }
+    const rollovers = await Promise.all(
+      [...lockIdsByVault].map(([vaultId, lockIds]) => BitcoinLock.getRollovers({ client, vaultId, lockIds })),
+    );
+    if (blockNumber < this.#pendingRolloversBlockNumber) return;
+    this.#pendingRolloversBlockNumber = blockNumber;
+    this.data.pendingRollovers = [...retainedRollovers, ...rollovers.flat()];
+  }
+
   private async tryUpdateFundingUtxos(
     lock: IBitcoinLockRecord,
     apiClient: ArgonCurrentQueryClient,
     latestBitcoinLock?: IBitcoinLock,
   ): Promise<void> {
+    if (this.#failedCurrentLockIds.has(lock.lockId!)) return;
     latestBitcoinLock ??= await BitcoinLock.get(apiClient, lock.lockId!);
     if (!latestBitcoinLock) return;
 
@@ -1823,6 +2388,9 @@ export default class BitcoinLocks {
     lock: Pick<IBitcoinLockRecord, 'uuid'> & Partial<Pick<IBitcoinLockRecord, 'status' | 'removalReason'>>,
     options: { allowOrphanRecovery?: boolean } = {},
   ): void {
+    const current = this.getAllLocks({ includeHistoryRecoveryPending: true }).find(record => record.uuid === lock.uuid);
+    if (current && this.isCurrentLockStateUnavailable(current))
+      throw new Error('Bitcoin lock status could not be refreshed. Run Find Missing Data in your wallet to retry.');
     if (this.#historyRecoveryWaitersByUuid[lock.uuid] || this.isHistoryRecoveryPendingForLock(lock)) {
       throw new Error('Bitcoin history recovery is still in progress. Please wait for it to finish.');
     }
@@ -1887,11 +2455,30 @@ export default class BitcoinLocks {
     if (this.data.readiness === 'ready') this.data.financialRevision += 1;
   }
 
+  private async verifyRolloverPublication(
+    transaction: Db,
+    lockIds: readonly number[],
+    lockBaselines: readonly IBitcoinLockRecord[],
+  ): Promise<void> {
+    for (const lockId of lockIds) {
+      const baseline = lockBaselines.find(lock => lock.lockId === lockId);
+      const current = await transaction.bitcoinLocksTable.getByLockId(lockId);
+      if (
+        JsonExt.stringify(baseline, undefined, { sortKeys: true }) !==
+        JsonExt.stringify(current, undefined, { sortKeys: true })
+      ) {
+        throw new Error(`Bitcoin lock ${lockId} changed while preparing its renewal. Retry Find Missing Data.`);
+      }
+    }
+  }
+
   private mergeRecoveredLock(
     current: IBitcoinLockRecord,
     recovered: IBitcoinLockRecord,
     asOfBlock: number,
   ): IBitcoinLockRecord {
+    current.renewedFromLockId ??= recovered.renewedFromLockId;
+    current.renewedAtArgonBlock ??= recovered.renewedAtArgonBlock;
     const createdAt = current.createdAt < recovered.createdAt ? current.createdAt : recovered.createdAt;
     const replayCoversRemoval = recovered.removalBlockNumber !== undefined && recovered.removalBlockNumber <= asOfBlock;
     const isUnfundedCancellation =
@@ -1978,9 +2565,9 @@ export default class BitcoinLocks {
     };
   }
 
-  public static async getFeeRates() {
+  public static getFeeRates(network: BitcoinNetwork) {
     const mempool = new BitcoinMempool(ESPLORA_HOST);
-    return await mempool.getFeeRates();
+    return mempool.getFeeRates(network);
   }
 
   public static formatP2wshAddress(scriptHex: string, network: BitcoinNetwork): string {

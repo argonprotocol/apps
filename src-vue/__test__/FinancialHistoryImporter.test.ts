@@ -522,7 +522,7 @@ describe('FinancialHistoryImporter', () => {
     vi.mocked(findAddressActivity).mockResolvedValueOnce({
       blocks: [],
       asOfBlock: 100,
-      definitionVersion: 1,
+      definitionVersion: 6,
       coverage: { fromBlock: 0, toBlock: 100, gaps: [] },
     });
 
@@ -535,7 +535,7 @@ describe('FinancialHistoryImporter', () => {
               asOfBlock: 100,
               domains: ['bitcoin'],
               domainCheckpoints: {
-                bitcoin: { asOfBlock: 100, definitionVersion: 1, recoveryVersion: 13 },
+                bitcoin: { asOfBlock: 100, definitionVersion: 6, recoveryVersion: 14 },
               },
             })),
             upsert: vi.fn(async () => undefined),
@@ -559,7 +559,7 @@ describe('FinancialHistoryImporter', () => {
         minimumAsOfBlock: 100,
       }),
     ).rejects.toThrow(
-      'Activity index definition 1 is older than the required definition 3; upgrade and rebuild the indexer before recovering bitcoin history',
+      'Activity index definition 6 is older than the required definition 7; upgrade and rebuild the indexer before recovering bitcoin history',
     );
   });
 
@@ -611,7 +611,7 @@ describe('FinancialHistoryImporter', () => {
                 bitcoin: {
                   asOfBlock: 100,
                   definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
-                  recoveryVersion: 13,
+                  recoveryVersion: 14,
                 },
               },
             })),
@@ -658,7 +658,7 @@ describe('FinancialHistoryImporter', () => {
                 bitcoin: {
                   asOfBlock: 90,
                   definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
-                  recoveryVersion: 13,
+                  recoveryVersion: 14,
                 },
               },
             })),
@@ -738,7 +738,7 @@ describe('FinancialHistoryImporter', () => {
           bitcoin: {
             asOfBlock: 100,
             definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
-            recoveryVersion: 13,
+            recoveryVersion: 14,
           },
         },
       }),
@@ -1033,12 +1033,12 @@ describe('FinancialHistoryImporter', () => {
     expect(result).toEqual({ importedBlockCount: 1, asOfBlock: 100, targetBlock: 100 });
     expect(await db.syncStateTable.get(SyncStateKeys.FinancialHistory)).toMatchObject({
       asOfBlock: 100,
-      recoveryVersions: { bitcoin: 13 },
+      recoveryVersions: { bitcoin: 14 },
       domainCheckpoints: {
         bitcoin: {
           asOfBlock: 100,
           definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
-          recoveryVersion: 13,
+          recoveryVersion: 14,
         },
       },
     });
