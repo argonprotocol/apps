@@ -1,8 +1,9 @@
 import { runtimeClient, type LiveQueryRecord } from '@argonprotocol/runtime-client';
-import { ExtrinsicError, formatArgons, hexToU8a, u8aToHex } from '@argonprotocol/mainchain';
+import { ExtrinsicError, formatArgons, hexToU8a, u8aToHex, type SignedBlock } from '@argonprotocol/mainchain';
+import { LRUCache } from 'lru-cache';
 import type { Accountset } from './Accountset.js';
 import type { ArgonClient } from './MainchainClients.js';
-import type { BlockWatch, IBlockHeaderInfo } from './BlockWatch.js';
+import { BlockWatch, type IBlockHeaderInfo } from './BlockWatch.js';
 import type { MiningFrames } from './MiningFrames.js';
 import { createDeferred } from './Deferred.js';
 import { TransactionEvents } from './TransactionEvents.js';
@@ -146,6 +147,8 @@ export abstract class CohortBidderBase<
 
   private unsubscribe?: () => void;
   private stopDeferred = createDeferred<void>(false);
+  private readonly sponsoredReceipts = new Map<TxResult, () => Promise<void>>();
+  private readonly receiptBlocks = new LRUCache<string, SignedBlock>({ max: 32 });
 
   constructor(
     public accountset: Accountset,
@@ -275,7 +278,8 @@ export abstract class CohortBidderBase<
   }
 
   protected trackReceipt(result: TxResult, deathBlock: number, attempt?: ICohortBidAttempt): Promise<void> {
-    this.startBidMortalityFallback(result, deathBlock);
+    if (this.accountset.isProxy) this.observeSponsoredReceipt(result, deathBlock, attempt);
+    else this.startBidMortalityFallback(result, deathBlock);
 
     let finalization: Promise<void>;
     if (attempt?.kind === 'maximum') {
@@ -376,10 +380,10 @@ export abstract class CohortBidderBase<
       if (bidAtTick === undefined) {
         const block = { blockNumber, blockHash };
         try {
-          bidAtTick = (await this.blockWatch.getHeader(block)).tick;
+          bidAtTick = (await this.getBidInclusionHeader(block)).tick;
         } catch {
           await new Promise(resolve => setTimeout(resolve, 500));
-          bidAtTick = (await this.blockWatch.getHeader(block)).tick;
+          bidAtTick = (await this.getBidInclusionHeader(block)).tick;
         }
       }
 
@@ -483,7 +487,9 @@ export abstract class CohortBidderBase<
     // An InBlock status can refer to a fork. Publish only while its block is canonical.
     const headerGeneration = this.headerGeneration;
     let canonicalHash: string;
-    if (blockNumber <= this.blockWatch.finalizedBlockHeader.blockNumber) {
+    if (this.accountset.isProxy) {
+      canonicalHash = (await this.accountset.client.rpc.chain.getBlockHash(blockNumber)).toHex();
+    } else if (blockNumber <= this.blockWatch.finalizedBlockHeader.blockNumber) {
       canonicalHash = await this.blockWatch.getFinalizedHash(blockNumber);
     } else {
       const watchedHeader = this.blockWatch.latestHeaders.find(x => x.blockNumber === blockNumber);
@@ -500,7 +506,7 @@ export abstract class CohortBidderBase<
     if (this.activeBidAttempt !== attempt) return false;
     if (this.lastBidAttempt === attempt && attempt.inclusion?.blockHash === canonicalHash) return false;
 
-    const inclusionHeader = await this.blockWatch.getHeader({ blockHash: canonicalHash, blockNumber });
+    const inclusionHeader = await this.getBidInclusionHeader({ blockHash: canonicalHash, blockNumber });
     if (this.activeBidAttempt !== attempt || headerGeneration !== this.headerGeneration) return false;
 
     const bidAtTick = inclusionHeader.tick;
@@ -569,6 +575,98 @@ export abstract class CohortBidderBase<
 
   protected ownsFinalizedWinner(bid: NonNullable<LiveQueryRecord<'miningSlot', 'minersByCohort'>>[number]): boolean {
     return this.myAddresses.has(bid.accountId);
+  }
+
+  protected async reconcileSponsoredReceipts(): Promise<void> {
+    await Promise.all([...this.sponsoredReceipts.values()].map(check => check()));
+  }
+
+  private async getBidInclusionHeader(
+    block: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'>,
+  ): Promise<IBlockHeaderInfo> {
+    const cached = this.receiptBlocks.get(block.blockHash);
+    if (cached) return BlockWatch.readHeader(cached.block.header);
+    if (this.accountset.isProxy)
+      return BlockWatch.readHeader(await this.accountset.client.rpc.chain.getHeader(block.blockHash));
+    return this.blockWatch.getHeader(block);
+  }
+
+  private observeSponsoredReceipt(result: TxResult, deathBlock: number, attempt?: ICohortBidAttempt): void {
+    const client = this.accountset.client;
+    let checkedThroughBlock = result.extrinsic.submittedAtBlockNumber - 1;
+    let completedSnapshot: string | undefined;
+    let checking: Promise<void> | undefined;
+
+    const check = (): Promise<void> => {
+      if (checking) return checking;
+      checking = (async () => {
+        while (!result.isFinalized && !result.submissionError) {
+          const best = this.blockWatch.bestBlockHeader;
+          const finalized = this.blockWatch.finalizedBlockHeader;
+          const snapshot = `${best.blockHash}:${finalized.blockHash}`;
+          if (snapshot === completedSnapshot) return;
+
+          const end = Math.min(best.blockNumber, deathBlock - 1);
+          const inclusion = await TransactionEvents.findByExtrinsicHash({
+            blockWatch: this.blockWatch,
+            client,
+            extrinsicHash: result.extrinsic.signedHash,
+            searchStartBlockHeight: checkedThroughBlock + 1,
+            bestBlockHeight: end,
+            blockCache: this.receiptBlocks,
+          });
+          const [bestHash, finalizedHash] = await Promise.all([
+            client.rpc.chain.getBlockHash(best.blockNumber),
+            client.rpc.chain.getBlockHash(finalized.blockNumber),
+          ]);
+          if (
+            best.blockHash !== this.blockWatch.bestBlockHeader.blockHash ||
+            finalized.blockHash !== this.blockWatch.finalizedBlockHeader.blockHash
+          )
+            continue;
+          if (bestHash.toHex() !== best.blockHash || finalizedHash.toHex() !== finalized.blockHash) return;
+          if (result.isFinalized || result.submissionError) return;
+
+          if (inclusion) {
+            await result.setSeenInBlock(client, {
+              blockHash: hexToU8a(inclusion.blockHash),
+              blockNumber: inclusion.blockNumber,
+              extrinsicIndex: inclusion.extrinsicIndex,
+              events: inclusion.extrinsicEvents,
+            });
+            if (attempt?.needsReplacement) attempt.needsReplacement = false;
+            if (inclusion.blockNumber <= finalized.blockNumber) await result.setFinalized(client);
+          } else {
+            if (attempt && result.blockHash) this.clearOrphanedBid(attempt);
+            checkedThroughBlock = Math.max(checkedThroughBlock, Math.min(finalized.blockNumber, end));
+            if (finalized.blockNumber >= deathBlock)
+              result.submissionError = new Error('Bid transaction expired before block inclusion');
+          }
+          completedSnapshot = snapshot;
+          this.onUpdatedFn?.();
+        }
+      })()
+        .catch(error => this.error('Could not verify sponsored bid receipt; retrying on the next update:', error))
+        .finally(() => {
+          checking = undefined;
+        });
+      return checking;
+    };
+
+    this.sponsoredReceipts.set(result, check);
+    const unsubscribeBest = this.blockWatch.events.on('best-blocks', () => {
+      void check();
+    });
+    const unsubscribeFinalized = this.blockWatch.events.on('finalized', () => {
+      void check();
+    });
+    void result.waitForFinalizedBlock
+      .catch(() => undefined)
+      .finally(() => {
+        unsubscribeBest();
+        unsubscribeFinalized();
+        this.sponsoredReceipts.delete(result);
+      });
   }
 
   private startBidMortalityFallback(result: TxResult, deathBlock: number): void {

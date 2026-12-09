@@ -49,6 +49,7 @@ type IBasicEmitter = {
   openVaultingArgonotCapitalOverlay: void;
   openBotEditOverlay: void;
   openMiningCapitalOverlay: void;
+  openMiningHighBidOverlay: void;
   openMiningGoalsOverlay: void;
   openMiningWinningBidsOverlay: void;
   openMiningSeatsOverlay: 'working' | 'completed' | undefined;

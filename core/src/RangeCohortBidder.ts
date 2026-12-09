@@ -4,10 +4,10 @@ import type { IBlockHeaderInfo } from './BlockWatch.js';
 import { Mining, type IMiningAuctionSnapshot } from './Mining.js';
 import { bigIntMax, bigIntMin } from './utils.js';
 import { runtimeClient } from '@argonprotocol/runtime-client';
-import { hexToU8a } from '@argonprotocol/mainchain';
+import { hexToU8a, u8aToHex } from '@argonprotocol/mainchain';
 import { TransactionEvents } from './TransactionEvents.js';
 import type { IBotState } from './interfaces/IBotStateFile.js';
-import type { TxSubmitter } from './TxSubmitter.js';
+import { TxSubmitter } from './TxSubmitter.js';
 import type { IMiningBidTransaction } from './interfaces/IMiningActivities.js';
 import {
   CohortBidderBase,
@@ -28,7 +28,9 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
   public auctionSnapshot?: IMiningAuctionSnapshot;
   public submittedBidRange?: IBotState['submittedBidRange'];
 
-  private revealAttempt?: Pick<ICohortBidAttempt, 'txResult' | 'tip' | 'inclusion'>;
+  private revealAttempt?: Pick<ICohortBidAttempt, 'txResult' | 'tip' | 'inclusion'> & {
+    commitments: Awaited<ReturnType<Accountset['pendingMiningBids']>>;
+  };
   private maximumUpdateAttempt?: RangeMaximumUpdateAttempt;
   private lastReportedCapacity?: ICohortBidCapacity;
   private bidMaxima: Record<string, bigint> = {};
@@ -99,6 +101,8 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
     if (header.frameId! + 1 !== this.cohortStartingFrameId) return;
 
     const generation = ++this.headerGeneration;
+    await this.reconcileSponsoredReceipts();
+    if (generation !== this.headerGeneration) return;
     await this.reconcileBidAttempt(header);
 
     const api = runtimeClient(await this.client.at(header.blockHash));
@@ -122,7 +126,7 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
     if (pendingBids.length > 0 && !this.pendingRequest) {
       this.nextBid = undefined;
       this.pendingRequest = (async () => {
-        if (await this.reconcileReveal(this.blockWatch.bestBlockHeader)) {
+        if (await this.reconcileReveal(this.blockWatch.bestBlockHeader, pendingBids)) {
           await this.revealMaxima(pendingBids, this.blockWatch.bestBlockHeader);
         }
       })()
@@ -213,13 +217,17 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
       return;
     }
 
-    if (this.activeBidAttempt && !this.activeBidAttempt.inclusion) return;
+    if (this.activeBidAttempt && !this.activeBidAttempt.inclusion && !this.activeBidAttempt.needsReplacement) return;
 
     if (this.hasPendingMaximumUpdate) return;
 
     const options = this.options;
     this.pendingRequest = (async () => {
-      const plan = await this.planBid({ header, options, api, walletDemand, account: fundingAccount });
+      const planningApi =
+        this.accountset.isProxy && this.bidAwaitingReplacement
+          ? runtimeClient(await this.accountset.client.at(header.blockHash))
+          : api;
+      const plan = await this.planBid({ header, options, api: planningApi, walletDemand, account: fundingAccount });
       if (this.isStopping || this.options !== options) return;
       if (!this.isBiddingOpen || !plan) return;
 
@@ -263,7 +271,8 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
     walletDemand: Awaited<ReturnType<typeof Mining.fetchAuctionFunding>>['walletDemand'];
     account: Awaited<ReturnType<typeof Mining.fetchAuctionFunding>>['fundingAccount'];
   }): Promise<RangeBidPlan | undefined> {
-    const { minBid, maxBid, tipPerTransaction: tip = 0n } = options;
+    const { minBid, maxBid } = options;
+    const tip = this.nextBidTip;
     const bids = this.currentBids.bids;
     const ownedBids = bids.filter(bid => this.myAddresses.has(bid.address));
     const ownedByAddress = new Map(ownedBids.map(bid => [bid.address, bid]));
@@ -473,8 +482,8 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
       }
     }
 
-    const canonical = await this.blockWatch.getHeader(header.blockNumber);
-    if (this.isStopping || this.options !== options || canonical.blockHash !== header.blockHash) return;
+    const isCanonical = await this.isCanonicalBidHeader(header);
+    if (this.isStopping || this.options !== options || !isCanonical) return;
     this.botCapital = botCapital;
     this.nextBid = plan && plan.kind !== 'maximum' ? plan.bid : undefined;
     const capacity = {
@@ -505,7 +514,8 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
   private async submitBid(header: IBlockHeaderInfo, plan: RangeBidPlan) {
     const options = this.options;
     const { maxBid } = plan;
-    const tip = options.tipPerTransaction ?? 0n;
+    const previous = this.bidAwaitingReplacement;
+    const requestedTip = this.nextBidTip;
     this.nextBid = undefined;
 
     try {
@@ -540,21 +550,28 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
         Object.assign(this.bidMaxima, maxima);
       }
 
-      const { signedTx, deathBlock } = await submitter.signMortal({
+      const { signedTx, deathBlock, tip } = await submitter.signMortal({
         blockWatch: this.blockWatch,
         bestBlockNumber: header.blockNumber,
         validForBlocks: 8,
-        tip,
+        tip: requestedTip,
+        replacement: previous && {
+          pendingResult: previous.txResult,
+          pendingTip: previous.tip,
+          minimumTipIncrease: 100_000n,
+        },
       });
+      if (previous && this.accountset.isProxy && (await submitter.feeEstimate(tip)) + tip > MINING_BID_PROXY_FEE_FLOAT)
+        return;
 
-      const plannedAt = await this.blockWatch.getHeader(header.blockNumber);
-      if (plannedAt.blockHash !== header.blockHash) return;
+      if (!(await this.isCanonicalBidHeader(header))) return;
 
       const current = this.blockWatch.bestBlockHeader;
       if (this.isStopping || !this.isBiddingOpen) return;
       if (current.blockNumber >= deathBlock || current.frameId !== header.frameId) return;
 
-      const api = runtimeClient(await this.client.at(current.blockHash));
+      const client = this.accountset.isProxy ? this.accountset.client : this.client;
+      const api = runtimeClient(await client.at(current.blockHash));
       const [biddingOpen, admissionClosed, frameId] = await Promise.all([
         api.query.miningSlot.isNextSlotBiddingOpen(),
         api.query.miningSlot.auctionAdmissionClosed(),
@@ -562,8 +579,7 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
       ]);
       if (!biddingOpen || admissionClosed) return;
       if (frameId !== this.cohortStartingFrameId) return;
-      const canonical = await this.blockWatch.getHeader(current.blockNumber);
-      if (canonical.blockHash !== current.blockHash) return;
+      if (!(await this.isCanonicalBidHeader(current))) return;
 
       const latest = this.blockWatch.bestBlockHeader;
       if (this.isStopping || !this.isBiddingOpen || this.options !== options) return;
@@ -600,7 +616,7 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
       this.bidsAttempted += bid.subaccounts.length;
       void this.trackReceipt(result, deathBlock, {
         txResult: result,
-        tip: bid.tip,
+        tip,
         deathBlock,
         microgonsPerSeat: bid.microgonsPerSeat,
         maxMicrogonsPerSeat: maxBid,
@@ -621,16 +637,62 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
 
   private get hasPendingMaximumUpdate(): boolean {
     const attempt = this.maximumUpdateAttempt;
-    if (!attempt || attempt.txResult.isFinalized || attempt.txResult.submissionError) return false;
+    if (!attempt || attempt.needsReplacement || attempt.txResult.isFinalized || attempt.txResult.submissionError)
+      return false;
     const maxima = new Map(this.currentBids.bids.map(bid => [bid.address, bid.maxMicrogons]));
     return !attempt.subaccounts.every(address => maxima.get(address) === attempt.maxMicrogonsPerSeat);
   }
 
-  private async reconcileReveal(header: IBlockHeaderInfo): Promise<boolean> {
+  private get bidAwaitingReplacement(): ICohortBidAttempt | undefined {
+    return [this.activeBidAttempt, this.maximumUpdateAttempt]
+      .filter(
+        (attempt): attempt is ICohortBidAttempt =>
+          !!attempt?.needsReplacement && !attempt.txResult.isFinalized && !attempt.txResult.submissionError,
+      )
+      .sort((a, b) => a.txResult.extrinsic.nonce - b.txResult.extrinsic.nonce)[0];
+  }
+
+  private get nextBidTip(): bigint {
+    const previous = this.bidAwaitingReplacement;
+    return previous ? TxSubmitter.replacementTip(previous.tip, 100_000n) : (this.options.tipPerTransaction ?? 0n);
+  }
+
+  private async reconcileReveal(
+    header: IBlockHeaderInfo,
+    pending: Awaited<ReturnType<Accountset['pendingMiningBids']>> = [],
+  ): Promise<boolean> {
     const attempt = this.revealAttempt;
     if (!attempt || attempt.txResult.isFinalized || attempt.txResult.submissionError) return true;
 
+    if (
+      pending.some(
+        bid =>
+          bid.max === null &&
+          bid.maxHash !== null &&
+          !attempt.commitments.some(
+            previous =>
+              previous.miner === bid.miner &&
+              previous.frame === bid.frame &&
+              previous.block === bid.block &&
+              previous.maxHash === bid.maxHash,
+          ),
+      )
+    )
+      return true;
+
     const { txResult } = attempt;
+    if (this.accountset.isProxy) {
+      if (txResult.blockHash && txResult.blockNumber !== undefined) {
+        const hash = (await this.accountset.client.rpc.chain.getBlockHash(txResult.blockNumber)).toHex();
+        if (hash === u8aToHex(txResult.blockHash)) {
+          attempt.inclusion = { blockHash: hash, blockNumber: txResult.blockNumber };
+          return true;
+        }
+        // The shared observer saw this reveal before its block was orphaned.
+        return true;
+      }
+      return attempt.inclusion !== undefined;
+    }
     const inclusion = await TransactionEvents.findByExtrinsicHash({
       blockWatch: this.blockWatch,
       extrinsicHash: txResult.extrinsic.signedHash,
@@ -702,15 +764,17 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
           minimumTipIncrease: 100_000n,
         },
       });
+      if (previous && this.accountset.isProxy && (await submitter.feeEstimate(tip)) + tip > MINING_BID_PROXY_FEE_FLOAT)
+        return;
 
       const current = this.blockWatch.bestBlockHeader;
       if (this.isStopping) return;
       if (current.frameId !== header.frameId || current.blockNumber >= lastRevealBlock) return;
 
-      const api = runtimeClient(await this.client.at(current.blockHash));
+      const client = this.accountset.isProxy ? this.accountset.client : this.client;
+      const api = runtimeClient(await client.at(current.blockHash));
       const currentPending = await api.query.miningSlot.pendingBids.multi(bids.map(bid => bid.address));
-      const canonical = await this.blockWatch.getHeader(current.blockNumber);
-      if (canonical.blockHash !== current.blockHash) return;
+      if (!(await this.isCanonicalBidHeader(current))) return;
 
       const latestHeader = this.blockWatch.bestBlockHeader;
       if (this.isStopping || latestHeader.frameId !== header.frameId) return;
@@ -732,7 +796,11 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
         maximumBid: bigIntMax(...bids.map(bid => bid.maxBid)),
         submissionDeadline: lastRevealBlock,
       });
-      const attempt = { txResult: result, tip };
+      const attempt = {
+        txResult: result,
+        tip,
+        commitments: pending.filter(bid => bids.some(reveal => reveal.address === bid.miner)),
+      };
       this.revealAttempt = attempt;
       void this.trackReceipt(result, deathBlock).finally(() => {
         if (this.revealAttempt === attempt) this.revealAttempt = undefined;
@@ -804,5 +872,13 @@ export class RangeCohortBidder extends CohortBidderBase<ICohortBiddingOptions, R
       })
       .catch(error => this.error('Could not save broadcast status; the saved hash will be reconciled:', error));
     return result;
+  }
+
+  private async isCanonicalBidHeader(header: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'>): Promise<boolean> {
+    if (this.accountset.isProxy) {
+      const hash = await this.accountset.client.rpc.chain.getBlockHash(header.blockNumber);
+      return hash.toHex() === header.blockHash;
+    }
+    return (await this.blockWatch.getHeader(header.blockNumber)).blockHash === header.blockHash;
   }
 }

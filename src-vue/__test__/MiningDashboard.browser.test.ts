@@ -1093,6 +1093,83 @@ describe('Mining dashboard', () => {
     );
   });
 
+  it('shows later seat submissions and reveals separately from the maximum update on the mounted dashboard', async () => {
+    const { activities, publish } = await connectMiningServer();
+    const saved = await activities.snapshot();
+    await activities.acceptRules({
+      rules: { ...saved.biddingRules!, highBidOverride: { frameId: 120, microgonsPerSeat: 3_000_000n } },
+      frameId: 120,
+      minimumBid: 0n,
+      maximumBid: 3_000_000n,
+      previousMinimum: 0n,
+      previousMaximum: 2_000_000n,
+      policyPending: false,
+    });
+    const transaction: import('@argonprotocol/apps-core').IMiningBidTransaction = {
+      hash: `0x${'31'.repeat(32)}`,
+      kind: 'maximum',
+      preparedAtBlock: 100,
+      submittedAtBlock: 100,
+      expiresAtBlock: 108,
+      submissionStatus: 'submitted',
+      status: 'pending',
+      observedAtBlock: 100,
+      checkedThroughBlock: 99,
+      confirmations: 0,
+    };
+    await activities.prepareBidTransaction({ transaction, frameId: 120, minimumBid: 0n, maximumBid: 3_000_000n });
+    await publish();
+    const status = page.getByTestId('MiningDashboard.bidStatus');
+    const range = page.getByTestId('MiningDashboard.submittedBid');
+    const previousRange = await range.innerText();
+    await expect.poll(() => status.innerText()).toBe('Increasing High Bid By ₳1.00');
+
+    const revision = (await activities.snapshot()).bid!.revision;
+    await activities.observeBidTransaction(revision, {
+      ...transaction,
+      status: 'finalized',
+      inclusion: { blockNumber: 101, blockHash: `0x${'32'.repeat(32)}` },
+      observedAtBlock: 103,
+      confirmations: 3,
+    });
+    for (const [index, kind] of (['bid', 'reveal'] as const).entries()) {
+      await activities.prepareBidTransaction({
+        transaction: {
+          ...transaction,
+          hash: `0x${String(40 + index).repeat(32)}`,
+          kind,
+          preparedAtBlock: 103 + index,
+          submittedAtBlock: 103 + index,
+          expiresAtBlock: 111 + index,
+        },
+        frameId: 120,
+        minimumBid: 0n,
+        maximumBid: 3_000_000n,
+      });
+      await publish();
+      await expect.poll(() => status.innerText()).toBe('Submitting Bids');
+      expect(await range.innerText()).toBe(previousRange);
+      expect((await activities.snapshot()).bid!.transactions).toHaveLength(index + 2);
+    }
+    await page.evaluate(() => {
+      const state = window.miningDashboardFixture.bot.state!;
+      state.isBidInProgress = false;
+      state.submittedBidRange = { minimum: 1_000_000n, maximum: 3_000_000n };
+      state.winningBids = [
+        {
+          address: 'synthetic-settled-miner',
+          subAccountIndex: 0,
+          microgonsPerSeat: 1_000_000n,
+          maxMicrogonsPerSeat: 3_000_000n,
+          fundedMaxMicrogonsPerSeat: 3_000_000n,
+        },
+      ];
+    });
+    await publish(true);
+    await expect.poll(() => status.innerText()).toBe('Your Current Bid Range');
+    expect(await range.innerText()).toBe('₳1.00 TO ₳3.00');
+  });
+
   it('edits today’s high bid independently, retries without losing the draft, and expires an open editor at rollover', async () => {
     await page.evaluate(async () => {
       // eslint-disable-next-line @typescript-eslint/no-implied-eval
@@ -1641,7 +1718,7 @@ describe('Mining dashboard', () => {
 
   it('warns for today’s high bid overlay estimated seat count without a bot blocker and clears each funded asset', async () => {
     await page.evaluate(() => {
-      const { bot, config, wallets, calculator } = window.miningDashboardFixture;
+      const { bot, config, wallets, calculator, seats } = window.miningDashboardFixture;
       Object.assign(config, { miningGoals: { type: 'Min', period: 'Total', count: 0, percent: 0 } });
       config.biddingRules.highBidOverride = { frameId: bot.state!.currentFrameId, microgonsPerSeat: 901_000n };
       bot.loadServerConfig = async () => undefined;
@@ -1675,8 +1752,11 @@ describe('Mining dashboard', () => {
         },
       });
       wallets.isLoaded = true;
+      seats.allWinningBids = [];
       wallets.miningBotWallet.availableMicrogons = 2_011_999n;
       wallets.miningBotWallet.availableMicronots = 19_999n;
+      wallets.miningBotWallet.reservedMicrogons = 0n;
+      wallets.miningBotWallet.reservedMicronots = 0n;
       calculator.data.estimatedTransactionFee = 100_000n;
     });
     const status = page.getByTestId('MiningDashboard.capitalStatus');
@@ -1686,14 +1766,45 @@ describe('Mining dashboard', () => {
     await page.getByRole('button', { name: "Set today's high bid", exact: true }).click();
     await expect.poll(() => overlay.getByTestId('MiningHighBid.seats').innerText()).toBe('1–2');
     await overlay.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: 'Available Capital', exact: true }).click();
+    const capitalOverlay = page.getByTestId('MiningCapitalOverlay');
+    const capitalNotice = capitalOverlay.getByTestId('MiningCapitalForm.capitalNotice');
+    await expect
+      .poll(() => capitalNotice.innerText())
+      .toContain('Your ARGN allocation supports 1 of 2 estimated seats. Use the "+ Seat" below.');
+    expect(await capitalOverlay.getByRole('button', { name: 'Fix', exact: true }).count()).toBe(0);
+    expect(await capitalOverlay.getByTestId('MiningCapitalForm.argonShortfall').count()).toBe(0);
+    const argonAmount = capitalOverlay.getByTestId('MiningCapitalOverlay.argonTarget').getByTestId('input-number');
+    const argonotAmount = capitalOverlay.getByTestId('MiningCapitalOverlay.argonotTarget').getByTestId('input-number');
+    await argonotAmount.fill('0.019999');
+    await argonotAmount.press('Tab');
+    await argonAmount.fill('2.012');
+    await argonAmount.press('Tab');
+    await expect
+      .poll(() => capitalNotice.innerText())
+      .toContain('Your ARGNOT allocation supports 1 of 2 estimated seats. Use + Seat below.');
+    expect(await capitalOverlay.getByRole('button', { name: 'Fix', exact: true }).count()).toBe(0);
+    await argonotAmount.fill('0.02');
+    await argonotAmount.press('Tab');
+    await expect.poll(() => capitalNotice.count()).toBe(0);
+    await capitalOverlay.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.evaluate(() => {
       window.miningDashboardFixture.wallets.miningBotWallet.availableMicrogons = 2_012_000n;
     });
+    await page.getByRole('button', { name: 'Available Capital', exact: true }).click();
     await expect.poll(() => status.innerText()).toBe('More ARGNOT Needed');
+    await expect
+      .poll(() => capitalNotice.innerText())
+      .toContain('Your ARGNOT allocation supports 1 of 2 estimated seats. Use + Seat below.');
+    expect(await capitalOverlay.getByTestId('MiningCapitalForm.argonotShortfall').count()).toBe(0);
+    await capitalOverlay.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.evaluate(() => {
       window.miningDashboardFixture.wallets.miningBotWallet.availableMicronots = 20_000n;
     });
+    await page.getByRole('button', { name: 'Available Capital', exact: true }).click();
     await expect.poll(() => status.innerText()).toBe('Available Capital');
+    expect(await capitalNotice.count()).toBe(0);
+    await capitalOverlay.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.evaluate(() => {
       const { wallets } = window.miningDashboardFixture;
       wallets.miningBotWallet.availableMicrogons = 0n;
@@ -1703,7 +1814,94 @@ describe('Mining dashboard', () => {
     await page.evaluate(() => {
       window.miningDashboardFixture.wallets.isLoaded = true;
     });
+    await page.getByRole('button', { name: 'Available Capital', exact: true }).click();
     await expect.poll(() => status.innerText()).toBe('More ARGN Needed');
+    await expect
+      .poll(() => capitalNotice.innerText())
+      .toContain('Not enough ARGN to fund a seat. Use the "+ Seat" below.');
+    const argonSection = capitalOverlay.getByTestId('MiningCapitalForm.argonSection');
+    await argonSection.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect
+      .poll(() => capitalNotice.innerText())
+      .toContain('Your ARGN allocation supports 1 of 2 estimated seats. Use the "+ Seat" below.');
+    await argonSection.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => capitalNotice.count()).toBe(0);
+    await capitalOverlay.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.evaluate(() => {
+      const { wallets } = window.miningDashboardFixture;
+      wallets.miningBotWallet.availableMicrogons = 2_012_000n;
+      wallets.miningBotWallet.availableMicronots = 0n;
+    });
+    await page.getByRole('button', { name: 'Available Capital', exact: true }).click();
+    await expect.poll(() => status.innerText()).toBe('More ARGNOT Needed');
+    await expect.poll(() => capitalNotice.innerText()).toContain('Not enough ARGNOT to fund a seat. Use + Seat below.');
+    const argonotSection = capitalOverlay.getByTestId('MiningCapitalForm.argonotSection');
+    await argonotSection.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect
+      .poll(() => capitalNotice.innerText())
+      .toContain('Your ARGNOT allocation supports 1 of 2 estimated seats. Use + Seat below.');
+    await argonotSection.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => capitalNotice.count()).toBe(0);
+  });
+
+  it('shows reported capital blockers in the overlay when auction estimates are unavailable', async () => {
+    await page.evaluate(async () => {
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { default: basicEmitter } = await browserImport<typeof import('../emitters/basicEmitter.ts')>(
+        '/src-vue/emitters/basicEmitter.ts',
+      );
+      const { bot, config } = window.miningDashboardFixture;
+      Object.assign(config.miningGoals, { type: 'Min', count: 20, percent: 0 });
+      bot.state!.auctionSnapshot = undefined;
+      bot.state!.maxSeatsReductionReason = 'insufficient-argon-balance';
+      bot.state!.isBidInProgress = false;
+      basicEmitter.emit('openMiningCapitalOverlay');
+    });
+    const overlay = page.getByTestId('MiningCapitalOverlay');
+    const notice = overlay.getByTestId('MiningCapitalForm.capitalNotice');
+    await expect.poll(() => page.getByTestId('MiningDashboard.capitalStatus').innerText()).toBe('More ARGN Needed');
+    await expect.poll(() => notice.innerText()).toBe('More ARGN needed to fund mining bids.');
+    await overlay.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.evaluate(async () => {
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { default: basicEmitter } = await browserImport<typeof import('../emitters/basicEmitter.ts')>(
+        '/src-vue/emitters/basicEmitter.ts',
+      );
+      window.miningDashboardFixture.bot.state!.maxSeatsReductionReason = 'insufficient-argonot-balance';
+      basicEmitter.emit('openMiningCapitalOverlay');
+    });
+    await expect.poll(() => page.getByTestId('MiningDashboard.capitalStatus').innerText()).toBe('More ARGNOT Needed');
+    await expect.poll(() => notice.innerText()).toBe('More ARGNOT needed to stake for mining seats.');
+    await page.evaluate(() => {
+      // Bids publish before a pending evaluation can replace its previously reported funding blocker.
+      const state = window.miningDashboardFixture.bot.state!;
+      state.submittedBidRange = null;
+      state.maximumBidMicrogonsPerSeat = 600_000n;
+      state.winningBids = [];
+      state.auctionSnapshot = {
+        frameId: 120,
+        blockNumber: 24_004,
+        seatCount: 3,
+        seatGoal: 3,
+        bidIncrement: 1_000n,
+        minimumBid: 0n,
+        micronotsPerSeat: 10_000n,
+        availableMinerCount: 3,
+        paidBids: [],
+        fundedMicrogons: 0n,
+        protectedMicrogons: 10_000n,
+        rivalMaximums: [2_500_000n, 2_400_000n, 2_300_000n],
+        isBiddingOpen: true,
+      };
+    });
+    await expect.poll(() => page.getByTestId('MiningDashboard.capitalStatus').innerText()).toBe('More ARGNOT Needed');
+    await expect.poll(() => notice.innerText()).toBe('More ARGNOT needed to stake for mining seats.');
+    await page.evaluate(() => {
+      window.miningDashboardFixture.bot.state!.maxSeatsReductionReason = undefined;
+    });
+    await expect.poll(() => notice.count()).toBe(0);
   });
 
   it('shows the current bidding warning at its cause and clears it as bot status changes', async () => {
@@ -4645,6 +4843,582 @@ describe('Mining dashboard', () => {
     expect((await bidButton.boundingBox())!.height).toBe(bidHeight);
   });
 
+  it('steps capital using today’s high bid and suggests the upper estimate in the current bid range', async () => {
+    await page.evaluate(async () => {
+      // Keep the frame owner plain and exercise its real publication method, as in production.
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { MiningFrames, createTypedEventEmitter } =
+        await browserImport<typeof import('../../core/src/index.ts')>('/core/src/index.ts');
+      const { getMiningFrames } =
+        await browserImport<typeof import('../stores/mainchain.ts')>('/src-vue/stores/mainchain.ts');
+      const frames = getMiningFrames();
+      frames.events = createTypedEventEmitter();
+      frames.onFrameId = MiningFrames.prototype.onFrameId.bind(frames);
+      document.querySelector('main')!.removeAttribute('inert');
+      document.querySelector('[data-testid="MiningHighBidOverlay"]')!.removeAttribute('inert');
+      const { bot, config, calculator, wallets, seats } = window.miningDashboardFixture;
+      calculator.data.estimatedTransactionFee = 100_000n;
+      config.biddingRules.lowBidOverride = { frameId: 120, microgonsPerSeat: 1_200_000n };
+      bot.state!.submittedBidRange = { minimum: 1_200_000n, maximum: 2_001_000n };
+      bot.state!.maximumBidMicrogonsPerSeat = 2_001_000n;
+      bot.state!.auctionSnapshot = {
+        frameId: 120,
+        blockNumber: 24_004,
+        seatCount: 3,
+        seatGoal: 3,
+        bidIncrement: 1_000n,
+        minimumBid: 1_200_000n,
+        micronotsPerSeat: 10_000n,
+        availableMinerCount: 3,
+        paidBids: [],
+        fundedMicrogons: 0n,
+        protectedMicrogons: 10_000n,
+        rivalMaximums: [2_000_000n, 900_000n, 500_000n],
+        isBiddingOpen: true,
+      };
+      seats.allWinningBids = [];
+      Object.assign(wallets.miningBotWallet, {
+        availableMicrogons: 2_610_000n,
+        availableMicronots: 20_000n,
+        reservedMicrogons: 0n,
+        reservedMicronots: 0n,
+      });
+      Object.assign(wallets.defaultArgonWallet, { availableMicrogons: 20_000_000n, availableMicronots: 100_000n });
+    });
+    await page.getByTestId('MiningHighBidOverlay').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: "Set today's high bid", exact: true }).click();
+    await expect.poll(() => page.getByTestId('MiningHighBid.seats').innerText()).toBe('2–3');
+    await page.getByTestId('MiningHighBidOverlay').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: 'Available Capital', exact: true }).click();
+    const overlay = page.getByTestId('MiningCapitalOverlay');
+    const argon = overlay.getByTestId('MiningCapitalForm.argonSection');
+    const argonot = overlay.getByTestId('MiningCapitalForm.argonotSection');
+    const estimatedSeats = overlay.locator('p > strong');
+    const argonAmount = argon.getByTestId('input-number');
+    const argonotAmount = argonot.getByTestId('input-number');
+    const argonSupport = argon.getByTestId('MiningCapitalOverlay.argonTarget').getByTestId('input-number-trailing');
+    const argonotSupport = argonot
+      .getByTestId('MiningCapitalOverlay.argonotTarget')
+      .getByTestId('input-number-trailing');
+    await expect.poll(() => argonAmount.innerText()).toBe('2.61');
+    await expect.poll(() => estimatedSeats.innerText()).toBe('3');
+    await expect.poll(() => argonSupport.innerText()).toBe('Supports 2 Seats');
+    await expect.poll(() => argonotSupport.innerText()).toBe('Supports 2 Seats');
+    expect(await overlay.getByRole('button', { name: /^(Min|Wallet Max)$/ }).count()).toBe(0);
+    expect(await argonotAmount.innerText()).toBe('0.02');
+    await argonotAmount.fill('0.01');
+    await argonotAmount.press('Tab');
+    expect(await estimatedSeats.innerText()).toBe('3');
+    await overlay.getByRole('button', { name: 'High Bid settings', exact: true }).click();
+    await expect.poll(() => overlay.isVisible()).toBe(false);
+    const bidOverlay = page.getByTestId('MiningHighBidOverlay');
+    await expect.poll(() => bidOverlay.isVisible()).toBe(true);
+    await expect.poll(() => bidOverlay.getByTestId('MiningHighBid.seats').innerText()).toBe('2–3');
+    await bidOverlay.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByRole('button', { name: 'Available Capital', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('2.61');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.02');
+    await page.evaluate(async () => {
+      // The bot remains Ready during a transport loss; a connection alone is not a fresh auction publication.
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { createDeferred } = await browserImport<typeof import('../../core/src/index.ts')>('/core/src/index.ts');
+      const { client } = window.miningDashboardFixture;
+      client.connectDeferred = createDeferred<void>();
+      client.events.emit('ws:disconnected', { source: 'close', code: 1006, reason: 'Synthetic transport loss' });
+    });
+    await expect.poll(() => argon.getByRole('button', { name: 'Suggested', exact: true }).isDisabled()).toBe(true);
+    await expect.poll(() => estimatedSeats.innerText()).toBe('--');
+    await expect.poll(() => argonSupport.innerText()).toBe('Supports -- Seats');
+    await expect.poll(() => argonotSupport.innerText()).toBe('Supports -- Seats');
+    expect(await argonotAmount.innerText()).toBe('0.02');
+    await argonAmount.fill('6.313');
+    await argonAmount.press('Tab');
+    expect(await argonotAmount.innerText()).toBe('0.02');
+    await page.evaluate(() => window.miningDashboardFixture.client.connectDeferred.resolve());
+    expect(await argon.getByRole('button', { name: 'Suggested', exact: true }).isDisabled()).toBe(true);
+    await page.evaluate(() => {
+      const { bot } = window.miningDashboardFixture;
+      bot.state = { ...bot.state! };
+    });
+    await expect.poll(() => argon.getByRole('button', { name: 'Suggested', exact: true }).isEnabled()).toBe(true);
+    await expect.poll(() => estimatedSeats.innerText()).toBe('3');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.03');
+    await argon.getByRole('button', { name: '- Seat', exact: true }).click();
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.03');
+    await expect.poll(() => estimatedSeats.innerText()).toBe('3');
+    await argon.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('6.31');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.03');
+    // Formatting and an unchanged focus/blur must retain the exact amount funding the third seat.
+    await argonAmount.focus();
+    await argonAmount.press('Tab');
+    expect(await argonSupport.innerText()).toBe('Supports 3 Seats');
+    expect(await argon.getByRole('button', { name: '+ Seat', exact: true }).isDisabled()).toBe(true);
+    await expect.poll(() => estimatedSeats.innerText()).toBe('3');
+    await argon.getByRole('button', { name: '- Seat', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('2.61');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.03');
+    await argonAmount.fill('2.7');
+    await argon.getByRole('button', { name: '- Seat', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('2.61');
+    await argonAmount.fill('2.7');
+    await argon.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('6.31');
+    await argonot.getByRole('button', { name: '- Seat', exact: true }).click();
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.02');
+    await expect.poll(() => estimatedSeats.innerText()).toBe('3');
+    const argonotRequirement = overlay.getByTestId('MiningCapitalForm.argonotRequirement');
+    const capitalNotice = overlay.getByTestId('MiningCapitalForm.capitalNotice');
+    expect(await argonotRequirement.innerText()).toContain(
+      'Your ARGNOT allocation supports 2 of 3 estimated seats. Use + Seat below.',
+    );
+    expect(await capitalNotice.count()).toBe(1);
+    const noticeBounds = (await capitalNotice.boundingBox())!;
+    const argonBounds = (await argon.boundingBox())!;
+    expect(noticeBounds.y + noticeBounds.height).toBeLessThanOrEqual(argonBounds.y);
+    expect(await argonSupport.innerText()).toBe('Supports 3 Seats');
+    expect(await argonotSupport.innerText()).toBe('Supports 2 Seats');
+    await argonotAmount.fill('0.025');
+    await argonotAmount.press('Tab');
+    await expect
+      .poll(() => argonotRequirement.innerText())
+      .toContain('Your ARGNOT allocation supports 2 of 3 estimated seats. Use + Seat below.');
+    await argonot.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.03');
+    await expect.poll(() => estimatedSeats.innerText()).toBe('3');
+    await argon.getByRole('button', { name: '- Seat', exact: true }).click();
+    await expect.poll(() => estimatedSeats.innerText()).toBe('3');
+    expect(await argonSupport.innerText()).toBe('Supports 2 Seats');
+    expect(await argonotSupport.innerText()).toBe('Supports 3 Seats');
+    await argon.getByRole('button', { name: 'Suggested', exact: true }).click();
+    await argonot.getByRole('button', { name: '- Seat', exact: true }).click();
+    await argonot.getByRole('button', { name: 'Suggested', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('6.31');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.03');
+    expect(await overlay.getByTestId('MiningCapitalForm.argonotRequirement').count()).toBe(0);
+    await argonot.getByRole('button', { name: '- Seat', exact: true }).click();
+    await argonot.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.03');
+    await expect.poll(() => argonotRequirement.count()).toBe(0);
+    expect(await capitalNotice.count()).toBe(0);
+    await page.evaluate(async () => {
+      // The local chain learns of the next frame before the still-connected bot publishes its new snapshot.
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { getMiningFrames } =
+        await browserImport<typeof import('../stores/mainchain.ts')>('/src-vue/stores/mainchain.ts');
+      const frames = getMiningFrames();
+      frames.currentFrameId = 121;
+      frames.events.emit('on-frame', { frameId: 121, blockNumber: 24_005, blockHash: `0x${'07'.repeat(32)}` });
+    });
+    await expect.poll(() => argon.getByRole('button', { name: 'Suggested', exact: true }).isDisabled()).toBe(true);
+    expect(await argonAmount.innerText()).toBe('6.31');
+    expect(await argonotAmount.innerText()).toBe('0.03');
+    await page.evaluate(() => {
+      const { bot } = window.miningDashboardFixture;
+      bot.state = {
+        ...bot.state!,
+        currentFrameId: 121,
+        submittedBidRange: { minimum: 0n, maximum: 2_001_000n },
+        auctionSnapshot: { ...bot.state!.auctionSnapshot!, frameId: 121, blockNumber: 24_005, minimumBid: 0n },
+      };
+    });
+    await expect.poll(() => argon.getByRole('button', { name: 'Suggested', exact: true }).isEnabled()).toBe(true);
+    expect(await argonAmount.innerText()).toBe('6.31');
+    expect(await argonotAmount.innerText()).toBe('0.03');
+    await page.evaluate(() => {
+      window.miningDashboardFixture.bot.state!.auctionSnapshot!.rivalMaximums[0] = 2_500_000n;
+    });
+    await expect.poll(() => estimatedSeats.innerText()).toBe('2');
+    await expect.poll(() => argonSupport.innerText()).toBe('Supports 2 Seats');
+    // + Seat preserves the manual ARGNOT allocation when the estimate changes.
+    await expect.poll(() => argonotSupport.innerText()).toBe('Supports 3 Seats');
+    await argonotAmount.fill('0.01');
+    await argonotAmount.press('Tab');
+    await expect.poll(() => argonotSupport.innerText()).toBe('Supports 1 Seat');
+    expect(await argonSupport.innerText()).toBe('Supports 2 Seats');
+    expect(await argonotRequirement.innerText()).toContain(
+      'Your ARGNOT allocation supports 1 of 2 estimated seats. Use + Seat below.',
+    );
+    await page.evaluate(() => {
+      window.miningDashboardFixture.bot.state!.auctionSnapshot!.rivalMaximums = [2_500_000n, 2_400_000n, 2_300_000n];
+    });
+    await expect.poll(() => estimatedSeats.innerText()).toBe('0');
+    await expect.poll(() => argonSupport.innerText()).toBe('Supports 2 Seats');
+    await expect.poll(() => argonotSupport.innerText()).toBe('Supports 1 Seat');
+    expect(await capitalNotice.count()).toBe(0);
+    for (const { counter, amount } of [
+      { counter: argonSupport, amount: argonAmount },
+      { counter: argonotSupport, amount: argonotAmount },
+    ]) {
+      const bounds = await counter.boundingBox();
+      expect(bounds).not.toBeNull();
+      await page.mouse.click(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
+      expect(await amount.evaluate(element => document.activeElement === element)).toBe(true);
+    }
+  });
+
+  it('preserves opening capital and only increases automatic collateral after an ARGN edit', async () => {
+    await page.evaluate(async () => {
+      // Enter through the production event because the fixed portfolio preview blocks commands.
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { default: basicEmitter } = await browserImport<typeof import('../emitters/basicEmitter.ts')>(
+        '/src-vue/emitters/basicEmitter.ts',
+      );
+      const { bot, calculator, wallets, seats } = window.miningDashboardFixture;
+      calculator.data.estimatedTransactionFee = 100_000n;
+      bot.state!.submittedBidRange = { minimum: 0n, maximum: 600_000n };
+      bot.state!.maximumBidMicrogonsPerSeat = 600_000n;
+      bot.state!.currentAuctionMicronotsPerSeat = 10_000n;
+      bot.state!.winningBids = [];
+      bot.state!.auctionSnapshot = undefined;
+      seats.allWinningBids = [];
+      Object.assign(wallets.miningBotWallet, {
+        availableMicrogons: 611_000n,
+        reservedMicrogons: 0n,
+        availableMicronots: 70_000n,
+        reservedMicronots: 30_000n,
+      });
+      Object.assign(wallets.defaultArgonWallet, { availableMicrogons: 3_000_000n, availableMicronots: 100_000n });
+      window.miningDashboardFixture.openCapital = () => basicEmitter.emit('openMiningCapitalOverlay');
+      window.miningDashboardFixture.openCapital();
+    });
+    const overlay = page.getByTestId('MiningCapitalOverlay');
+    const argon = overlay.getByTestId('MiningCapitalForm.argonSection');
+    const argonot = overlay.getByTestId('MiningCapitalForm.argonotSection');
+    const argonAmount = argon.getByTestId('input-number');
+    const argonotAmount = argonot.getByTestId('input-number');
+    const description = overlay.locator('p > strong').locator('..');
+    await expect.poll(() => argonAmount.innerText()).toBe('0.61');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.10');
+    await page.evaluate(() => {
+      window.miningDashboardFixture.bot.state!.auctionSnapshot = {
+        frameId: 120,
+        blockNumber: 24_004,
+        seatCount: 3,
+        seatGoal: 3,
+        bidIncrement: 1_000n,
+        minimumBid: 0n,
+        micronotsPerSeat: 10_000n,
+        availableMinerCount: 3,
+        paidBids: [],
+        fundedMicrogons: 0n,
+        protectedMicrogons: 10_000n,
+        rivalMaximums: [2_000_000n, 900_000n, 500_000n],
+        isBiddingOpen: true,
+      };
+    });
+    await expect.poll(() => argon.getByTestId('input-number-trailing').innerText()).toBe('Supports 1 Seat');
+    expect(await argonotAmount.innerText()).toBe('0.10');
+    expect(await description.innerText()).toContain('allow you to win up to 1 seat.');
+    await argonAmount.focus();
+    await argonAmount.press('Tab');
+    expect(await argonotAmount.innerText()).toBe('0.10');
+    expect(await argon.getByTestId('input-number-trailing').innerText()).toBe('Supports 1 Seat');
+    await argon.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('2.01');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.10');
+    expect(await description.innerText()).toContain('allow you to win up to 1 seat.');
+    await argon.getByRole('button', { name: '- Seat', exact: true }).click();
+    expect(await argonotAmount.innerText()).toBe('0.10');
+    await argon.getByRole('button', { name: 'Suggested', exact: true }).click();
+    expect(await argonotAmount.innerText()).toBe('0.10');
+    const slider = argon.getByRole('slider', { name: 'ARGN bidding capital', exact: true });
+    await slider.press('End');
+    expect(await argonotAmount.innerText()).toBe('0.10');
+    await slider.press('Home');
+    expect(await argonotAmount.innerText()).toBe('0.10');
+    await argonAmount.fill('2.012');
+    await argonAmount.press('Tab');
+    expect(await argonotAmount.innerText()).toBe('0.10');
+    await argonotAmount.fill('0.08');
+    await argonotAmount.press('Tab');
+    await argon.getByRole('button', { name: '- Seat', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('0.61');
+    expect(await argonotAmount.innerText()).toBe('0.08');
+    await overlay.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.evaluate(() => window.miningDashboardFixture.openCapital!());
+    await expect.poll(() => argonAmount.innerText()).toBe('0.61');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.10');
+    await page.evaluate(() => {
+      const state = window.miningDashboardFixture.bot.state!;
+      state.auctionSnapshot = {
+        ...state.auctionSnapshot!,
+        blockNumber: state.auctionSnapshot!.blockNumber + 1,
+        rivalMaximums: [2_000_000n, 199_000n, 100_000n],
+      };
+    });
+    await expect.poll(() => argon.getByTestId('input-number-trailing').innerText()).toBe('Supports 2 Seats');
+    expect(await argonotAmount.innerText()).toBe('0.10');
+    expect(await description.innerText()).toContain('allow you to win up to 2 seats.');
+  });
+
+  it('funds seats beyond the bid limit and uses remaining wallet funds for a partial final step', async () => {
+    await page.evaluate(async () => {
+      // The fixed portfolio blocks commands; enter through the same event as its capital button.
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { default: basicEmitter } = await browserImport<typeof import('../emitters/basicEmitter.ts')>(
+        '/src-vue/emitters/basicEmitter.ts',
+      );
+      const { bot, calculator, wallets, seats } = window.miningDashboardFixture;
+      calculator.data.estimatedTransactionFee = 100_000n;
+      bot.state!.submittedBidRange = { minimum: 0n, maximum: 600_000n };
+      bot.state!.maximumBidMicrogonsPerSeat = 600_000n;
+      bot.state!.winningBids = [];
+      bot.state!.maxSeatsReductionReason = undefined;
+      bot.state!.auctionSnapshot = {
+        frameId: 120,
+        blockNumber: 24_004,
+        seatCount: 3,
+        seatGoal: 3,
+        bidIncrement: 1_000n,
+        minimumBid: 0n,
+        micronotsPerSeat: 10_000n,
+        availableMinerCount: 3,
+        paidBids: [],
+        fundedMicrogons: 0n,
+        protectedMicrogons: 10_000n,
+        rivalMaximums: [2_000_000n, 900_000n, 500_000n],
+        isBiddingOpen: true,
+      };
+      seats.allWinningBids = [];
+      Object.assign(wallets.miningBotWallet, {
+        availableMicrogons: 611_000n,
+        reservedMicrogons: 0n,
+        availableMicronots: 10_000n,
+        reservedMicronots: 0n,
+      });
+      Object.assign(wallets.defaultArgonWallet, { availableMicrogons: 3_000_000n, availableMicronots: 25_000n });
+      basicEmitter.emit('openMiningCapitalOverlay');
+    });
+    const overlay = page.getByTestId('MiningCapitalOverlay');
+    const argon = overlay.getByTestId('MiningCapitalForm.argonSection');
+    const argonot = overlay.getByTestId('MiningCapitalForm.argonotSection');
+    const argonAmount = argon.getByTestId('input-number');
+    const argonotAmount = argonot.getByTestId('input-number');
+    await expect.poll(() => argonAmount.innerText()).toBe('0.61');
+    await argon.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('2.01');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.02');
+    expect(await argon.getByTestId('input-number-trailing').innerText()).toBe('Supports 2 Seats');
+    await argon.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('2.61');
+    expect(await argon.getByRole('button', { name: '+ Seat', exact: true }).isDisabled()).toBe(true);
+    await argonot.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.025');
+    expect(await argonot.getByRole('button', { name: '+ Seat', exact: true }).isDisabled()).toBe(true);
+    expect(await page.evaluate(() => window.miningDashboardFixture.bot.state!.submittedBidRange?.maximum)).toBe(
+      600_000n,
+    );
+    await argon.getByRole('button', { name: 'Suggested', exact: true }).click();
+    await argonot.getByRole('button', { name: 'Suggested', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('0.61');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.01');
+  });
+
+  it('caps suggested seat capital, preserves committed funds, and refreshes shortcuts in the mounted form', async () => {
+    await page.evaluate(async () => {
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { default: basicEmitter } = await browserImport<typeof import('../emitters/basicEmitter.ts')>(
+        '/src-vue/emitters/basicEmitter.ts',
+      );
+      document.querySelector('main')!.removeAttribute('inert');
+      const { bot, calculator, wallets, seats } = window.miningDashboardFixture;
+      calculator.data.estimatedTransactionFee = 100_000n;
+      bot.state!.submittedBidRange = { minimum: 0n, maximum: 2_001_000n };
+      bot.state!.maximumBidMicrogonsPerSeat = 2_001_000n;
+      const paidBid = {
+        address: '5SyntheticPaidSeat',
+        subAccountIndex: 0,
+        bidPosition: 0,
+        microgonsPerSeat: 600_000n,
+        micronotsStakedPerSeat: 10_000n,
+      };
+      bot.state!.winningBids = [paidBid];
+      seats.allWinningBids = [paidBid];
+      bot.state!.auctionSnapshot = {
+        frameId: 120,
+        blockNumber: 24_004,
+        seatCount: 3,
+        seatGoal: 3,
+        bidIncrement: 1_000n,
+        minimumBid: 0n,
+        micronotsPerSeat: 10_000n,
+        availableMinerCount: 2,
+        paidBids: [600_000n],
+        fundedMicrogons: 600_000n,
+        protectedMicrogons: 10_000n,
+        rivalMaximums: [2_000_000n, 900_000n, 500_000n],
+        isBiddingOpen: true,
+      };
+      Object.assign(wallets.miningBotWallet, {
+        availableMicrogons: 100_000n,
+        availableMicronots: 10_000n,
+        reservedMicrogons: 500_000n,
+        reservedMicronots: 30_000n,
+      });
+      Object.assign(wallets.defaultArgonWallet, { availableMicrogons: 2_000_000n, availableMicronots: 15_000n });
+      basicEmitter.emit('openMiningCapitalOverlay');
+    });
+    const overlay = page.getByTestId('MiningCapitalOverlay');
+    const argon = overlay.getByTestId('MiningCapitalForm.argonSection');
+    const argonot = overlay.getByTestId('MiningCapitalForm.argonotSection');
+    const argonAmount = argon.getByTestId('input-number');
+    const argonotAmount = argonot.getByTestId('input-number');
+    const argonShortfall = overlay.getByTestId('MiningCapitalForm.argonShortfall');
+    const argonotShortfall = overlay.getByTestId('MiningCapitalForm.argonotShortfall');
+    const argonotRequirement = overlay.getByTestId('MiningCapitalForm.argonotRequirement');
+    const capitalNotice = overlay.getByTestId('MiningCapitalForm.capitalNotice');
+    await expect.poll(() => argon.getByRole('button', { name: 'Suggested', exact: true }).isEnabled()).toBe(true);
+    expect(await argonShortfall.count()).toBe(0);
+    expect(await argonotShortfall.count()).toBe(0);
+    await argon.getByRole('button', { name: 'Suggested', exact: true }).click();
+    expect(await argonotShortfall.count()).toBe(0);
+    await argonot.getByRole('button', { name: 'Suggested', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('2.20');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.045');
+    expect(await argon.getByRole('button', { name: '+ Seat', exact: true }).isDisabled()).toBe(true);
+    expect(await argonShortfall.innerText()).toContain('Your wallet needs 4.51 more ARGN.');
+    expect(await argonShortfall.getByRole('button', { name: 'Open', exact: true }).count()).toBe(1);
+    expect(await argonotShortfall.count()).toBe(0);
+    expect(await argonotRequirement.count()).toBe(0);
+    expect(await capitalNotice.count()).toBe(1);
+    await argon.getByRole('button', { name: '- Seat', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('1.10');
+    expect(await argon.getByRole('button', { name: '- Seat', exact: true }).isDisabled()).toBe(true);
+    expect(await argonShortfall.count()).toBe(0);
+    expect(await argonotShortfall.count()).toBe(1);
+    expect(await argonotShortfall.innerText()).toContain('Your wallet needs 0.005 more ARGNOT.');
+    expect(await argonotShortfall.getByRole('button', { name: 'Open', exact: true }).count()).toBe(1);
+    expect(await capitalNotice.count()).toBe(1);
+    await argonAmount.fill('2.199999');
+    await argonAmount.press('Tab');
+    expect(await argonAmount.innerText()).toBe('2.20');
+    expect(await argonShortfall.count()).toBe(0);
+    await argonAmount.fill('2.2');
+    await argonAmount.press('Tab');
+    expect(await argonShortfall.count()).toBe(1);
+    const argonSlider = argon.getByRole('slider', { name: 'ARGN bidding capital', exact: true });
+    await argonSlider.focus();
+    await argonSlider.press('Home');
+    await expect.poll(() => argonShortfall.count()).toBe(0);
+    await argonSlider.press('End');
+    await expect.poll(() => argonShortfall.count()).toBe(1);
+    expect(await argonotShortfall.count()).toBe(0);
+    await argonotAmount.fill('0.04');
+    await argonotAmount.press('Tab');
+    expect(await argonotShortfall.count()).toBe(0);
+    expect(await argonShortfall.count()).toBe(1);
+    expect(await argonot.getByRole('button', { name: '- Seat', exact: true }).isDisabled()).toBe(true);
+
+    await page.evaluate(async () => {
+      // Publish fresh external balances through the production allocation reader.
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { getMoveCapital } =
+        await browserImport<typeof import('../stores/wallets.ts')>('/src-vue/stores/wallets.ts');
+      const { wallets } = window.miningDashboardFixture;
+      Object.assign(wallets.defaultArgonWallet, { availableMicrogons: 10_000_000n });
+      await getMoveCapital().readAllocation({
+        sourceWallet: wallets.defaultArgonWallet,
+        allocatedWallet: wallets.miningBotWallet,
+      });
+    });
+    await expect.poll(() => overlay.getByTestId('MiningCapitalForm.argonShortfall').count()).toBe(0);
+    expect(await overlay.getByTestId('MiningCapitalForm.argonotShortfall').count()).toBe(0);
+    expect(await capitalNotice.innerText()).toContain('Not enough ARGN to fund a seat. Use the "+ Seat" below.');
+    await argon.getByRole('button', { name: 'Suggested', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('6.71');
+    await expect
+      .poll(() => argonotRequirement.innerText())
+      .toContain('Your ARGNOT allocation supports 2 of 3 estimated seats. Use + Seat below.');
+    await argonot.getByRole('button', { name: 'Suggested', exact: true }).click();
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.045');
+    expect(await argonotShortfall.innerText()).toContain('Your wallet needs 0.005 more ARGNOT.');
+    expect(await argonotRequirement.count()).toBe(0);
+    expect(await capitalNotice.count()).toBe(1);
+    await page.evaluate(async () => {
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { getMoveCapital } =
+        await browserImport<typeof import('../stores/wallets.ts')>('/src-vue/stores/wallets.ts');
+      const { wallets } = window.miningDashboardFixture;
+      wallets.defaultArgonWallet.availableMicronots = 30_000n;
+      await getMoveCapital().readAllocation({
+        sourceWallet: wallets.defaultArgonWallet,
+        allocatedWallet: wallets.miningBotWallet,
+      });
+    });
+    await expect.poll(() => argonotShortfall.count()).toBe(0);
+    expect(await argonotRequirement.innerText()).toContain(
+      'Your ARGNOT allocation supports 2 of 3 estimated seats. Use + Seat below.',
+    );
+    expect(await capitalNotice.count()).toBe(1);
+    await argonot.getByRole('button', { name: '+ Seat', exact: true }).click();
+    await expect.poll(() => argonAmount.innerText()).toBe('6.71');
+    await expect.poll(() => argonotAmount.innerText()).toBe('0.05');
+    expect(await capitalNotice.count()).toBe(0);
+  });
+
+  it('opens the wallet from a maximum-capital alert and closes Capital', async () => {
+    const state = await page.evaluate(() => ({
+      ...window.miningDashboardFixture.bot.state!,
+      winningBids: [],
+      submittedBidRange: { minimum: 0n, maximum: 1_000_000n },
+      auctionSnapshot: {
+        frameId: 120,
+        blockNumber: 24_004,
+        seatCount: 1,
+        seatGoal: 1,
+        bidIncrement: 1_000n,
+        minimumBid: 0n,
+        micronotsPerSeat: 10_000n,
+        availableMinerCount: 1,
+        paidBids: [],
+        fundedMicrogons: 0n,
+        protectedMicrogons: 10_000n,
+        rivalMaximums: [500_000n],
+        isBiddingOpen: true,
+      },
+    }));
+    await page.goto(`${baseUrl}/iframe.html?id=mining-capital--setup-capital&viewMode=story`, { timeout: 30_000 });
+    await page.getByTestId('MiningCapitalOverlay').waitFor();
+    await page.evaluate(async state => {
+      // Supply an active auction at the bot transport boundary; this preview already mounts the real wallet.
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      const browserImport = new Function('url', 'return import(url)') as <T>(url: string) => Promise<T>;
+      const { createDeferred, createTypedEventEmitter } =
+        await browserImport<typeof import('../../core/src/index.ts')>('/core/src/index.ts');
+      const { getBot } = await browserImport<typeof import('../stores/startup.ts')>('/src-vue/stores/startup.ts');
+      const { getMiningFrames } =
+        await browserImport<typeof import('../stores/mainchain.ts')>('/src-vue/stores/mainchain.ts');
+      const frameId = getMiningFrames().currentFrameId;
+      const connectDeferred = createDeferred<void>();
+      const events: Window['miningDashboardFixture']['client']['events'] = createTypedEventEmitter();
+      connectDeferred.resolve();
+      Object.assign(getBot(), {
+        isReady: true,
+        state: {
+          ...state,
+          currentFrameId: frameId,
+          auctionSnapshot: { ...state.auctionSnapshot, frameId },
+        },
+        getClient: async () => ({ connectDeferred, events }),
+      });
+      document.querySelector('[data-testid="MiningCapitalOverlay"]')!.removeAttribute('inert');
+    }, state);
+    const capital = page.getByTestId('MiningCapitalOverlay');
+    const notice = capital.getByTestId('MiningCapitalForm.capitalNotice');
+    await notice.getByRole('button', { name: 'Open', exact: true }).click();
+    await expect.poll(() => capital.isVisible()).toBe(false);
+    await expect.poll(() => page.getByTestId('WalletOverlay').isVisible()).toBe(true);
+  });
+
   it.each(['editing', 'reopening'] as const)(
     'clears a previous capital form error on %s while retaining transfer history',
     async action => {
@@ -4661,6 +5435,10 @@ describe('Mining dashboard', () => {
           '/src-vue/emitters/basicEmitter.ts',
         );
         window.miningDashboardFixture.openCapital = () => basicEmitter.emit('openMiningCapitalOverlay');
+        Object.assign(window.miningDashboardFixture.wallets.defaultArgonWallet, {
+          availableMicrogons: 20_000_000_000n,
+          availableMicronots: 2_000_000_000n,
+        });
         const capital = getMoveCapital();
         capital.changeAllocation = MoveCapital.prototype.changeAllocation.bind(capital);
         const { blockWatch } = window.miningDashboardFixture;
@@ -4703,10 +5481,12 @@ describe('Mining dashboard', () => {
         () => argonot.getByTestId('input-number').fill('40000'),
         () => argon.getByRole('slider').press('ArrowLeft'),
         () => argonot.getByRole('slider').press('ArrowLeft'),
-        () => argon.getByRole('button', { name: 'Min', exact: true }).click(),
-        () => argon.getByRole('button', { name: 'Wallet Max', exact: true }).click(),
-        () => argonot.getByRole('button', { name: 'Min', exact: true }).click(),
-        () => argonot.getByRole('button', { name: 'Wallet Max', exact: true }).click(),
+        () => argon.getByRole('button', { name: 'Suggested', exact: true }).click(),
+        () => argon.getByRole('button', { name: '- Seat', exact: true }).click(),
+        () => argon.getByRole('button', { name: '+ Seat', exact: true }).click(),
+        () => argonot.getByRole('button', { name: 'Suggested', exact: true }).click(),
+        () => argonot.getByRole('button', { name: '- Seat', exact: true }).click(),
+        () => argonot.getByRole('button', { name: '+ Seat', exact: true }).click(),
       ];
       for (const edit of action === 'editing'
         ? edits

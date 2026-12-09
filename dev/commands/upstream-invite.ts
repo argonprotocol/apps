@@ -117,9 +117,12 @@ Create a synthetic invite from the local upstream operator:
       const body = await response.text();
       return body.trim() === 'true' ? true : undefined;
     });
-    await waitFor(30e3, 'upstream router ready', async () => {
-      const response = await fetch(`${operatorHost}/`).catch(() => undefined);
-      return response?.ok ? true : undefined;
+    await waitFor(30e3, `upstream router ready (${operatorHost})`, async () => {
+      const response = await fetch(`${operatorHost}/`).catch(error => {
+        throw error.cause ?? error;
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`);
+      return true;
     });
 
     const sessionId = await serverAuthClient.getAdminOperatorSessionId(operatorHost);

@@ -897,6 +897,329 @@ it('keeps a pending reveal in flight and permits replacement when its canonical 
   }
 });
 
+it.each([false, true])(
+  'reveals a new canonical commitment while its older reveal is unseen (nonce consumed: %s)',
+  async consumed => {
+    const { bidder, blockWatch, accountset } = createReceiptScenario();
+    const registry = getOfflineRegistry();
+    const miner = bidder.subaccounts[0].address;
+    const pallet = registry.metadata.pallets.find(entry => entry.name.eq('MiningSlot'))!;
+    const bidMeta = registry.lookup
+      .getSiType(pallet.calls.unwrap().type)
+      .def.asVariant.variants.find(entry => entry.name.eq('bid'))!;
+    const nonce = consumed ? 2 : 1;
+    let maxHash = '';
+    const balance = registry.createType('FrameSystemAccountInfo', { nonce, providers: 1, data: { free: 10_000_000n } });
+    const emptyBlock = registry.createType('SignedBlock', { block: { header: { number: 103 }, extrinsics: [] } });
+    const snapshot = {
+      registry,
+      genesisHash: registry.createType('H256', `0x${'00'.repeat(32)}`),
+      consts: {
+        balances: { existentialDeposit: 10_000n },
+        system: { blockHashCount: 256 },
+        miningSlot: { bidRevealBlocks: 5, bidIncrements: 10_000n },
+      },
+      tx: { miningSlot: { bid: { meta: bidMeta } } },
+      rpc: {
+        chain: {
+          getBlock: async () => emptyBlock,
+          getBlockHash: async (number: number) =>
+            number === 103 ? emptyBlock.block.header.hash : registry.createType('H256', blockHeader(number).blockHash),
+        },
+      },
+      query: {
+        system: {
+          account: Object.assign(async () => balance, {
+            multi: async (addresses: string[]) => addresses.map(() => balance),
+          }),
+          events: async () => registry.createType('Vec<EventRecord>', []),
+        },
+        miningSlot: {
+          bidsForNextSlotCohort: async () => registry.createType('Vec<ArgonPrimitivesBlockSealMiningRegistration>', []),
+          pendingBids: {
+            multi: async () => [
+              registry.createType('Option<PalletMiningSlotPendingBid>', {
+                block: 104,
+                frame: 10,
+                funding: accountset.fundingAccountId,
+                miner,
+                bid: 10_000n,
+                maxHash,
+              }),
+            ],
+          },
+          standingBids: { multi: async () => [] },
+          auctionAdmissionClosed: async () => false,
+          isNextSlotBiddingOpen: async () => true,
+        },
+      },
+    };
+    const client = runtimeClient({ ...snapshot, at: async () => snapshot }) as unknown as ArgonClient;
+    blockWatch.subscriptionClient = client;
+    Object.assign(accountset, { client, isProxy: true });
+    Object.assign(bidder, { nextCohortSize: 1, micronotsPerSeat: 10_000n });
+    bidder.isBiddingOpen = false;
+    maxHash = accountset.miningBidCommitment({
+      address: miner,
+      bidAmount: 10_000n,
+      maxBid: 1_000_000n,
+      frameId: 10,
+    }).maxHash;
+    bidder.callbacks = { loadBidMaxima: async () => ({ [maxHash]: 1_000_000n }) };
+    // @ts-expect-error restore the original commitment through the production persistence boundary
+    await bidder.initialize();
+    const [commitment] = (await client.query.miningSlot.pendingBids.multi([miner])).filter(bid => bid !== null);
+    const oldReveal = receipt(1);
+    oldReveal.extrinsic.submittedAtBlockNumber = 103;
+    Object.assign(bidder, {
+      revealAttempt: { txResult: oldReveal, tip: 0n, commitments: [{ ...commitment, block: 100 }] },
+    });
+    blockWatch.latestHeaders.push(
+      { ...blockHeader(103), blockHash: emptyBlock.block.header.hash.toHex() },
+      blockHeader(104),
+    );
+    vi.spyOn(blockWatch, 'getRpcClient').mockResolvedValue(client);
+    const transaction = registry.createType('Extrinsic', {
+      method: registry.createType('Call', { callIndex: Uint8Array.of(0, 0), args: ['0x0102'] }),
+    });
+    const submitter = new TxSubmitter(client, transaction as never, accountset.txSigner);
+    // Transaction encoding, fee RPC, cryptographic signing, and submission are the external boundaries.
+    vi.spyOn(accountset, 'createMiningBidMaxTx').mockResolvedValue(submitter);
+    vi.spyOn(submitter, 'feeEstimate').mockResolvedValue(1_000n);
+    vi.spyOn(submitter, 'sign').mockImplementation(async options => {
+      transaction.addSignature(
+        accountset.txSigner.address,
+        registry.createType('MultiSignature', { Sr25519: new Uint8Array(64).fill(1) }).toHex(),
+        {
+          era: registry.createType('ExtrinsicEra', options?.era ?? 0),
+          nonce: registry.createType('u32', options?.nonce ?? nonce).toNumber(),
+          tip: options?.tip ?? 0n,
+          blockHash: options?.blockHash ?? snapshot.genesisHash.toHex(),
+          genesisHash: snapshot.genesisHash,
+          method: transaction.method.toHex(),
+          specVersion: 1,
+          transactionVersion: 1,
+        },
+      );
+      return transaction as never;
+    });
+    const sent: (typeof transaction)[] = [];
+    const replacement = receipt(nonce);
+    vi.spyOn(submitter, 'submitSigned').mockImplementation(async signed => {
+      sent.push(registry.createType('Extrinsic', signed.toHex()));
+      return replacement;
+    });
+    try {
+      // @ts-expect-error run actual header selection, reveal gating and nonce-safe signing
+      await bidder.onHeader(blockWatch.bestBlockHeader, false);
+      // @ts-expect-error wait for the production reveal workflow
+      await bidder.pendingRequest;
+      expect(sent).toHaveLength(1);
+      expect(sent[0].nonce.toNumber()).toBe(nonce);
+      expect(sent[0].tip.toBigInt()).toBe(consumed ? 0n : 100_000n);
+      expect(sent[0].era.asMortalEra.death(104)).toBe(110);
+      expect(oldReveal.submissionError).toBeUndefined();
+      expect(bidder.submittedBidRange).toEqual({ minimum: 10_000n, maximum: 1_000_000n });
+    } finally {
+      replacement.submissionError = new Error('Synthetic transport closed');
+      oldReveal.submissionError = new Error('Synthetic transport closed');
+      await bidder.stop(false);
+      blockWatch.destroy();
+    }
+  },
+);
+
+it.each(['opening', 'maximum'] as const)(
+  'replans an orphaned sponsored %s with its unconsumed nonce before expiry',
+  async kind => {
+    NetworkConfig.setNetwork('dev-docker');
+    const registry = getOfflineRegistry();
+    const clients = { events: createTypedEventEmitter() } as MainchainClients;
+    const blockWatch = new BlockWatch(clients);
+    const frames = new MiningFrames(clients, blockWatch);
+    let included = false;
+    const blocks = new Map(
+      [93, 100, 101, 102].map(number => [
+        number,
+        registry.createType('SignedBlock', { block: { header: { number }, extrinsics: [] } }),
+      ]),
+    );
+    const account = registry.createType('FrameSystemAccountInfo', {
+      nonce: 7,
+      providers: 1,
+      data: { free: 1_000_000n },
+    });
+    const snapshot = {
+      registry,
+      consts: {
+        balances: { existentialDeposit: 10_000n },
+        system: { blockHashCount: 256 },
+        miningSlot: { bidIncrements: 10_000n },
+      },
+      rpc: {
+        chain: {
+          getBlockHash: async (number: number) => blocks.get(number)!.block.header.hash,
+          getBlock: async (hash: string) =>
+            [...blocks.values()].find(block => block.block.header.hash.toHex() === hash)!,
+        },
+      },
+      query: {
+        system: {
+          account: Object.assign(async () => account, {
+            multi: async (addresses: string[]) => addresses.map(() => account),
+          }),
+          events: async () => registry.createType('Vec<EventRecord>', []),
+        },
+        ownership: { account: async () => registry.createType('PalletBalancesAccountData', { free: 100_000n }) },
+        miningSlot: {
+          bidsForNextSlotCohort: async () =>
+            registry.createType(
+              'Vec<ArgonPrimitivesBlockSealMiningRegistration>',
+              kind === 'maximum' || included
+                ? [
+                    {
+                      accountId: miner,
+                      externalFundingAccount: accounts.fundingAccountId,
+                      bid: 10_000n,
+                      argonots: 10_000n,
+                    },
+                  ]
+                : [],
+            ),
+          standingBids: {
+            multi: async () =>
+              kind === 'maximum' || included
+                ? [
+                    registry.createType('Option<PalletMiningSlotStandingBid>', {
+                      max: kind === 'maximum' ? (included ? 30_000n : 20_000n) : 10_000n,
+                    }),
+                  ]
+                : [],
+          },
+          pendingBids: { multi: async () => [] },
+          auctionAdmissionClosed: async () => false,
+          isNextSlotBiddingOpen: async () => true,
+          nextFrameId: async () => 10,
+        },
+      },
+    };
+    const client = runtimeClient({ ...snapshot, at: async () => snapshot }) as unknown as ArgonClient;
+    blockWatch.subscriptionClient = client;
+    const accounts = new Accountset({
+      client,
+      fundingAccountId: new Keyring({ type: 'sr25519' }).addFromUri('//Bob').address,
+      isProxy: true,
+      txSubmitter: new TxSigner(new Keyring({ type: 'sr25519' }).addFromUri('//Alice')),
+      subaccountRange: [0],
+    });
+    const subaccounts = accounts.getAccountsInRange([0]).map(account => ({ ...account, isRebid: false }));
+    const miner = subaccounts[0].address;
+    const bidder = new RangeCohortBidder(accounts, frames, 10, subaccounts, {
+      minBid: 10_000n,
+      maxBid: kind === 'maximum' ? 30_000n : 10_000n,
+      maxSeats: 1,
+    });
+    Object.assign(bidder, { nextCohortSize: 1, micronotsPerSeat: 10_000n });
+    const publish = (number: number) => {
+      const header = { ...BlockWatch.readHeader(blocks.get(number)!.block.header), frameId: 9 };
+      blockWatch.latestHeaders.push(header);
+      return header;
+    };
+    publish(100);
+    const transaction = registry.createType('Extrinsic', {
+      method: registry.createType('Call', { callIndex: Uint8Array.of(0, 0), args: ['0x0102'] }),
+    });
+    const submitter = new TxSubmitter(client, transaction as never, accounts.txSigner);
+    vi.spyOn(accounts, 'createMiningBidTx').mockResolvedValue(submitter);
+    vi.spyOn(accounts, 'createMiningBidMaxTx').mockResolvedValue(submitter);
+    vi.spyOn(submitter, 'feeEstimate').mockResolvedValue(1_000n);
+    vi.spyOn(submitter, 'sign').mockImplementation(async options => {
+      transaction.addSignature(
+        accounts.txSigner.address,
+        registry.createType('MultiSignature', { Sr25519: new Uint8Array(64).fill(1) }).toHex(),
+        {
+          era: registry.createType('ExtrinsicEra', options?.era ?? 0),
+          nonce: registry.createType('u32', options?.nonce ?? 7).toNumber(),
+          tip: options?.tip ?? 0n,
+          blockHash: options?.blockHash ?? blockHeader(100).blockHash,
+          genesisHash: blockHeader(0).blockHash,
+          method: transaction.method.toHex(),
+          specVersion: 1,
+          transactionVersion: 1,
+        },
+      );
+      return transaction as never;
+    });
+    const sent: (typeof transaction)[] = [];
+    const receipts: TxResult[] = [];
+    vi.spyOn(submitter, 'submitSigned').mockImplementation(async signed => {
+      sent.push(registry.createType('Extrinsic', signed.toHex()));
+      const result = new TxResult({
+        signedHash: signed.hash.toHex(),
+        method: {},
+        submittedTime: new Date(0),
+        submittedAtBlockNumber: blockWatch.bestBlockHeader.blockNumber,
+        accountAddress: accounts.txSigner.address,
+        nonce: signed.nonce.toNumber(),
+      });
+      receipts.push(result);
+      return result;
+    });
+    try {
+      // @ts-expect-error exercise actual planning and command preparation against native node snapshots
+      await bidder.onHeader(blockWatch.bestBlockHeader, true);
+      // @ts-expect-error await the real financial workflow
+      await bidder.pendingRequest;
+      expect(sent).toHaveLength(1);
+      included = true;
+      blocks.set(
+        101,
+        registry.createType('SignedBlock', { block: { header: { number: 101 }, extrinsics: [sent[0]] } }),
+      );
+      // @ts-expect-error the real observer makes the included attempt available to subsequent planning
+      await bidder.onHeader(publish(101), false);
+      // @ts-expect-error await any real financial workflow
+      await bidder.pendingRequest;
+      expect(receipts[0].blockNumber).toBe(101);
+
+      included = false;
+      blocks.set(
+        101,
+        registry.createType('SignedBlock', {
+          block: { header: { number: 101, parentHash: `0x${'71'.repeat(32)}` }, extrinsics: [] },
+        }),
+      );
+      blockWatch.latestHeaders.pop();
+      // @ts-expect-error canonical orphaning must unblock the planner before the original death block
+      await bidder.onHeader(publish(101), false);
+      // @ts-expect-error await replacement signing and broadcast
+      await bidder.pendingRequest;
+      expect(sent).toHaveLength(2);
+      expect(sent[1].nonce.toNumber()).toBe(7);
+      expect(sent[1].tip.toBigInt()).toBe(100_000n);
+      expect(blockWatch.bestBlockHeader.blockNumber).toBeLessThan(108);
+      expect(receipts[0].submissionError).toBeUndefined();
+
+      included = true;
+      blocks.set(
+        102,
+        registry.createType('SignedBlock', { block: { header: { number: 102 }, extrinsics: [sent[1]] } }),
+      );
+      // @ts-expect-error the replacement must publish the actual resulting winning state
+      await bidder.onHeader(publish(102), false);
+      // @ts-expect-error await the workflow before inspecting the published domain
+      await bidder.pendingRequest;
+      expect(bidder.myWinningBids.map(bid => bid.address)).toEqual([miner]);
+      expect(bidder.submittedBidRange).toEqual({ minimum: 10_000n, maximum: kind === 'maximum' ? 30_000n : 10_000n });
+      expect(bidder.isAwaitingBidApplication).toBe(false);
+    } finally {
+      for (const receipt of receipts) receipt.submissionError ??= new Error('Synthetic transport closed');
+      await bidder.stop(false);
+      blockWatch.destroy();
+    }
+  },
+);
+
 it('publishes the finalized bid when its first inclusion header lookup fails', async () => {
   const { bidder, blockWatch, accountset, bid } = createReceiptScenario();
   const header = blockHeader(101);

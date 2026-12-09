@@ -16,7 +16,11 @@
     @input="handleInput"
     @change="handleChange"
     @update:model-value="handleUpdate"
-  />
+  >
+    <template v-if="$slots.trailing" #trailing>
+      <slot name="trailing" />
+    </template>
+  </InputNumber>
 </template>
 
 <script setup lang="ts">

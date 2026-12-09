@@ -341,6 +341,48 @@ describe('Mining auction seat projections', () => {
     expect(
       Mining.projectAuctionSeats({ ...input, capital: { microgons: 10_000_000n, micronots: 30_000n } }),
     ).toMatchObject({ affordableSeats: 2, estimatedSeats: 3 });
+
+    const levels = Mining.projectAuctionCapital(input);
+    expect(levels).toEqual([
+      { seatCount: 0, microgons: 0n, micronots: 0n },
+      { seatCount: 1, microgons: 1_310_000n, micronots: 10_000n },
+      { seatCount: 2, microgons: 2_610_000n, micronots: 20_000n },
+      { seatCount: 3, microgons: 6_313_000n, micronots: 30_000n },
+    ]);
+    expect(Mining.projectAuctionCapital({ ...input, maximumBid: 600_000n })).toEqual([levels[0]]);
+    expect(Mining.projectAuctionCapital({ ...input, maximumBid: 600_000n, includeAllSeats: true })).toEqual(levels);
+    // Suggested funds the upper estimate; the low bid still bounds the lower estimate.
+    expect(Mining.projectAuctionSeats({ ...input, capital: levels.at(-1)! })).toMatchObject({
+      affordableSeats: 2,
+      estimatedSeats: 3,
+      fundingShortfall: { microgons: 0n, micronots: 0n },
+    });
+  });
+
+  it('prepares higher-cutoff seats while retaining paid escrow and the standing maximum budget', () => {
+    const input = {
+      auction: {
+        ...auction,
+        paidBids: [500_000n],
+        fundedMicrogons: 500_000n,
+        protectedMicrogons: 10_000n,
+        availableMinerCount: 2,
+        rivalMaximums: [2_000_000n, 900_000n],
+      },
+      maximumBid: 600_000n,
+      estimatedTransactionFee: 100_000n,
+      submittedMaximum: 600_000n,
+    };
+    expect(Mining.projectAuctionCapital(input)).toEqual([
+      { seatCount: 0, microgons: 0n, micronots: 0n },
+      { seatCount: 1, microgons: 110_000n, micronots: 0n },
+    ]);
+    expect(Mining.projectAuctionCapital({ ...input, includeAllSeats: true })).toEqual([
+      { seatCount: 0, microgons: 0n, micronots: 0n },
+      { seatCount: 1, microgons: 110_000n, micronots: 0n },
+      { seatCount: 2, microgons: 1_412_000n, micronots: 10_000n },
+      { seatCount: 3, microgons: 5_713_000n, micronots: 20_000n },
+    ]);
   });
 
   it('steps to attainable seat counts when rival maximums tie', () => {
@@ -419,6 +461,11 @@ describe('Mining auction seat projections', () => {
     expect(
       Mining.projectAuctionSeats({ ...input, capital: { microgons: 0n, micronots: 0n } }).fundingShortfall,
     ).toEqual({ microgons: 310_000n, micronots: 0n });
+    expect(Mining.projectAuctionCapital(input)).toEqual([
+      { seatCount: 0, microgons: 0n, micronots: 0n },
+      { seatCount: 1, microgons: 310_000n, micronots: 0n },
+      { seatCount: 2, microgons: 310_000n, micronots: 0n },
+    ]);
   });
 
   it('prices one extra seat above its competing cutoff and one fewer below it', () => {

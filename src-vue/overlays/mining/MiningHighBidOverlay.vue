@@ -15,7 +15,7 @@
       </div>
       <p v-else-if="!calculator" role="status">Loading today’s high bid...</p>
       <div v-else class="space-y-6" :inert="isSaving">
-        <p class="mb-4">
+        <p class="text-md mb-6">
           Set the low and high bids per mining seat for today’s auction. Your bot returns to automatic pricing and your
           Minimum 10-Day Return when the frame rolls over.
         </p>

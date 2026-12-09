@@ -61,8 +61,24 @@
         </footer>
       </template>
       <template v-else>
-        <p class="mb-4">
-          Choose how much ARGN and ARGNOT to allocate to the mining bot. Funds in current bids stay allocated.
+        <p class="text-md mb-6">
+          Use the following form to change how much ARGN and ARGNOT is allocated to your mining bot. Your current
+          <button
+            type="button"
+            :disabled="
+              isSaving ||
+              config.miningSetupStatus !== MiningSetupStatus.Finished ||
+              !config.serverDetails.ipAddress ||
+              (!bot.isReady && !config.isServerInstalling)
+            "
+            class="text-argon-600 cursor-pointer underline disabled:cursor-default disabled:opacity-50"
+            @click="openHighBidSettings"
+          >
+            High Bid settings
+          </button>
+          allow you to win up to
+          <strong>{{ capitalForm?.estimatedSeats ?? '--' }}</strong>
+          {{ capitalForm?.estimatedSeats === 1 ? 'seat' : 'seats' }}.
         </p>
         <WalletFundingCallout
           v-if="
@@ -103,12 +119,14 @@
         </div>
         <MiningCapitalForm
           v-else-if="allocation"
+          ref="capitalForm"
           :isOpen="isOpen"
           :allocation="allocation"
           :isSaving="isSaving"
           :error="capitalChangeError"
           @edit="capitalChangeError = undefined"
           @close="emit('close')"
+          @open-wallet="openWallet"
           @save="changeMiningCapital"
         />
       </template>
@@ -148,7 +166,9 @@ const emit = defineEmits<{ (event: 'close'): void }>();
 
 const wallets = useWallets();
 const config = getConfig();
+const bot = getBot();
 const moveCapital = getMoveCapital();
+const capitalForm = Vue.useTemplateRef<InstanceType<typeof MiningCapitalForm>>('capitalForm');
 const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(getCurrency());
 
 const capitalTransfer = Vue.ref<IMiningCapitalTransferProgress>();
@@ -183,6 +203,12 @@ const funding = Vue.computed(() =>
 function openWallet() {
   emit('close');
   basicEmitter.emit('openWalletOverlay', { wallet: wallets.argonWallets.defaultArgonWallet, showGuidance: true });
+}
+
+function openHighBidSettings() {
+  if (isSaving.value) return;
+  emit('close');
+  basicEmitter.emit('openMiningHighBidOverlay');
 }
 
 async function changeMiningCapital({ microgons, micronots }: { microgons: bigint; micronots: bigint }) {

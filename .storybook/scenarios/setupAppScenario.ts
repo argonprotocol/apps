@@ -580,6 +580,10 @@ export function setupAppScenario({
   mocked(getMiningFrames, { partial: true }).mockReturnValue({
     currentFrameId: 10_000,
     currentTick: 10_000,
+    onFrameId: fn<ReturnType<typeof getMiningFrames>['onFrameId']>(callback => {
+      void callback(getMiningFrames().currentFrameId);
+      return { unsubscribe: fn() };
+    }),
     load: fn(async () => undefined),
     getFrameDate: fn((frameId: number) => new Date(Date.UTC(2026, 7, 15, frameId - 10_000, 0, 0))),
     getTickStart: fn((frameId: number) => Date.UTC(2026, 7, 15, frameId - 10_000, 0, 0) / NetworkConfig.tickMillis),

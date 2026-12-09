@@ -15,7 +15,10 @@
       class="min-w-20 flex flex-row w-full text-left py-[2px] text-gray-800 cursor-text border-0 focus:outline-none"
     >
       <span class="select-none pl-[10px] py-[1px]">{{ prefix }}</span>
-      <div class="relative inline-block w-auto whitespace-nowrap">
+      <div
+        class="relative inline-block w-auto whitespace-nowrap"
+        :class="$slots.trailing ? 'min-w-0 overflow-hidden' : ''"
+      >
         <div :class="[!inputValueInserted || currentInputValueFormatted.startsWith(inputValueInserted) ? 'opacity-50' : 'opacity-0']" class="inline-block w-auto py-[1px] min-w-1">{{ currentInputValueFormatted }}</div>
         <div
           data-testid="input-number"
@@ -32,8 +35,19 @@
           class="absolute top-0 right-0 w-full h-full focus:outline-none py-[1px] min-w-1"
         ></div>
       </div>
-      <span Suffix :class="[props.disabled ? 'pointer-events-none' : '', suffix[0] === ' ' ? 'pl-[6px]' : 'pl-[2px]']" class="grow opacity-50 select-none pr-2 min-w-4 relative cursor-text py-[1px]">
+      <span
+        Suffix
+        :class="[
+          props.disabled ? 'pointer-events-none' : '',
+          suffix[0] === ' ' ? 'pl-[6px]' : 'pl-[2px]',
+          $slots.trailing ? 'flex shrink-0 items-center gap-3' : '',
+        ]"
+        class="grow opacity-50 select-none pr-2 min-w-4 relative cursor-text py-[1px]"
+      >
         <span v-if="suffix" class="inline-block">{{ suffix }}</span>
+        <span v-if="$slots.trailing" data-testid="input-number-trailing" class="ml-auto shrink-0 whitespace-nowrap">
+          <slot name="trailing" />
+        </span>
         <span @click="moveCursorToEnd" @dblclick="selectAllText" class="absolute top-0 left-0 w-full h-full" />
       </span>
 

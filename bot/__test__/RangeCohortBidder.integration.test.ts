@@ -963,6 +963,85 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     }
   }, 360_000);
 
+  it('observes a sponsored maximum and admits additional seats before that transaction expires', async () => {
+    const funding = fundingAccount.derive('//sponsored-progression');
+    const proxy = createKeyringPair({});
+    const accounts = new Accountset({
+      client,
+      fundingAccountId: funding.address,
+      isProxy: true,
+      txSubmitter: proxy,
+      subaccountRange: getRange(0, 7),
+      sessionMiniSecretOrMnemonic,
+    });
+    const stake = await client.query.miningSlot.argonotsPerMiningSeat();
+    await sudoFundWallet({ client, address: funding.address, microgons: 100_000_000n, micronots: stake * 8n });
+    const setup = await accounts.planMiningBidProxySetup();
+    if (setup.kind !== 'tx') throw new Error(`Expected proxy setup transaction, got ${setup.kind}`);
+    await (
+      await new TxSubmitter(client, setup.tx, funding).submit({ useLatestNonce: true })
+    ).waitForFinalizedBlock;
+    const frameId = await prepareNextAuction();
+    const seats = await accounts.getAvailableMinerAccounts(4);
+    const prepared: IMiningBidTransaction[] = [];
+    const includedAt = new Map<string, number>();
+    const finalizedAt = new Map<string, number>();
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- invoked with its original receiver below
+    const submitSigned = TxSubmitter.prototype.submitSigned;
+    vi.spyOn(TxSubmitter.prototype, 'submitSigned').mockImplementation(async function (this: TxSubmitter, ...args) {
+      const result = await submitSigned.apply(this, args);
+      void result.waitForInFirstBlock
+        .then(() => includedAt.set(result.extrinsic.signedHash, frames.blockWatch.bestBlockHeader.blockNumber))
+        .catch(() => undefined);
+      void result.waitForFinalizedBlock
+        .then(() => finalizedAt.set(result.extrinsic.signedHash, frames.blockWatch.bestBlockHeader.blockNumber))
+        .catch(() => undefined);
+      return result;
+    });
+    const bidder = new RangeCohortBidder(
+      accounts,
+      frames,
+      frameId,
+      seats,
+      { minBid: 10_000n, maxBid: 1_000_000n, maxSeats: 1, tipPerTransaction: 600_000n },
+      {
+        onBidTransactionPrepared: async ({ transaction }) => {
+          prepared.push(transaction);
+        },
+      },
+    );
+    bidders.push(bidder);
+    try {
+      await bidder.start();
+      await waitFor(
+        30_000,
+        'one sponsored standing bid',
+        async () => (await client.query.miningSlot.standingBids(seats[0].address))?.max === 1_000_000n,
+      );
+      bidder.updateBiddingOptions({ ...bidder.options, maxBid: 2_000_000n, maxSeats: 4 }, seats);
+      const maximum = await waitFor(30_000, 'sponsored maximum transaction', () =>
+        prepared.find(transaction => transaction.kind === 'maximum'),
+      );
+      await waitFor(45_000, 'four fully revealed sponsored bids', async () => {
+        const standing = await client.query.miningSlot.standingBids.multi(seats.map(seat => seat.address));
+        return (
+          bidder.myWinningBids.length === 4 &&
+          standing.every(bid => bid?.max === 2_000_000n) &&
+          finalizedAt.has(maximum.hash)
+        );
+      });
+      expect(includedAt.get(maximum.hash)).toBeLessThan(maximum.expiresAtBlock);
+      const additional = prepared.find(
+        transaction => transaction.kind === 'bid' && transaction.preparedAtBlock >= maximum.preparedAtBlock,
+      );
+      expect(additional).toBeDefined();
+      expect(additional!.preparedAtBlock).toBeLessThan(maximum.expiresAtBlock);
+      expect(bidder.myWinningBids.map(bid => bid.address).sort()).toEqual(seats.map(seat => seat.address).sort());
+    } finally {
+      await bidder.stop(false);
+    }
+  }, 120_000);
+
   it('broadcasts the first sponsored reveal at commitment inclusion and accounts for both transaction fees', async () => {
     const proxyAccount = createKeyringPair({});
     const proxyAccountset = new Accountset({

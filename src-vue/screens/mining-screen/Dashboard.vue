@@ -192,13 +192,13 @@
                     You need {{ numeral(miningGoalShortfall).format('0,0') }} more mining {{ miningGoalShortfall === 1 ? 'seat' : 'seats' }} to reach your <template v-if="config.miningGoals.type === 'MinPercent'">{{ config.miningGoals.percent }}% </template><template v-if="config.miningGoals.period === 'Day'">daily </template>goal.
                   </template>
                   <template v-if="hasUnderfundedBid && capitalFeedback === 'insufficient-argon-balance'">
-                    You need <template v-if="capitalShortfall && capitalShortfall.microgons > 0n">{{ microgonToArgonNm(capitalShortfall.microgons).format('0,0.[000000]') }}</template> more ARGN to cover your current maximum bid.
+                    You need <template v-if="capitalShortfall && capitalShortfall.microgons > 0n">{{ microgonToArgonNm(capitalShortfall.microgons).format('0,0.[00]') }}</template> more ARGN to cover your current maximum bid.
                   </template>
                   <template v-else-if="capitalFeedback === 'insufficient-argon-balance'">
-                    You need <template v-if="capitalShortfall && capitalShortfall.microgons > 0n">{{ microgonToArgonNm(capitalShortfall.microgons).format('0,0.[000000]') }}</template> more ARGN to fund mining bids and transaction fees.
+                    You need <template v-if="capitalShortfall && capitalShortfall.microgons > 0n">{{ microgonToArgonNm(capitalShortfall.microgons).format('0,0.[00]') }}</template> more ARGN to fully fund mining bids and transaction fees.
                   </template>
                   <template v-else>
-                    You need <template v-if="capitalShortfall && capitalShortfall.micronots > 0n">{{ micronotToArgonotNm(capitalShortfall.micronots).format('0,0.[000000]') }}</template> more ARGNOT to stake for more mining seats.
+                    You need <template v-if="capitalShortfall && capitalShortfall.micronots > 0n">{{ micronotToArgonotNm(capitalShortfall.micronots).format('0,0.[00]') }}</template> more ARGNOT to stake for more mining seats.
                   </template>
                 </template>
               </template>
@@ -253,7 +253,7 @@
               <button
                 type="button"
                 aria-label="Set today's high bid"
-                @click="showHighBidOverlay = true"
+                @click="openHighBidOverlay"
                 :class="{
                   'bg-amber-50 hover:bg-amber-100': isBidFeedbackWarning,
                   'bg-red-50 hover:bg-red-100': isBidFeedbackError,
@@ -341,7 +341,7 @@
                   <template v-if="botBidRange"> Showing your bot’s low and high bid limits.</template>
                   <template v-else> Showing the last-known complete bid range.</template>
                 </template>
-                <template v-if="bidTransaction"> Transaction: {{ bidTransaction.hash }}. Status last checked at block #{{ numeral(bidTransaction.observedAtBlock).format('0,0') }}.</template>
+                <template v-if="bidTransaction"> Status last checked at block #{{ numeral(bidTransaction.observedAtBlock).format('0,0') }}.</template>
               </template>
             </Tooltip>
           </div>
@@ -476,6 +476,13 @@ const showReturnsOverlay = Vue.ref(false);
 const showPriceHistoryOverlay = Vue.ref(false);
 const showHighBidOverlay = Vue.ref(false);
 const seatValueView = Vue.ref<'value' | 'return'>();
+
+function openHighBidOverlay() {
+  showHighBidOverlay.value = true;
+}
+
+basicEmitter.on('openMiningHighBidOverlay', openHighBidOverlay);
+Vue.onScopeDispose(() => basicEmitter.off('openMiningHighBidOverlay', openHighBidOverlay));
 
 const hasHistoricalMetricsError = Vue.computed(() => Boolean(bot.state?.historyError || bot.historicalDbError));
 const isHistoricalMetricsPending = Vue.computed(
@@ -796,6 +803,11 @@ const bidFeedback = Vue.computed<BidFeedback>(() => {
   if (bot.miningActivities) {
     const activity = serverBidActivity.value;
     if (activity?.status === 'pending') {
+      if (
+        (activity.kind === 'increasing-high-bid' || activity.kind === 'decreasing-high-bid') &&
+        (transaction?.kind === 'bid' || transaction?.kind === 'reveal')
+      )
+        return 'updating';
       if (activity.kind === 'increasing-low-bid') return 'increasing-low-bid';
       if (activity.kind === 'increasing-high-bid') return 'higher-bid';
       if (activity.kind === 'decreasing-high-bid') return 'lower-bid';

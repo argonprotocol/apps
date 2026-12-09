@@ -281,6 +281,10 @@ export function setupMiningPortfolioScenario({ blockTime }: { blockTime?: number
   mocked(getMiningFrames, { partial: true }).mockReturnValue({
     currentTick: 2_000_100,
     currentFrameId: 120,
+    onFrameId: fn<ReturnType<typeof getMiningFrames>['onFrameId']>(callback => {
+      void callback(getMiningFrames().currentFrameId);
+      return { unsubscribe: fn() };
+    }),
     framesById: Object.fromEntries(
       frames.map(frame => [
         frame.id,

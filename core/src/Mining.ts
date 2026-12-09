@@ -96,80 +96,12 @@ export class Mining {
     removeSeatBid?: bigint;
     fundingShortfall: { microgons: bigint; micronots: bigint };
   } {
-    const { bidIncrement, paidBids, rivalMaximums } = auction;
-    const availableMiners = auction.availableMinerCount;
-    const maximumSeats = Math.min(auction.seatCount, auction.seatGoal, paidBids.length + availableMiners);
-    const rivals = [...rivalMaximums].sort((a, b) => (a === b ? 0 : a > b ? -1 : 1));
-    const clearingPrices = Array.from({ length: maximumSeats }, (_, index) => {
-      const rival = rivals[auction.seatCount - index - 1];
-      const price = rival === undefined ? 0n : rival + bidIncrement;
-      return ((price + bidIncrement - 1n) / bidIncrement) * bidIncrement;
+    const { bidIncrement } = auction;
+    const { openingPrices, estimate, fundingShortfallFor } = this.createAuctionProjection({
+      auction,
+      capital,
+      estimatedTransactionFee,
     });
-    const openingFloor = ((auction.minimumBid + bidIncrement - 1n) / bidIncrement) * bidIncrement;
-    const openingPrices = clearingPrices.map(price => bigIntMax(openingFloor, price));
-
-    const estimate = (bid: bigint): number => {
-      for (let seats = maximumSeats; seats > 0; seats -= 1) {
-        const price = openingPrices[seats - 1];
-        const existingSeats = paidBids.filter(paid => bigIntMax(paid, bid) >= price).length;
-        const newSeats = bid >= price ? availableMiners : 0;
-        if (existingSeats + newSeats >= seats) return seats;
-      }
-      return 0;
-    };
-
-    const fundingShortfallFor = (seats: number, bid: bigint) => {
-      const openingPrice = openingPrices[seats - 1];
-      const clearingPrice = clearingPrices[seats - 1];
-      const existingCosts = paidBids
-        .filter(paid => bigIntMax(paid, bid) >= clearingPrice)
-        .map(paid => ({
-          paid,
-          price: bigIntMax(paid, clearingPrice, openingFloor),
-          fee: paid < openingFloor ? estimatedTransactionFee : 0n,
-        }));
-      const minimumNewSeats = Math.max(0, seats - existingCosts.length);
-      const shortfallFor = (newSeats: number) => {
-        const retained = seats - newSeats;
-        const preservesOtherBids = newSeats === 0 && openingFloor > 0n;
-        // Admissions also budget retained seats at the opening price; the custom floor applies to both.
-        const retainedPrice = newSeats > 0 ? openingPrice : clearingPrice;
-        const retainedBids = [...existingCosts]
-          .sort((a, b) => {
-            const first = bigIntMax(a.price, retainedPrice) + a.fee - (preservesOtherBids ? a.paid : 0n);
-            const second = bigIntMax(b.price, retainedPrice) + b.fee - (preservesOtherBids ? b.paid : 0n);
-            return first === second ? 0 : first < second ? -1 : 1;
-          })
-          .slice(0, retained);
-        const fees = BigInt(newSeats) * estimatedTransactionFee + retainedBids.reduce((sum, bid) => sum + bid.fee, 0n);
-        const retainedCost = retainedBids.reduce((sum, bid) => sum + bigIntMax(bid.price, retainedPrice), 0n);
-        const needed = BigInt(newSeats) * openingPrice + retainedCost + fees;
-        // Raising paid seats does not refund the escrow of other standing bids.
-        const fundedMicrogons = preservesOtherBids
-          ? retainedBids.reduce((sum, bid) => sum + bid.paid, 0n)
-          : auction.fundedMicrogons;
-        const requiredSpendable = bigIntMax(needed - fundedMicrogons, fees, 0n);
-        return {
-          microgons:
-            requiredSpendable > 0n
-              ? bigIntMax(requiredSpendable + auction.protectedMicrogons - capital.microgons, 0n)
-              : 0n,
-          micronots: bigIntMax(BigInt(newSeats) * auction.micronotsPerSeat - capital.micronots, 0n),
-        };
-      };
-      let fundingShortfall = shortfallFor(minimumNewSeats);
-      if (bid >= openingPrice) {
-        for (let newSeats = minimumNewSeats + 1; newSeats <= Math.min(seats, availableMiners); newSeats += 1) {
-          const shortfall = shortfallFor(newSeats);
-          if (
-            shortfall.microgons < fundingShortfall.microgons ||
-            (shortfall.microgons === fundingShortfall.microgons && shortfall.micronots < fundingShortfall.micronots)
-          )
-            fundingShortfall = shortfall;
-        }
-      }
-      return fundingShortfall;
-    };
 
     const estimatedSeats = estimate(maximumBid);
     const fundingShortfall =
@@ -209,6 +141,39 @@ export class Mining {
         removeSeatBid = bid;
     }
     return { estimatedSeats, affordableSeats, addSeatBid, removeSeatBid, fundingShortfall };
+  }
+
+  public static projectAuctionCapital({
+    auction,
+    maximumBid,
+    estimatedTransactionFee,
+    submittedMaximum = 0n,
+    includeAllSeats = false,
+  }: Omit<Parameters<typeof Mining.projectAuctionSeats>[0], 'capital' | 'minimumBid'> & {
+    includeAllSeats?: boolean;
+  }): {
+    seatCount: number;
+    microgons: bigint;
+    micronots: bigint;
+  }[] {
+    const { maximumSeats, openingPrices, estimate, fundingShortfallFor } = this.createAuctionProjection({
+      auction,
+      capital: { microgons: 0n, micronots: 0n },
+      estimatedTransactionFee,
+    });
+    const seatCountLimit = includeAllSeats ? maximumSeats : estimate(maximumBid);
+    return Array.from({ length: seatCountLimit + 1 }, (_, seatCount) => {
+      // Capital can be prepared for a higher cutoff without changing the submitted bid range.
+      const fundedBid = includeAllSeats ? bigIntMax(maximumBid, openingPrices[seatCount - 1] ?? 0n) : maximumBid;
+      const requirement = seatCount > 0 ? fundingShortfallFor(seatCount, fundedBid) : { microgons: 0n, micronots: 0n };
+      if (seatCount > 0 && submittedMaximum > auction.fundedMicrogons) {
+        requirement.microgons = bigIntMax(
+          requirement.microgons,
+          submittedMaximum - auction.fundedMicrogons + auction.protectedMicrogons,
+        );
+      }
+      return { seatCount, ...requirement };
+    });
   }
 
   public static async assertRangeBidding(client: ArgonCurrentQueryClient, frameId: number): Promise<void> {
@@ -950,6 +915,89 @@ export class Mining {
     }
 
     return cohorts;
+  }
+
+  private static createAuctionProjection({
+    auction,
+    capital,
+    estimatedTransactionFee,
+  }: Pick<Parameters<typeof Mining.projectAuctionSeats>[0], 'auction' | 'capital' | 'estimatedTransactionFee'>) {
+    const { bidIncrement, paidBids, rivalMaximums } = auction;
+    const availableMiners = auction.availableMinerCount;
+    const maximumSeats = Math.min(auction.seatCount, auction.seatGoal, paidBids.length + availableMiners);
+    const rivals = [...rivalMaximums].sort((a, b) => (a === b ? 0 : a > b ? -1 : 1));
+    const clearingPrices = Array.from({ length: maximumSeats }, (_, index) => {
+      const rival = rivals[auction.seatCount - index - 1];
+      const price = rival === undefined ? 0n : rival + bidIncrement;
+      return ((price + bidIncrement - 1n) / bidIncrement) * bidIncrement;
+    });
+    const openingFloor = ((auction.minimumBid + bidIncrement - 1n) / bidIncrement) * bidIncrement;
+    const openingPrices = clearingPrices.map(price => bigIntMax(openingFloor, price));
+
+    const estimate = (bid: bigint): number => {
+      for (let seats = maximumSeats; seats > 0; seats -= 1) {
+        const price = openingPrices[seats - 1];
+        const existingSeats = paidBids.filter(paid => bigIntMax(paid, bid) >= price).length;
+        const newSeats = bid >= price ? availableMiners : 0;
+        if (existingSeats + newSeats >= seats) return seats;
+      }
+      return 0;
+    };
+
+    const fundingShortfallFor = (seats: number, bid: bigint) => {
+      const openingPrice = openingPrices[seats - 1];
+      const clearingPrice = clearingPrices[seats - 1];
+      const existingCosts = paidBids
+        .filter(paid => bigIntMax(paid, bid) >= clearingPrice)
+        .map(paid => ({
+          paid,
+          price: bigIntMax(paid, clearingPrice, openingFloor),
+          fee: paid < openingFloor ? estimatedTransactionFee : 0n,
+        }));
+      const minimumNewSeats = Math.max(0, seats - existingCosts.length);
+      const shortfallFor = (newSeats: number) => {
+        const retained = seats - newSeats;
+        const preservesOtherBids = newSeats === 0 && openingFloor > 0n;
+        // Admissions also budget retained seats at the opening price; the custom floor applies to both.
+        const retainedPrice = newSeats > 0 ? openingPrice : clearingPrice;
+        const retainedBids = [...existingCosts]
+          .sort((a, b) => {
+            const first = bigIntMax(a.price, retainedPrice) + a.fee - (preservesOtherBids ? a.paid : 0n);
+            const second = bigIntMax(b.price, retainedPrice) + b.fee - (preservesOtherBids ? b.paid : 0n);
+            return first === second ? 0 : first < second ? -1 : 1;
+          })
+          .slice(0, retained);
+        const fees = BigInt(newSeats) * estimatedTransactionFee + retainedBids.reduce((sum, bid) => sum + bid.fee, 0n);
+        const retainedCost = retainedBids.reduce((sum, bid) => sum + bigIntMax(bid.price, retainedPrice), 0n);
+        const needed = BigInt(newSeats) * openingPrice + retainedCost + fees;
+        // Raising paid seats does not refund the escrow of other standing bids.
+        const fundedMicrogons = preservesOtherBids
+          ? retainedBids.reduce((sum, bid) => sum + bid.paid, 0n)
+          : auction.fundedMicrogons;
+        const requiredSpendable = bigIntMax(needed - fundedMicrogons, fees, 0n);
+        return {
+          microgons:
+            requiredSpendable > 0n
+              ? bigIntMax(requiredSpendable + auction.protectedMicrogons - capital.microgons, 0n)
+              : 0n,
+          micronots: bigIntMax(BigInt(newSeats) * auction.micronotsPerSeat - capital.micronots, 0n),
+        };
+      };
+      let fundingShortfall = shortfallFor(minimumNewSeats);
+      if (bid >= openingPrice) {
+        for (let newSeats = minimumNewSeats + 1; newSeats <= Math.min(seats, availableMiners); newSeats += 1) {
+          const shortfall = shortfallFor(newSeats);
+          if (
+            shortfall.microgons < fundingShortfall.microgons ||
+            (shortfall.microgons === fundingShortfall.microgons && shortfall.micronots < fundingShortfall.micronots)
+          )
+            fundingShortfall = shortfall;
+        }
+      }
+      return fundingShortfall;
+    };
+
+    return { maximumSeats, openingPrices, estimate, fundingShortfallFor };
   }
 
   private static toWinningBids(

@@ -85,12 +85,13 @@ const meta = {
     const activities: IMiningActivities = { version: 1, revision: 0, biddingRulesRevision: 0 };
     Object.assign(bot.state!, {
       seatGoalCount: 100,
-      currentAuctionMicronotsPerSeat: 390_740_000n,
+      currentAuctionMicronotsPerSeat: bot.state!.auctionSnapshot!.micronotsPerSeat,
       miningActivities: activities,
     });
     const client = await bot.getClient();
-    const fetch = mocked(client.fetch).getMockImplementation()!;
-    mocked(client.fetch).mockImplementation(async (...request) => {
+    const clientMock = mocked(client);
+    const fetch = clientMock.fetch.getMockImplementation()!;
+    clientMock.fetch.mockImplementation(async (...request) => {
       if (request[0] === '/mining-activities') return activities;
       return fetch(...request);
     });
@@ -120,7 +121,15 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const ChangeCapital: Story = {};
+export const ChangeCapital: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body);
+    const overlay = within(await canvas.findByTestId('MiningCapitalOverlay'));
+    for (const button of await overlay.findAllByRole('button', { name: 'Suggested' })) {
+      await userEvent.click(button);
+    }
+  },
+};
 
 export const SetupCapital: Story = {
   beforeEach: () => {
@@ -255,7 +264,7 @@ export const ArgonotRequirement: Story = {
     await userEvent.type(argonInput, '60000');
     await userEvent.tab();
     await userEvent.clear(argonotInput);
-    await userEvent.type(argonotInput, '38000');
+    await userEvent.type(argonotInput, '380');
     await userEvent.tab();
   },
 };

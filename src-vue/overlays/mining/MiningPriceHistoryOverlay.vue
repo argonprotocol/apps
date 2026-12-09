@@ -45,14 +45,26 @@
                 <td class="py-3 font-mono">
                   {{ dayjs(point.blockTime).format('MMM D, YYYY h:mm:ss A') }}
                 </td>
-                <td :title="point.bidderAddress" class="truncate py-3">
-                  <ContactAddress
-                    v-if="point.bidderAddress"
-                    :address="point.bidderAddress"
-                    :label="addressBook.getName(point.bidderAddress, point.fundingAddress)"
-                    :isOwn="addressBook.isOwnAddress(point.bidderAddress, point.fundingAddress)"
-                  />
-                  <span v-else class="text-slate-500">—</span>
+                <td :title="point.bidderAddress">
+                  <CopyToClipboard v-if="point.bidderAddress" :content="point.bidderAddress">
+                    <button
+                      type="button"
+                      aria-label="Copy bidding account address"
+                      class="block w-full cursor-pointer py-3 text-left"
+                    >
+                      <ContactAddress
+                        :address="point.bidderAddress"
+                        :label="addressBook.getName(point.bidderAddress, point.fundingAddress)"
+                        :isOwn="addressBook.isOwnAddress(point.bidderAddress, point.fundingAddress)"
+                      />
+                    </button>
+                    <template #copying>
+                      <span class="text-argon-600 pointer-events-none block rounded bg-white px-2 py-3 font-bold">
+                        Copied
+                      </span>
+                    </template>
+                  </CopyToClipboard>
+                  <span v-else class="block py-3 text-slate-500">—</span>
                 </td>
                 <td class="py-3 text-right font-mono">
                   {{ currency.symbol }}{{ microgonToMoneyNm(point.microgonsPerSeat).format('0,0.00') }}
@@ -92,6 +104,7 @@ import { getCurrency } from '../../stores/currency.ts';
 import numeral, { createNumeralHelpers } from '../../lib/numeral.ts';
 import { getAddressBook } from '../../stores/addressBook.ts';
 import ContactAddress from '../../components/ContactAddress.vue';
+import CopyToClipboard from '../../components/CopyToClipboard.vue';
 import type { Bot } from '../../lib/Bot.ts';
 
 const props = defineProps<{ isOpen: boolean; frameId: number; currentPrice: bigint | null }>();
