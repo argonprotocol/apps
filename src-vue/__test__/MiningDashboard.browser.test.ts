@@ -1696,7 +1696,7 @@ describe('Mining dashboard', () => {
       bot.state!.winningBids[2].fundedMaxMicrogonsPerSeat = 700_000n;
       bot.state!.auctionSnapshot!.rivalMaximums[2] = 700_000n;
     });
-    await expect.poll(() => status.innerText()).toBe('Increasing High Bid By ₳0.10');
+    await expect.poll(() => status.innerText()).toBe('Submitting Bids');
     expect(await bid.locator('[class*="animate-spin"]').count()).toBe(1);
     await activities.observeBidBroadcast({ hash, status: 'failed', error: 'Synthetic submission rejected' });
     await publish();
@@ -1771,7 +1771,7 @@ describe('Mining dashboard', () => {
     const capitalNotice = capitalOverlay.getByTestId('MiningCapitalForm.capitalNotice');
     await expect
       .poll(() => capitalNotice.innerText())
-      .toContain('Your ARGN allocation supports 1 of 2 estimated seats. Use the "+ Seat" below.');
+      .toContain("There's only enough ARGN to fund 1 of 2 seats. Add more below.");
     expect(await capitalOverlay.getByRole('button', { name: 'Fix', exact: true }).count()).toBe(0);
     expect(await capitalOverlay.getByTestId('MiningCapitalForm.argonShortfall').count()).toBe(0);
     const argonAmount = capitalOverlay.getByTestId('MiningCapitalOverlay.argonTarget').getByTestId('input-number');
@@ -1782,7 +1782,7 @@ describe('Mining dashboard', () => {
     await argonAmount.press('Tab');
     await expect
       .poll(() => capitalNotice.innerText())
-      .toContain('Your ARGNOT allocation supports 1 of 2 estimated seats. Use + Seat below.');
+      .toContain("There's only enough ARGNOT to fund 1 of 2 seats. Add more below.");
     expect(await capitalOverlay.getByRole('button', { name: 'Fix', exact: true }).count()).toBe(0);
     await argonotAmount.fill('0.02');
     await argonotAmount.press('Tab');
@@ -1795,7 +1795,7 @@ describe('Mining dashboard', () => {
     await expect.poll(() => status.innerText()).toBe('More ARGNOT Needed');
     await expect
       .poll(() => capitalNotice.innerText())
-      .toContain('Your ARGNOT allocation supports 1 of 2 estimated seats. Use + Seat below.');
+      .toContain("There's only enough ARGNOT to fund 1 of 2 seats. Add more below.");
     expect(await capitalOverlay.getByTestId('MiningCapitalForm.argonotShortfall').count()).toBe(0);
     await capitalOverlay.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.evaluate(() => {
@@ -1818,12 +1818,12 @@ describe('Mining dashboard', () => {
     await expect.poll(() => status.innerText()).toBe('More ARGN Needed');
     await expect
       .poll(() => capitalNotice.innerText())
-      .toContain('Not enough ARGN to fund a seat. Use the "+ Seat" below.');
+      .toContain("There's not enough ARGN to fund a seat. Add more below.");
     const argonSection = capitalOverlay.getByTestId('MiningCapitalForm.argonSection');
     await argonSection.getByRole('button', { name: '+ Seat', exact: true }).click();
     await expect
       .poll(() => capitalNotice.innerText())
-      .toContain('Your ARGN allocation supports 1 of 2 estimated seats. Use the "+ Seat" below.');
+      .toContain("There's only enough ARGN to fund 1 of 2 seats. Add more below.");
     await argonSection.getByRole('button', { name: '+ Seat', exact: true }).click();
     await expect.poll(() => capitalNotice.count()).toBe(0);
     await capitalOverlay.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -1834,12 +1834,14 @@ describe('Mining dashboard', () => {
     });
     await page.getByRole('button', { name: 'Available Capital', exact: true }).click();
     await expect.poll(() => status.innerText()).toBe('More ARGNOT Needed');
-    await expect.poll(() => capitalNotice.innerText()).toContain('Not enough ARGNOT to fund a seat. Use + Seat below.');
+    await expect
+      .poll(() => capitalNotice.innerText())
+      .toContain("There's not enough ARGNOT to fund a seat. Add more below.");
     const argonotSection = capitalOverlay.getByTestId('MiningCapitalForm.argonotSection');
     await argonotSection.getByRole('button', { name: '+ Seat', exact: true }).click();
     await expect
       .poll(() => capitalNotice.innerText())
-      .toContain('Your ARGNOT allocation supports 1 of 2 estimated seats. Use + Seat below.');
+      .toContain("There's only enough ARGNOT to fund 1 of 2 seats. Add more below.");
     await argonotSection.getByRole('button', { name: '+ Seat', exact: true }).click();
     await expect.poll(() => capitalNotice.count()).toBe(0);
   });
@@ -1994,7 +1996,7 @@ describe('Mining dashboard', () => {
     await capitalWarning.hover();
     await expect
       .poll(() => page.getByRole('tooltip').innerText())
-      .toContain('You need 0.511 more ARGN to fund mining bids and transaction fees.');
+      .toContain('You need 0.51 more ARGN to fully fund mining bids and transaction fees.');
 
     await page.evaluate(() => {
       window.miningDashboardFixture.bot.state!.maxSeatsReductionReason = 'insufficient-argonot-balance';
@@ -2007,11 +2009,11 @@ describe('Mining dashboard', () => {
     });
     await expect
       .poll(() => page.getByRole('tooltip').innerText())
-      .toContain('You need 0.004999 more ARGNOT to stake for more mining seats.');
+      .toContain('You need 0 more ARGNOT to stake for more mining seats.');
     await page.evaluate(() => {
       window.miningDashboardFixture.wallets.miningBotWallet.availableMicronots = 9_999n;
     });
-    await expect.poll(() => page.getByRole('tooltip').innerText()).toContain('You need 0.000001 more ARGNOT');
+    await expect.poll(() => page.getByRole('tooltip').innerText()).toContain('You need 0 more ARGNOT');
     await page.evaluate(() => {
       window.miningDashboardFixture.bot.state!.auctionSnapshot!.frameId -= 1;
     });
@@ -2021,7 +2023,7 @@ describe('Mining dashboard', () => {
     await page.evaluate(() => {
       window.miningDashboardFixture.bot.state!.auctionSnapshot!.frameId += 1;
     });
-    await expect.poll(() => page.getByRole('tooltip').innerText()).toContain('You need 0.000001 more ARGNOT');
+    await expect.poll(() => page.getByRole('tooltip').innerText()).toContain('You need 0 more ARGNOT');
     await page.mouse.move(0, 0);
     await expect.poll(() => page.getByRole('tooltip').count()).toBe(0);
     await capitalButton.focus();
@@ -2139,7 +2141,7 @@ describe('Mining dashboard', () => {
     await warning.hover();
     await expect
       .poll(() => page.getByRole('tooltip').innerText())
-      .toContain('You need 0.199999 more ARGN to cover your current maximum bid.');
+      .toContain('You need 0.2 more ARGN to cover your current maximum bid.');
     await page.evaluate(() => {
       window.miningDashboardFixture.bot.state!.maxSeatsReductionReason = undefined;
     });
@@ -2276,7 +2278,9 @@ describe('Mining dashboard', () => {
     await expect
       .poll(() => page.getByRole('tooltip').innerText())
       .toContain('You need 118 more mining seats to reach your 10% goal.');
-    expect(await page.getByRole('tooltip').innerText()).toContain('more ARGN to fund mining bids and transaction fees');
+    expect(await page.getByRole('tooltip').innerText()).toContain(
+      'more ARGN to fully fund mining bids and transaction fees',
+    );
     expect(
       await page
         .getByRole('button', { name: 'Available Capital', exact: true })
@@ -4972,7 +4976,7 @@ describe('Mining dashboard', () => {
     const argonotRequirement = overlay.getByTestId('MiningCapitalForm.argonotRequirement');
     const capitalNotice = overlay.getByTestId('MiningCapitalForm.capitalNotice');
     expect(await argonotRequirement.innerText()).toContain(
-      'Your ARGNOT allocation supports 2 of 3 estimated seats. Use + Seat below.',
+      "There's only enough ARGNOT to fund 2 of 3 seats. Add more below.",
     );
     expect(await capitalNotice.count()).toBe(1);
     const noticeBounds = (await capitalNotice.boundingBox())!;
@@ -4984,7 +4988,7 @@ describe('Mining dashboard', () => {
     await argonotAmount.press('Tab');
     await expect
       .poll(() => argonotRequirement.innerText())
-      .toContain('Your ARGNOT allocation supports 2 of 3 estimated seats. Use + Seat below.');
+      .toContain("There's only enough ARGNOT to fund 2 of 3 seats. Add more below.");
     await argonot.getByRole('button', { name: '+ Seat', exact: true }).click();
     await expect.poll(() => argonotAmount.innerText()).toBe('0.03');
     await expect.poll(() => estimatedSeats.innerText()).toBe('3');
@@ -5040,7 +5044,7 @@ describe('Mining dashboard', () => {
     await expect.poll(() => argonotSupport.innerText()).toBe('Supports 1 Seat');
     expect(await argonSupport.innerText()).toBe('Supports 2 Seats');
     expect(await argonotRequirement.innerText()).toContain(
-      'Your ARGNOT allocation supports 1 of 2 estimated seats. Use + Seat below.',
+      "There's only enough ARGNOT to fund 1 of 2 seats. Add more below.",
     );
     await page.evaluate(() => {
       window.miningDashboardFixture.bot.state!.auctionSnapshot!.rivalMaximums = [2_500_000n, 2_400_000n, 2_300_000n];
@@ -5331,12 +5335,12 @@ describe('Mining dashboard', () => {
     });
     await expect.poll(() => overlay.getByTestId('MiningCapitalForm.argonShortfall').count()).toBe(0);
     expect(await overlay.getByTestId('MiningCapitalForm.argonotShortfall').count()).toBe(0);
-    expect(await capitalNotice.innerText()).toContain('Not enough ARGN to fund a seat. Use the "+ Seat" below.');
+    expect(await capitalNotice.innerText()).toContain("There's not enough ARGN to fund a seat. Add more below.");
     await argon.getByRole('button', { name: 'Suggested', exact: true }).click();
     await expect.poll(() => argonAmount.innerText()).toBe('6.71');
     await expect
       .poll(() => argonotRequirement.innerText())
-      .toContain('Your ARGNOT allocation supports 2 of 3 estimated seats. Use + Seat below.');
+      .toContain("There's only enough ARGNOT to fund 2 of 3 seats. Add more below.");
     await argonot.getByRole('button', { name: 'Suggested', exact: true }).click();
     await expect.poll(() => argonotAmount.innerText()).toBe('0.045');
     expect(await argonotShortfall.innerText()).toContain('Your wallet needs 0.005 more ARGNOT.');
@@ -5356,7 +5360,7 @@ describe('Mining dashboard', () => {
     });
     await expect.poll(() => argonotShortfall.count()).toBe(0);
     expect(await argonotRequirement.innerText()).toContain(
-      'Your ARGNOT allocation supports 2 of 3 estimated seats. Use + Seat below.',
+      "There's only enough ARGNOT to fund 2 of 3 seats. Add more below.",
     );
     expect(await capitalNotice.count()).toBe(1);
     await argonot.getByRole('button', { name: '+ Seat', exact: true }).click();
