@@ -55,9 +55,10 @@ it('combines direct and cached vault activity into one account-block row', () =>
   }
 });
 
-it('associates ownerless Bitcoin lifecycle blocks with the recorded lock owner', () => {
+it('associates ownerless Bitcoin lifecycle and renewal successor blocks with the recorded owner after restart', () => {
   const directory = fs.mkdtempSync(Path.join(os.tmpdir(), 'account-activity-'));
-  const db = new IndexerDb(Path.join(directory, 'test.db'));
+  const databasePath = Path.join(directory, 'test.db');
+  let db = new IndexerDb(databasePath);
 
   try {
     db.recordBlocks([
@@ -88,6 +89,58 @@ it('associates ownerless Bitcoin lifecycle blocks with the recorded lock owner',
     expect(db.findAddressActivity(alice)).toMatchObject([
       { blockNumber: 1, activityMask: AccountActivityKind.BitcoinLock },
       { blockNumber: 2, activityMask: AccountActivityKind.BitcoinLock },
+    ]);
+    const decoder = new AccountActivityDecoder();
+    const requested = decoder.decode({
+      specVersion: 163,
+      eventGroups: [
+        {
+          extrinsicEvents: [
+            {
+              section: 'bitcoinLocks',
+              method: 'BitcoinLockRolloverRequested',
+              data: createHistoricalEventData(163, 'bitcoinLocks', 'BitcoinLockRolloverRequested', {
+                lockId: 9,
+                successorLockId: 10,
+                redemptionAmount: 0n,
+                expectedTransactionId: `0x${'ab'.repeat(32)}`,
+                expiresAtBitcoinHeight: 500,
+              }),
+            },
+          ],
+        },
+      ],
+    });
+    db.recordBlocks([
+      { blockNumber: 3, blockHash: Uint8Array.of(3), specVersion: 163, systemEvents: Uint8Array.of(), ...requested },
+    ]);
+    db.close();
+    db = new IndexerDb(databasePath);
+    const rolledOver = decoder.decode({
+      specVersion: 163,
+      eventGroups: [
+        {
+          extrinsicEvents: [
+            {
+              section: 'bitcoinLocks',
+              method: 'BitcoinLockRolledOver',
+              data: createHistoricalEventData(163, 'bitcoinLocks', 'BitcoinLockRolledOver', {
+                lockId: 9,
+                successorLockId: 10,
+                utxoRef: { txid: `0x${'ab'.repeat(32)}`, outputIndex: 0 },
+                bitcoinHeight: 501,
+              }),
+            },
+          ],
+        },
+      ],
+    });
+    db.recordBlocks([
+      { blockNumber: 4, blockHash: Uint8Array.of(4), specVersion: 163, systemEvents: Uint8Array.of(), ...rolledOver },
+    ]);
+    expect(db.findAddressActivity(alice, { afterBlock: 2 })).toMatchObject([
+      { blockNumber: 3, activityMask: AccountActivityKind.BitcoinLock },
+      { blockNumber: 4, activityMask: AccountActivityKind.BitcoinLock },
     ]);
   } finally {
     db.close();

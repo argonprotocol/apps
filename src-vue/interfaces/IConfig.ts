@@ -211,6 +211,8 @@ export const ConfigSchema = z.object({
       minimumApy: z.number().min(0).max(100),
     })
     .optional(),
+  lastBitcoinLockRenewalReminderDay: z.string(),
+  lastBitcoinLockRenewalNotificationDay: z.string(),
 
   bootstrapDetails: ConfigBootstrapDetailsSchema.optional(),
   upstreamOperator: UpstreamOperatorSchema.optional(),
@@ -297,6 +299,8 @@ export interface IConfigDefaults {
   ethereumBeaconApiUrl: () => IConfig['ethereumBeaconApiUrl'];
   ethereumExecutionRpcUrl: () => IConfig['ethereumExecutionRpcUrl'];
   stabilizerBuyAlert: () => IConfig['stabilizerBuyAlert'];
+  lastBitcoinLockRenewalReminderDay: () => IConfig['lastBitcoinLockRenewalReminderDay'];
+  lastBitcoinLockRenewalNotificationDay: () => IConfig['lastBitcoinLockRenewalNotificationDay'];
   bootstrapDetails: () => IConfig['bootstrapDetails'];
   upstreamOperator: () => IConfig['upstreamOperator'];
 

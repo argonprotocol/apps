@@ -53,9 +53,17 @@ async function publishRecoveredFissions(
   publish?: (records: readonly IBitcoinFissionRecord[]) => Promise<void>,
 ): Promise<IBitcoinFissionRecord[]> {
   const { records, failuresByLockId } = await recovery.prepareHistoryReplay(migratedLocks, lockIdByHistoricalUtxoId);
+  const merger = new BitcoinFissions(Promise.resolve(db), ownerAccount);
   const persisted = await db.transaction(async transaction => {
     const result: IBitcoinFissionRecord[] = [];
-    for (const record of records) result.push(await transaction.bitcoinFissionsTable.saveRecoveredRecord(record));
+    for (const record of records)
+      result.push(
+        await merger.saveRecoveredRecord(
+          transaction,
+          record,
+          record.closedAtArgonBlock ?? record.lastUpdatedArgonBlock,
+        ),
+      );
     return result;
   });
   await publish?.(persisted);
@@ -98,7 +106,7 @@ describe('Bitcoin Fission current state', () => {
           fissionByOwnerAndId: { entries: async () => [[{ args: [ownerAccount, active.fissionId] }, active]] },
         },
         mint: {
-          pendingMintIndicesByLockId: async () => [],
+          pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
           pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
         },
       },
@@ -158,7 +166,7 @@ describe('Bitcoin Fission current state', () => {
       query: {
         bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
         mint: {
-          pendingMintIndicesByLockId: async () => [],
+          pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
           pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
         },
       },
@@ -229,7 +237,7 @@ describe('Bitcoin Fission current state', () => {
             },
           },
           mint: {
-            pendingMintIndicesByLockId: async () => [],
+            pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
             pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
           },
         },
@@ -269,7 +277,7 @@ describe('Bitcoin Fission current state', () => {
           query: {
             bitcoinFissions: { fissionByOwnerAndId: { entries } },
             mint: {
-              pendingMintIndicesByLockId: async () => [],
+              pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
               pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
             },
           },
@@ -314,7 +322,7 @@ describe('Bitcoin Fission current state', () => {
           },
         },
         mint: {
-          pendingMintIndicesByLockId: async () => [],
+          pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
           pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
         },
       },
@@ -362,7 +370,7 @@ describe('Bitcoin Fission current state', () => {
         query: {
           bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
           mint: {
-            pendingMintIndicesByLockId: async () => [],
+            pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
             pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
           },
         },
@@ -460,7 +468,7 @@ describe('Bitcoin Fission current state', () => {
       query: {
         bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
         mint: {
-          pendingMintIndicesByLockId: async () => [],
+          pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
           pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
         },
       },
@@ -483,7 +491,7 @@ describe('Bitcoin Fission current state', () => {
   it('does not let a stale stored close override current active state', async () => {
     const db = await createTestDb();
     const current = createCurrentFission();
-    const historical = createFissionRecord(current);
+    const historical = { ...createFissionRecord(current), lockId: current.lockId, liquidId: current.liquidId };
     historical.closedAtArgonBlock = 170;
     historical.closedAtTick = 520;
     historical.closeReason = 'closed';
@@ -499,7 +507,7 @@ describe('Bitcoin Fission current state', () => {
           },
         },
         mint: {
-          pendingMintIndicesByLockId: async () => [],
+          pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
           pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
         },
       },
@@ -563,7 +571,9 @@ describe('Bitcoin Fission current state', () => {
             }),
           },
           mint: {
-            pendingMintIndicesByLockId: async () => (remainingAmount === undefined ? [] : [queueIndex]),
+            pendingMintIndicesByLockId: Object.assign(async () => (remainingAmount === undefined ? [] : [queueIndex]), {
+              multi: async (ids: number[]) => ids.map(() => (remainingAmount === undefined ? [] : [queueIndex])),
+            }),
             pendingBitcoinMintsByIndex,
           },
         },
@@ -574,7 +584,9 @@ describe('Bitcoin Fission current state', () => {
         query: {
           ...client.query,
           mint: {
-            pendingMintIndicesByLockId: async () => [queueIndex],
+            pendingMintIndicesByLockId: Object.assign(async () => [queueIndex], {
+              multi: async (ids: number[]) => ids.map(() => [queueIndex]),
+            }),
             pendingBitcoinMintsByIndex: {
               multi: async () => [
                 {
@@ -630,12 +642,12 @@ describe('Bitcoin Fission current state', () => {
       // The submitted creation can finish post-processing after a newer live mint subscription.
       const writeStarted = createDeferred<void>();
       const continueWrite = createDeferred<void>();
-      const replaceRecords = db.bitcoinFissionsTable.replaceRecords.bind(db.bitcoinFissionsTable);
+      const execute = db.sql.execute.bind(db.sql);
       if (observationTiming === 'during finalization') {
-        vi.spyOn(db.bitcoinFissionsTable, 'replaceRecords').mockImplementationOnce(async records => {
+        vi.spyOn(db.sql, 'execute').mockImplementationOnce(async (query, values) => {
           writeStarted.resolve();
           await continueWrite.promise;
-          await replaceRecords(records);
+          return await execute(query, values);
         });
       }
       const finalization = fissions.recordFinalizedTransaction({
@@ -736,7 +748,10 @@ describe('Bitcoin Fission current state', () => {
       query: {
         bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
         mint: {
-          pendingMintIndicesByLockId: async (lockId: number) => (lockId === record.lockId ? [queueIndex] : []),
+          pendingMintIndicesByLockId: Object.assign(
+            async (lockId: number) => (lockId === record.lockId ? [queueIndex] : []),
+            { multi: async (ids: number[]) => ids.map(id => (id === record.lockId ? [queueIndex] : [])) },
+          ),
           pendingBitcoinMintsByIndex,
         },
       },
@@ -796,7 +811,9 @@ describe('Bitcoin Fission current state', () => {
       query: {
         bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
         mint: {
-          pendingMintIndicesByLockId: async (lockId: number) => (lockId === 7 ? [queueIndex] : []),
+          pendingMintIndicesByLockId: Object.assign(async (lockId: number) => (lockId === 7 ? [queueIndex] : []), {
+            multi: async (ids: number[]) => ids.map(id => (id === 7 ? [queueIndex] : [])),
+          }),
           pendingBitcoinMintsByIndex,
         },
       },
@@ -847,7 +864,9 @@ describe('Bitcoin Fission current state', () => {
           },
         },
         mint: {
-          pendingMintIndicesByLockId: async () => [3],
+          pendingMintIndicesByLockId: Object.assign(async () => [3], {
+            multi: async (ids: number[]) => ids.map(() => [3]),
+          }),
           pendingBitcoinMintsByIndex: Object.assign(
             async () => {
               throw new Error('subscription unavailable');
@@ -914,7 +933,7 @@ describe('Bitcoin Fission current state', () => {
             }),
           },
           mint: {
-            pendingMintIndicesByLockId: async () => [],
+            pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
             pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
           },
         },
@@ -1246,7 +1265,10 @@ describe('Bitcoin Fission current state', () => {
             entries: async () => current.map(fission => [{ args: [ownerAccount, fission.fissionId] }, fission]),
           },
         },
-        mint: { pendingMintIndicesByLockId: async () => [], pendingBitcoinMintsByIndex: { multi: async () => [] } },
+        mint: {
+          pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
+          pendingBitcoinMintsByIndex: { multi: async () => [] },
+        },
       },
     } as unknown as ArgonClient;
     const blockWatch = {
@@ -1334,7 +1356,13 @@ describe('Bitcoin Fission current state', () => {
     const recovered = await db.transaction(async transaction => {
       const records: IBitcoinFissionRecord[] = [];
       for (const record of replay.records)
-        records.push(await transaction.bitcoinFissionsTable.saveRecoveredRecord(record));
+        records.push(
+          await fissions.saveRecoveredRecord(
+            transaction,
+            record,
+            record.closedAtArgonBlock ?? record.lastUpdatedArgonBlock,
+          ),
+        );
       return records;
     });
     await fissions.publishRecoveredHistory(recovered);
@@ -1377,7 +1405,7 @@ describe('Bitcoin Fission current state', () => {
       query: {
         bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
         mint: {
-          pendingMintIndicesByLockId: async () => [],
+          pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
           pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
         },
       },
@@ -1450,7 +1478,9 @@ describe('Bitcoin Fission recovery', () => {
     const archiveClient = {
       query: {
         mint: {
-          pendingMintIndicesByLockId: async () => [0],
+          pendingMintIndicesByLockId: Object.assign(async () => [0], {
+            multi: async (ids: number[]) => ids.map(() => [0]),
+          }),
           pendingBitcoinMintsByIndex: {
             multi: async () => [{ remainingAmount: 450n }],
           },
@@ -1644,7 +1674,8 @@ describe('Bitcoin Fission recovery', () => {
     const record = createFissionRecord({ fissionId: 7, liquidityPromised: 1_000n });
     await db.bitcoinFissionsTable.replaceRecord(record);
 
-    const recovered = await db.bitcoinFissionsTable.saveRecoveredRecord(record);
+    const fissions = new BitcoinFissions(Promise.resolve(db), ownerAccount);
+    const recovered = await fissions.saveRecoveredRecord(db, record, record.lastUpdatedArgonBlock);
     const restarted = await db.bitcoinFissionsTable.getByFissionId(ownerAccount, record.fissionId);
 
     expect(recovered.ratchets).toEqual(restarted?.ratchets);
@@ -1959,6 +1990,104 @@ describe('Bitcoin Fission recovery', () => {
     expect(resumed.ratchets[0].mintPending).toBe(2_999_750n);
   });
 
+  it.each(['active', 'closed'] as const)(
+    'retains migrated repayment history after renewal of an %s Fission',
+    async state => {
+      const db = await createTestDb();
+      try {
+        const root = createHistoricalBitcoinLockRecord(
+          createLock({
+            uuid: 'renewed-migration-root',
+            utxoId: 7,
+            status: BitcoinLockStatus.LockFunded,
+            createdAt: '2026-01-01T00:00:00Z',
+          }),
+        );
+        root.lockedTargetPrice = 1_000_000n;
+        root.liquidityPromised = 1_000_000n;
+        root.ratchets = [
+          {
+            mintAmount: 1_000_000n,
+            mintPending: 0n,
+            liquidityPromised: 1_000_000n,
+            lockedTargetPrice: 1_000_000n,
+            securityFee: 0n,
+            txFee: 1n,
+            burned: 0n,
+            blockHeight: 151,
+            oracleBitcoinBlockHeight: 500,
+          },
+        ];
+        const renewed: IHistoricalBitcoinLockRecord = {
+          ...root,
+          uuid: 'renewed-migration-receive',
+          utxoId: 8,
+          renewedFromLockId: 7,
+          renewedAtArgonBlock: 200,
+          ratchets: [],
+        };
+        if (state === 'closed') {
+          renewed.removalBlockNumber = 210;
+          renewed.removalReason = 'spent';
+        }
+        const current = new BitcoinFission({
+          ownerAccount,
+          fissionId: 7,
+          liquidId: 7,
+          lockId: 8,
+          satoshis: 9_900n,
+          microgonsAtTargetPerBtc: 10_000_000_000n,
+          liquidityPromised: 990_000n,
+          createdAtArgonBlock: root.createdAtArgonBlock ?? 0,
+          ratchetNumber: 0,
+          lastUpdatedArgonBlock: 190,
+        });
+        const recovery = new BitcoinFissionRecovery(Promise.resolve(db), ownerAccount, () =>
+          state === 'active' ? [current] : [],
+        );
+        await recovery.beginHistoryReplay({ replace: true });
+        await recovery.recoverBlock(historyBlock(190), [
+          historyEvent(163, 'bitcoinFissions', 'FissionRepaid', {
+            accountId: ownerAccount,
+            fissionId: 7,
+            satoshis: 100n,
+            liquidityRepaid: 10_000n,
+            redemptionAmount: 10_000n,
+          }),
+        ]);
+        if (state === 'closed') {
+          await recovery.recoverBlock(historyBlock(210), [
+            historyEvent(163, 'bitcoinFissions', 'FissionClosedByLock', {
+              accountId: ownerAccount,
+              fissionId: 7,
+              lockId: 8,
+            }),
+          ]);
+        }
+        await publishRecoveredFissions(
+          db,
+          recovery,
+          [root, renewed],
+          new Map([
+            [7, 7],
+            [8, 8],
+          ]),
+        );
+        const record = await db.bitcoinFissionsTable.getByFissionId(ownerAccount, 7);
+        expect(record).toMatchObject({
+          fissionId: 7,
+          lockId: 8,
+          satoshis: 9_900n,
+          liquidityPromised: 990_000n,
+          repayments: [expect.objectContaining({ satoshis: 100n, liquidityRepaid: 10_000n })],
+        });
+        expect(record?.closedAtArgonBlock).toBe(state === 'closed' ? 210 : undefined);
+      } finally {
+        await db.close();
+      }
+    },
+  );
+
   it('uses a migrated Fission ID to restore a closure after current state is gone', async () => {
     const db = await createTestDb();
     const lock = createHistoricalBitcoinLockRecord(
@@ -2206,7 +2335,9 @@ describe('Bitcoin Fission recovery', () => {
         new Map([[7, 70]]),
         removalReason === 'expired' ? new Map() : new Map([[7, { redemptionAmount: 900n, closeTxFee: 19n }]]),
       );
-      for (const record of prepared.records) await db.bitcoinFissionsTable.saveRecoveredRecord(record);
+      const fissions = new BitcoinFissions(Promise.resolve(db), ownerAccount);
+      for (const record of prepared.records)
+        await fissions.saveRecoveredRecord(db, record, record.closedAtArgonBlock ?? record.lastUpdatedArgonBlock);
       const [fission] = prepared.records;
 
       expect(fission).toMatchObject({
@@ -2229,7 +2360,7 @@ describe('Bitcoin Fission recovery', () => {
         query: {
           bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
           mint: {
-            pendingMintIndicesByLockId: async () => [],
+            pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
             pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
           },
         },
@@ -2387,7 +2518,7 @@ describe('Bitcoin Fission recovery', () => {
       query: {
         bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
         mint: {
-          pendingMintIndicesByLockId: async () => [],
+          pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
           pendingBitcoinMintsByIndex: Object.assign(async () => () => undefined, { multi: async () => [] }),
         },
       },
@@ -2539,7 +2670,7 @@ describe('Bitcoin Fission finalized events', () => {
             ),
           },
           mint: {
-            pendingMintIndicesByLockId: async () => [],
+            pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
             pendingBitcoinMintsByIndex: Object.assign(async () => undefined, { multi: async () => [] }),
           },
         },
@@ -2663,7 +2794,7 @@ describe('Bitcoin Fission finalized events', () => {
         expect(fissions.getRecords()[0].hasCompleteRepaymentHistory).toBe(false);
         const mergedOlder: IBitcoinFissionRecord[] = [];
         for (const record of older.records) {
-          mergedOlder.push(await db.bitcoinFissionsTable.saveRecoveredRecord(record));
+          mergedOlder.push(await fissions.saveRecoveredRecord(db, record, record.lastUpdatedArgonBlock));
         }
         await fissions.publishRecoveredHistory(mergedOlder);
         expect(fissions.getRecords()[0].satoshis).toBe(expectedSatoshis);
@@ -2714,7 +2845,9 @@ describe('Bitcoin Fission finalized events', () => {
           fissionByOwnerAndId: { entries: async () => [[{ args: [ownerAccount, current.fissionId] }, current]] },
         },
         mint: {
-          pendingMintIndicesByLockId: async () => [3],
+          pendingMintIndicesByLockId: Object.assign(async () => [3], {
+            multi: async (ids: number[]) => ids.map(() => [3]),
+          }),
           pendingBitcoinMintsByIndex: {
             multi: async () => [
               {
@@ -2782,7 +2915,7 @@ describe('Bitcoin Fission finalized events', () => {
           fissionByOwnerAndId: { entries: async () => [[{ args: [ownerAccount, current.fissionId] }, current]] },
         },
         mint: {
-          pendingMintIndicesByLockId: async () => [],
+          pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
           pendingBitcoinMintsByIndex: { multi: async () => [] },
         },
       },
@@ -2867,7 +3000,8 @@ describe('Bitcoin Fission finalized events', () => {
     prepared.records[0].ratchets[0].securityFee = 5n;
 
     await db.transaction(async transaction => {
-      for (const record of prepared.records) await transaction.bitcoinFissionsTable.saveRecoveredRecord(record);
+      for (const record of prepared.records)
+        await fissions.saveRecoveredRecord(transaction, record, record.lastUpdatedArgonBlock);
     });
     const restarted = new BitcoinFissions(Promise.resolve(db), ownerAccount, {
       subscriptionClient: client,

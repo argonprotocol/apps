@@ -1,16 +1,23 @@
 import { getOfflineRegistry, type GenericEvent } from '@argonprotocol/mainchain';
 import { getTypeDef } from '@polkadot/types-create';
 import { getHistoricalEventFieldAlternatives } from '@argonprotocol/runtime-client/events';
-import { getBundledMetadata } from '@argonprotocol/runtime-client';
+import { getBundledMetadata, liveRuntimeSpecs } from '@argonprotocol/runtime-client';
 import { Metadata, TypeRegistry } from '@polkadot/types';
 import type { HexString } from '@polkadot/util/types';
 import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 
 // These deployed versions share a spec number with different published snapshots and are deliberately not bundled.
-const [source116, source148] = await Promise.all([readRuntimeSource('1.0.18'), readRuntimeSource('1.4.2')]);
+const [source116, source148, source162, source163] = await Promise.all([
+  readRuntimeSource('1.0.18'),
+  readRuntimeSource('1.4.2'),
+  readRuntimeSource('1.7.0'),
+  readRuntimeSource('1.7.0-dev.446f6a76'),
+]);
 const historicalMetadata: Record<number, HexString> = {
   116: JSON.parse(source116.metadataSource!).result,
   148: JSON.parse(source148.metadataSource!).result,
+  162: JSON.parse(source162.metadataSource!).result,
+  163: JSON.parse(source163.metadataSource!).result,
 };
 
 export function createHistoricalEventData(
@@ -28,8 +35,9 @@ export function createHistoricalEventData(
   }
 
   const fields = Object.entries(declarations[0]);
-  const registry = specVersion === 162 ? getOfflineRegistry() : new TypeRegistry();
-  if (specVersion !== 162) {
+  const isPinnedSpec = specVersion === Math.max(...liveRuntimeSpecs);
+  const registry = isPinnedSpec ? getOfflineRegistry() : new TypeRegistry();
+  if (!isPinnedSpec) {
     const metadata =
       Object.entries(getBundledMetadata()).find(([key]) => key.endsWith(`-${specVersion}`))?.[1] ??
       historicalMetadata[specVersion];

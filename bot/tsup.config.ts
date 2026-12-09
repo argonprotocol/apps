@@ -1,5 +1,8 @@
 import { defineConfig } from 'tsup';
 import { wasmLoader } from 'esbuild-plugin-wasm';
+import { copyBitcoinWasm } from '../scripts/copyBitcoinWasm.ts';
+
+const outDir = '../server/bot/src';
 
 export default defineConfig({
   entry: ['src/index.ts'],
@@ -7,7 +10,8 @@ export default defineConfig({
   format: 'esm',
   target: 'esnext',
   clean: true,
-  outDir: '../server/bot/src',
+  outDir,
+  onSuccess: () => copyBitcoinWasm(outDir),
   platform: 'node',
   removeNodeProtocol: false,
   external: ['node:sqlite'],

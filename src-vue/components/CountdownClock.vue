@@ -53,7 +53,7 @@ function updateTime() {
 
   emit('update:tick', totalSeconds);
 
-  if (totalSeconds > 0) {
+  if (totalDays > 0 || totalSeconds > 0) {
     timeoutId = setTimeout(updateTime, 1000);
   } else {
     isFinished.value = true;

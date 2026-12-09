@@ -32,8 +32,8 @@ function buildDefaultBitcoinLockConfig(): IBitcoinLockConfig {
   return {
     lockReleaseCosignDeadlineFrames: 1,
     securitizationHoldBlocks: 6,
-    argonTicksPerDay: 1_440,
     ticksPerBitcoinBlock: 10n,
+    ticksPerFrame: 1_440,
     tickDurationMillis: 1_000,
     bitcoinNetwork: buildDefaultBitcoinNetwork(),
   };
@@ -91,6 +91,7 @@ export function createStore(
     (Object.assign(Object.create(null), {
       bitcoinLocksTable: {
         getByLockId: async () => undefined,
+        fetchAll: async () => [],
       },
       bitcoinSecuritizationHistoryTable: {
         getPublishedSnapshot: async () => undefined,

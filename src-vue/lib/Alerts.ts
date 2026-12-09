@@ -1,12 +1,5 @@
-import {
-  NetworkConfig,
-  Currency,
-  StabilizerBuy,
-  bigIntMin,
-  totalCollectArgons,
-  type AccountEarnings,
-} from '@argonprotocol/apps-core';
-import { BITCOIN_BLOCK_MILLIS, TICK_MILLIS } from '../lib/Env.ts';
+import { Currency, StabilizerBuy, bigIntMin, totalCollectArgons, type AccountEarnings } from '@argonprotocol/apps-core';
+import { BITCOIN_BLOCK_MILLIS } from '../lib/Env.ts';
 import type { IBitcoinLockRecord } from '../lib/db/BitcoinLocksTable.ts';
 import { BitcoinLockStatus } from '../lib/db/BitcoinLocksTable.ts';
 import type BitcoinLocks from './BitcoinLocks.ts';
@@ -122,25 +115,37 @@ export function getStabilizerBuyBidNotice(
   }
 }
 
-export type IBitcoinAlert =
-  | {
-      kind: 'unlockNeedsAttention';
-      lock: IBitcoinLockRecord;
-      amountMicrogons: bigint;
-      error: string;
-    }
-  | {
-      kind: 'unlockExpiring';
-      lock: IBitcoinLockRecord;
-      amountMicrogons: bigint;
-      expiresAt: number;
-    }
-  | {
-      kind: 'securitizationHoldExpiring';
-      lock: IBitcoinLockRecord;
-      amountMicrogons: bigint;
-      expiresAt: number;
-    };
+export interface IBitcoinAlert {
+  kind: 'unlockNeedsAttention';
+  lock: IBitcoinLockRecord;
+  amountMicrogons: bigint;
+  error: string;
+}
+
+export interface IBitcoinLockExpiryNotice {
+  lock: IBitcoinLockRecord;
+  actionDueAt: number;
+}
+
+export function getBitcoinLockExpiryNotices(bitcoinLocks: BitcoinLocks): IBitcoinLockExpiryNotice[] {
+  if (bitcoinLocks.data.financialRevision === 0) return [];
+  if (!bitcoinLocks.config) return [];
+
+  const notices: IBitcoinLockExpiryNotice[] = [];
+  for (const lock of bitcoinLocks.getActiveLocks()) {
+    if (!bitcoinLocks.isLockFunded(lock) || lock.fundedSatoshis <= 0n) continue;
+    if (!lock.scriptDetails || lock.activeReleaseId) continue;
+    if (bitcoinLocks.isCurrentLockStateUnavailable(lock)) continue;
+
+    const remainingTicks =
+      BigInt(lock.scriptDetails.vaultClaimHeight - bitcoinLocks.data.oracleBitcoinBlockHeight) *
+      bitcoinLocks.config.ticksPerBitcoinBlock;
+    if (remainingTicks > BigInt(30 * bitcoinLocks.config.ticksPerFrame)) continue;
+
+    notices.push({ lock, actionDueAt: bitcoinLocks.unlockDeadlineTime(lock) });
+  }
+  return notices.sort((a, b) => a.actionDueAt - b.actionDueAt);
+}
 
 export function buildAlertSummary(args: {
   count: number;
@@ -166,7 +171,7 @@ export function buildAlertSummary(args: {
   return `You have ${actionLabel} needing your attention worth ${formattedAmount}.`;
 }
 
-export function getBitcoinAlertNotices(bitcoinLocks: BitcoinLocks, now: number = Date.now()): IBitcoinAlert[] {
+export function getBitcoinAlertNotices(bitcoinLocks: BitcoinLocks): IBitcoinAlert[] {
   const alerts: IBitcoinAlert[] = [];
 
   for (const lock of bitcoinLocks.getActiveLocks()) {
@@ -179,43 +184,10 @@ export function getBitcoinAlertNotices(bitcoinLocks: BitcoinLocks, now: number =
         amountMicrogons: lock.securitizationCoverageMicrogons ?? 0n,
         error: releaseError,
       });
-      continue;
-    }
-
-    if (bitcoinLocks.isLockFunded(lock)) {
-      const expiresAt = bitcoinLocks.unlockDeadlineTime(lock);
-      if (isAlertLockNearExpiration(expiresAt, now)) {
-        alerts.push({
-          kind: 'unlockExpiring',
-          lock,
-          amountMicrogons: lock.securitizationCoverageMicrogons ?? 0n,
-          expiresAt,
-        });
-
-        continue;
-      }
-    }
-
-    if (lock.status === BitcoinLockStatus.LockPendingFunding) {
-      if (
-        lock.scriptDetails?.createdAtHeight === undefined ||
-        lock.securitizationHoldExpirationBitcoinHeight === undefined
-      ) {
-        continue;
-      }
-      const holdExpiresAt = bitcoinLocks.getSecuritizationHoldExpirationTime(lock);
-      if (isSecuritizationHoldNearExpiration(holdExpiresAt, bitcoinLocks.config.securitizationHoldBlocks, now)) {
-        alerts.push({
-          kind: 'securitizationHoldExpiring',
-          lock,
-          amountMicrogons: lock.securitizationCoverageMicrogons ?? 0n,
-          expiresAt: holdExpiresAt,
-        });
-      }
     }
   }
 
-  return alerts.sort(compareBitcoinAlerts);
+  return alerts;
 }
 
 export function sumBitcoinAlertAmount(bitcoinAlerts: IBitcoinAlert[]): bigint {
@@ -224,46 +196,4 @@ export function sumBitcoinAlertAmount(bitcoinAlerts: IBitcoinAlert[]): bigint {
     total += alert.amountMicrogons;
   }
   return total;
-}
-
-function compareBitcoinAlerts(a: IBitcoinAlert, b: IBitcoinAlert): number {
-  const priorityA = getBitcoinAlertPriority(a);
-  const priorityB = getBitcoinAlertPriority(b);
-  if (priorityA !== priorityB) {
-    return priorityA - priorityB;
-  }
-
-  if (a.kind === 'unlockExpiring' && b.kind === 'unlockExpiring' && a.expiresAt !== b.expiresAt) {
-    return a.expiresAt - b.expiresAt;
-  }
-
-  return b.lock.createdAt.getTime() - a.lock.createdAt.getTime();
-}
-
-function getBitcoinAlertPriority(alert: IBitcoinAlert): number {
-  if (alert.kind === 'unlockNeedsAttention') return 0;
-  if (alert.kind === 'unlockExpiring') return 1;
-  return 2;
-}
-
-function isAlertLockNearExpiration(
-  expiresAt: number,
-  now: number,
-  warningWindowMillis: number = 10 * NetworkConfig.rewardTicksPerFrame * TICK_MILLIS,
-): boolean {
-  return expiresAt > now && expiresAt < now + warningWindowMillis;
-}
-
-function isSecuritizationHoldNearExpiration(
-  expiresAt: number,
-  securitizationHoldBlocks: number,
-  now: number,
-  remainingThresholdRatio: number = 0.25,
-): boolean {
-  if (expiresAt <= now || securitizationHoldBlocks <= 0) {
-    return false;
-  }
-
-  const totalFundingWindowMillis = securitizationHoldBlocks * BITCOIN_BLOCK_MILLIS;
-  return expiresAt - now <= totalFundingWindowMillis * remainingThresholdRatio;
 }

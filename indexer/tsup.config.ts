@@ -1,5 +1,8 @@
 import { defineConfig } from 'tsup';
 import { wasmLoader } from 'esbuild-plugin-wasm';
+import { copyBitcoinWasm } from '../scripts/copyBitcoinWasm.ts';
+
+const outDir = 'lib';
 
 export default defineConfig({
   entry: ['src/index.ts'],
@@ -7,7 +10,8 @@ export default defineConfig({
   format: 'esm',
   target: 'node24',
   clean: true,
-  outDir: 'lib',
+  outDir,
+  onSuccess: () => copyBitcoinWasm(outDir),
   platform: 'node',
   sourcemap: true,
   treeshake: true,

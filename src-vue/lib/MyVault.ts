@@ -1,3 +1,4 @@
+import type { IBitcoinLockRolloverTransaction } from '../interfaces/IBitcoinLocks.ts';
 import {
   hexToU8a,
   type IArgonQueryable,
@@ -19,6 +20,7 @@ import { getFinalizedClient, getMainchainClient, getMainchainClients } from '../
 import {
   type ArgonClient,
   type ArgonCurrentQueryClient,
+  type IBitcoinLockRollover,
   type ArgonApi,
   ArgonQueryClient,
   bigIntMax,
@@ -178,6 +180,7 @@ export class MyVault {
     upstreamContribution?: Awaited<ReturnType<typeof TreasuryRewards.readUpstreamContribution>>;
     pendingCollectRevenue: bigint;
     pendingCosignLocksById: Map<number, IPendingCosignUtxo>;
+    pendingRollovers: IBitcoinLockRollover[];
     pendingOrphanCosignCount: number;
     pendingOrphanCosignRequests: Array<{
       ownerAccount: string;
@@ -242,6 +245,7 @@ export class MyVault {
   public readonly cosignQueue = new SingleFileQueue();
   #collectFrames: { frameId: number; uncollectedEarnings: bigint }[] = [];
   #finalizedBitcoinCosignUpdateSeq = 0;
+  #rolloverRetryAt = 0;
   #pendingCosignUpdateSeq = 0;
   #externalLocksUpdateSeq = 0;
   #externalLocksNeedRefresh = true;
@@ -288,6 +292,7 @@ export class MyVault {
       pendingCollectTxInfo: null,
       pendingAllocateTxInfo: null,
       pendingCosignLocksById: new Map(),
+      pendingRollovers: [],
       pendingOrphanCosignCount: 0,
       pendingOrphanCosignRequests: [],
       isRefreshingBitcoinCosigns: false,
@@ -515,7 +520,6 @@ export class MyVault {
           console.warn('[MyVault] Unable to refresh current vault capital; retrying at finalization', error);
         }),
         this.refreshFinalizedRevenueState(finalizedClient, vaultId),
-        this.refreshFinalizedBitcoinCosignState(finalizedClient, vaultId),
       ]);
       void this.bitcoinLocks.cooperativeReleases.refresh({
         finalizedClient,
@@ -579,6 +583,20 @@ export class MyVault {
                 }
                 if (event.section === 'bitcoinLocks') {
                   switch (event.method) {
+                    case 'BitcoinLockRolloverRequested':
+                    case 'BitcoinLockRolloverAccepted':
+                    case 'BitcoinLockRolloverCancelled':
+                    case 'BitcoinLockRolloverExpired':
+                    case 'BitcoinLockRolledOver':
+                    case 'BitcoinLockRolloverSettlementError':
+                      // Rollover events identify their locks, rather than carrying a vault ID.
+                      if (
+                        event.data.lockId in this.data.bitcoinCollateralByLockId ||
+                        this.bitcoinLocks.data.locksByLockId[event.data.lockId]?.vaultId === vaultId ||
+                        this.data.pendingRollovers.some(rollover => rollover.lock.lockId === event.data.lockId)
+                      )
+                        shouldRefreshBitcoin = true;
+                      continue;
                     case 'BitcoinUtxoCosignRequested':
                     case 'BitcoinUtxoCosigned':
                     case 'BitcoinCosignPastDue':
@@ -636,6 +654,7 @@ export class MyVault {
               refreshes.push(this.refreshFinalizedRevenueState(latestRevenueClient, vaultId));
             }
             await Promise.all(refreshes);
+            await this.reconcileBitcoinRollovers();
             for (const header of pending) pendingRevenueBlocks.delete(header.blockNumber);
             this.data.financialRevision += 1;
           });
@@ -672,6 +691,8 @@ export class MyVault {
       }, 5 * 60_000);
 
       this.#subscriptions.push(sub, operatorNameSub, sub2, sub4, sub5, sub6, () => clearInterval(mailboxPoll));
+      // Observe new requests before refreshing and delivering already-accepted renewals.
+      await this.refreshBitcoinCosigns();
     } finally {
       this.#isSubscribing = false;
     }
@@ -697,6 +718,7 @@ export class MyVault {
     if (this.mintingAuthorities.data.isReady) refreshes.push(this.mintingAuthorities.refresh(args.client));
 
     await Promise.all(refreshes);
+    await this.reconcileBitcoinRollovers();
   }
 
   public async refreshUpstreamContribution(clientArg?: ArgonCurrentQueryClient): Promise<void> {
@@ -745,6 +767,7 @@ export class MyVault {
   public async refreshFinalizedBitcoinCosignState(client: ArgonCurrentQueryClient, vaultId: number): Promise<void> {
     const updateSeq = ++this.#finalizedBitcoinCosignUpdateSeq;
     const { lockIds, orphanCounts } = await Vault.getPendingCosigns(client, vaultId);
+    const pendingRollovers = await this.bitcoinLocks.getRolloverSigningRequests(client, vaultId);
     const pendingOrphans: MyVault['data']['pendingOrphanCosignRequests'] = [];
     for (const [ownerAccount, count] of orphanCounts) {
       if (!count) continue;
@@ -759,7 +782,47 @@ export class MyVault {
     if (updateSeq !== this.#finalizedBitcoinCosignUpdateSeq) return;
     this.data.pendingOrphanCosignRequests = pendingOrphans;
     this.data.pendingOrphanCosignCount = [...orphanCounts.values()].reduce((total, count) => total + count, 0);
+    this.data.pendingRollovers = pendingRollovers;
     this.data.bitcoinCosignRefreshError = '';
+  }
+
+  public async cosignBitcoinRollovers(rollovers?: IBitcoinLockRolloverTransaction[]): Promise<void> {
+    if (this.vaultId === undefined) return;
+    let requests: (IBitcoinLockRollover | IBitcoinLockRolloverTransaction)[];
+    if (rollovers) {
+      requests = rollovers;
+    } else {
+      requests = this.data.pendingRollovers.filter(({ request, acceptance }) => {
+        if (!acceptance) return false;
+        return request.expectedTransactionId === acceptance.request.expectedTransactionId;
+      });
+    }
+    if (!requests.length) return;
+    await this.cosignQueue.add(async () => {
+      const result = await this.bitcoinLocks.deliverRolloverTransactions({
+        client: await getFinalizedClient(),
+        vaultId: this.vaultId!,
+        rollovers: requests,
+        network: await this.getBitcoinNetwork(),
+        signer: await this.getVaultBitcoinSigner(),
+      });
+      this.data.pendingRollovers = this.data.pendingRollovers.filter(
+        entry => !result.completedTransactionIds.has(entry.request.expectedTransactionId),
+      );
+      if ('error' in result) throw result.error;
+    }).promise;
+  }
+
+  private async reconcileBitcoinRollovers(): Promise<void> {
+    if (!this.walletKeys.canSign || Date.now() < this.#rolloverRetryAt) return;
+    try {
+      await this.cosignBitcoinRollovers();
+      this.#rolloverRetryAt = 0;
+    } catch (error) {
+      // Existing finalized-block notifications retry delivery at most once a minute.
+      this.#rolloverRetryAt = Date.now() + 60_000;
+      this.data.bitcoinCosignRefreshError = error instanceof Error ? error.message : String(error);
+    }
   }
 
   public async refreshFinalizedRevenueState(client: ArgonQueryClient, vaultId: number): Promise<void> {
@@ -1259,7 +1322,10 @@ export class MyVault {
     this.data.isRefreshingBitcoinCosigns = true;
     this.#bitcoinCosignRefresh = this.miningFrames.blockWatch
       .getFinalizedApi()
-      .then(client => this.refreshFinalizedBitcoinCosignState(client, this.vaultId!))
+      .then(async client => {
+        await this.refreshFinalizedBitcoinCosignState(client, this.vaultId!);
+        await this.reconcileBitcoinRollovers();
+      })
       .catch(error => {
         this.data.bitcoinCosignRefreshError = error instanceof Error ? error.message : String(error);
       })

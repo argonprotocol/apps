@@ -59,19 +59,10 @@
         </template>
 
         <div class="pr-3 text-white">
-          <template v-if="singleBitcoinAlert.kind === 'securitizationHoldExpiring'">
-            Unused Bitcoin cosigner guarantee is expiring.
-          </template>
-          <template v-else-if="singleBitcoinAlert.kind === 'unlockNeedsAttention'">
-            Bitcoin unlock needs attention.
-          </template>
-          <template v-else>Bitcoin lock nearing expiration - at risk of loss.</template>
+          Bitcoin unlock needs attention.
         </div>
         <template #action>
-          <button @click="openSingleBitcoinAlert()">
-            <template v-if="singleBitcoinAlert.kind === 'unlockExpiring'">Unlock Bitcoin</template>
-            <template v-else>Open Details</template>
-          </button>
+          <button @click="openBitcoinUnlock(singleBitcoinAlert.lock)">Open Details</button>
         </template>
       </AlertBarRow>
 
@@ -141,7 +132,6 @@
                       :notice="entry.alert"
                       :isPreview="entry.isPreview"
                       :isLast="entry.isLast"
-                      @open-lock="openBitcoinChannel($event.lock)"
                       @open-unlock="openBitcoinUnlock($event.lock)" />
 
                     <AlertDetailRow
@@ -377,16 +367,6 @@ function openVaultCollect() {
   showCollectOverlay.value = true;
 }
 
-function openBitcoinChannel(lock: IBitcoinLockRecord) {
-  isExpanded.value = false;
-  closeSharedOverlays();
-  selectedUnlockLock.value = undefined;
-  basicEmitter.emit('openWalletOverlay', {
-    wallet: wallets.bitcoinWallet,
-    bitcoinChannelUuid: lock.uuid,
-  });
-}
-
 function openBitcoinUnlock(lock: IBitcoinLockRecord) {
   isExpanded.value = false;
   closeSharedOverlays();
@@ -396,17 +376,6 @@ function openBitcoinUnlock(lock: IBitcoinLockRecord) {
   }
   selectedUnlockLock.value = lock;
   showBitcoinUnlockingOverlay.value = true;
-}
-
-function openSingleBitcoinAlert() {
-  if (!singleBitcoinAlert.value) return;
-
-  if (singleBitcoinAlert.value.kind === 'securitizationHoldExpiring') {
-    openBitcoinChannel(singleBitcoinAlert.value.lock);
-    return;
-  }
-
-  openBitcoinUnlock(singleBitcoinAlert.value.lock);
 }
 
 function closeBitcoinUnlockingOverlay() {

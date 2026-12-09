@@ -71,7 +71,7 @@
               -{{ satToBtcNm(pendingOutboundSatoshis).format('0,0.[00000000]') }} BTC
             </span>
             <button
-              v-if="pendingBitcoinSends.length || walletBitcoinSections.length"
+              v-if="pendingBitcoinSends.length || walletBitcoinSections.length || bitcoinRenewals?.length"
               type="button"
               data-testid="WalletViewMain.toggleBitcoinDetails()"
               class="relative z-10 ml-1 flex cursor-pointer items-center text-slate-500 hover:text-slate-700"
@@ -87,9 +87,39 @@
           </template>
           <template #bitcoinDetails>
             <li
-              v-if="bitcoinDetailsAreExpanded && (pendingBitcoinSends.length || walletBitcoinSections.length)"
+              v-if="
+                bitcoinDetailsAreExpanded &&
+                (pendingBitcoinSends.length || walletBitcoinSections.length || bitcoinRenewals?.length)
+              "
               class="mb-2 ml-4 overflow-hidden rounded-bl-lg border-b border-l border-slate-300/70 pt-2 pr-2 pb-3 pl-3"
             >
+              <section v-if="bitcoinRenewals?.length" class="pb-1">
+                <div class="mb-1 text-xs font-semibold tracking-wide text-slate-400 uppercase">Renewals</div>
+                <button
+                  v-for="renewal in bitcoinRenewals"
+                  :key="renewal.lock.uuid"
+                  type="button"
+                  data-testid="WalletViewMain.bitcoinRenewal"
+                  class="hover:bg-argon-100/30 w-full cursor-pointer rounded px-2 py-1.5 text-left text-sm text-slate-600"
+                  @click="basicEmitter.emit('openBitcoinLockRenewal', renewal.lock)"
+                >
+                  <div class="flex items-center gap-3">
+                    <span class="font-mono text-slate-700">
+                      {{ satToBtcNm(renewal.lock.fundedSatoshis).format('0,0.[00000000]') }} BTC
+                    </span>
+                    <span class="ml-auto text-xs" :class="renewal.progress.error ? 'text-red-600' : 'text-slate-500'">
+                      {{ renewal.progress.error ? 'Needs attention' : renewal.progress.stepLabel }}
+                    </span>
+                    <ChevronRightIcon class="size-3.5 shrink-0 text-slate-400" />
+                  </div>
+                  <ProgressBar
+                    :progress="renewal.progress.progressPct"
+                    :hasError="!!renewal.progress.error"
+                    :showLabel="false"
+                    class="mt-1.5 h-1.5"
+                  />
+                </button>
+              </section>
               <section v-if="pendingBitcoinSends.length" class="pb-1">
                 <div class="mb-1 text-xs font-semibold tracking-wide text-slate-400 uppercase">Outbound transfers</div>
                 <PopoverRoot v-for="send in pendingBitcoinSends" :key="send.sendId">
@@ -247,6 +277,20 @@
         :guidanceContext="props.guidanceContext"
         :walletType="WalletType.argon"
       />
+      <WalletGuideAnchor
+        v-for="notice in bitcoinExpiryNotices"
+        :key="notice.lock.uuid"
+        :open="props.bitcoinRenewalLockUuid === notice.lock.uuid"
+        label="Review renewal"
+        guidanceTitle="Renew your Bitcoin lock"
+        guidance="Select this alert to review the new term and renewal costs."
+        :showGuidanceActions="false"
+        @close="emit('goto', 'main')"
+      >
+        <div>
+          <BitcoinLockRenewalNotice :notice="notice" />
+        </div>
+      </WalletGuideAnchor>
       <button
         v-if="unattachedBitcoinDeposits.length"
         data-testid="WalletViewMain.unattachedBitcoinDeposit"
@@ -279,13 +323,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { bigIntMax, MoveToken } from '@argonprotocol/apps-core';
 import { ChevronRightIcon, MinusIcon, PlusIcon } from '@heroicons/vue/20/solid';
 import dayjs from 'dayjs';
 import { PopoverArrow, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
 import AlertIcon from '../../assets/alert.svg?component';
-import type { IWalletGuidanceContext } from '../../emitters/basicEmitter.ts';
+import basicEmitter, { type IWalletGuidanceContext } from '../../emitters/basicEmitter.ts';
 import {
   BitcoinReleaseKind,
   BitcoinReleaseStatus,
@@ -295,6 +339,10 @@ import { WalletType } from '../../lib/Wallet.ts';
 import numeral, { createNumeralHelpers } from '../../lib/numeral.ts';
 import { abbreviateAddress } from '../../lib/Utils.ts';
 import type { IBitcoinLockRecord } from '../../interfaces/IBitcoinLockRecord.ts';
+import BitcoinLockRenewalNotice from './BitcoinLockRenewalNotice.vue';
+import WalletGuideAnchor from './WalletGuideAnchor.vue';
+import type { IBitcoinLockExpiryNotice } from '../../lib/Alerts.ts';
+import type { IBitcoinRenewalProgress } from '../walletOverlayState.ts';
 import { useFloatingZIndex } from '../../overlays/helpers/OverlayZIndex.ts';
 import { getBitcoinLocks, getBitcoinTransactionOperations } from '../../stores/bitcoin.ts';
 import { getConfig } from '../../stores/config.ts';
@@ -340,6 +388,9 @@ const props = defineProps<{
   isDragging: boolean;
   showGuidance?: boolean;
   guidanceContext?: IWalletGuidanceContext;
+  bitcoinExpiryNotices?: IBitcoinLockExpiryNotice[];
+  bitcoinRenewals?: IBitcoinRenewalProgress[];
+  bitcoinRenewalLockUuid?: string;
 }>();
 
 const emit = defineEmits<{
@@ -362,6 +413,14 @@ const wallets = useWallets();
 const { microgonToMoneyNm, satToBtcNm } = createNumeralHelpers(currency);
 
 const bitcoinDetailsAreExpanded = ref(false);
+watch(
+  () => props.bitcoinRenewalLockUuid,
+  uuid => {
+    if (uuid) bitcoinDetailsAreExpanded.value = true;
+  },
+  { immediate: true },
+);
+
 const openCosignerGuaranteeChannelUuid = ref<string>();
 const floatingZIndex = useFloatingZIndex(2);
 

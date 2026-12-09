@@ -14,8 +14,13 @@ import type { HistoricalEvent } from '@argonprotocol/runtime-client/events';
 
 import type { IBitcoinFissionRecord, IBitcoinFissionRatchetRecord } from '../../interfaces/IBitcoinFissionRecord.ts';
 import { BitcoinLockStatus } from '../../interfaces/IBitcoinLockRecord.ts';
+import {
+  renewedBitcoinLockAt,
+  type BitcoinLockRenewals,
+  type IHistoricalBitcoinLiquidClose,
+  type IHistoricalBitcoinLockRecord,
+} from './BitcoinLockReplay.ts';
 import type { Db } from '../Db.ts';
-import type { IHistoricalBitcoinLiquidClose, IHistoricalBitcoinLockRecord } from './BitcoinLockReplay.ts';
 
 type FissionRecoveryEventRecord = RuntimeSystemEventRecord;
 type NamedFissionRecoveryEventRecord = RuntimeSystemEventRecord & { event: HistoricalEvent };
@@ -146,11 +151,16 @@ export class BitcoinFissionRecovery {
     migratedLocks: readonly IHistoricalBitcoinLockRecord[] = [],
     lockIdByHistoricalUtxoId: ReadonlyMap<number, number> = new Map(),
     historicalLiquidCloseByUtxoId: ReadonlyMap<number, IHistoricalBitcoinLiquidClose> = new Map(),
+    current?: { fissions: readonly IBitcoinFission[]; asOfBlock: number },
   ): Promise<{ records: IBitcoinFissionRecord[]; failuresByLockId: Map<number, string> }> {
     return await this.queueHistoryWrite(async () => {
       const replay = this.requireReplay();
       if (replay.unscopedFailure) throw new Error(replay.unscopedFailure);
-      const activeFissions = this.getActiveFissions();
+      const activeFissions = current?.fissions ?? this.getActiveFissions();
+      const renewals = migratedLocks.map(({ utxoId, ...lock }) => ({
+        ...lock,
+        lockId: lockIdByHistoricalUtxoId.get(utxoId) ?? utxoId,
+      }));
       for (const deferred of replay.deferredEvents) {
         const { fissionId, eventLockId, block, record, eventIndex, transactionFee, netSecurityFee } = deferred;
         if (replay.failureByFissionId.has(fissionId)) continue;
@@ -184,6 +194,7 @@ export class BitcoinFissionRecovery {
               historicalLiquidCloseByUtxoId.get(migratedLock.utxoId),
               block.blockNumber,
               activeFission,
+              renewals,
             );
             if (!migrated) throw new Error(missingCreationMessage);
             replay.recordsByFissionId.set(fissionId, migrated);
@@ -207,7 +218,19 @@ export class BitcoinFissionRecovery {
           );
         });
       }
+      for (const fission of replay.recordsByFissionId.values()) {
+        fission.lockId = renewedBitcoinLockAt(
+          fission.lockId,
+          { blockNumber: fission.createdAtArgonBlock, extrinsicIndex: fission.createdExtrinsicIndex },
+          {
+            blockNumber: fission.closedAtArgonBlock ?? current?.asOfBlock ?? Number.MAX_SAFE_INTEGER,
+            extrinsicIndex: fission.closedExtrinsicIndex,
+          },
+          renewals,
+        );
+      }
       for (const activeFission of activeFissions) {
+        if (current && (activeFission.lastUpdatedArgonBlock ?? 0) > current.asOfBlock) continue;
         if (replay.failureByFissionId.has(activeFission.fissionId)) continue;
         const existing = replay.recordsByFissionId.get(activeFission.fissionId);
         if (existing) {
@@ -223,15 +246,25 @@ export class BitcoinFissionRecovery {
         }
 
         const lock = migratedLocks.find(lock => {
-          return (lockIdByHistoricalUtxoId.get(lock.utxoId) ?? lock.utxoId) === activeFission.lockId;
+          const lockId = lockIdByHistoricalUtxoId.get(lock.utxoId) ?? lock.utxoId;
+          return (
+            lock.renewedFromLockId == null &&
+            renewedBitcoinLockAt(
+              lockId,
+              { blockNumber: lock.createdAtArgonBlock ?? 0 },
+              { blockNumber: current?.asOfBlock ?? Number.MAX_SAFE_INTEGER },
+              renewals,
+            ) === activeFission.lockId
+          );
         });
         const migrated = lock
           ? this.createMigratedRecord(
               lock,
-              lockIdByHistoricalUtxoId.get(lock.utxoId) ?? lock.utxoId,
+              activeFission.lockId,
               historicalLiquidCloseByUtxoId.get(lock.utxoId),
               Number.MAX_SAFE_INTEGER,
               activeFission,
+              renewals,
             )
           : undefined;
         if (!migrated) {
@@ -246,6 +279,7 @@ export class BitcoinFissionRecovery {
       const failedLockIds = new Set([...replay.failureByFissionId.values()].map(failure => failure.lockId));
       const recoveredLockIds = new Set([...replay.recordsByFissionId.values()].map(record => record.lockId));
       for (const lock of migratedLocks) {
+        if (replay.recordsByFissionId.has(lock.utxoId)) continue;
         const lockId = lockIdByHistoricalUtxoId.get(lock.utxoId) ?? lock.utxoId;
         if (failedLockIds.has(lockId) || recoveredLockIds.has(lockId)) continue;
         const migrated = this.createMigratedRecord(lock, lockId, historicalLiquidCloseByUtxoId.get(lock.utxoId));
@@ -335,6 +369,7 @@ export class BitcoinFissionRecovery {
     close?: IHistoricalBitcoinLiquidClose,
     observedAtBlock?: number,
     activeFission?: IBitcoinFission,
+    renewals: BitcoinLockRenewals = [],
   ): IBitcoinFissionRecord | undefined {
     const fissionId = lock.utxoId;
     if (lock.status === BitcoinLockStatus.LockFailedAcknowledged && lock.fundedSatoshis === 0n) return;
@@ -342,7 +377,7 @@ export class BitcoinFissionRecovery {
     if (observedAtBlock !== undefined && lock.removalBlockNumber != null && lock.removalBlockNumber < observedAtBlock) {
       return;
     }
-    if (activeFission && !matchesMigratedFission(lock, lockId, activeFission)) return;
+    if (activeFission && !matchesMigratedFission(lock, lockId, activeFission, renewals)) return;
 
     const satoshis = lock.migratedFissionSatoshis ?? lock.securitizedSatoshis;
     const ratchets = lock.ratchets.map<IBitcoinFissionRatchetRecord>((ratchet, sourceRatchetIndex) => ({
@@ -499,9 +534,21 @@ function readTransactionFee(
   return feeRecord.event.data.who === ownerAccount ? feeRecord.event.data.actualFee : 0n;
 }
 
-function matchesMigratedFission(lock: IHistoricalBitcoinLockRecord, lockId: number, fission: IBitcoinFission): boolean {
-  if (lock.utxoId !== fission.fissionId || fission.liquidId !== fission.fissionId || fission.lockId !== lockId)
-    return false;
+function matchesMigratedFission(
+  lock: IHistoricalBitcoinLockRecord,
+  lockId: number,
+  fission: IBitcoinFission,
+  renewals: BitcoinLockRenewals,
+): boolean {
+  if (lock.utxoId !== fission.fissionId || fission.liquidId !== fission.fissionId) return false;
+
+  const currentLockId = renewedBitcoinLockAt(
+    lockId,
+    { blockNumber: lock.createdAtArgonBlock ?? 0 },
+    { blockNumber: Number.MAX_SAFE_INTEGER },
+    renewals,
+  );
+  if (fission.lockId !== currentLockId) return false;
 
   // Zero means the original creation block was not stored; require agreement when the chain knows it.
   return fission.createdAtArgonBlock === 0 || fission.createdAtArgonBlock === lock.createdAtArgonBlock;

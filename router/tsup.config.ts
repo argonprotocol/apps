@@ -1,4 +1,7 @@
 import { defineConfig } from 'tsup';
+import { copyBitcoinWasm } from '../scripts/copyBitcoinWasm.ts';
+
+const outDir = '../server/router/src';
 
 export default defineConfig({
   entry: {
@@ -8,7 +11,8 @@ export default defineConfig({
   format: 'esm',
   target: 'esnext',
   clean: true,
-  outDir: '../server/router/src',
+  outDir,
+  onSuccess: () => copyBitcoinWasm(outDir),
   platform: 'node',
   removeNodeProtocol: false,
   external: ['node:sqlite'],

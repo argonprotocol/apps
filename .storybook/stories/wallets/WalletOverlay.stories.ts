@@ -1,6 +1,9 @@
+import { TransactionStatus, ExtrinsicType } from '../../../src-vue/interfaces/ITransactionRecord.ts';
+import { BitcoinSigner } from '../../../src-vue/lib/BitcoinSigner.ts';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import * as Vue from 'vue';
-import { BitcoinFission, MoveToken, UnitOfMeasurement } from '@argonprotocol/apps-core';
+import { BitcoinFission, BitcoinLock, MoveToken, UnitOfMeasurement } from '@argonprotocol/apps-core';
+import { BitcoinNetwork, HDKey, Transaction } from '@argonprotocol/bitcoin';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { getAddress } from 'viem';
 import { BitcoinLockStatus } from '../../../src-vue/lib/db/BitcoinLocksTable.ts';
@@ -17,10 +20,11 @@ import UpgradeToTreasuryOverlay from '../../../src-vue/overlays/UpgradeToTreasur
 import ConnectorDisconnectOverlay from '../../../src-vue/wallets/components/ConnectorDisconnectOverlay.vue';
 import { WalletForEthereum } from '../../../src-vue/lib/WalletForEthereum.ts';
 import { useVaultingStats } from '../../../src-vue/stores/vaultingStats.ts';
-import { getWalletKeys, useWallets } from '../../../src-vue/stores/wallets.ts';
+import { getAccountSecurity, getWalletKeys, useWallets } from '../../../src-vue/stores/wallets.ts';
 import {
   getBitcoinFissions,
   getBitcoinLocks,
+  getBitcoinRenewals,
   getBitcoinTransactionOperations,
 } from '../../../src-vue/stores/bitcoin.ts';
 import { createScenarioVault } from '../../scenarios/createScenarioVault.ts';
@@ -34,15 +38,26 @@ import { getCurrency } from '../../../src-vue/stores/currency.ts';
 import { getMainchainClient } from '../../../src-vue/stores/mainchain.ts';
 import { OperationalStepId, useCertificationController } from '../../../src-vue/stores/certificationController.ts';
 import { BitcoinReleaseKind, BitcoinReleaseStatus } from '../../../src-vue/interfaces/IBitcoinReleaseRecord.ts';
-import { createBitcoinRelease } from '../../scenarios/setupBitcoinOverlayScenario.ts';
+import { createBitcoinRelease, createScenarioTransactionInfo } from '../../scenarios/setupBitcoinOverlayScenario.ts';
 import { BitcoinUtxoSpendStatus, BitcoinUtxoStatus } from '../../../src-vue/interfaces/IBitcoinUtxoRecord.ts';
+import type { IBitcoinLockExpiryNotice } from '../../../src-vue/lib/Alerts.ts';
+import { useFinancials } from '../../../src-vue/stores/financials.ts';
+import { BitcoinLockRenew } from '../../../src-vue/lib/txs/BitcoinLock.renew.ts';
+import type { IBitcoinRenewalProgress } from '../../../src-vue/wallets/walletOverlayState.ts';
+import { createBitcoinRenewalNotices, setPendingBitcoinRenewal } from '../../scenarios/createBitcoinRenewalNotices.ts';
 
 let request: IWalletOverlayOptions;
 let showTreasuryUpgrade = false;
 const isInteractive = Vue.ref(false);
+let bitcoinExpiryNotices: IBitcoinLockExpiryNotice[] = [];
+let bitcoinRenewals: IBitcoinRenewalProgress[] = [];
 
 const meta = {
   title: 'Wallets/Overview',
+  beforeEach: () => {
+    bitcoinExpiryNotices = [];
+    bitcoinRenewals = [];
+  },
   render: () => ({
     components: { WalletOverlay, UpgradeToTreasuryOverlay },
     setup() {
@@ -50,8 +65,15 @@ const meta = {
         document.addEventListener('keydown', preventFixedPreviewKeyboard, true);
         basicEmitter.emit('openWalletOverlay', request);
       });
-      Vue.onUnmounted(() => document.removeEventListener('keydown', preventFixedPreviewKeyboard, true));
-      return { isInteractive, showTreasuryUpgrade };
+      Vue.onUnmounted(() => {
+        document.removeEventListener('keydown', preventFixedPreviewKeyboard, true);
+      });
+      return {
+        isInteractive,
+        showTreasuryUpgrade,
+        bitcoinExpiryNotices,
+        bitcoinRenewals,
+      };
 
       function preventFixedPreviewKeyboard(event: KeyboardEvent) {
         if (isInteractive.value) return;
@@ -61,7 +83,10 @@ const meta = {
     },
     template: `
       <div class="relative h-screen w-screen overflow-hidden">
-        <WalletOverlay />
+        <WalletOverlay
+          :bitcoinExpiryNotices="bitcoinExpiryNotices"
+          :bitcoinRenewals="bitcoinRenewals"
+        />
         <UpgradeToTreasuryOverlay v-if="showTreasuryUpgrade" />
         <div
           v-if="!isInteractive"
@@ -237,6 +262,176 @@ export const BitcoinWalletDetails: Story = {
   play: async () => {
     const canvas = within(document.body);
     await userEvent.click(await canvas.findByRole('button', { name: 'Show Bitcoin details' }));
+  },
+};
+
+function useBitcoinRenewalScenario(withoutLiquid = false, urgent = false) {
+  useBitcoinWalletDetailsScenario();
+  const locks = getBitcoinLocks().getAllLocks();
+  const lock = locks.find(lock => {
+    if (lock.status !== BitcoinLockStatus.LockFunded) return false;
+    if (withoutLiquid) return (lock.fissionedSatoshis ?? 0n) === 0n;
+    return (lock.fissionedSatoshis ?? 0n) > 0n;
+  })!;
+  const financials = useFinancials();
+  const currency = getCurrency();
+  const previousBitcoinValue =
+    currency.convertSatToMicrogon(financials.bitcoinWalletTotalSatoshis) + financials.bitcoinLiquidPendingMintMicrogons;
+  currency.microgonsPer.BTC = 68_000_000_000n;
+
+  if (withoutLiquid) locks.splice(0, locks.length, lock);
+
+  const bitcoinWalletTotalSatoshis = locks.reduce((total, lock) => {
+    if (lock.status !== BitcoinLockStatus.LockFunded) return total;
+    return total + lock.fundedSatoshis - (lock.fissionedSatoshis ?? 0n);
+  }, 0n);
+  const bitcoinLiquidPendingMintMicrogons = withoutLiquid ? 0n : financials.bitcoinLiquidPendingMintMicrogons;
+  const bitcoinValue = currency.convertSatToMicrogon(bitcoinWalletTotalSatoshis) + bitcoinLiquidPendingMintMicrogons;
+  mocked(useFinancials, { partial: true }).mockReturnValue({
+    ...financials,
+    bitcoinWalletTotalSatoshis,
+    bitcoinLiquidPendingMintMicrogons,
+    savingsTotalValue: financials.savingsTotalValue - previousBitcoinValue + bitcoinValue,
+  });
+  let actionDueAt = Date.now() + 17 * 24 * 60 * 60_000;
+  if (urgent) actionDueAt = Date.now() + 36 * 60 * 60_000;
+  bitcoinExpiryNotices = createBitcoinRenewalNotices(getBitcoinLocks(), [
+    {
+      lock,
+      actionDueAt,
+    },
+  ]);
+}
+
+export const BitcoinLockRenewal: Story = {
+  beforeEach: () => useBitcoinRenewalScenario(),
+  play: async () => {
+    if (bitcoinExpiryNotices.length) {
+      basicEmitter.emit('openBitcoinLockRenewalNotice', { uuid: bitcoinExpiryNotices[0].lock.uuid });
+      await Vue.nextTick();
+    } else {
+      await userEvent.click(await within(document.body).findByRole('button', { name: 'Show Bitcoin details' }));
+    }
+    isInteractive.value = false;
+  },
+};
+
+export const BitcoinLockRenewalWithoutLiquid: Story = {
+  beforeEach: () => useBitcoinRenewalScenario(true),
+  play: BitcoinLockRenewal.play,
+};
+
+export const BitcoinLockRenewalUrgent: Story = {
+  beforeEach: () => useBitcoinRenewalScenario(true, true),
+  play: BitcoinLockRenewal.play,
+};
+
+function useBitcoinRenewalReviewScenario(withoutLiquid = false) {
+  useBitcoinRenewalScenario(withoutLiquid);
+  const renewal = new BitcoinLockRenew(getBitcoinFissions(), getTransactionTracker());
+  getWalletKeys().getBitcoinSigner = fn(
+    async () => new BitcoinSigner(HDKey.fromMasterSeed(new Uint8Array(32).fill(1)), BitcoinNetwork.Regtest),
+  );
+  getAccountSecurity().authenticate = fn(async () => undefined);
+  renewal.getPending = fn(() => undefined);
+  renewal.submit = fn(async (_input, prepared) =>
+    createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.BitcoinRequestRenewal,
+      metadata: prepared!.metadata,
+      status: TransactionStatus.Finalized,
+    }),
+  );
+  const actionDueAt = bitcoinExpiryNotices[0].actionDueAt;
+  renewal.prepare = fn<BitcoinLockRenew['prepare']>(async ({ lockId }) => {
+    const lock = (await BitcoinLock.get(await getMainchainClient(false), lockId))!;
+    return {
+      lock,
+      quote: {
+        currentVaultClaimHeight: lock.vaultClaimHeight,
+        vaultClaimHeight: lock.vaultClaimHeight + 52_560,
+        openClaimHeight: lock.vaultClaimHeight + 54_000,
+        psbt: new Transaction(),
+        bitcoinNetworkFee: 2_000n,
+        microgonsAtTargetPerBtc: lock.microgonsAtTargetPerBtc,
+        redemptionAmount: lock.fissionedSatoshis > 0n ? 1_500_000n : 0n,
+      },
+      txFeePlusTip: 20_000n,
+      canAfford: true,
+      expiresAt: Date.now() + 60_000,
+      renewalTermBlocks: 52_560,
+      currentExpirationAt: actionDueAt + 10 * 24 * 60 * 60_000,
+      actionDueAt,
+      newActionDueAt: actionDueAt + 365 * 24 * 60 * 60_000,
+    } as Awaited<ReturnType<BitcoinLockRenew['prepare']>>;
+  });
+  Object.assign(getBitcoinTransactionOperations(), { bitcoinLockRenew: renewal });
+}
+
+async function openBitcoinRenewalReview() {
+  const body = within(document.body);
+  await userEvent.click(await body.findByRole('button', { name: /in Bitcoin at risk/ }));
+}
+
+export const BitcoinRenewalReview: Story = {
+  beforeEach: () => useBitcoinRenewalReviewScenario(),
+  play: async () => {
+    await openBitcoinRenewalReview();
+    await within(document.body).findByText('Cost of Renewal');
+    isInteractive.value = false;
+  },
+};
+
+export const BitcoinRenewalReviewWithoutLiquid: Story = {
+  beforeEach: () => useBitcoinRenewalReviewScenario(true),
+  play: BitcoinRenewalReview.play,
+};
+
+export const BitcoinRenewalReviewLoading: Story = {
+  beforeEach: () => {
+    useBitcoinRenewalReviewScenario();
+    spyOn(getBitcoinTransactionOperations().bitcoinLockRenew, 'prepare').mockImplementation(
+      () => new Promise(() => undefined),
+    );
+  },
+  play: async () => {
+    await openBitcoinRenewalReview();
+    await within(document.body).findByText('Loading renewal fees...');
+    isInteractive.value = false;
+  },
+};
+
+export const BitcoinRenewalReviewUnavailable: Story = {
+  beforeEach: () => {
+    useBitcoinRenewalReviewScenario();
+    spyOn(getBitcoinTransactionOperations().bitcoinLockRenew, 'prepare').mockRejectedValue(
+      new Error('Unable to reach the network. Try again.'),
+    );
+  },
+  play: async () => {
+    await openBitcoinRenewalReview();
+    await within(document.body).findByText('Unable to load renewal terms');
+    isInteractive.value = false;
+  },
+};
+
+export const BitcoinRenewalInProgress: Story = {
+  beforeEach: () => {
+    useBitcoinRenewalReviewScenario(true);
+    setPendingBitcoinRenewal(getBitcoinLocks(), bitcoinExpiryNotices[0].lock);
+    bitcoinRenewals = getBitcoinRenewals(getBitcoinLocks(), getTransactionTracker());
+    bitcoinExpiryNotices = [];
+  },
+  play: BitcoinLockRenewal.play,
+};
+
+export const BitcoinRenewalProgressDetails: Story = {
+  beforeEach: BitcoinRenewalInProgress.beforeEach,
+  play: async () => {
+    const body = within(document.body);
+    await userEvent.click(await body.findByRole('button', { name: 'Show Bitcoin details' }));
+    await userEvent.click(await body.findByTestId('WalletViewMain.bitcoinRenewal'));
+    await body.findByText('Waiting for cosigner');
+    isInteractive.value = false;
   },
 };
 

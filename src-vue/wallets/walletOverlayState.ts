@@ -2,6 +2,13 @@ import type { MoveToken } from '@argonprotocol/apps-core';
 import type { WalletForArgon } from '../lib/WalletForArgon.ts';
 import type { WalletForBitcoin } from '../lib/WalletForBitcoin.ts';
 import type { WalletForEthereum } from '../lib/WalletForEthereum.ts';
+import type { IBitcoinLockRecord } from '../interfaces/IBitcoinLockRecord.ts';
+import type { ITransferProgressView } from './components/crosschainTransferView.ts';
+
+export interface IBitcoinRenewalProgress {
+  lock: IBitcoinLockRecord;
+  progress: ITransferProgressView;
+}
 
 export const WALLET_MOVE_LABEL = 'MOVE';
 
@@ -14,10 +21,13 @@ export type IWalletView =
   | 'receive'
   | 'privateKey'
   | 'unattachedBitcoinList'
+  | { type: 'main'; bitcoinRenewalLockUuid: string }
+  | { type: 'bitcoinRenewal'; lockUuid: string }
   | { type: 'send'; moveToken?: MoveToken }
   | { type: 'unattachedBitcoin'; recordId: number };
 export type IWalletOverlayCenterView =
-  | { type: 'main' }
+  | { type: 'main'; bitcoinRenewalLockUuid?: string }
+  | { type: 'bitcoinRenewal'; lockUuid: string }
   | { type: 'send'; moveToken?: MoveToken }
   | { type: 'receive' }
   | { type: 'privateKey' }
@@ -73,11 +83,6 @@ export function showAddWalletInOverlay(state: IWalletOverlayState, initialStep: 
     activeConnector: undefined,
     showBack: false,
   };
-}
-
-export function closeWalletView(state: IWalletOverlayState): IWalletOverlayState | undefined {
-  if (state.centerView.type === 'main') return;
-  return showWalletView(state, 'main', state.activeConnector);
 }
 
 export function showWalletView(

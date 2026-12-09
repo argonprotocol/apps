@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computed, reactive } from 'vue';
 import { BitcoinLock, createRuntimeExtrinsicError } from '@argonprotocol/apps-core';
-import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { getOfflineRegistry, hexToU8a } from '@argonprotocol/mainchain';
 import { BitcoinNetwork, HDKey } from '@argonprotocol/bitcoin';
 import { BitcoinSigner } from '../lib/BitcoinSigner.ts';
 import { type ArgonClient, BlockWatch, Currency as CurrencyBase } from '@argonprotocol/apps-core';
@@ -534,7 +534,19 @@ describe('BitcoinLocks Argon cosign gating', () => {
     const store = new BitcoinLocks(
       Promise.resolve(db),
       walletKeys as WalletKeys,
-      { bestBlockHeader: { blockNumber: 100 } } as BlockWatch,
+      {
+        bestBlockHeader: { blockNumber: 100 },
+        getFinalizedApi: async () => ({
+          query: {
+            bitcoinLocks: {
+              orphanedUtxosByAccount: async () => ({
+                lockId: lock.lockId,
+                cosignRequest: { toScriptPubkey: hexToU8a('0x0014abcd'), bitcoinNetworkFee: 10n },
+              }),
+            },
+          },
+        }),
+      } as unknown as BlockWatch,
       {} as CurrencyBase,
       {} as TransactionTracker,
     );
@@ -586,7 +598,10 @@ describe('BitcoinLocks Argon cosign gating', () => {
 
     const signature = new Uint8Array([7, 8, 9]);
     const createVaultSignatureForMyOrphanedUtxoRelease = vi.fn().mockResolvedValue(signature);
-    store.myVault = { createVaultSignatureForMyOrphanedUtxoRelease } as unknown as typeof store.myVault;
+    store.myVault = {
+      vaultId: lock.vaultId,
+      createVaultSignatureForMyOrphanedUtxoRelease,
+    } as unknown as typeof store.myVault;
     walletKeys.canSign = true;
 
     await store.releases.syncOrphanVaultCosign(lock, release);

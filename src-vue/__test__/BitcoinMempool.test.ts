@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setFetchImplementation } from '@argonprotocol/apps-core';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
+import { BitcoinNetwork } from '@argonprotocol/bitcoin';
 import BitcoinMempool from '../lib/BitcoinMempool.ts';
 
 afterEach(() => {
@@ -13,6 +14,43 @@ afterEach(() => {
 });
 
 describe('BitcoinMempool', () => {
+  it('uses fixed Regtest fees without an estimator while preserving provider fees and failures on Bitcoin', async () => {
+    let requests = 0;
+    let status = 404;
+    const server = createServer((_request, response) => {
+      requests += 1;
+      response.statusCode = status;
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ fastestFee: 11, halfHourFee: 7, hourFee: 2 }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const mempool = new BitcoinMempool(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      expect(await mempool.getFeeRates(BitcoinNetwork.Regtest)).toEqual({
+        fast: { feeRate: 10n, estimatedMinutes: 10 },
+        medium: { feeRate: 5n, estimatedMinutes: 30 },
+        slow: { feeRate: 3n, estimatedMinutes: 60 },
+      });
+      expect(requests).toBe(0);
+
+      status = 200;
+      expect(await mempool.getFeeRates(BitcoinNetwork.Bitcoin)).toEqual({
+        fast: { feeRate: 11n, estimatedMinutes: 10 },
+        medium: { feeRate: 7n, estimatedMinutes: 30 },
+        slow: { feeRate: 2n, estimatedMinutes: 60 },
+      });
+      status = 503;
+      await expect(mempool.getFeeRates(BitcoinNetwork.Bitcoin)).rejects.toThrow('503');
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
+    }
+  });
+
   it('recovers when the native HTTP response body ignores cancellation', async () => {
     vi.useFakeTimers();
     const blockHash = '12'.repeat(32);

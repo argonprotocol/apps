@@ -5,20 +5,22 @@
     @mousedown="emit('dragStart', $event)"
   >
     <span class="flex grow flex-row items-center">
-      <span
+      <button
         v-if="props.showHome"
+        type="button"
+        aria-label="Back"
         NotDraggable
         class="group hover:bg-argon-100/20 flex h-8 cursor-pointer flex-row items-center rounded-md py-1 pr-2 pl-1"
         @click="back"
       >
         <BackIcon class="relative -top-0.25 w-4 cursor-pointer opacity-50 group-hover:opacity-100" />
-      </span>
+      </button>
       <span class="min-w-0 grow text-left text-xl font-bold text-slate-800/70">
         <slot name="name">{{ props.name }}</slot>
       </span>
     </span>
-    <slot v-if="$slots.actions" name="actions" />
-    <template v-else>
+    <slot v-if="!hideControls && $slots.actions" name="actions" />
+    <template v-else-if="!hideControls">
       <ButtonCopy :address="defaultArgonWallet.address" />
       <WalletMenu
         :wallet="defaultArgonWallet"
@@ -31,7 +33,7 @@
         @mousedown.stop
       />
     </template>
-    <ButtonClose @close="emit('close')" />
+    <ButtonClose v-if="!hideControls" @close="emit('close')" />
   </h2>
 </template>
 
@@ -49,6 +51,7 @@ const props = defineProps<{
   isDragging: boolean;
   showHome?: boolean;
   backView?: IWalletView;
+  hideControls?: boolean;
 }>();
 
 const emit = defineEmits<{

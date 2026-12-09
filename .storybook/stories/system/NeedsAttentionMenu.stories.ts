@@ -116,7 +116,7 @@ const meta = {
     </div>`,
   }),
   play: async ({ canvas, canvasElement, userEvent }) => {
-    await userEvent.click(await canvas.findByRole('button', { name: /^Needs attention/ }));
+    await userEvent.click(await canvas.findByRole('button', { name: /^Notifications/ }));
     canvasElement.querySelector('.TopBar')!.setAttribute('inert', '');
   },
 } satisfies Meta<typeof TopBar>;

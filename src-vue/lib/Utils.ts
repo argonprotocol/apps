@@ -1,4 +1,4 @@
-import { bigIntMin, getPercent, JsonExt, percentOf } from '@argonprotocol/apps-core';
+import { bigIntMin, getPercent, JsonExt, percentOf, type IBlockHeaderInfo } from '@argonprotocol/apps-core';
 import { INSTANCE_NAME, IS_TEST, NETWORK_NAME } from './Env.ts';
 import { appConfigDir, join } from '@tauri-apps/api/path';
 import { hexToU8a, u8aToHex } from '@argonprotocol/mainchain';
@@ -7,6 +7,12 @@ import { sepolia } from 'viem/chains';
 
 export { getPercent, percentOf };
 export { convertFromSqliteFields } from '@argonprotocol/apps-core';
+
+export type BlockPosition = Pick<IBlockHeaderInfo, 'blockNumber'> & { extrinsicIndex?: number };
+
+export function compareBlockPosition(left: BlockPosition, right: BlockPosition): number {
+  return left.blockNumber - right.blockNumber || (left.extrinsicIndex ?? -1) - (right.extrinsicIndex ?? -1);
+}
 
 export function assignIfUnset<T extends object, K extends keyof T>(
   target: T,

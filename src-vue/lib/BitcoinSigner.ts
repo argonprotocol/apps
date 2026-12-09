@@ -13,9 +13,13 @@ export class BitcoinSigner {
     Object.freeze(this);
   }
 
-  public vaultCosignPsbt(lock: ICosignScriptLock, psbt: Transaction): Transaction {
+  public vaultCosignPsbt(lock: ICosignScriptLock, psbt: Transaction, finalize = false): Transaction {
     const script = new CosignScript(lock, this.network);
-    return script.vaultCosignPsbt(psbt, lock, this.#key);
+    return script.vaultCosignPsbt(psbt, lock, this.#key, finalize);
+  }
+
+  public signPsbt(psbt: Transaction): void {
+    psbt.sign(this.#key.privateKey!);
   }
 
   public cosignAndGenerateTx(

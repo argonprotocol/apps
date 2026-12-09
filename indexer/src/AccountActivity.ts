@@ -56,6 +56,7 @@ type IAccountActivityResult = {
   stabilizerPoolPositions: PoolPosition[];
   bitcoinLocks: { utxoId: number; mask: number }[];
   bitcoinLockOwners: { utxoId: number; address: string }[];
+  bitcoinLockSuccessors?: { lockId: number; successorLockId: number }[];
   mintingAuthorities: { destinationSigningKey: string; mask: number }[];
   mintingAuthorityOwners: { destinationSigningKey: string; address: string }[];
 };
@@ -73,6 +74,7 @@ export class AccountActivityDecoder {
     const unresolvedPoolPositions = new Map<string, PoolPosition>();
     const bitcoinLockMasks = new Map<number, number>();
     const bitcoinLockOwners: { utxoId: number; address: string }[] = [];
+    const bitcoinLockSuccessors: NonNullable<IAccountActivityResult['bitcoinLockSuccessors']> = [];
     const mintingAuthorityMasks = new Map<string, number>();
     const mintingAuthorityOwners: { destinationSigningKey: string; address: string }[] = [];
 
@@ -156,6 +158,10 @@ export class AccountActivityDecoder {
           const destinationSigningKey = decoded.mintingAuthoritySigningKeys[0];
           if (address && destinationSigningKey) mintingAuthorityOwners.push({ destinationSigningKey, address });
         }
+        if (event.section === 'bitcoinLocks' && event.method === 'BitcoinLockRolloverRequested') {
+          const [lockId, successorLockId] = decoded.bitcoinLockIds;
+          bitcoinLockSuccessors.push({ lockId, successorLockId });
+        }
       }
     }
 
@@ -167,6 +173,7 @@ export class AccountActivityDecoder {
       stabilizerPoolPositions: [...unresolvedPoolPositions.values()],
       bitcoinLocks: [...bitcoinLockMasks].map(([utxoId, mask]) => ({ utxoId, mask })),
       bitcoinLockOwners,
+      ...(bitcoinLockSuccessors.length ? { bitcoinLockSuccessors } : {}),
       mintingAuthorities: [...mintingAuthorityMasks].map(([destinationSigningKey, mask]) => ({
         destinationSigningKey,
         mask,
@@ -412,6 +419,7 @@ const miningBidEvents = new Set([
   'SlotBidderReplaced',
 ]);
 const ignoredBitcoinLockEvents = new Set([
+  'BitcoinLockRolloverSettlementError',
   'CosignOverdueError',
   'LockExpirationError',
   'OrphanedUtxoCleanupScheduleOverflow',
@@ -652,9 +660,15 @@ function collectEventBitcoinLockIds(event: HistoricalEvent): number[] {
   const { data } = event;
   const lockId = 'lockId' in data ? data.lockId : undefined;
   const utxoId = 'utxoId' in data ? data.utxoId : undefined;
-  const id = lockId ?? utxoId;
-  if (id === null || id === undefined) return [];
-  const value = Number(id);
-  if (Number.isSafeInteger(value)) return [value];
-  throw new AccountActivityCoverageError(`${event.section}.${event.method} contains unsafe Bitcoin lock id ${id}`);
+  const successorLockId = 'successorLockId' in data ? data.successorLockId : undefined;
+  const lockIds: number[] = [];
+  for (const id of [lockId ?? utxoId, successorLockId]) {
+    if (id === null || id === undefined) continue;
+    const value = Number(id);
+    if (!Number.isSafeInteger(value)) {
+      throw new AccountActivityCoverageError(`${event.section}.${event.method} contains unsafe Bitcoin lock id ${id}`);
+    }
+    lockIds.push(value);
+  }
+  return lockIds;
 }

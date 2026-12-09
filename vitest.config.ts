@@ -90,6 +90,11 @@ export default defineConfig({
       },
       {
         plugins: [vue({ template: { transformAssetUrls: { includeAbsolute: false } } })],
+        resolve: {
+          alias: {
+            'vitest-environment-vue-client': path.join(dirname, 'src-vue/__test__/helpers/vueClientEnvironment.ts'),
+          },
+        },
         test: {
           name: 'src-vue',
           testTimeout: 30_000,

@@ -1,3 +1,4 @@
+import { DEFAULT_BITCOIN_FEE_RATES } from '../BitcoinMempool.ts';
 import { BitcoinLock, type ArgonClient, type TxSigner } from '@argonprotocol/apps-core';
 import { addressBytesHex } from '@argonprotocol/bitcoin';
 import { hexToU8a } from '@argonprotocol/mainchain';
@@ -94,7 +95,7 @@ export class BitcoinOrphanRelease extends TransactionOperation<
       providedNetworkFee ??
       this.bitcoinLocks
         .createCosignScript({ lock, fundedSatoshis: record.satoshis })
-        .calculateFee(feeRatePerSatVb ?? 5n, 1, destinationScript, false);
+        .calculateFee(feeRatePerSatVb ?? DEFAULT_BITCOIN_FEE_RATES.medium.feeRate, 1, destinationScript, false);
     if (
       activeRelease &&
       (activeRelease.toScriptPubkey !== destinationScript || activeRelease.bitcoinNetworkFee !== bitcoinNetworkFee)

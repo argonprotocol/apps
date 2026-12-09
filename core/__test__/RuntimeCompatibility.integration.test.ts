@@ -1,19 +1,21 @@
 import { TreasuryPositions, totalCollectArgons } from '@argonprotocol/apps-core';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import BigNumber from 'bignumber.js';
-import { Keyring, toFixedNumber } from '@argonprotocol/mainchain';
+import { Keyring, toFixedNumber, u8aToHex, hexToU8a } from '@argonprotocol/mainchain';
+import { sha256AsU8a } from '@polkadot/util-crypto';
 import {
   BitcoinNetwork,
   getChildXpriv,
   getXpubBytes,
   getXpubFromXpriv,
   p2wshScriptHexToAddress,
+  CosignScript,
 } from '@argonprotocol/bitcoin';
 import { runtimeClient } from '@argonprotocol/runtime-client';
 import { integrationNetwork } from './integration.setup.ts';
 import { expectedRuntimeSpec, integrationAccountUri } from './integrationNetwork.ts';
 import { getTestMainchainClient, submitAndFinalize } from './helpers/mainchain.ts';
-import { createBitcoinAddress, generateBlocks, sendBitcoinToAddress } from './helpers/bitcoinCli.ts';
+import { createBitcoinAddress, generateBlocks, sendBitcoinToAddress, runBtcCli } from './helpers/bitcoinCli.ts';
 import { waitFor } from './helpers/waitFor.ts';
 import { BitcoinLock, SATS_PER_BTC } from '../src/BitcoinLock.ts';
 import { BitcoinFission } from '../src/BitcoinFission.ts';
@@ -22,17 +24,27 @@ import { Vault } from '../src/Vault.ts';
 import { TreasuryBonds } from '../src/TreasuryBonds.ts';
 import { TreasuryRewards } from '../src/TreasuryRewards.ts';
 import type { ArgonClient } from '../src/MainchainClients.ts';
+import { MainchainWsProvider } from '../src/MainchainRpcProvider.ts';
 
 describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-network'] }, () => {
   let client: ArgonClient;
+  let provider: MainchainWsProvider;
   beforeAll(async () => {
-    client = await getTestMainchainClient(integrationNetwork.archiveUrl);
+    provider = new MainchainWsProvider(integrationNetwork.archiveUrl);
+    client = await getTestMainchainClient(integrationNetwork.archiveUrl, { provider });
   });
   afterAll(async () => await client?.disconnect());
 
   it('preserves vault funding and funded Lock/Fission outcomes with the next client', async () => {
     const spec = client.runtimeVersion.specVersion.toNumber();
     expect(spec).toBe(expectedRuntimeSpec);
+    const lockConfig = await BitcoinLock.getConfig(client);
+    expect(lockConfig).toMatchObject({
+      ticksPerFrame: 10,
+      tickDurationMillis: 2_000,
+      lockReleaseCosignDeadlineFrames: 10,
+    });
+
     const signer = new Keyring({ type: 'sr25519' }).addFromUri(
       integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'funded'),
     );
@@ -258,12 +270,152 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
       expect(afterCollection?.[0].collected.bitcoinEarnings).toBeGreaterThan(0n);
     }
 
+    let releaseLock = lock;
+    if ('lockRolloverRequestsById' in client.query.bitcoinLocks) {
+      const renewalRate = await publishBitcoinPrice(client, 120_000);
+      const quoteSnapshot = runtimeClient(await client.at(await client.rpc.chain.getFinalizedHead()));
+      const predecessor = (await BitcoinLock.get(quoteSnapshot, lock.lockId))!;
+      const beforeRenewal = (await BitcoinFission.get(quoteSnapshot, signer.address, fissionId))!;
+      const bitcoinHeight = (await quoteSnapshot.query.bitcoinUtxos.confirmedBitcoinBlockTip())!.blockHeight;
+      const priceIndex = await Currency.fetchPriceIndex(quoteSnapshot);
+      const quote = BitcoinLock.quoteRollover({
+        lock: predecessor,
+        lockFissions: [beforeRenewal],
+        currentBitcoinHeight: bitcoinHeight,
+        consts: quoteSnapshot.consts,
+        minimumSatoshis: await quoteSnapshot.query.bitcoinLocks.minimumSatoshis(),
+        network: BitcoinNetwork.Regtest,
+        feeRatePerSatVb: 5n,
+        priceIndex,
+        microgonsAtTargetPerBtc: renewalRate,
+      });
+      const { psbt: ownerPsbt, bitcoinNetworkFee, vaultClaimHeight } = quote;
+      expect(quote.currentVaultClaimHeight).toBe(predecessor.vaultClaimHeight);
+      expect(vaultClaimHeight).toBeGreaterThan(predecessor.vaultClaimHeight);
+      expect(bitcoinNetworkFee).toBeGreaterThan(0n);
+      for (let index = 0; index < ownerPsbt.inputsLength; index += 1) {
+        expect(ownerPsbt.getInput(index).partialSig).toBeUndefined();
+        expect(ownerPsbt.getInput(index).sequence).toBe(0xfffffffd);
+      }
+      ownerPsbt.sign(ownerKey.privateKey!);
+      const expectedTransactionId = u8aToHex(sha256AsU8a(sha256AsU8a(ownerPsbt.unsignedTx)));
+      const ownerSignatures = predecessor.fundingUtxos.map(
+        (_utxo, index) => ownerPsbt.getInput(index).partialSig![0][1],
+      );
+      const expectedRepayment = quote.redemptionAmount;
+      expect(expectedRepayment).toBeGreaterThan(0n);
+      const requested = await submitAndFinalize(
+        client,
+        client.tx.bitcoinLocks.requestRollover(
+          predecessor.lockId,
+          vaultClaimHeight,
+          bitcoinNetworkFee,
+          renewalRate,
+          quote.redemptionAmount,
+          ownerSignatures.map(signature => u8aToHex(signature)),
+        ),
+        signer,
+      );
+      if (requested.extrinsicError) throw requested.extrinsicError;
+      const requestSnapshot = runtimeClient(await client.at(requested.blockHash!));
+      const pending = (await BitcoinLock.getRollovers({ client: requestSnapshot, vaultId })).find(
+        entry => entry.lock.lockId === predecessor.lockId,
+      )!;
+      expect(pending.successor.vaultClaimHeight).toBe(quote.vaultClaimHeight);
+      expect(pending.successor.openClaimHeight).toBe(quote.openClaimHeight);
+      expect(pending.successor.p2wshScriptHashHex).toBe(u8aToHex(ownerPsbt.getOutput(0).script));
+      expect(pending.request.expectedTransactionId).toBe(expectedTransactionId);
+      expect(pending.request).toMatchObject({ redemptionAmount: expectedRepayment });
+      expect(pending.acceptance).toBeNull();
+      const repayment = requested.events.find(
+        event => event.section === 'bitcoinFissions' && event.method === 'FissionRepaid',
+      );
+      expect(repayment?.data).toMatchObject({
+        fissionId,
+        satoshis: bitcoinNetworkFee,
+        redemptionAmount: expectedRepayment,
+      });
+      const afterRequest = (await BitcoinFission.get(requestSnapshot, signer.address, fissionId))!;
+      expect(afterRequest.satoshis).toBe(beforeRenewal.satoshis - bitcoinNetworkFee);
+      expect(afterRequest.liquidityPromised).toBeLessThan(beforeRenewal.liquidityPromised);
+
+      await publishBitcoinPrice(client, 144_000);
+      const accepted = await submitAndFinalize(
+        client,
+        BitcoinLock.createRolloverCosignTx({ client, lockId: predecessor.lockId, expectedTransactionId }),
+        signer,
+      );
+      if (accepted.extrinsicError) throw accepted.extrinsicError;
+      expect(
+        accepted.events.filter(event => event.section === 'bitcoinFissions' && event.method === 'FissionRepaid'),
+      ).toEqual([]);
+      const acceptanceSnapshot = runtimeClient(await client.at(accepted.blockHash!));
+      const afterAcceptance = (await BitcoinFission.get(acceptanceSnapshot, signer.address, fissionId))!;
+      expect(afterAcceptance.satoshis).toBe(afterRequest.satoshis);
+      expect(afterAcceptance.liquidityPromised).toBe(afterRequest.liquidityPromised);
+      const acceptedRollover = (
+        await BitcoinLock.getRollovers({ client: acceptanceSnapshot, vaultId, lockIds: [predecessor.lockId] })
+      )[0];
+      expect(acceptedRollover.acceptance?.request.expectedTransactionId).toBe(expectedTransactionId);
+      expect(acceptedRollover.acceptance).toMatchObject({
+        request: { redemptionAmount: expectedRepayment },
+        repaidBitcoinNetworkFee: bitcoinNetworkFee,
+      });
+      const renewalPsbt = BitcoinLock.createRolloverPsbt({
+        ...acceptedRollover,
+        request: acceptedRollover.acceptance!.request,
+        network: BitcoinNetwork.Regtest,
+      });
+      for (let index = 0; index < renewalPsbt.inputsLength; index += 1)
+        renewalPsbt.updateInput(index, { partialSig: [[hexToU8a(predecessor.ownerPubkey), ownerSignatures[index]]] });
+      const renewalTransaction = new CosignScript(predecessor, BitcoinNetwork.Regtest).vaultCosignPsbt(
+        renewalPsbt,
+        predecessor,
+        vaultKey,
+        true,
+      );
+      expect(`0x${renewalTransaction.hash}`).toBe(expectedTransactionId);
+      expect(
+        runBtcCli(['sendrawtransaction', u8aToHex(renewalTransaction.toBytes(true, true), undefined, false)]).trim(),
+      ).toBe(renewalTransaction.id);
+      generateBlocks(8, createBitcoinAddress());
+      const renewed = await waitFor(120_000, 'renewed Bitcoin lock settlement', async () => {
+        const snapshot = runtimeClient(await client.at(await client.rpc.chain.getFinalizedHead()));
+        const current = await BitcoinLock.get(snapshot, pending.successor.lockId);
+        if (current?.fundedSatoshis === satoshis - bitcoinNetworkFee) return current;
+      });
+      expect(BitcoinLock.isRolloverFunding(u8aToHex(ownerPsbt.unsignedTx), renewed.fundingUtxos)).toBe(true);
+      releaseLock = renewed;
+    } else {
+      const snapshot = runtimeClient(await client.at(await client.rpc.chain.getFinalizedHead()));
+      const before = provider.rpcStats.snapshot();
+      expect(await BitcoinLock.getRollovers({ client: snapshot, vaultId: 0 })).toEqual([]);
+      const after = provider.rpcStats.snapshot();
+      expect(after.total.requests).toBe(before.total.requests);
+      expect(() =>
+        BitcoinLock.createRolloverCosignTx({ client, lockId: 0, expectedTransactionId: `0x${'00'.repeat(32)}` }),
+      ).toThrow('upgraded');
+      expect(() =>
+        BitcoinLock.createRolloverRequestTx({
+          client,
+          lockId: 0,
+          quote: {
+            vaultClaimHeight: 1,
+            bitcoinNetworkFee: 1n,
+            microgonsAtTargetPerBtc: 1n,
+            redemptionAmount: 0n,
+          },
+          ownerSignatures: [],
+        }),
+      ).toThrow('upgraded');
+    }
+
     expect((await Vault.getPendingCosigns(client, vaultId)).lockIds).toEqual([]);
     const release = await submitAndFinalize(
       client,
       BitcoinLock.createReleaseTx({
         client,
-        lockId: lock.lockId,
+        lockId: releaseLock.lockId,
         toScriptPubkey: `0x0014${'11'.repeat(20)}`,
         destinationSatoshis: satoshis / 4n,
         bitcoinNetworkFee: 100n,
@@ -273,10 +425,10 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
     if (release.extrinsicError) throw release.extrinsicError;
     const releaseSnapshot = runtimeClient(await client.at(release.blockHash!));
     expect(await Vault.getPendingCosigns(releaseSnapshot, vaultId)).toEqual({
-      lockIds: [lock.lockId],
+      lockIds: [releaseLock.lockId],
       orphanCounts: new Map(),
     });
-  }, 300_000);
+  }, 600_000);
 });
 
 async function publishBitcoinPrice(client: ArgonClient, btcUsdPrice: number): Promise<bigint> {

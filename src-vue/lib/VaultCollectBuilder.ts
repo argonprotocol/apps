@@ -12,18 +12,20 @@ import {
 import { u8aToHex, type SubmittableExtrinsic } from '@argonprotocol/mainchain';
 import type { IMintingAuthorityAuthorizeMetadata } from './MintingAuthorities.ts';
 import type { MyVault } from './MyVault.ts';
+import type { IBitcoinLockRolloverTransaction } from '../interfaces/IBitcoinLocks.ts';
 import { TxAttemptState } from './TransactionTracker.ts';
 import type { BitcoinCooperativeReleases } from './BitcoinCooperativeReleases.ts';
 
 // Read-only display projection over the current chain and mailbox requests.
 export interface IVaultBitcoinSigningRequest {
-  kind: 'Lock' | 'Orphan' | 'Mailbox';
+  kind: 'Lock' | 'Orphan' | 'Mailbox' | 'Rollover';
   lockId: number;
   ownerAccount: string;
   releaseRequest: IReleaseRequest;
   utxos: IBitcoinLockFundingUtxo[];
   mailbox?: BitcoinCooperativeReleases['data']['requests'][number];
   securitizationReleased?: bigint;
+  verificationError?: string;
 }
 
 export type ICollectOrphanCosignMetadata = {
@@ -42,6 +44,7 @@ export type IVaultCollectMetadata = {
   councilApprovalCount?: number;
   expectedCollectRevenue: bigint;
   cosignedReleases: { lockId: number; releaseNumber: number }[];
+  cosignedRollovers?: IBitcoinLockRolloverTransaction[];
   cosignedOrphanUtxos?: ICollectOrphanCosignMetadata[];
   moveTo: MoveTo;
 };
@@ -130,9 +133,22 @@ export class VaultCollectBuilder {
           { utxoRef: { txid: request.utxoRef.txid, vout: request.utxoRef.outputIndex }, satoshis: request.satoshis },
         ],
         mailbox: record,
+        verificationError: record.verificationError,
       } satisfies IVaultBitcoinSigningRequest;
     });
-    return [...releases, ...orphans, ...mailbox];
+    const rollovers = this.myVault.data.pendingRollovers.map(({ lock, successor, request }) => ({
+      kind: 'Rollover' as const,
+      lockId: lock.lockId,
+      ownerAccount: lock.ownerAccount,
+      releaseRequest: {
+        bitcoinNetworkFee: request.bitcoinNetworkFee,
+        destinationSatoshis: lock.fundedSatoshis - request.bitcoinNetworkFee,
+        changeSatoshis: 0n,
+        toScriptPubkey: successor.p2wshScriptHashHex,
+      },
+      utxos: lock.fundingUtxos,
+    }));
+    return [...releases, ...rollovers, ...orphans, ...mailbox];
   }
 
   public getNotice(): IVaultCollectNotice | null {
@@ -150,7 +166,9 @@ export class VaultCollectBuilder {
     const returnSignatureCount = myVault.bitcoinLocks.cooperativeReleases.data.requests.filter(
       record => !record.verificationError,
     ).length;
-    const chainSignatureCount = manualPendingCosignEntries.length + myVault.data.pendingOrphanCosignCount;
+    const rolloverSignatureCount = myVault.data.pendingRollovers.length;
+    const chainSignatureCount =
+      manualPendingCosignEntries.length + myVault.data.pendingOrphanCosignCount + rolloverSignatureCount;
     const signatureCount = chainSignatureCount + returnSignatureCount;
     const councilApprovalCount = myVault.globalCouncil.data.pendingApprovals.length;
 
@@ -227,7 +245,7 @@ export class VaultCollectBuilder {
 
     const { client, finalizedClient, moveTo } = args;
     const vaultId = myVault.createdVault.vaultId;
-    const { bitcoinTxs, cosignedReleases, cosignedOrphanUtxos, pendingOrphanCosignCount } =
+    const { bitcoinTxs, cosignedReleases, cosignedRollovers, cosignedOrphanUtxos, pendingOrphanCosignCount } =
       await buildCollectBitcoinTxs({
         myVault,
         client,
@@ -251,6 +269,7 @@ export class VaultCollectBuilder {
       cosignedReleases,
       cosignedOrphanUtxos,
       moveTo,
+      ...(cosignedRollovers.length ? { cosignedRollovers } : {}),
     } satisfies IVaultCollectMetadata;
 
     if (hasCollectWork) {
@@ -307,9 +326,13 @@ function getPendingCollectProcessing(metadata?: IVaultCollectMetadata | null) {
 }
 
 function getStoredCosignCount(
-  metadata?: Pick<IVaultCollectMetadata, 'cosignedReleases' | 'cosignedOrphanUtxos'> | null,
+  metadata?: Pick<IVaultCollectMetadata, 'cosignedReleases' | 'cosignedOrphanUtxos' | 'cosignedRollovers'> | null,
 ): number {
-  return (metadata?.cosignedReleases.length ?? 0) + (metadata?.cosignedOrphanUtxos?.length ?? 0);
+  return (
+    (metadata?.cosignedReleases.length ?? 0) +
+    (metadata?.cosignedOrphanUtxos?.length ?? 0) +
+    (metadata?.cosignedRollovers?.length ?? 0)
+  );
 }
 
 async function buildCollectBitcoinTxs(args: {
@@ -322,6 +345,33 @@ async function buildCollectBitcoinTxs(args: {
   const { lockIds, orphanCounts } = await Vault.getPendingCosigns(finalizedClient, vaultId);
   const bitcoinTxs: SubmittableExtrinsic[] = [];
   const cosignedReleases: { lockId: number; releaseNumber: number }[] = [];
+  const cosignedRollovers: NonNullable<IVaultCollectMetadata['cosignedRollovers']> = [];
+  for (const { lock, successor, request, acceptance, settlement } of await BitcoinLock.getRollovers({
+    client: finalizedClient,
+    vaultId,
+  })) {
+    if (settlement) continue;
+    if (request.expectedTransactionId === acceptance?.request.expectedTransactionId) continue;
+    const psbt = BitcoinLock.createRolloverPsbt({
+      lock,
+      successor,
+      request,
+      network: await myVault.getBitcoinNetwork(),
+    });
+    bitcoinTxs.push(
+      BitcoinLock.createRolloverCosignTx({
+        client,
+        lockId: lock.lockId,
+        expectedTransactionId: request.expectedTransactionId,
+      }),
+    );
+    cosignedRollovers.push({
+      lockId: lock.lockId,
+      successorLockId: request.successorLockId,
+      expectedTransactionId: request.expectedTransactionId,
+      unsignedBitcoinTransaction: u8aToHex(psbt.unsignedTx),
+    });
+  }
 
   for (const lockId of lockIds) {
     const pendingRelease = await finalizedClient.query.bitcoinLocks.lockReleaseRequestsById(lockId);
@@ -364,6 +414,7 @@ async function buildCollectBitcoinTxs(args: {
   return {
     bitcoinTxs,
     cosignedReleases,
+    cosignedRollovers,
     cosignedOrphanUtxos: orphanCosigns.map(x => x.metadata),
     pendingOrphanCosignCount: [...orphanCounts.values()].reduce((total, count) => total + count, 0),
   };

@@ -25,7 +25,7 @@
           </NavigationMenuList>
           <NavigationMenuIndicator
             :style="navigationMenuIndicatorZIndex"
-            class="pointer-events-none absolute top-full left-0 flex h-[10px] w-[var(--reka-navigation-menu-indicator-size)] translate-x-[var(--reka-navigation-menu-indicator-position)] items-end justify-center transition-[width,transform,opacity] duration-300 data-[state=hidden]:opacity-0 data-[state=visible]:opacity-100"
+            class="pointer-events-none absolute top-full left-0 flex h-[10px] w-[var(--reka-navigation-menu-indicator-size)] translate-x-[var(--reka-navigation-menu-indicator-position)] items-end justify-center transition-opacity duration-300 data-[state=hidden]:opacity-0 data-[state=visible]:opacity-100"
           >
             <div class="relative top-[-1px] h-0 w-0 border-x-[13px] border-b-[13px] border-x-transparent border-b-gray-900/20">
               <div class="absolute top-[2px] left-[-11px] h-0 w-0 border-x-[11px] border-b-[11px] border-x-transparent border-b-argon-menu-bg" />
@@ -71,7 +71,12 @@
           <ReturnMetricMenu />
         </div>
         <div class="pointer-events-auto">
-          <NeedsAttentionMenu :isOpen="navigationMenuValue === 'attention'" @close="closeNavigationMenu" />
+          <NeedsAttentionMenu
+            :isOpen="navigationMenuValue === 'attention'"
+            :bitcoinExpiryNotices="bitcoinExpiryNotices"
+            :bitcoinRenewals="bitcoinRenewals"
+            @close="closeNavigationMenu"
+            />
         </div>
         <div class="pointer-events-auto">
           <AccountMenu ref="accountMenuRef" />
@@ -79,7 +84,7 @@
       </NavigationMenuList>
       <NavigationMenuIndicator
         :style="navigationMenuIndicatorZIndex"
-        class="pointer-events-none absolute top-full left-0 flex h-[10px] w-[var(--reka-navigation-menu-indicator-size)] translate-x-[var(--reka-navigation-menu-indicator-position)] items-end justify-center transition-[width,transform,opacity] duration-300 data-[state=hidden]:opacity-0 data-[state=visible]:opacity-100"
+        class="pointer-events-none absolute top-full left-0 flex h-[10px] w-[var(--reka-navigation-menu-indicator-size)] translate-x-[var(--reka-navigation-menu-indicator-position)] items-end justify-center transition-opacity duration-300 data-[state=hidden]:opacity-0 data-[state=visible]:opacity-100"
       >
         <div class="relative top-[-1px] h-0 w-0 border-x-[13px] border-b-[13px] border-x-transparent border-b-gray-900/20">
           <div class="absolute top-[2px] left-[-11px] h-0 w-0 border-x-[11px] border-b-[11px] border-x-transparent border-b-argon-menu-bg" />
@@ -97,6 +102,8 @@
 
 <script setup lang="ts">
 import * as Vue from 'vue';
+import type { IBitcoinLockExpiryNotice } from '../lib/Alerts.ts';
+import type { IBitcoinRenewalProgress } from '../wallets/walletOverlayState.ts';
 import { TopTab } from '../interfaces/IConfig.ts';
 import { useCertificationController } from '../stores/certificationController.ts';
 import WindowControls from '../tauri-controls/WindowControls.vue';
@@ -120,6 +127,8 @@ import { appConfigDir } from '@tauri-apps/api/path';
 import { readDir } from '@tauri-apps/plugin-fs';
 import { INSTANCE_NAME, NETWORK_NAME } from '../lib/Env.ts';
 import { getWalletKeys } from '../stores/wallets.ts';
+
+defineProps<{ bitcoinExpiryNotices?: IBitcoinLockExpiryNotice[]; bitcoinRenewals?: IBitcoinRenewalProgress[] }>();
 
 const controller = useCertificationController();
 const startup = useStartupStore();

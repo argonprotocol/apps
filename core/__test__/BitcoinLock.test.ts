@@ -15,21 +15,28 @@ describe('BitcoinLock current runtime state', () => {
     expect(BitcoinLock.getBestRedemptionRValue(new BigNumber('0.95'), observedR)).toEqual(observedR);
   });
 
-  it.each([60_000, 2_000])(
-    'requires the entire hold and cosign window in protocol ticks (tick duration %s)',
-    tickDurationMillis => {
+  it.each([
+    { ticksPerFrame: 1_440, tickDurationMillis: 60_000, cutoffHeight: 4_240 },
+    { ticksPerFrame: 10, tickDurationMillis: 2_000, cutoffHeight: 9_960 },
+  ])(
+    'requires the entire hold and cosign window with $ticksPerFrame ticks per frame',
+    ({ ticksPerFrame, tickDurationMillis, cutoffHeight }) => {
       const config: IBitcoinLockConfig = {
-        argonTicksPerDay: 1_440,
         ticksPerBitcoinBlock: 10n,
+        ticksPerFrame,
         lockReleaseCosignDeadlineFrames: 10,
         securitizationHoldBlocks: 6,
         tickDurationMillis,
         bitcoinNetwork: { type: 'Bitcoin' },
       };
-      // The runtime requires strictly more than (30 + 10) protocol days, or 5,760 Bitcoin blocks.
+      // Mainnet needs 5,760 Bitcoin blocks; accelerated frames need 40. Equality is too late.
       const lock = { vaultClaimHeight: 10_000 };
-      expect(BitcoinLock.hasRepaymentWindow({ lock, currentBitcoinHeight: 4_239, holdFrames: 30, config })).toBe(true);
-      expect(BitcoinLock.hasRepaymentWindow({ lock, currentBitcoinHeight: 4_240, holdFrames: 30, config })).toBe(false);
+      expect(
+        BitcoinLock.hasRepaymentWindow({ lock, currentBitcoinHeight: cutoffHeight - 1, holdFrames: 30, config }),
+      ).toBe(true);
+      expect(BitcoinLock.hasRepaymentWindow({ lock, currentBitcoinHeight: cutoffHeight, holdFrames: 30, config })).toBe(
+        false,
+      );
       expect(BitcoinLock.hasRepaymentWindow({ lock, currentBitcoinHeight: 10_001, holdFrames: 30, config })).toBe(
         false,
       );

@@ -1,3 +1,4 @@
+import { Transaction } from '@argonprotocol/bitcoin';
 import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
 import { EarningsCollect } from '../lib/EarningsCollect.ts';
 import { integrationNetwork as sharedNetwork } from '@argonprotocol/apps-core/__test__/integration.setup.ts';
@@ -13,12 +14,14 @@ import { sudoFundWallet } from '@argonprotocol/apps-core/__test__/helpers/sudoFu
 import { submitAndFinalize } from '@argonprotocol/apps-core/__test__/helpers/mainchain.ts';
 import {
   createBitcoinAddress,
+  generateBlocks,
   runBtcCli,
   sendBitcoinToAddress,
   waitForBitcoinTransactionConfirmations,
   waitForBitcoinTransactionOutputSatoshis,
 } from '@argonprotocol/apps-core/__test__/helpers/bitcoinCli.ts';
 import { getFinalizedClient, setMainchainClients } from '../stores/mainchain.ts';
+import { getBitcoinRenewals } from '../stores/bitcoin.ts';
 import { BitcoinLockStatus, type IBitcoinLockRecord } from '../lib/db/BitcoinLocksTable.ts';
 import { BitcoinUtxoSpendStatus, BitcoinUtxoStatus } from '../lib/db/BitcoinUtxosTable.ts';
 import { BitcoinReleaseStatus } from '../interfaces/IBitcoinReleaseRecord.ts';
@@ -35,6 +38,10 @@ import {
 } from './helpers/bitcoinLocksHarness.ts';
 import { MyVaultRecovery } from '../lib/recovery/MyVaultRecovery.ts';
 import { BitcoinLockRelease } from '../lib/txs/BitcoinLock.release.ts';
+import { BitcoinLockRenew } from '../lib/txs/BitcoinLock.renew.ts';
+import { BITCOIN_BLOCK_MILLIS } from '../lib/Env.ts';
+import { TransactionTracker } from '../lib/TransactionTracker.ts';
+import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
 import { BitcoinFissions } from '../lib/BitcoinFissions.ts';
 import { UpstreamOperatorClient } from '../lib/UpstreamOperatorClient.ts';
 import { BitcoinLiquidCreate } from '../lib/txs/BitcoinLiquid.create.ts';
@@ -279,6 +286,297 @@ describe.skipIf(skipE2E).sequential('BitcoinLocks integration', { timeout: 240e3
       await cleanupHarness(operator);
     }
   }, 300e3);
+
+  it('submits a capped renewal and restores failed local publication without resubmitting', async () => {
+    const operator = await createHarness({
+      archiveUrl: network.archiveUrl,
+      esploraHost: network.networkConfigOverride.esploraHost,
+      network: 'dev-docker',
+    });
+    const owner = await createBitcoinLocksClientHarness({
+      archiveUrl: network.archiveUrl,
+      esploraHost: network.networkConfigOverride.esploraHost,
+      network: 'dev-docker',
+      walletKeys: createMockWalletKeys(),
+    });
+    const blockWatch = owner.miningFrames.blockWatch;
+    let fissions = new BitcoinFissions(Promise.resolve(owner.db), owner.walletKeys.defaultArgonAddress, blockWatch);
+    let tracker = owner.transactionTracker;
+    owner.bitcoinLocks.fissions = fissions;
+
+    try {
+      await sudoFundWallet({
+        address: owner.walletKeys.defaultArgonAddress,
+        microgons: walletFundingMicrogons,
+        micronots: 0n,
+        archiveUrl: network.archiveUrl,
+      });
+      const appLock = await createLock(owner, operator.myVault.createdVault!);
+      await fundLockWithTwoConfirmedUtxos(
+        owner,
+        appLock,
+        owner.bitcoinLocks.formatP2wshAddress(appLock.scriptDetails!.p2wshScriptHashHex),
+      );
+      await fissions.load();
+      const client = await owner.clients.get(false);
+      const txSigner = await owner.walletKeys.getLiquidLockingSigner();
+      const fissionId = await BitcoinFission.nextId(client, txSigner.address);
+      const rate = (await client.query.bitcoinLocks.microgonPerBtcHistory()).at(-1)![1];
+      const renewalFee = await owner.bitcoinLocks.calculateBitcoinNetworkFee(
+        appLock,
+        5n,
+        owner.bitcoinLocks.formatP2wshAddress(appLock.scriptDetails!.p2wshScriptHashHex),
+        false,
+      );
+      const created = await tracker.submitAndWatch({
+        client,
+        tx: BitcoinFission.createTx({
+          client,
+          fissionId,
+          liquidId: 1,
+          lockId: appLock.lockId!,
+          satoshis: renewalFee * 2n - 1n,
+          microgonsAtTargetPerBtc: rate,
+        }),
+        txSigner,
+        extrinsicType: ExtrinsicType.BitcoinLiquidCreate,
+      });
+      await created.txResult.waitForFinalizedBlock;
+      await fissions.recordFinalizedTransaction(created);
+      const snapshot = await getFinalizedClient(client);
+      const lock = (await BitcoinLock.get(snapshot, appLock.lockId!))!;
+      const bitcoinTip = (await snapshot.query.bitcoinUtxos.confirmedBitcoinBlockTip())!;
+      const config = await BitcoinLock.getConfig(snapshot);
+      const before = fissions.getAll()[0];
+      const operation = new BitcoinLockRenew(fissions, tracker);
+      const prepareStartedAt = Date.now();
+      const input = {
+        lockId: lock.lockId,
+        feeRatePerSatVb: 5n,
+        txSigner,
+        bitcoinSigner: await owner.walletKeys.getBitcoinSigner(appLock.hdPath, owner.bitcoinLocks.bitcoinNetwork),
+        client,
+      };
+      const prepared = await operation.prepare(input);
+      const prepareFinishedAt = Date.now();
+      const { quote } = prepared;
+      const requestMarginMillis =
+        config.lockReleaseCosignDeadlineFrames * config.ticksPerFrame * config.tickDurationMillis;
+      const expirationOffset = (lock.vaultClaimHeight - bitcoinTip.blockHeight) * BITCOIN_BLOCK_MILLIS;
+      expect(prepared.currentExpirationAt).toBeGreaterThanOrEqual(prepareStartedAt + expirationOffset);
+      expect(prepared.currentExpirationAt).toBeLessThanOrEqual(prepareFinishedAt + expirationOffset);
+      const renewalOffset =
+        snapshot.consts.vaults.bitcoinLockDurationBlocks * BITCOIN_BLOCK_MILLIS - requestMarginMillis;
+      expect(prepared.newActionDueAt).toBeGreaterThanOrEqual(prepareStartedAt + renewalOffset);
+      expect(prepared.newActionDueAt).toBeLessThanOrEqual(prepareFinishedAt + renewalOffset);
+      expect(prepared.currentExpirationAt - prepared.actionDueAt).toBe(requestMarginMillis);
+      expect(
+        await (await getFinalizedClient(client)).query.bitcoinLocks.lockRolloverRequestsById(lock.lockId),
+      ).toBeNull();
+      expect((await owner.clients.get(true)).raw).toBe(client.raw);
+      expect(blockWatch.subscriptionClient.raw).toBe(client.raw);
+      await expect(operation.submit(input, { ...prepared, expiresAt: Date.now() })).rejects.toThrow(
+        'The renewal fees expired. Refresh the terms before continuing.',
+      );
+      expect(
+        tracker.data.txInfos.filter(info => info.tx.extrinsicType === ExtrinsicType.BitcoinRequestRenewal),
+      ).toEqual([]);
+      expect(
+        await (await getFinalizedClient(client)).query.bitcoinLocks.lockRolloverRequestsById(lock.lockId),
+      ).toBeNull();
+      expect((await BitcoinFission.get(await getFinalizedClient(client), txSigner.address, fissionId))!.satoshis).toBe(
+        before.satoshis,
+      );
+
+      const cappedPsbt = Transaction.fromPSBT(quote.psbt.toPSBT());
+      input.bitcoinSigner.signPsbt(cappedPsbt);
+      const rejectedTx = BitcoinLock.createRolloverRequestTx({
+        client,
+        lockId: lock.lockId,
+        quote: { ...quote, redemptionAmount: 0n },
+        ownerSignatures: lock.fundingUtxos.map((_utxo, index) => cappedPsbt.getInput(index).partialSig![0][1]),
+      });
+      const rejected = await operation.submit(input, {
+        ...prepared,
+        tx: rejectedTx,
+        metadata: { ...prepared.metadata, redemptionAmount: 0n },
+      });
+      await expect(rejected.waitForPostProcessing).rejects.toThrow(
+        'The actual burn exceeds the remaining purchase budget.',
+      );
+      await waitFor(10e3, 'durable renewal rejection', () => rejected.tx.blockExtrinsicErrorJson?.message);
+      expect((await BitcoinFission.get(await getFinalizedClient(client), txSigner.address, fissionId))!.satoshis).toBe(
+        before.satoshis,
+      );
+
+      await expect(operation.submit(input, { ...prepared, expiresAt: Date.now() })).rejects.toThrow(
+        'The renewal fees expired. Refresh the terms before continuing.',
+      );
+      expect(await rejected.followOnTxInfo).toBeUndefined();
+      expect(rejected.tx.followOnTxId).toBeUndefined();
+      expect(
+        await (await getFinalizedClient(client)).query.bitcoinLocks.lockRolloverRequestsById(lock.lockId),
+      ).toBeNull();
+      const fresh = await operation.prepare(input);
+
+      await owner.db.execute(`CREATE TRIGGER reject_renewal_publication BEFORE INSERT ON BitcoinFissions
+        BEGIN SELECT RAISE(ABORT, 'test publication write failed'); END`);
+      const [requested, duplicate] = await Promise.all([
+        operation.submit(input, fresh),
+        operation.submit(input, fresh),
+      ]);
+      expect(duplicate.tx.id).toBe(requested.tx.id);
+      expect((await rejected.followOnTxInfo)?.tx.id).toBe(requested.tx.id);
+      await requested.txResult.waitForFinalizedBlock;
+      await expect(requested.waitForPostProcessing).rejects.toThrow('test publication write failed');
+      expect(operation.getPending(input)).toBe(requested);
+      await owner.db.execute('DROP TRIGGER reject_renewal_publication');
+      expect(fissions.getAll()[0].satoshis).toBe(before.satoshis);
+      expect((await owner.db.bitcoinFissionsTable.getByFissionId(txSigner.address, fissionId))!.repayments).toEqual([]);
+      const native = await getFinalizedClient(client);
+      const pending = await native.query.bitcoinLocks.lockRolloverRequestsById(lock.lockId);
+      expect(pending).toMatchObject({ redemptionAmount: quote.redemptionAmount });
+      expect((await BitcoinFission.get(native, txSigner.address, fissionId))!.satoshis).toBe(
+        before.satoshis - quote.bitcoinNetworkFee,
+      );
+
+      await fissions.shutdown();
+      await tracker.shutdown();
+      fissions = new BitcoinFissions(Promise.resolve(owner.db), txSigner.address, blockWatch);
+      owner.bitcoinLocks.fissions = fissions;
+      await fissions.load();
+      tracker = new TransactionTracker(Promise.resolve(owner.db), blockWatch);
+      const restored = new BitcoinLockRenew(fissions, tracker);
+      await restored.load();
+      expect(tracker.data.txInfos.find(info => info.tx.id === rejected.tx.id)?.tx.followOnTxId).toBe(requested.tx.id);
+      const receipt = tracker.data.txInfos.find(info => info.tx.id === requested.tx.id)!;
+      await receipt.waitForPostProcessing;
+      const saved = (await owner.db.bitcoinFissionsTable.getByFissionId(txSigner.address, fissionId))!;
+      expect(saved.satoshis).toBe(before.satoshis - quote.bitcoinNetworkFee);
+      expect(saved.repayments).toEqual([
+        expect.objectContaining({
+          redemptionAmount: quote.redemptionAmount,
+          extrinsicIndex: requested.tx.blockExtrinsicIndex,
+          blockHash: requested.tx.blockHash,
+        }),
+      ]);
+      expect(fissions.getAll()[0].satoshis).toBe(saved.satoshis);
+      await waitFor(30e3, 'published holder renewal status', () => {
+        return getBitcoinRenewals(owner.bitcoinLocks, tracker)[0]?.progress.stepLabel === 'Waiting for cosigner';
+      });
+      // Current-state loading also restores pending work submitted before this app session.
+      owner.bitcoinLocks.data.pendingRollovers = undefined;
+      await owner.bitcoinLocks.load(true);
+      expect(getBitcoinRenewals(owner.bitcoinLocks, tracker)).toMatchObject([
+        { lock: { uuid: appLock.uuid }, progress: { stepLabel: 'Waiting for cosigner' } },
+      ]);
+      expect(
+        tracker.data.txInfos.filter(info => info.tx.extrinsicType === ExtrinsicType.BitcoinRequestRenewal),
+      ).toHaveLength(2);
+
+      const block = await blockWatch.getHeader(requested.tx.blockHeight!);
+      const events = await blockWatch.getEvents(block);
+      const eventIndex = events.findIndex(
+        ({ event }) => event.section === 'bitcoinFissions' && event.method === 'FissionRepaid',
+      );
+      expect(eventIndex).toBeGreaterThan(0);
+      expect(saved.repayments?.[0].eventIndex).toBe(eventIndex);
+      await fissions.syncFinalizedBlock(block, events, await getFinalizedClient(client));
+      expect(
+        (await owner.db.bitcoinFissionsTable.getByFissionId(txSigner.address, fissionId))!.repayments,
+      ).toHaveLength(1);
+      expect(fissions.getAll()[0].repayments).toHaveLength(1);
+      await new BitcoinLockRenew(fissions, tracker).load();
+
+      const canceled = await submitAndFinalize(client, client.tx.bitcoinLocks.cancelRollover(lock.lockId), txSigner);
+      if (canceled.extrinsicError) throw canceled.extrinsicError;
+      await waitFor(30e3, 'canceled renewal leaves the pending list', () => {
+        return getBitcoinRenewals(owner.bitcoinLocks, tracker).length === 0;
+      });
+      const canceledAtTip = (await (await getFinalizedClient(client)).query.bitcoinUtxos.confirmedBitcoinBlockTip())!;
+      generateBlocks(8, minerAddress);
+      await waitFor(60e3, 'a new Bitcoin tip for the next renewal', async () => {
+        const tip = await (await getFinalizedClient(client)).query.bitcoinUtxos.confirmedBitcoinBlockTip();
+        return tip && tip.blockHeight > canceledAtTip.blockHeight;
+      });
+      const next = await getFinalizedClient(client);
+      const remaining = (await BitcoinLock.get(next, lock.lockId))!;
+      const closingPrepared = await restored.prepare(input);
+      expect(closingPrepared.quote.bitcoinNetworkFee).toBeGreaterThan(remaining.fissionedSatoshis);
+      await owner.db.execute(`CREATE TRIGGER reject_renewal_closure BEFORE INSERT ON BitcoinFissions
+        BEGIN SELECT RAISE(ABORT, 'test closure write failed'); END`);
+      const closed = await restored.submit(input, closingPrepared);
+      await expect(closed.waitForPostProcessing).rejects.toThrow('test closure write failed');
+      await owner.db.execute('DROP TRIGGER reject_renewal_closure');
+      expect(
+        closed.txResult.events.some(event => event.section === 'bitcoinFissions' && event.method === 'FissionClosed'),
+      ).toBe(true);
+      expect(
+        closed.txResult.events.some(event => event.section === 'bitcoinFissions' && event.method === 'FissionRepaid'),
+      ).toBe(false);
+      await fissions.shutdown();
+      await tracker.shutdown();
+      fissions = new BitcoinFissions(Promise.resolve(owner.db), txSigner.address, blockWatch);
+      owner.bitcoinLocks.fissions = fissions;
+      await fissions.load();
+      tracker = new TransactionTracker(Promise.resolve(owner.db), blockWatch);
+      await new BitcoinLockRenew(fissions, tracker).load();
+      await tracker.data.txInfos.find(info => info.tx.id === closed.tx.id)!.waitForPostProcessing;
+      const closedRecord = (await owner.db.bitcoinFissionsTable.getByFissionId(txSigner.address, fissionId))!;
+      expect(closedRecord.closedBlockHash).toBe(closed.tx.blockHash);
+      expect(closedRecord.closedExtrinsicIndex).toBe(closed.tx.blockExtrinsicIndex);
+      expect(fissions.getAll()).toEqual([]);
+      expect(fissions.getArchived()[0].closedBlockHash).toBe(closed.tx.blockHash);
+      const pendingRollover = (
+        await BitcoinLock.getRollovers({
+          client: await getFinalizedClient(client),
+          vaultId: lock.vaultId,
+          lockIds: [lock.lockId],
+        })
+      )[0];
+      const accepted = await submitAndFinalize(
+        client,
+        BitcoinLock.createRolloverCosignTx({
+          client,
+          lockId: lock.lockId,
+          expectedTransactionId: pendingRollover.request.expectedTransactionId,
+        }),
+        await operator.walletKeys.getVaultingSigner(),
+      );
+      if (accepted.extrinsicError) throw accepted.extrinsicError;
+      await waitFor(30e3, 'accepted holder renewal status', () => {
+        return (
+          getBitcoinRenewals(owner.bitcoinLocks, tracker)[0]?.progress.stepLabel === 'Waiting for Bitcoin confirmation'
+        );
+      });
+      const psbt = BitcoinLock.createRolloverPsbt({ ...pendingRollover, network: owner.bitcoinLocks.bitcoinNetwork });
+      await operator.myVault.cosignBitcoinRollovers([
+        {
+          lockId: lock.lockId,
+          successorLockId: pendingRollover.successor.lockId,
+          expectedTransactionId: pendingRollover.request.expectedTransactionId,
+          unsignedBitcoinTransaction: `0x${Buffer.from(psbt.unsignedTx).toString('hex')}`,
+        },
+      ]);
+      generateBlocks(8, minerAddress);
+      await waitFor(120e3, 'renewed lock published to the live wallet', () => {
+        const successor = owner.bitcoinLocks.getLockById(pendingRollover.successor.lockId);
+        return successor?.renewedFromLockId === lock.lockId && owner.bitcoinLocks.isLockFunded(successor);
+      });
+      expect(getBitcoinRenewals(owner.bitcoinLocks, tracker)).toEqual([]);
+      expect(owner.bitcoinLocks.getLockById(pendingRollover.successor.lockId)?.fundedSatoshis).toBe(
+        remaining.fundedSatoshis - closingPrepared.quote.bitcoinNetworkFee,
+      );
+      expect(
+        tracker.data.txInfos.filter(info => info.tx.extrinsicType === ExtrinsicType.BitcoinRequestRenewal),
+      ).toHaveLength(3);
+    } finally {
+      await fissions.shutdown();
+      await tracker.shutdown();
+      await cleanupBitcoinLocksClientHarness(owner);
+      await cleanupHarness(operator);
+    }
+  }, 420e3);
 
   it('partially releases Bitcoin above an active Fission and resumes from durable state', async () => {
     const operator = await createHarness({

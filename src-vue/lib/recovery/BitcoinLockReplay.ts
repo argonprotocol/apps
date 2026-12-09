@@ -1,3 +1,4 @@
+import { compareBlockPosition, type BlockPosition } from '../Utils.ts';
 import { BitcoinLockStatus, type IBitcoinLockRecord } from '../db/BitcoinLocksTable.ts';
 import { BitcoinUtxoSpendStatus, BitcoinUtxoStatus, type IBitcoinUtxoRecord } from '../db/BitcoinUtxosTable.ts';
 import type { IBitcoinReleaseRecord } from '../../interfaces/IBitcoinReleaseRecord.ts';
@@ -157,6 +158,13 @@ export const bitcoinRecoveryEventPolicies: Readonly<Record<string, 'replay' | 'p
   BitcoinLockRatcheted: 'replay',
   BitcoinLockResecuritized: 'replay',
   BitcoinLockGuaranteeSet: 'replay',
+  // Pending renewal work comes from current finalized storage, including after restart.
+  BitcoinLockRolloverRequested: 'preserve',
+  BitcoinLockRolloverAccepted: 'preserve',
+  BitcoinLockRolloverCancelled: 'preserve',
+  BitcoinLockRolloverExpired: 'preserve',
+  BitcoinLockRolledOver: 'replay',
+  BitcoinLockRolloverSettlementError: 'ignore',
   BitcoinLockTerminated: 'replay',
   BitcoinSpentAfterRelease: 'replay',
   BitcoinUtxoCosignRequested: 'replay',
@@ -171,3 +179,42 @@ export const bitcoinRecoveryEventPolicies: Readonly<Record<string, 'replay' | 'p
   SecuritizationIncreased: 'replay',
   UtxoFundedFromCandidate: 'replay',
 };
+
+export type BitcoinLockRenewals = readonly Pick<
+  IBitcoinLockRecord,
+  'lockId' | 'renewedFromLockId' | 'renewedAtArgonBlock'
+>[];
+
+/** Backing at a historical position, starting from the Fission's latest known Lock. */
+export function bitcoinLockAt(lockId: number, position: BlockPosition, locks: BitcoinLockRenewals): number {
+  let lock = locks.find(record => record.lockId === lockId);
+  while (
+    lock?.renewedFromLockId != null &&
+    lock.renewedAtArgonBlock != null &&
+    lock.renewedAtArgonBlock > position.blockNumber
+  ) {
+    lockId = lock.renewedFromLockId;
+    lock = locks.find(record => record.lockId === lockId);
+  }
+  return lockId;
+}
+
+export function renewedBitcoinLockAt(
+  lockId: number,
+  after: BlockPosition,
+  position: BlockPosition,
+  locks: BitcoinLockRenewals,
+): number {
+  const renewals = locks
+    .filter(record => record.renewedFromLockId != null && record.renewedAtArgonBlock != null)
+    .toSorted((a, b) => a.renewedAtArgonBlock! - b.renewedAtArgonBlock!);
+  for (const lock of renewals) {
+    if (lock.renewedFromLockId !== lockId) continue;
+    const renewalPosition = { blockNumber: lock.renewedAtArgonBlock! };
+    if (compareBlockPosition(renewalPosition, after) <= 0 || compareBlockPosition(renewalPosition, position) > 0)
+      continue;
+    lockId = lock.lockId!;
+    after = renewalPosition;
+  }
+  return lockId;
+}

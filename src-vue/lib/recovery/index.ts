@@ -102,7 +102,7 @@ const minimumActivityDefinitionVersions: Record<IFinancialHistoryDomain, number>
   stabilizer: 5,
   // Flexibility events identify a lot, not its owner; this definition resolves the owner.
   bonds: 4,
-  bitcoin: 3,
+  bitcoin: 7,
   vaulting: 3,
 };
 const earliestSupportedSpecVersions: Record<IFinancialHistoryDomain, number> = {
@@ -113,7 +113,7 @@ const earliestSupportedSpecVersions: Record<IFinancialHistoryDomain, number> = {
 };
 const historyRecoveryVersions: Partial<Record<IFinancialHistoryDomain, number>> = {
   stabilizer: 1,
-  bitcoin: 13,
+  bitcoin: 14,
   bonds: 4,
   vaulting: 1,
 };
@@ -147,12 +147,15 @@ export async function restoreFinancialHistory(args: {
   db: Db;
   blockWatch: BlockWatch;
   accountId: string;
-  argonBonds: ArgonBonds;
+  argonBonds?: ArgonBonds;
   stabilizerBuys?: import('../StabilizerBuys.ts').StabilizerBuys;
-  bitcoinLocks?: Pick<BitcoinLocks, 'recovery' | 'applyRecoveredHistory'>;
-  bitcoinFissions?: Pick<BitcoinFissions, 'recovery' | 'publishRecoveredHistory'>;
+  bitcoinLocks?: Pick<BitcoinLocks, 'recovery' | 'applyRecoveredHistory' | 'prepareRolloverPublication'>;
+  bitcoinFissions?: Pick<
+    BitcoinFissions,
+    'recovery' | 'publishRecoveredHistory' | 'saveRecoveredRecord' | 'prepareRecoveredHistory'
+  >;
   ownedVaultId?: number;
-  vaultHistory: VaultHistory;
+  vaultHistory?: VaultHistory;
   enabledDomains: readonly IFinancialHistoryDomain[];
   recoverMissingCheckpointsFor: readonly IFinancialHistoryDomain[];
   repairIncompleteBondHistory?: boolean;
@@ -253,7 +256,7 @@ export async function restoreFinancialHistory(args: {
   for (const domain of domainsToRestore) {
     let checkpoint = domainCheckpoints[domain];
     const isBitcoinReplay = domain === 'bitcoin' && !!bitcoinLockRecovery;
-    const isBondReplay = domain === 'bonds';
+    const isBondReplay = domain === 'bonds' && !!argonBonds;
     let domainAsOfBlock = checkpoint?.asOfBlock ?? 0;
     let domainError: string | undefined;
     args.onProgress?.(importedBlockCount, {
@@ -264,6 +267,8 @@ export async function restoreFinancialHistory(args: {
     });
 
     try {
+      if (domain === 'bonds' && !argonBonds) throw new Error('Bond history recovery is not configured');
+      if (domain === 'vaulting' && !vaultHistory) throw new Error('Vault history recovery is not configured');
       if (domain === 'stabilizer') {
         if (!args.stabilizerBuys) throw new Error('Stabilizer Buys history is not initialized.');
         await args.stabilizerBuys.recoverHistory(targetBlock);
@@ -398,17 +403,35 @@ export async function publishBitcoinHistoryReplay({
   bitcoinFissions,
   asOfBlock,
 }: {
-  bitcoinLocks: Pick<BitcoinLocks, 'recovery' | 'applyRecoveredHistory'>;
-  bitcoinFissions?: Pick<BitcoinFissions, 'recovery' | 'publishRecoveredHistory'>;
+  bitcoinLocks: Pick<BitcoinLocks, 'recovery' | 'applyRecoveredHistory' | 'prepareRolloverPublication'>;
+  bitcoinFissions?: Pick<
+    BitcoinFissions,
+    'recovery' | 'publishRecoveredHistory' | 'saveRecoveredRecord' | 'prepareRecoveredHistory'
+  >;
   asOfBlock: number;
 }): Promise<readonly IHistoricalBitcoinLockRecord[]> {
   const bitcoinLockRecovery = bitcoinLocks.recovery;
   const bitcoinFissionRecovery = bitcoinFissions?.recovery;
   const preparedLocks = await bitcoinLockRecovery.prepareHistoryReplay();
-  const preparedFissions = await bitcoinFissionRecovery?.prepareHistoryReplay(
-    preparedLocks.records,
+  const rolloverLockIds = new Set<number>();
+  for (const record of preparedLocks.records) {
+    if (record.renewedFromLockId == null) continue;
+    rolloverLockIds.add(record.renewedFromLockId);
+    rolloverLockIds.add(preparedLocks.lockIdByHistoricalUtxoId.get(record.utxoId) ?? record.utxoId);
+  }
+  let preparedRollovers: Awaited<ReturnType<BitcoinLocks['prepareRolloverPublication']>> | undefined;
+  if (rolloverLockIds.size) {
+    preparedRollovers = await bitcoinLocks.prepareRolloverPublication([...rolloverLockIds]);
+  }
+  const preparedFissions = await bitcoinFissions?.prepareRecoveredHistory(
+    preparedLocks.records.filter(
+      record =>
+        !preparedLocks.failuresByLockId.has(preparedLocks.lockIdByHistoricalUtxoId.get(record.utxoId) ?? record.utxoId),
+    ),
     preparedLocks.lockIdByHistoricalUtxoId,
     preparedLocks.historicalLiquidCloseByUtxoId,
+    asOfBlock,
+    preparedRollovers?.snapshot,
   );
   if (preparedLocks.hasUnscopedFailure) {
     await bitcoinLockRecovery.cancelHistoryReplay();
@@ -435,19 +458,36 @@ export async function publishBitcoinHistoryReplay({
   ];
   const unitLockIds = new Set([...preparedLocks.unitLockIds, ...fissionsByLockId.keys(), ...failedLockIds]);
 
-  for (const lockId of unitLockIds) {
-    if (failedLockIds.has(lockId)) continue;
-
-    const fissions = fissionsByLockId.get(lockId) ?? [];
+  // A renewal family is one publication unit; unrelated Locks remain independent.
+  const pendingLockIds = new Set(unitLockIds);
+  while (pendingLockIds.size) {
+    const relatedLockIds = new Set([pendingLockIds.values().next().value!]);
+    for (const lockId of relatedLockIds) {
+      for (const record of preparedLocks.records) {
+        if (record.renewedFromLockId == null) continue;
+        const renewedId = preparedLocks.lockIdByHistoricalUtxoId.get(record.utxoId) ?? record.utxoId;
+        if (record.renewedFromLockId !== lockId && renewedId !== lockId) continue;
+        if (unitLockIds.has(record.renewedFromLockId)) relatedLockIds.add(record.renewedFromLockId);
+        if (unitLockIds.has(renewedId)) relatedLockIds.add(renewedId);
+      }
+    }
+    for (const lockId of relatedLockIds) pendingLockIds.delete(lockId);
+    if ([...relatedLockIds].some(lockId => failedLockIds.has(lockId))) {
+      for (const lockId of relatedLockIds) failedLockIds.add(lockId);
+      continue;
+    }
     try {
-      const unit = bitcoinLockRecovery.prepareHistoryReplayUnit(lockId, fissions);
-      if (!unit) throw new Error('Bitcoin history replay is not active');
-      await bitcoinLocks.applyRecoveredHistory(unit, asOfBlock, bitcoinFissions);
+      const units = [...relatedLockIds].map(lockId => {
+        const unit = bitcoinLockRecovery.prepareHistoryReplayUnit(lockId, fissionsByLockId.get(lockId) ?? []);
+        if (!unit) throw new Error('Bitcoin history replay is not active');
+        return unit;
+      });
+      await bitcoinLocks.applyRecoveredHistory(units, asOfBlock, bitcoinFissions, preparedFissions, preparedRollovers);
     } catch (error) {
-      failedLockIds.add(lockId);
+      for (const lockId of relatedLockIds) failedLockIds.add(lockId);
       const message = error instanceof Error ? error.message : String(error);
-      errors.push(`Bitcoin history for lock ${lockId}: ${message}`);
-      console.warn(`Unable to persist recovered Bitcoin history for lock ${lockId}; leaving it retryable`, error);
+      errors.push(`Bitcoin history for locks ${[...relatedLockIds].join(', ')}: ${message}`);
+      console.warn('Unable to persist recovered Bitcoin history; leaving the related Locks retryable', error);
     }
   }
 
@@ -468,8 +508,8 @@ export async function publishBitcoinHistoryReplay({
 
 export class FinancialHistoryImporter {
   private readonly blockWatch: BlockWatch;
-  private readonly argonBonds: Pick<ArgonBonds, 'importHistoryBlock'>;
-  private readonly vaultHistory: Pick<VaultHistory, 'importBlock'>;
+  private readonly argonBonds?: Pick<ArgonBonds, 'importHistoryBlock'>;
+  private readonly vaultHistory?: Pick<VaultHistory, 'importBlock'>;
   private readonly enabledDomains: readonly IFinancialHistoryDomain[];
   private readonly bitcoinLockRecovery?: Pick<BitcoinLockRecovery, 'markHistoryReplayFailure' | 'recoverBlock'>;
   private readonly bitcoinFissionRecovery?: Pick<BitcoinFissionRecovery, 'markHistoryReplayFailure' | 'recoverBlock'>;
@@ -483,8 +523,8 @@ export class FinancialHistoryImporter {
     bitcoinFissionRecovery,
   }: {
     blockWatch: BlockWatch;
-    argonBonds: Pick<ArgonBonds, 'importHistoryBlock'>;
-    vaultHistory: Pick<VaultHistory, 'importBlock'>;
+    argonBonds?: Pick<ArgonBonds, 'importHistoryBlock'>;
+    vaultHistory?: Pick<VaultHistory, 'importBlock'>;
     enabledDomains: readonly IFinancialHistoryDomain[];
     bitcoinLockRecovery?: Pick<BitcoinLockRecovery, 'markHistoryReplayFailure' | 'recoverBlock'>;
     bitcoinFissionRecovery?: Pick<BitcoinFissionRecovery, 'markHistoryReplayFailure' | 'recoverBlock'>;
@@ -635,6 +675,7 @@ export class FinancialHistoryImporter {
       indexedBlock.activityMask & domainActivityMasks.bonds
     ) {
       try {
+        if (!this.argonBonds) throw new Error('Bond history recovery is not configured');
         await this.argonBonds.importHistoryBlock(block, events);
       } catch (error) {
         const detail = describeDomainError('bond', block.blockNumber, error);
@@ -649,6 +690,7 @@ export class FinancialHistoryImporter {
       indexedBlock.activityMask & domainActivityMasks.vaulting
     ) {
       try {
+        if (!this.vaultHistory) throw new Error('Vault history recovery is not configured');
         await this.vaultHistory.importBlock(block, events, indexedBlock.specVersion);
       } catch (error) {
         const detail = describeDomainError('vault', block.blockNumber, error);
@@ -693,11 +735,11 @@ async function restoreFinancialHistoryDomain(args: {
   db: Db;
   blockWatch: BlockWatch;
   accountId: string;
-  argonBonds: ArgonBonds;
+  argonBonds?: ArgonBonds;
   bitcoinLockRecovery?: BitcoinLockRecovery;
   bitcoinFissionRecovery?: BitcoinFissionRecovery;
   ownedVaultId?: number;
-  vaultHistory: VaultHistory;
+  vaultHistory?: VaultHistory;
   domain: IFinancialHistoryDomain;
   checkpoint?: IFinancialHistoryCheckpoint;
   recoverMissingCheckpointsFor: readonly IFinancialHistoryDomain[];
@@ -741,7 +783,10 @@ async function restoreFinancialHistoryDomain(args: {
       ? 0
       : checkpoint.asOfBlock;
 
-  if (domain === 'bonds') await argonBonds.beginHistoryReplay();
+  if (domain === 'bonds') {
+    if (!argonBonds) throw new Error('Bond history recovery is not configured');
+    await argonBonds.beginHistoryReplay();
+  }
 
   if (domain === 'bitcoin' && bitcoinLockRecovery && afterBlock === 0) {
     if (args.onActiveBitcoinLocksFound) {
@@ -833,6 +878,7 @@ async function restoreFinancialHistoryDomain(args: {
     const recoveredApi = await blockWatch.getApi(recoveredBlock);
 
     if (domain === 'bonds') {
+      if (!argonBonds) throw new Error('Bond history recovery is not configured');
       const bondHistory = await db.bondLotHistoryTable.fetchAll(accountId);
       const activeBondLots = await readHistoricalBondLots(recoveredApi, accountId);
       const earliestEventBackedBondFrame = activeBondLots.length
@@ -872,6 +918,7 @@ async function restoreFinancialHistoryDomain(args: {
   }
 
   if (domain === 'bonds' && recoveredThroughBlock >= args.targetBlock) {
+    if (!argonBonds) throw new Error('Bond history recovery is not configured');
     await argonBonds.recoverDailyEarnings(recoveredThroughBlock, afterBlock, (completedCount, totalCount) => {
       args.onEarningsProgress?.(completedCount, totalCount, importedBlockCount);
     });

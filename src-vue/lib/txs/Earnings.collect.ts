@@ -131,6 +131,7 @@ export class VaultCollect extends TransactionOperation<
     if (collectedEvent?.section === 'vaults' && collectedEvent.method === 'VaultCollected')
       revenue = collectedEvent.data.revenue;
     await wallets.recordCollections(block, (await wallets.blockWatch.getEventsWithSpec(block)).events);
+    await myVault.cosignBitcoinRollovers(metadata.cosignedRollovers ?? []);
     await myVault.applyCollectResult({ vaultId, revenue, block, extrinsicIndex, transaction: info.tx });
   }
 }

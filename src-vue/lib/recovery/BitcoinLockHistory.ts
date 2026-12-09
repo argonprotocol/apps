@@ -21,7 +21,16 @@ type HistoricalBitcoinLock = NonNullable<HistoricalQueryRecord<'bitcoinLocks', '
 const LEGACY_PENDING_CONFIRMATION_BLOCKS = 144;
 
 export type IHistoricalBitcoinLock = Omit<IBitcoinLockDetails, 'lockId' | 'fundingUtxos'> &
-  Partial<Pick<IBitcoinLock, 'microgonsAtTargetPerBtc' | 'securitizationCoverageMicrogons' | 'securitizationTick'>> & {
+  Partial<
+    Pick<
+      IBitcoinLock,
+      | 'microgonsAtTargetPerBtc'
+      | 'securitizationCoverageMicrogons'
+      | 'securitizationTick'
+      | 'fissionedSatoshis'
+      | 'cosignerGuarantee'
+    >
+  > & {
     utxoId: number;
     lockedTargetPrice: bigint;
     liquidityPromised: bigint;

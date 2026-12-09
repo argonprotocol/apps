@@ -39,6 +39,8 @@ export type IWalletOverlayOptions = {
 type IBasicEmitter = {
   requestAccountAuthentication: IAccountAuthenticationRequest;
   openWalletOverlay: IWalletOverlayOptions;
+  openBitcoinLockRenewalNotice: Pick<IBitcoinLockRecord, 'uuid'>;
+  openBitcoinLockRenewal: Pick<IBitcoinLockRecord, 'uuid'>;
   openWalletDisconnectOverlay: { wallet: WalletForEthereum };
   ethereumWalletDisconnected: { wallet: WalletForEthereum };
   openWalletOverlayAddConnector: 'choice' | 'external';

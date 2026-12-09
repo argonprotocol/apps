@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import BigNumber from 'bignumber.js';
 import {
   type ArgonClient,
+  type ArgonApi,
+  type ArgonCurrentQueryClient,
   type BlockWatch,
   type IBlockHeaderInfo,
+  type IBitcoinLockRollover,
   BitcoinLock,
   BitcoinFission,
   AccountActivityKind,
@@ -25,17 +28,18 @@ import { BitcoinLockStatus, type IBitcoinLockRecord } from '../lib/db/BitcoinLoc
 import { BitcoinUtxoSpendStatus, BitcoinUtxoStatus } from '../lib/db/BitcoinUtxosTable.ts';
 import { BitcoinReleaseKind, BitcoinReleaseStatus } from '../interfaces/IBitcoinReleaseRecord.ts';
 import { ExtrinsicType } from '../lib/db/TransactionsTable.ts';
-import { hexToU8a, u8aToHex } from '@argonprotocol/mainchain';
+import { hexToU8a, u8aToHex, PriceIndex } from '@argonprotocol/mainchain';
 import { historicalEventChanges } from '@argonprotocol/runtime-client/events.generated';
 import { bigintCodec, numberCodec, optionCodec } from '../../core/__test__/helpers/codecs.ts';
 import { encodeAddress, sha256AsU8a } from '@polkadot/util-crypto';
-import { getBitcoinAlertNotices } from '../lib/Alerts.ts';
+import { getBitcoinAlertNotices, getBitcoinLockExpiryNotices } from '../lib/Alerts.ts';
 import { BitcoinFinancials } from '../lib/financials/BitcoinLocks.ts';
 import { BitcoinFissionRecovery } from '../lib/recovery/BitcoinFissions.ts';
 import { publishBitcoinHistoryReplay, restoreFinancialHistory } from '../lib/recovery/index.ts';
 import { findAddressActivity } from '../lib/IndexerClient.ts';
 import { getMainchainClient } from '../stores/mainchain.ts';
 import { createTestDb } from './helpers/db.ts';
+import { createMockWalletKeys } from './helpers/wallet.ts';
 import { bitcoinRecoveryEventPolicies } from '../lib/recovery/BitcoinLockReplay.ts';
 import {
   createBitcoinLockConfig,
@@ -66,12 +70,690 @@ vi.mock('../stores/mainchain.ts', () => ({
 
 const getBitcoinLock = vi.spyOn(BitcoinLock, 'get');
 const getBitcoinLockIdsByOwner = vi.spyOn(BitcoinLock, 'idsByOwner');
+vi.spyOn(BitcoinLock, 'getRollovers').mockResolvedValue([]);
 
 async function publishRecoveredHistory(store: BitcoinLocks, asOfBlock = 0) {
   return publishBitcoinHistoryReplay({ bitcoinLocks: store, asOfBlock });
 }
 
 describe('BitcoinLocks recovery', () => {
+  it('commits a confirmed renewal together and retains valid funding after a failed write or replay', async () => {
+    const db = await createTestDb();
+    const walletKeys = createMockWalletKeys('//RenewalSettlement');
+    const ownerAccount = walletKeys.defaultArgonAddress;
+    const options = {
+      db,
+      blockWatch: { finalizedBlockHeader: historyBlock(0), getFinalizedApi: async () => ({}) } as BlockWatch,
+      walletKeys,
+    };
+    const store = createStore(options);
+    store.fissions = new BitcoinFissions(Promise.resolve(db), ownerAccount);
+    const key = await store.getDerivedPubkey(1, 0);
+    const source = new BitcoinLock(createCurrentLock({ ownerAccount, ownerPubkey: u8aToHex(key.ownerBitcoinPubkey) }));
+    const renewed = new BitcoinLock(
+      createCurrentLock({
+        ...source,
+        lockId: 8,
+        fundedSatoshis: source.fundedSatoshis - 100n,
+        fundingUtxos: [{ utxoRef: { txid: '1'.repeat(64), vout: 0 }, satoshis: source.fundedSatoshis - 100n }],
+        createdAtArgonBlock: 200,
+        vaultClaimHeight: 900,
+        openClaimHeight: 1_000,
+        p2wshScriptHashHex: `0020${'11'.repeat(32)}`,
+      }),
+    );
+    const settledSource = new BitcoinLock(
+      createCurrentLock({
+        ...source,
+        fundedSatoshis: 0n,
+        fundingUtxos: [],
+        securitizedSatoshis: 0n,
+        securitizationCoverageMicrogons: 0n,
+        securityFees: 0n,
+      }),
+    );
+    const event = {
+      section: 'bitcoinLocks',
+      method: 'BitcoinLockRolledOver',
+      data: {
+        lockId: source.lockId,
+        successorLockId: renewed.lockId,
+        utxoRef: { txid: renewed.fundingUtxos[0].utxoRef.txid, outputIndex: 0 },
+        bitcoinHeight: 600n,
+      },
+    } as const;
+    const settlement = {
+      blocks: [
+        { block: historyBlock(200), events: [{ event, phase: { type: 'Initialization' as const }, topics: [] }] },
+      ],
+      snapshot: { block: historyBlock(201), api: {} as ArgonCurrentQueryClient },
+    };
+    const pairRead = vi.spyOn(BitcoinLock, 'getMany').mockResolvedValue([settledSource, renewed]);
+    try {
+      await expect(
+        store.recordFinalizedRollovers({ ...settlement, lockBaselines: await db.bitcoinLocksTable.fetchAll() }),
+      ).rejects.toThrow('Run Find Missing Data');
+      expect(await db.bitcoinLocksTable.fetchAll()).toEqual([]);
+      expect(store.data.financialRevision).toBe(0);
+
+      getBitcoinLockIdsByOwner.mockResolvedValue([source.lockId]);
+      getBitcoinLock.mockResolvedValue(source);
+      await store.syncCurrentLocks({ requireComplete: true });
+      const original = store.getLockById(source.lockId)!;
+      const input = store.utxoTracking.getFundingUtxos(original)[0];
+      const originalUuid = original.uuid;
+      await db.transactionsTable.insert({
+        extrinsicHash: `0x${'11'.repeat(32)}`,
+        extrinsicMethodJson: {},
+        extrinsicType: ExtrinsicType.BitcoinRequestLock,
+        accountAddress: ownerAccount,
+        submittedAtBlockHeight: 99,
+        submittedAtTime: new Date('2026-01-01T00:00:00Z'),
+        txNonce: 0,
+        mortalityPeriod: 64,
+        metadataJson: { bitcoin: { uuid: originalUuid, hdPath: key.hdPath, vaultId: source.vaultId } },
+      });
+      const revision = store.data.financialRevision;
+      store.data.pendingRollovers = [
+        {
+          lock: source,
+          successor: renewed,
+          request: {
+            successorLockId: renewed.lockId,
+            bitcoinNetworkFee: 100n,
+            redemptionAmount: 0n,
+            expectedTransactionId: `0x${'11'.repeat(32)}`,
+            ownerSignatures: [],
+            expiresAtBitcoinHeight: 700,
+          },
+          acceptance: null,
+          settlement: null,
+        },
+      ];
+      original.isHistoryRecoveryPending = true;
+      vi.spyOn(BitcoinLock, 'getRollovers').mockResolvedValueOnce([
+        { ...store.data.pendingRollovers[0], lock: source, successor: renewed },
+      ]);
+      await store['refreshPendingRollovers'](settlement.snapshot.api, 100);
+      expect(store.data.pendingRollovers?.map(rollover => rollover.lock.lockId)).toEqual([source.lockId]);
+      delete original.isHistoryRecoveryPending;
+
+      await db.execute(`CREATE TRIGGER reject_renewed_funding BEFORE UPDATE OF spendStatus ON BitcoinUtxos
+        WHEN OLD.lockId = 7 BEGIN SELECT RAISE(ABORT, 'renewal funding write failed'); END`);
+      await expect(
+        store.recordFinalizedRollovers({ ...settlement, lockBaselines: await db.bitcoinLocksTable.fetchAll() }),
+      ).rejects.toThrow('renewal funding write failed');
+      // Native pending state has disappeared, but failed canonical settlement must retain the visible work.
+      await store['refreshPendingRollovers'](settlement.snapshot.api, 201);
+      expect(store.data.pendingRollovers?.map(rollover => rollover.lock.lockId)).toEqual([source.lockId]);
+      expect(store.getLockById(source.lockId)).toBe(original);
+      expect(original.fundedSatoshis).toBe(source.fundedSatoshis);
+      expect(input.spendStatus).toBe(BitcoinUtxoSpendStatus.Unspent);
+      expect(store.getLockById(renewed.lockId)).toBeUndefined();
+      expect(store.data.financialRevision).toBe(revision);
+      expect(await db.bitcoinLocksTable.getByLockId(source.lockId)).toMatchObject({
+        fundedSatoshis: source.fundedSatoshis,
+      });
+      expect(await db.bitcoinLocksTable.getByLockId(renewed.lockId)).toBeUndefined();
+      expect(await db.bitcoinUtxosTable.fetchByLockId(renewed.lockId)).toEqual([]);
+      expect((await db.bitcoinUtxosTable.fetchByLockId(source.lockId))[0].spendStatus).toBe(
+        BitcoinUtxoSpendStatus.Unspent,
+      );
+
+      await db.execute('DROP TRIGGER reject_renewed_funding');
+      const restarted = createStore(options);
+      restarted.fissions = new BitcoinFissions(Promise.resolve(db), ownerAccount);
+      restarted.utxoTracking.load(await db.bitcoinUtxosTable.fetchAll());
+      await restarted.recordFinalizedRollovers({ ...settlement, lockBaselines: await db.bitcoinLocksTable.fetchAll() });
+      await store.recordFinalizedRollovers({ ...settlement, lockBaselines: await db.bitcoinLocksTable.fetchAll() });
+      await store['refreshPendingRollovers'](settlement.snapshot.api, 201);
+      expect(store.data.pendingRollovers).toEqual([]);
+      const replacement = store.getLockById(renewed.lockId)!;
+      expect(store.getLockById(source.lockId)).toBe(original);
+      expect(original).toMatchObject({
+        uuid: originalUuid,
+        fundedSatoshis: 0n,
+        fundingUtxoIds: [],
+        status: BitcoinLockStatus.LockPendingFunding,
+      });
+      expect(original.scriptDetails?.p2wshScriptHashHex).toBe(source.p2wshScriptHashHex);
+      expect(input.spendStatus).toBe(BitcoinUtxoSpendStatus.Spent);
+      expect(replacement.uuid).not.toBe(originalUuid);
+      expect(replacement.hdPath).toBe(original.hdPath);
+      expect(replacement.hdPath).toBe(key.hdPath);
+      expect(replacement.fundedSatoshis).toBe(source.fundedSatoshis - 100n);
+      expect(replacement.scriptDetails?.vaultClaimHeight).toBe(renewed.vaultClaimHeight);
+      expect(await db.bitcoinLocksTable.getByLockId(renewed.lockId)).toMatchObject({
+        renewedFromLockId: source.lockId,
+        renewedAtArgonBlock: 200,
+      });
+      expect((await db.bitcoinUtxosTable.fetchByLockId(source.lockId))[0].spendStatus).toBe(
+        BitcoinUtxoSpendStatus.Spent,
+      );
+      expect((await db.bitcoinLocksTable.fetchAll()).reduce((sum, lock) => sum + lock.fundedSatoshis, 0n)).toBe(
+        renewed.fundedSatoshis,
+      );
+
+      await restarted.recordFinalizedRollovers({ ...settlement, lockBaselines: await db.bitcoinLocksTable.fetchAll() });
+      expect(restarted.getLockById(source.lockId)?.uuid).toBe(originalUuid);
+      expect(restarted.getLockById(renewed.lockId)?.uuid).toBe(replacement.uuid);
+      expect(restarted.getLockById(renewed.lockId)).toMatchObject({
+        renewedFromLockId: source.lockId,
+        renewedAtArgonBlock: 200,
+      });
+      expect(await db.bitcoinLocksTable.fetchAll()).toHaveLength(2);
+      expect(await db.bitcoinUtxosTable.fetchAll()).toHaveLength(2);
+
+      // Replaying settlement retains later deposits and their funding receipts on either address.
+      const laterDeposit = { utxoRef: { txid: '2'.repeat(64), vout: 0 }, satoshis: 2_000n };
+      const topUp = { utxoRef: { txid: '3'.repeat(64), vout: 0 }, satoshis: 500n };
+      pairRead.mockResolvedValue([
+        new BitcoinLock(
+          createCurrentLock({ ...settledSource, fundedSatoshis: laterDeposit.satoshis, fundingUtxos: [laterDeposit] }),
+        ),
+        new BitcoinLock(
+          createCurrentLock({
+            ...renewed,
+            fundedSatoshis: renewed.fundedSatoshis + topUp.satoshis,
+            fundingUtxos: [...renewed.fundingUtxos, topUp],
+          }),
+        ),
+      ]);
+      await restarted.recordFinalizedRollovers({ ...settlement, lockBaselines: await db.bitcoinLocksTable.fetchAll() });
+      const reused = restarted.getLockById(source.lockId)!;
+      expect(reused.fundedSatoshis).toBe(laterDeposit.satoshis);
+      expect(restarted.utxoTracking.getFundingUtxos(reused)[0].spendStatus).toBe(BitcoinUtxoSpendStatus.Unspent);
+      const currentRenewed = restarted.getLockById(renewed.lockId)!;
+      expect(restarted.utxoTracking.getUnacknowledgedFundingUtxos(currentRenewed).map(utxo => utxo.txid)).toEqual([
+        topUp.utxoRef.txid,
+      ]);
+      expect(
+        (await db.bitcoinUtxosTable.fetchByLockId(renewed.lockId)).find(utxo => utxo.txid === topUp.utxoRef.txid)
+          ?.isDepositAcknowledged,
+      ).toBe(false);
+      expect(
+        restarted.utxoTracking.getFundingUtxos(currentRenewed).find(utxo => utxo.txid === event.data.utxoRef.txid)
+          ?.isDepositAcknowledged,
+      ).toBe(true);
+      expect((await db.bitcoinLocksTable.fetchAll()).reduce((sum, lock) => sum + lock.fundedSatoshis, 0n)).toBe(
+        renewed.fundedSatoshis + laterDeposit.satoshis + topUp.satoshis,
+      );
+
+      const lockBaselines = await db.bitcoinLocksTable.fetchAll();
+      const newerDeposit = { utxoRef: { txid: '4'.repeat(64), vout: 0 }, satoshis: 700n };
+      const newerRenewed = new BitcoinLock({
+        ...renewed,
+        fundedSatoshis: currentRenewed.fundedSatoshis + newerDeposit.satoshis,
+        fundingUtxos: [...renewed.fundingUtxos, topUp, newerDeposit],
+      });
+      await restarted.utxoTracking.syncFundingUtxos(currentRenewed, newerRenewed);
+      let conflict: unknown;
+      try {
+        await restarted.recordFinalizedRollovers({ ...settlement, lockBaselines });
+      } catch (error) {
+        conflict = error;
+      }
+      expect(currentRenewed.fundedSatoshis).toBe(newerRenewed.fundedSatoshis);
+      expect((await db.bitcoinLocksTable.getByLockId(renewed.lockId))?.fundedSatoshis).toBe(
+        newerRenewed.fundedSatoshis,
+      );
+      expect(conflict).toBeInstanceOf(Error);
+      pairRead.mockResolvedValue([
+        new BitcoinLock({ ...settledSource, fundedSatoshis: laterDeposit.satoshis, fundingUtxos: [laterDeposit] }),
+        newerRenewed,
+      ]);
+      await restarted.recordFinalizedRollovers({ ...settlement, lockBaselines: await db.bitcoinLocksTable.fetchAll() });
+      expect(currentRenewed.fundedSatoshis).toBe(newerRenewed.fundedSatoshis);
+    } finally {
+      pairRead.mockRestore();
+      await db.close();
+    }
+  });
+
+  it.each(['active', 'spent'] as const)('recovers a missed renewal family atomically: %s', async outcome => {
+    const db = await createTestDb();
+    const walletKeys = createMockWalletKeys('//RenewalRecovery', { canSign: false });
+    const owner = walletKeys.defaultArgonAddress;
+    const source = new BitcoinLock(
+      createCurrentLock({
+        ownerAccount: owner,
+        fissionedSatoshis: 5_200n,
+        securitizedSatoshis: 4_800n,
+        microgonsAtTargetPerBtc: 100_000_000_000n,
+        securitizationCoverageMicrogons: 4_800_000n,
+        cosignerGuarantee: {
+          basis: { satoshis: 4_800n, microgonsAtTargetPerBtc: 100_000_000_000n, tick: 500 },
+          guaranteedMicrogons: 4_800_000n,
+          fundHoldExtensions: {},
+        },
+      }),
+    );
+    const receive8 = new BitcoinLock(
+      createCurrentLock({
+        ...source,
+        lockId: 8,
+        fissionedSatoshis: 5_100n,
+        vaultClaimHeight: 900,
+        openClaimHeight: 1_000,
+        createdAtHeight: 600,
+        p2wshScriptHashHex: `0020${'88'.repeat(32)}`,
+        fundedSatoshis: 9_900n,
+        fundingUtxos: [{ utxoRef: { txid: '8'.repeat(64), vout: 0 }, satoshis: 9_900n }],
+        createdAtArgonBlock: 190,
+      }),
+    );
+    const receive9 = new BitcoinLock(
+      createCurrentLock({
+        ...receive8,
+        lockId: 9,
+        fissionedSatoshis: 5_000n,
+        vaultClaimHeight: 1_100,
+        openClaimHeight: 1_200,
+        createdAtHeight: 602,
+        p2wshScriptHashHex: `0020${'99'.repeat(32)}`,
+        fundedSatoshis: 9_800n,
+        fundingUtxos: [{ utxoRef: { txid: '9'.repeat(64), vout: 0 }, satoshis: 9_800n }],
+        createdAtArgonBlock: 210,
+      }),
+    );
+    const emptyGuarantee = {
+      basis: { satoshis: 0n, microgonsAtTargetPerBtc: 0n, tick: 0 },
+      guaranteedMicrogons: 0n,
+      fundHoldExtensions: {},
+    };
+    const empty7 = new BitcoinLock(
+      createCurrentLock({
+        ...source,
+        fundedSatoshis: 0n,
+        fundingUtxos: [],
+        fissionedSatoshis: 0n,
+        securitizedSatoshis: 0n,
+        securitizationCoverageMicrogons: 0n,
+        securityFees: 0n,
+        couponFeesPaid: 0n,
+        cosignerGuarantee: emptyGuarantee,
+      }),
+    );
+    const empty8 = new BitcoinLock(
+      createCurrentLock({
+        ...receive8,
+        fundedSatoshis: 0n,
+        fundingUtxos: [],
+        fissionedSatoshis: 0n,
+        securitizedSatoshis: 0n,
+        securitizationCoverageMicrogons: 0n,
+        securityFees: 0n,
+        couponFeesPaid: 0n,
+        cosignerGuarantee: emptyGuarantee,
+      }),
+    );
+    const laterDeposit = new BitcoinLock(
+      createCurrentLock({
+        ...empty7,
+        fundedSatoshis: 2_000n,
+        fundingUtxos: [{ utxoRef: { txid: '2'.repeat(64), vout: 0 }, satoshis: 2_000n }],
+      }),
+    );
+    const fissionRecord = createFissionHistoryRecord(owner, 12, 7, 5_200_000n);
+    Object.assign(fissionRecord, { satoshis: 5_200n, microgonsAtTargetPerBtc: 100_000_000_000n });
+    Object.assign(fissionRecord.ratchets[0], { microgonsAtTargetPerBtc: fissionRecord.microgonsAtTargetPerBtc });
+    let currentLocks = new Map([[7, source]]);
+    let currentFission: BitcoinFission | undefined = new BitcoinFission(fissionRecord);
+    let remainingAmount = 30n;
+    let onMintChanged!: (mint: { remainingAmount: bigint; maxAmountPerFrame: bigint }) => void;
+    const api = {
+      runtimeVersion: { specVersion: numberCodec(163) },
+      consts: { bitcoinFissions: { minimumRatchetPercent: new BigNumber(0.05) } },
+      query: {
+        bitcoinLocks: {
+          lockIdsByOwnerAccount: { keys: async () => [...currentLocks.keys()].map(id => ({ args: [owner, id] })) },
+          pendingLockRolloverSettlements: async () => ({ satoshis: 9_800n, bitcoinHeight: 602n, wasSpent: true }),
+        },
+        bitcoinFissions: {
+          fissionByOwnerAndId: {
+            entries: async () => (currentFission ? [[{ args: [owner, 12] }, currentFission]] : []),
+          },
+        },
+        mint: {
+          pendingMintIndicesByLockId: { multi: async (ids: number[]) => ids.map(id => (id === 7 ? [3n] : [])) },
+          pendingBitcoinMintsByIndex: Object.assign(
+            async (_index: bigint, callback: typeof onMintChanged) => {
+              onMintChanged = callback;
+              return () => undefined;
+            },
+            {
+              multi: async () => [
+                { accountId: owner, lockId: 7, fissionId: 12, remainingAmount, maxAmountPerFrame: 20n },
+              ],
+            },
+          ),
+        },
+      },
+    } as unknown as ArgonCurrentQueryClient;
+    const rollover200 = historyEvent(163, 'bitcoinLocks', 'BitcoinLockRolledOver', {
+      lockId: 7,
+      successorLockId: 8,
+      utxoRef: { txid: `0x${'8'.repeat(64)}`, outputIndex: 0 },
+      bitcoinHeight: 600n,
+    });
+    const rollover220 = historyEvent(163, 'bitcoinLocks', 'BitcoinLockRolledOver', {
+      lockId: 8,
+      successorLockId: 9,
+      utxoRef: { txid: `0x${'9'.repeat(64)}`, outputIndex: 0 },
+      bitcoinHeight: 602n,
+    });
+    const eventsByBlock = new Map([
+      [
+        159,
+        [
+          historyEvent(163, 'bitcoinFissions', 'FissionCreated', {
+            accountId: owner,
+            fissionId: 12,
+            liquidId: 12,
+            lockId: 7,
+            satoshis: 5_200n,
+            microgonsAtTargetPerBtc: 100_000_000_000n,
+            liquidityPromised: 5_200_000n,
+          }),
+        ],
+      ],
+      [200, [rollover200]],
+      [220, [rollover220]],
+    ]);
+    eventsByBlock.set(190, [
+      historyEvent(163, 'bitcoinFissions', 'FissionRepaid', {
+        accountId: owner,
+        fissionId: 12,
+        satoshis: 100n,
+        liquidityRepaid: 100_000n,
+        redemptionAmount: 100_000n,
+      }),
+    ]);
+    eventsByBlock.set(210, [
+      historyEvent(163, 'bitcoinFissions', 'FissionRepaid', {
+        accountId: owner,
+        fissionId: 12,
+        satoshis: 100n,
+        liquidityRepaid: 100_000n,
+        redemptionAmount: 100_000n,
+      }),
+    ]);
+    if (outcome === 'spent')
+      eventsByBlock.get(220)!.push(
+        historyEvent(163, 'bitcoinFissions', 'FissionClosedByLock', { accountId: owner, fissionId: 12, lockId: 9 }),
+        historyEvent(163, 'bitcoinLocks', 'BitcoinLockTerminated', {
+          lockId: 9,
+          vaultId: 1,
+          wasUtxoSpent: true,
+          burnedArgons: 0n,
+        }),
+      );
+    for (const height of [200, 220]) {
+      eventsByBlock.set(
+        height,
+        eventsByBlock.get(height)!.map(record => ({ ...record, phase: { type: 'Initialization' as const } })),
+      );
+    }
+    let currentBlockNumber = 260;
+    const locksBySnapshot = new WeakMap<ArgonCurrentQueryClient, Map<number, BitcoinLock>>();
+    const blockWatch = {
+      subscriptionClient: api,
+      get finalizedBlockHeader() {
+        return historyBlock(currentBlockNumber);
+      },
+      start: async () => undefined,
+      withBackgroundArchiveRead: async (read: () => Promise<unknown>) => await read(),
+      getFinalizedApi: async () => api,
+      getLatestFinalizedSnapshot: async () => {
+        const snapshotApi = { ...api };
+        locksBySnapshot.set(snapshotApi, new Map(currentLocks));
+        return { block: historyBlock(currentBlockNumber), api: snapshotApi };
+      },
+      getHeader: async (entry: number | IBlockHeaderInfo) =>
+        historyBlock(typeof entry === 'number' ? entry : entry.blockNumber),
+      getApi: async (block: IBlockHeaderInfo) => ({ ...api, blockNumber: block.blockNumber }),
+      getEventsWithSpec: async (block: IBlockHeaderInfo) => ({
+        events: eventsByBlock.get(block.blockNumber) ?? [],
+        specVersion: 163,
+      }),
+    } as unknown as BlockWatch;
+    vi.mocked(getMainchainClient).mockResolvedValue(api as never);
+    getBitcoinLockIdsByOwner.mockImplementation(async () => [...currentLocks.keys()]);
+    getBitcoinLock.mockImplementation(async (_client, id) => currentLocks.get(id));
+    const pairRead = vi
+      .spyOn(BitcoinLock, 'getMany')
+      .mockImplementation(async (client, ids) => ids.map(id => (locksBySnapshot.get(client) ?? currentLocks).get(id)));
+    const store = createStore({ db, blockWatch, walletKeys });
+    const fissions = new BitcoinFissions(Promise.resolve(db), owner, blockWatch);
+    store.fissions = fissions;
+    try {
+      await store.syncCurrentLocks({ requireComplete: true });
+      await db.bitcoinFissionsTable.replaceRecord(fissionRecord);
+      await fissions.load();
+      store.data = reactive(store.data) as BitcoinLocks['data'];
+      fissions.data = reactive(fissions.data) as BitcoinFissions['data'];
+      store.data.readiness = 'ready';
+      const original = store.getLockById(7)!;
+      const originalFission = fissions.getAll()[0];
+      const observed: bigint[] = [];
+      const stop = watch(
+        () => store.data.financialRevision,
+        () => {
+          const locks = store.getAllLocks();
+          observed.push(locks.reduce((sum, lock) => sum + lock.fundedSatoshis, 0n));
+          for (const fission of fissions.getAll()) {
+            expect(locks.find(lock => lock.lockId === fission.lockId)!.fundedSatoshis).toBeGreaterThanOrEqual(
+              fission.satoshis,
+            );
+          }
+        },
+        { flush: 'sync' },
+      );
+      currentLocks = new Map([
+        [7, laterDeposit],
+        [8, empty8],
+      ]);
+      if (outcome === 'active') currentLocks.set(9, receive9);
+      currentFission = undefined;
+      if (outcome === 'active')
+        currentFission = new BitcoinFission({
+          ...fissionRecord,
+          lockId: 9,
+          satoshis: 5_000n,
+          liquidityPromised: 5_000_000n,
+          lastUpdatedArgonBlock: 210,
+          ratchets: [],
+        });
+      vi.mocked(BitcoinHistory.getHistoricalBitcoinLock).mockImplementation(async (client, id) => {
+        const height = (client as unknown as { blockNumber: number }).blockNumber;
+        let lock: BitcoinLock | undefined;
+        if (id === 7) lock = height < 200 ? source : empty7;
+        if (id === 7 && height >= 190 && height < 200) lock = new BitcoinLock({ ...source, fissionedSatoshis: 5_100n });
+        if (id === 8 && height >= 190) lock = height < 220 ? receive8 : empty8;
+        if (id === 8 && height >= 210 && height < 220)
+          lock = new BitcoinLock({ ...receive8, fissionedSatoshis: 5_000n });
+        if (id === 9 && height >= 210) {
+          if (height < 220)
+            lock = new BitcoinLock({
+              ...receive9,
+              fundedSatoshis: 0n,
+              fissionedSatoshis: 0n,
+              securitizedSatoshis: 0n,
+              securitizationCoverageMicrogons: 0n,
+              securityFees: 0n,
+              couponFeesPaid: 0n,
+              cosignerGuarantee: emptyGuarantee,
+            });
+          else if (outcome === 'active') lock = receive9;
+        }
+        if (!lock) return;
+        return { ...lock, utxoId: id, lockedTargetPrice: lock.microgonsAtTargetPerBtc, liquidityPromised: 0n };
+      });
+      vi.mocked(BitcoinHistory.getHistoricalBitcoinFundingUtxos).mockImplementation(async (client, id) => {
+        const height = (client as unknown as { blockNumber: number }).blockNumber;
+        if (id === 7) return height < 200 ? source.fundingUtxos : [];
+        if (id === 8) return height < 220 ? receive8.fundingUtxos : [];
+        return outcome === 'active' && height >= 220 ? receive9.fundingUtxos : [];
+      });
+      vi.mocked(findAddressActivity).mockResolvedValue({
+        asOfBlock: 260,
+        definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
+        coverage: { fromBlock: 0, toBlock: 260, gaps: [] },
+        blocks: [...eventsByBlock.keys()].map(blockNumber => ({
+          blockNumber,
+          blockHash: historyBlock(blockNumber).blockHash,
+          specVersion: 163,
+          activityMask: AccountActivityKind.BitcoinLock | AccountActivityKind.BitcoinMint,
+        })),
+      });
+      const input = {
+        blocks: [200, 220].map(blockNumber => ({
+          block: historyBlock(blockNumber),
+          events: eventsByBlock.get(blockNumber)!,
+        })),
+        snapshot: { block: historyBlock(260), api },
+        currentLocks: [...currentLocks.values()],
+      };
+      await db.execute(`CREATE TRIGGER reject_renewed_lock BEFORE UPDATE OF lockId ON BitcoinLocks
+        WHEN NEW.lockId = 9 BEGIN SELECT RAISE(ABORT, 'related renewal write failed'); END`);
+      await expect(
+        store.recordFinalizedRollovers({ ...input, lockBaselines: await db.bitcoinLocksTable.fetchAll() }),
+      ).rejects.toThrow('related renewal write failed');
+      expect(original.fundedSatoshis).toBe(10_000n);
+      expect(originalFission.lockId).toBe(7);
+      expect(await db.bitcoinLocksTable.getByLockId(9)).toBeUndefined();
+      expect(observed).toEqual([]);
+      await store['checkForMissingBitcoinLockState'](original);
+      expect(original.fundedSatoshis).toBe(10_000n);
+
+      await db.execute('DROP TRIGGER reject_renewed_lock');
+      let observedNewMint = false;
+      const observedMints: bigint[] = [];
+      const stopMint = watch(
+        () => fissions.data.financialRevision,
+        () => {
+          if (observedNewMint) observedMints.push(originalFission.pendingMints[0].remainingAmount);
+        },
+        { flush: 'sync' },
+      );
+      const select = db.sql.select.bind(db.sql);
+      const selectSpy = vi.spyOn(db.sql, 'select').mockImplementation(async (query, values) => {
+        if (outcome === 'active' && !observedNewMint && query.includes('lockId = COALESCE(lockId, ?)')) {
+          observedNewMint = true;
+          remainingAmount = 20n;
+          onMintChanged({ remainingAmount, maxAmountPerFrame: 20n });
+          await vi.waitFor(() => expect(originalFission.pendingMints[0].remainingAmount).toBe(20n));
+        }
+        return await select(query, values);
+      });
+      await store.recordFinalizedRollovers({ ...input, lockBaselines: await db.bitcoinLocksTable.fetchAll() });
+      selectSpy.mockRestore();
+      stopMint();
+      if (outcome === 'active') expect(observedMints.every(amount => amount === 20n)).toBe(true);
+      expect(store.getLockById(7)).toBe(original);
+      expect(original.fundedSatoshis).toBe(2_000n);
+      expect(store.getLockById(9)?.fundedSatoshis).toBe(9_800n);
+      expect(fissions.getRecords()[0]).toBe(originalFission);
+      expect(originalFission).toMatchObject({ lockId: 9, satoshis: 5_000n, liquidityPromised: 5_000_000n });
+      expect(originalFission.repayments).toMatchObject([{ satoshis: 100n }, { satoshis: 100n }]);
+      if (outcome === 'spent') {
+        expect(originalFission.closedAtArgonBlock).toBe(220);
+        expect(store.getLockById(9)?.removalReason).toBe('spent');
+        expect((await db.bitcoinUtxosTable.fetchByLockId(9))[0].spendStatus).toBe(BitcoinUtxoSpendStatus.Spent);
+      }
+      expect(originalFission.pendingMints).toMatchObject([{ lockId: 7, remainingAmount }]);
+      expect(observed.length).toBeGreaterThan(0);
+      expect(observed.every(amount => amount === 11_800n)).toBe(true);
+      expect((await db.bitcoinFissionsTable.getByFissionId(owner, 12))?.lockId).toBe(9);
+      const priceIndex = new PriceIndex();
+      priceIndex.btcUsdPrice = new BigNumber(100_000);
+      priceIndex.argonUsdPrice = new BigNumber(1);
+      priceIndex.argonUsdTargetPrice = new BigNumber(1);
+      expect(
+        (
+          await new BitcoinFinancials(store, fissions, Promise.resolve(db)).loadSnapshot({
+            clientAt: api as unknown as ArgonApi,
+            hasCurrentPrice: true,
+            priceIndex,
+          })
+        ).currentBitcoinDebt,
+      ).toBe(outcome === 'active' ? 5_000_000n : 0n);
+
+      if (outcome === 'active') {
+        const topUp = { utxoRef: { txid: 'a'.repeat(64), vout: 0 }, satoshis: 2_000n };
+        const newerLock = new BitcoinLock({
+          ...receive9,
+          fundedSatoshis: receive9.fundedSatoshis + topUp.satoshis,
+          fundingUtxos: [...receive9.fundingUtxos, topUp],
+        });
+        const prepare = fissions.prepareRecoveredHistory.bind(fissions);
+        const concurrentFunding = vi
+          .spyOn(fissions, 'prepareRecoveredHistory')
+          .mockImplementationOnce(async (...args) => {
+            const prepared = await prepare(...args);
+            currentLocks.set(9, newerLock);
+            currentBlockNumber = 261;
+            await store.utxoTracking.syncFundingUtxos(store.getLockById(9)!, newerLock);
+            store.publishFinancialRevision();
+            vi.mocked(findAddressActivity).mockResolvedValue({
+              asOfBlock: 261,
+              definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
+              coverage: { fromBlock: 0, toBlock: 261, gaps: [] },
+              blocks: [...eventsByBlock.keys()].map(blockNumber => ({
+                blockNumber,
+                blockHash: historyBlock(blockNumber).blockHash,
+                specVersion: 163,
+                activityMask: AccountActivityKind.BitcoinLock | AccountActivityKind.BitcoinMint,
+              })),
+            });
+            return prepared;
+          });
+        const replay: Parameters<typeof restoreFinancialHistory>[0] = {
+          db,
+          blockWatch,
+          accountId: owner,
+          bitcoinLocks: store,
+          bitcoinFissions: fissions,
+          enabledDomains: ['bitcoin'],
+          recoverMissingCheckpointsFor: ['bitcoin'],
+          force: true,
+        };
+        let conflict: unknown;
+        try {
+          await restoreFinancialHistory(replay);
+        } catch (error) {
+          conflict = error;
+        }
+        concurrentFunding.mockRestore();
+        expect(store.getLockById(9)?.fundedSatoshis).toBe(newerLock.fundedSatoshis);
+        expect((await db.bitcoinLocksTable.getByLockId(9))?.fundedSatoshis).toBe(newerLock.fundedSatoshis);
+        expect((await db.bitcoinUtxosTable.getByLockOutpoint(9, topUp.utxoRef.txid, 0))?.spendStatus).toBe(
+          BitcoinUtxoSpendStatus.Unspent,
+        );
+        expect(conflict).toBeInstanceOf(Error);
+        expect(store.recovery.hasPendingHistoryRecovery).toBe(false);
+        expect(
+          (
+            await new BitcoinFinancials(store, fissions, Promise.resolve(db)).loadSnapshot({
+              clientAt: api as unknown as ArgonApi,
+              hasCurrentPrice: true,
+              priceIndex,
+            })
+          ).currentBitcoinDebt,
+        ).toBe(5_000_000n);
+        await restoreFinancialHistory(replay);
+        expect(store.getLockById(9)?.fundedSatoshis).toBe(newerLock.fundedSatoshis);
+        expect(store.recovery.hasPendingHistoryRecovery).toBe(false);
+      }
+      stop();
+    } finally {
+      pairRead.mockRestore();
+      await fissions.shutdown();
+      await store.shutdown();
+      await db.close();
+    }
+  });
+
   it('can retry a failed current-state load without replacing the state owner', async () => {
     const db = await createTestDb();
     const transientError = new Error('archive unavailable');
@@ -545,7 +1227,7 @@ describe('BitcoinLocks recovery', () => {
 
   it('resumes an in-flight release that has already left the active chain index', async () => {
     const store = createStore({
-      blockWatch: { getFinalizedApi: vi.fn(async () => ({})) } as never,
+      blockWatch: { finalizedBlockHeader: historyBlock(0), getFinalizedApi: vi.fn(async () => ({})) } as never,
     });
     const releasingLock = createLock({
       uuid: 'releasing-lock',
@@ -639,7 +1321,7 @@ describe('BitcoinLocks recovery', () => {
 
   it('leaves an unresolved release unchanged when active recovery cannot advance it', async () => {
     const store = createStore({
-      blockWatch: { getFinalizedApi: vi.fn(async () => ({})) } as never,
+      blockWatch: { finalizedBlockHeader: historyBlock(0), getFinalizedApi: vi.fn(async () => ({})) } as never,
     });
     const unresolvedRelease = createLock({
       uuid: 'unresolved-release',
@@ -700,6 +1382,7 @@ describe('BitcoinLocks recovery', () => {
   it('shares concurrent active-lock recovery so one UTXO is queried once', async () => {
     const store = createStore({
       blockWatch: {
+        finalizedBlockHeader: historyBlock(0),
         getFinalizedApi: vi.fn(async () => ({})),
       } as never,
     });
@@ -736,11 +1419,15 @@ describe('BitcoinLocks recovery', () => {
   it('keeps successful active locks usable while retrying a transient per-lock failure', async () => {
     const store = createStore({
       blockWatch: {
+        finalizedBlockHeader: historyBlock(0),
         getFinalizedApi: vi.fn(async () => ({})),
       } as never,
     });
     const retriedChainLock = new BitcoinLock(createCurrentLock({ lockId: 7, createdAtArgonBlock: 10 }));
     const recoveredChainLock = new BitcoinLock(createCurrentLock({ lockId: 8, createdAtArgonBlock: 20 }));
+    vi.spyOn(store, 'config', 'get').mockReturnValue(createBitcoinLockConfig());
+    vi.spyOn(store, 'unlockDeadlineTime').mockReturnValue(Date.UTC(2026, 0, 20));
+    store.data.financialRevision = 1;
     store.data.locksByLockId[7] = createLock({
       uuid: 'retried-active-lock',
       utxoId: 7,
@@ -767,14 +1454,37 @@ describe('BitcoinLocks recovery', () => {
       'Current Bitcoin lock loading is incomplete.',
     );
     expect(store.recovery.hasPendingHistoryRecovery).toBe(false);
+    expect(store.data.pendingRollovers).toEqual([]);
+    expect(getBitcoinLockExpiryNotices(store).map(notice => notice.lock.lockId)).toEqual([8]);
+
+    const pending: IBitcoinLockRollover = {
+      lock: retriedChainLock,
+      successor: new BitcoinLock({ ...retriedChainLock, lockId: 9, fundedSatoshis: 0n, fundingUtxos: [] }),
+      request: {
+        successorLockId: 9,
+        bitcoinNetworkFee: 100n,
+        redemptionAmount: 0n,
+        expectedTransactionId: `0x${'77'.repeat(32)}`,
+        ownerSignatures: [],
+        expiresAtBitcoinHeight: 600,
+      },
+      acceptance: null,
+      settlement: null,
+    };
+    store.data.pendingRollovers = [pending];
+    await store['refreshPendingRollovers']({} as ArgonCurrentQueryClient, 0);
+    expect(store.data.pendingRollovers).toEqual([pending]);
 
     await expect(store.syncCurrentLocks()).resolves.toEqual([recoveredChainLock, retriedChainLock]);
     expect(store.recovery.hasPendingHistoryRecovery).toBe(false);
+    expect(store.data.pendingRollovers).toEqual([]);
+    expect(getBitcoinLockExpiryNotices(store).map(notice => notice.lock.lockId)).toEqual([8, 7]);
   });
 
   it('keeps historical recovery pending when a current Lock snapshot is available', async () => {
     const store = createStore({
       blockWatch: {
+        finalizedBlockHeader: historyBlock(0),
         getFinalizedApi: vi.fn(async () => ({})),
       } as never,
     });
@@ -1109,7 +1819,10 @@ describe('BitcoinLocks history replay publication', () => {
     const accountId = encodeAddress(new Uint8Array(32).fill(0x44));
     const options = {
       db,
-      blockWatch: { getFinalizedApi: vi.fn(async () => ({})) } as unknown as BlockWatch,
+      blockWatch: {
+        finalizedBlockHeader: historyBlock(0),
+        getFinalizedApi: vi.fn(async () => ({})),
+      } as unknown as BlockWatch,
       walletKeys: { canSign: false, defaultArgonAddress: accountId } as WalletKeys,
     };
     let store = createStore(options);
@@ -2553,7 +3266,10 @@ describe('BitcoinLocks history replay publication', () => {
             entries: async () => (lifecycle === 'active' ? [[{ args: [accountId, 7] }, current]] : []),
           },
         },
-        mint: { pendingMintIndicesByLockId: async () => [], pendingBitcoinMintsByIndex: { multi: async () => [] } },
+        mint: {
+          pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
+          pendingBitcoinMintsByIndex: { multi: async () => [] },
+        },
       },
     } as unknown as ArgonClient;
     const fissions = new BitcoinFissions(Promise.resolve(db), accountId);

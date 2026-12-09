@@ -2,7 +2,11 @@
 <template>
   <AppBootstrap v-if="!isAppReady" @open-account="openAccount" />
   <div v-else class="h-screen w-screen flex flex-col overflow-hidden cursor-default">
-    <TopBar v-if="startup.startup?.isReady" />
+    <TopBar
+      v-if="startup.startup?.isReady"
+      :bitcoinExpiryNotices="bitcoinExpiryNotices"
+      :bitcoinRenewals="bitcoinRenewals"
+    />
     <div
       v-if="startup.startup?.isReady && controller.isLoaded && !startup.isImporting"
       class="flex min-h-0 grow flex-col overflow-hidden"
@@ -42,7 +46,12 @@
     <template v-if="startup.startup?.isReady">
       <BootingOverlay v-if="startup.startup?.isRecoveringHistory && !startup.bot?.isSyncing" />
       <ServerConnectPanel />
-      <WalletOverlay />
+      <WalletOverlay :bitcoinExpiryNotices="bitcoinExpiryNotices" :bitcoinRenewals="bitcoinRenewals" />
+      <BitcoinLockRenewalReminderOverlay
+        v-if="bitcoinRenewalReminder.isOpen"
+        :notices="bitcoinExpiryNotices"
+        @close="bitcoinRenewalReminder.close"
+      />
       <AddressBookOverlay />
       <ConnectorDisconnectOverlay />
       <TransactionsOverlay />
@@ -161,12 +170,30 @@ import { createMenu } from './NativeMenu.ts';
 import { getMainchainClients } from './stores/mainchain.ts';
 import type { EncryptionAuthentication } from './lib/EncryptionSecret.ts';
 import basicEmitter from './emitters/basicEmitter.ts';
+import { getBitcoinLocks, getBitcoinRenewals, useBitcoinLockRenewalReminder } from './stores/bitcoin.ts';
+import BitcoinLockRenewalReminderOverlay from './overlays/BitcoinLockRenewalReminderOverlay.vue';
+import { getTransactionTracker } from './stores/transactions.ts';
+import { getBitcoinLockExpiryNotices } from './lib/Alerts.ts';
 
 let foregroundRefreshPromise: Promise<void> | undefined;
 let lastForegroundFinalizedHash: string | undefined;
 
 const startup = useStartupStore();
 const attention = Vue.computed(() => (startup.isWalletReady ? useAttention() : undefined));
+const bitcoinLocks = Vue.computed(() => {
+  if (startup.isWalletReady) return getBitcoinLocks();
+});
+const bitcoinRenewals = Vue.computed(() => {
+  if (!bitcoinLocks.value) return [];
+  return getBitcoinRenewals(bitcoinLocks.value, getTransactionTracker());
+});
+const bitcoinExpiryNotices = Vue.computed(() => {
+  const locks = bitcoinLocks.value;
+  if (!locks?.data.pendingRollovers) return [];
+  return getBitcoinLockExpiryNotices(locks).filter(
+    notice => !bitcoinRenewals.value.some(renewal => renewal.lock.uuid === notice.lock.uuid),
+  );
+});
 const compatibility = useRuntimeCompatibility();
 const controller = Vue.computed(() => useCertificationController());
 const config = Vue.computed(() => getConfig());
@@ -177,6 +204,15 @@ const isAppReady = Vue.computed(() => {
   if (!startup.startup?.isReady) return false;
   return controller.value.isLoaded;
 });
+
+const bitcoinRenewalReminder = useBitcoinLockRenewalReminder(
+  bitcoinExpiryNotices,
+  Vue.computed(() => {
+    if (!isAppReady.value || !startup.isWalletReady || startup.isImporting || tour.value.currentStep) return false;
+    const locks = bitcoinLocks.value;
+    return locks?.data.readiness === 'ready' && locks.data.pendingRollovers !== undefined;
+  }),
+);
 
 async function openAccount(authentication?: EncryptionAuthentication) {
   try {

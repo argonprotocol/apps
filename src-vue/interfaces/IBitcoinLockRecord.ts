@@ -52,6 +52,8 @@ export interface IBitcoinLockRecord {
   isFlexible?: boolean;
   fundHoldExtensionsByBitcoinExpirationHeight: Record<number, bigint>;
   createdAtArgonBlock?: number;
+  renewedFromLockId?: number;
+  renewedAtArgonBlock?: number;
 
   cosignVersion: string;
   network: string;

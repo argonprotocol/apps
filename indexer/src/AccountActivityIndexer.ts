@@ -262,13 +262,7 @@ export class AccountActivityIndexer {
             blockHash: hexToU8a(blockHashes[index]),
             specVersion,
             systemEvents: hexToU8a(rawEventsByBlock[index] ?? '0x00'),
-            accounts: activity.accounts,
-            vaults: activity.vaults,
-            vaultOwners: activity.vaultOwners,
-            bitcoinLocks: activity.bitcoinLocks,
-            bitcoinLockOwners: activity.bitcoinLockOwners,
-            mintingAuthorities: activity.mintingAuthorities,
-            mintingAuthorityOwners: activity.mintingAuthorityOwners,
+            ...activity,
           };
         }),
       );

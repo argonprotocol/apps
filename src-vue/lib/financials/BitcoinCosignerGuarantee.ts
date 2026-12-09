@@ -1,4 +1,8 @@
+import { compareBlockPosition, type BlockPosition } from '../Utils.ts';
 import type { BitcoinFission } from '@argonprotocol/apps-core';
+import { bitcoinLockAt } from '../recovery/BitcoinLockReplay.ts';
+import { bitcoinGuaranteeLockAt } from '../BitcoinSecuritizationTerms.ts';
+import type { IBitcoinLockRecord } from '../../interfaces/IBitcoinLockRecord.ts';
 import type { IBitcoinSecuritizationTerm } from '../../interfaces/IBitcoinSecuritizationTerm.ts';
 
 export type IBitcoinCosignerGuaranteeAllocation = {
@@ -21,12 +25,13 @@ type ActiveSatoshis = {
 export function allocateBitcoinCosignerGuaranteeCosts(args: {
   terms: readonly IBitcoinSecuritizationTerm[];
   fissions: readonly BitcoinFission[];
+  locks?: readonly IBitcoinLockRecord[];
 }): IBitcoinCosignerGuaranteeAllocation {
   const costByLiquidId = new Map<number, bigint>();
   const incompleteLiquidIds = new Set<number>();
-  const incompleteLockIds = new Set<number>();
+  const locks = args.locks ?? [];
+  const incompleteTerms = new Set<IBitcoinSecuritizationTerm>();
   let unallocatedCost = 0n;
-  const fissionsByLockId = new Map<number, BitcoinFission[]>();
   for (const fission of args.fissions) {
     if (
       (fission.ratchetNumber ?? 0) > 0 &&
@@ -38,9 +43,6 @@ export function allocateBitcoinCosignerGuaranteeCosts(args: {
     }
     const directFee = fission.ratchets?.reduce((total, ratchet) => total + (ratchet.netSecurityFee ?? 0n), 0n) ?? 0n;
     if (directFee > 0n) costByLiquidId.set(fission.liquidId, (costByLiquidId.get(fission.liquidId) ?? 0n) + directFee);
-    const fissions = fissionsByLockId.get(fission.lockId) ?? [];
-    fissions.push(fission);
-    fissionsByLockId.set(fission.lockId, fissions);
   }
   const termsByLockId = new Map<number, IBitcoinSecuritizationTerm[]>();
   for (const term of args.terms) {
@@ -49,64 +51,40 @@ export function allocateBitcoinCosignerGuaranteeCosts(args: {
     termsByLockId.set(term.lockId, terms);
   }
 
-  for (const [lockId, fissions] of fissionsByLockId) {
-    const terms = termsByLockId.get(lockId);
-    if (!terms?.length) {
-      for (const fission of fissions) incompleteLiquidIds.add(fission.liquidId);
-      incompleteLockIds.add(lockId);
-      continue;
-    }
-
-    if (fissions.some(fission => !fission.hasCompleteRepaymentHistory)) {
-      incompleteLockIds.add(lockId);
-      for (const fission of fissions) incompleteLiquidIds.add(fission.liquidId);
-      continue;
-    }
-
-    const orderedTerms = [...terms].sort((left, right) => left.termIndex - right.termIndex);
-    const hasCompleteTermSequence = orderedTerms.every((term, index) => term.termIndex === index);
-    let hasMissingOpeningTerm = !hasCompleteTermSequence;
-    for (const fission of fissions) {
-      if (fission.createdAtTick == null) {
-        hasMissingOpeningTerm = true;
-        continue;
-      }
-      const hasOpeningTerm = terms.some(term => {
-        return (
-          term.startTick <= fission.createdAtTick! && (term.endTick == null || fission.createdAtTick! < term.endTick)
-        );
-      });
-      if (!hasOpeningTerm) hasMissingOpeningTerm = true;
-    }
-    if (hasMissingOpeningTerm) {
-      incompleteLockIds.add(lockId);
-      for (const fission of fissions) incompleteLiquidIds.add(fission.liquidId);
+  for (const fission of args.fissions) {
+    const terms = args.terms.filter(term => bitcoinFissionUsesTerm(fission, term, locks));
+    const hasOpeningTerm = terms.some(
+      term =>
+        fission.createdAtTick !== undefined &&
+        term.startTick <= fission.createdAtTick &&
+        (term.endTick === undefined || fission.createdAtTick < term.endTick),
+    );
+    if (!hasOpeningTerm || !fission.hasCompleteRepaymentHistory) {
+      incompleteLiquidIds.add(fission.liquidId);
+      for (const term of terms) incompleteTerms.add(term);
     }
   }
+  for (const terms of termsByLockId.values()) {
+    const ordered = terms.toSorted((left, right) => left.termIndex - right.termIndex);
+    if (ordered.every((term, index) => term.termIndex === index)) continue;
+    for (const term of terms) incompleteTerms.add(term);
+  }
 
-  for (const [lockId, terms] of termsByLockId) {
-    const fissions = fissionsByLockId.get(lockId) ?? [];
-    if (incompleteLockIds.has(lockId)) {
-      unallocatedCost += terms.reduce((total, term) => total + term.addedNetSecurityFee, 0n);
-      continue;
-    }
+  for (const term of args.terms) {
+    const fissions = args.fissions.filter(fission => bitcoinFissionUsesTerm(fission, term, locks));
     const hasMissingTicks = fissions.some(
       fission => fission.createdAtTick == null || (fission.closedAtArgonBlock != null && fission.closedAtTick == null),
     );
-    if (hasMissingTicks) {
+    if (incompleteTerms.has(term) || hasMissingTicks) {
       for (const fission of fissions) incompleteLiquidIds.add(fission.liquidId);
-      unallocatedCost += terms.reduce((total, term) => total + term.addedNetSecurityFee, 0n);
+      unallocatedCost += term.addedNetSecurityFee;
       continue;
     }
-
-    for (const term of [...terms].sort((left, right) => left.termIndex - right.termIndex)) {
-      const result = allocateTerm(term, fissions);
-
-      for (const [liquidId, cost] of result.costByLiquidId) {
-        costByLiquidId.set(liquidId, (costByLiquidId.get(liquidId) ?? 0n) + cost);
-      }
-      unallocatedCost += result.unallocatedCost;
+    const result = allocateTerm(term, fissions);
+    for (const [liquidId, cost] of result.costByLiquidId) {
+      costByLiquidId.set(liquidId, (costByLiquidId.get(liquidId) ?? 0n) + cost);
     }
+    unallocatedCost += result.unallocatedCost;
   }
 
   return { costByLiquidId, incompleteLiquidIds, unallocatedCost };
@@ -270,4 +248,18 @@ function allocateTerm(
     costByLiquidId: new Map(shares.map(share => [share.liquidId, share.cost])),
     unallocatedCost: term.addedNetSecurityFee - allocatedCost,
   };
+}
+
+function bitcoinFissionUsesTerm(
+  fission: BitcoinFission,
+  term: IBitcoinSecuritizationTerm,
+  locks: readonly IBitcoinLockRecord[],
+): boolean {
+  let position: BlockPosition = { blockNumber: term.startBlockNumber, extrinsicIndex: term.startExtrinsicIndex };
+  const created = {
+    blockNumber: fission.createdAtArgonBlock ?? term.startBlockNumber,
+    extrinsicIndex: fission.createdExtrinsicIndex,
+  };
+  if (compareBlockPosition(created, position) > 0) position = created;
+  return bitcoinLockAt(fission.lockId, position, locks) === bitcoinGuaranteeLockAt(term, position, locks);
 }

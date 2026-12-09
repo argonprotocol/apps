@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MoveTo, MoveToken, NetworkConfig, emptyCollectAmounts } from '@argonprotocol/apps-core';
-import { computed, ref, shallowReactive } from 'vue';
-import { getBitcoinAlertNotices, getCollectAlertNotice } from '../lib/Alerts.ts';
+import { MoveTo, MoveToken, emptyCollectAmounts, type IBitcoinLockConfig } from '@argonprotocol/apps-core';
+import { computed, reactive, ref, shallowReactive } from 'vue';
+import { getBitcoinAlertNotices, getBitcoinLockExpiryNotices, getCollectAlertNotice } from '../lib/Alerts.ts';
 import BitcoinLocks from '../lib/BitcoinLocks.ts';
-import { BITCOIN_BLOCK_MILLIS, TICK_MILLIS } from '../lib/Env.ts';
+import { BITCOIN_BLOCK_MILLIS } from '../lib/Env.ts';
 import type { IMintingAuthorityAuthorization, IMintingAuthorityAuthorizeMetadata } from '../lib/MintingAuthorities.ts';
 import { type IVaultCollectMetadata, VaultCollectBuilder } from '../lib/VaultCollectBuilder.ts';
 import { BitcoinLockStatus, type IBitcoinLockRecord } from '../lib/db/BitcoinLocksTable.ts';
 import { AppVaultOperator } from '../../e2e/actors/AppVaultOperator.ts';
+import { createLock, createBitcoinLockConfig, createStore } from './helpers/bitcoin.ts';
 
 describe('shared collection alert', () => {
   it('values Treasury and vault earnings once, converting ARGNOT at the supplied completed-frame price', () => {
@@ -332,86 +333,119 @@ describe('AppVaultOperator vault alert poller', () => {
   });
 });
 
-describe('getBitcoinAlertNotices', () => {
-  it('ignores submitted locks until finalized script details exist', () => {
-    const source = bitcoinSource({
-      locks: [lock(2, { status: BitcoinLockStatus.LockIsProcessingOnArgon })],
+describe('getBitcoinLockExpiryNotices', () => {
+  it('waits for first publication and keeps notices current during refresh', () => {
+    const funded = createLock({
+      uuid: 'published-renewal',
+      utxoId: 7,
+      status: BitcoinLockStatus.LockFunded,
+      createdAt: '2026-01-01',
     });
-    source.unlockDeadlineTime = () => {
-      throw new Error('Submitted locks do not have script details.');
+    const source = bitcoinSource({ locks: [] });
+    source.data = reactive(source.data);
+    source.data.financialRevision = 0;
+    source.data.readiness = 'loading';
+    const notices = computed(() => getBitcoinLockExpiryNotices(source));
+    expect(notices.value).toEqual([]);
+
+    // Loading durable records does not publish the current-state snapshot.
+    source.data.locksByLockId[7] = funded;
+    expect(notices.value).toEqual([]);
+
+    source.data.financialRevision = 1;
+    source.data.readiness = 'ready';
+    expect(notices.value.map(({ lock }) => lock.lockId)).toEqual([7]);
+
+    source.data.readiness = 'loading';
+    expect(notices.value.map(({ lock }) => lock.lockId)).toEqual([7]);
+
+    source.data.locksByLockId[7].fundedSatoshis = 0n;
+    source.data.financialRevision = 2;
+    expect(notices.value).toEqual([]);
+  });
+
+  it.each([
+    { network: 'dev', ticksPerFrame: 10, warningBlocks: 30 },
+    { network: 'mainnet', ticksPerFrame: 1_440, warningBlocks: 4_320 },
+  ])('uses 30 financial frames on $network and excludes a freshly renewed lock', ({ ticksPerFrame, warningBlocks }) => {
+    const dayMillis = 24 * 60 * 60 * 1_000;
+    const oracleBitcoinBlockHeight = 500;
+    const atWindow = createLock({
+      uuid: 'window',
+      utxoId: 7,
+      status: BitcoinLockStatus.LockFunded,
+      createdAt: '2026-01-01',
+    });
+    atWindow.scriptDetails!.vaultClaimHeight = oracleBitcoinBlockHeight + warningBlocks;
+    const outsideWindow = {
+      ...atWindow,
+      uuid: 'outside',
+      lockId: 8,
+      scriptDetails: { ...atWindow.scriptDetails!, vaultClaimHeight: atWindow.scriptDetails!.vaultClaimHeight + 1 },
     };
-
-    expect(getBitcoinAlertNotices(source)).toEqual([]);
-  });
-
-  it('only shows securitizationHoldExpiring once less than 25% of the hold remains', () => {
-    const now = Date.now();
-    const totalFundingWindow = 12 * BITCOIN_BLOCK_MILLIS;
-
-    expect(
-      getBitcoinAlertNotices(
-        bitcoinSource({
-          locks: [lock(2)],
-          fundingDeadlines: { 2: now + totalFundingWindow / 5 },
-        }),
-        now,
-      ).map(({ kind }) => kind),
-    ).toEqual(['securitizationHoldExpiring']);
-
-    expect(
-      getBitcoinAlertNotices(
-        bitcoinSource({
-          locks: [lock(2)],
-          fundingDeadlines: { 2: now + totalFundingWindow / 3 },
-        }),
-        now,
-      ),
-    ).toEqual([]);
-  });
-
-  it('keeps valid Bitcoin alerts when an old pending lock has no funding deadline', () => {
-    const now = Date.now();
-    const alerts = getBitcoinAlertNotices(
-      bitcoinSource({
-        locks: [lock(2, { securitizationHoldExpirationBitcoinHeight: undefined }), lock(3)],
-        fundingDeadlines: { 3: now + BITCOIN_BLOCK_MILLIS },
-      }),
-      now,
-    );
-
-    expect(alerts.map(alert => [alert.kind, alert.lock.lockId])).toEqual([['securitizationHoldExpiring', 3]]);
-  });
-
-  it('sorts attention alerts by severity and urgency', () => {
-    const now = Date.now();
-    const nearUnlockDeadline = now + 10 * NetworkConfig.rewardTicksPerFrame * TICK_MILLIS - 1;
-
-    const alerts = getBitcoinAlertNotices(
-      bitcoinSource({
-        locks: [
-          lock(14),
-          lock(13, { status: BitcoinLockStatus.LockFunded }),
-          lock(12),
-          lock(11, { status: BitcoinLockStatus.LockFunded }),
-        ],
-        releaseErrorsByLockId: { 11: 'vault cosign failed' },
-        releaseStates: {
-          11: { isReleaseStatus: true },
+    const overdue = {
+      ...atWindow,
+      uuid: 'overdue',
+      lockId: 9,
+      scriptDetails: {
+        ...atWindow.scriptDetails!,
+        vaultClaimHeight: oracleBitcoinBlockHeight + 1,
+      },
+    };
+    const now = Date.UTC(2026, 11, 7);
+    const source = bitcoinSource({
+      locks: [
+        outsideWindow,
+        atWindow,
+        overdue,
+        {
+          ...atWindow,
+          lockId: 16,
+          renewedFromLockId: 6,
+          scriptDetails: { ...atWindow.scriptDetails!, vaultClaimHeight: oracleBitcoinBlockHeight + 52_560 },
         },
-        unlockDeadlines: {
-          13: nearUnlockDeadline,
-        },
-        fundingDeadlines: {
-          14: now + BITCOIN_BLOCK_MILLIS,
-        },
-      }),
-      now,
-    );
+        { ...atWindow, lockId: 10, fundedSatoshis: 0n },
+        { ...atWindow, lockId: 11, status: BitcoinLockStatus.LockPendingFunding },
+        { ...atWindow, lockId: 12, activeReleaseId: 'release' },
+        { ...atWindow, lockId: 13, isHistoryRecoveryPending: true },
+        { ...atWindow, lockId: 14, removalReason: 'spent' },
+        { ...atWindow, lockId: 15, scriptDetails: undefined },
+      ],
+      oracleBitcoinBlockHeight,
+      config: createBitcoinLockConfig({ ticksPerFrame, ticksPerBitcoinBlock: 10n }),
+      unlockDeadlines: {
+        7: now + 20 * dayMillis,
+        8: now + 20 * dayMillis + BITCOIN_BLOCK_MILLIS,
+        9: now - 9 * dayMillis,
+      },
+    });
 
-    expect(alerts.map(({ kind }) => kind)).toEqual([
-      'unlockNeedsAttention',
-      'unlockExpiring',
-      'securitizationHoldExpiring',
+    const notices = getBitcoinLockExpiryNotices(source);
+    expect(notices.map(({ lock, actionDueAt }) => [lock.lockId, actionDueAt])).toEqual([
+      [9, now - 9 * dayMillis],
+      [7, now + 20 * dayMillis],
+    ]);
+  });
+});
+
+describe('getBitcoinAlertNotices', () => {
+  it('removes both old expiry alerts and retains failed unlocks', () => {
+    const now = Date.now();
+    const source = bitcoinSource({
+      locks: [
+        lock(2, { status: BitcoinLockStatus.LockIsProcessingOnArgon }),
+        lock(14),
+        lock(13, { status: BitcoinLockStatus.LockFunded }),
+        lock(11, { status: BitcoinLockStatus.LockFunded }),
+      ],
+      releaseErrorsByLockId: { 11: 'vault cosign failed' },
+      releaseStates: { 11: { isReleaseStatus: true } },
+      unlockDeadlines: { 13: now + 24 * 60 * 60 * 1_000 },
+      fundingDeadlines: { 14: now + BITCOIN_BLOCK_MILLIS },
+    });
+
+    expect(getBitcoinAlertNotices(source).map(({ kind, lock }) => [kind, lock.lockId])).toEqual([
+      ['unlockNeedsAttention', 11],
     ]);
   });
 });
@@ -469,6 +503,7 @@ function vaultSource(
       pendingCollectTxInfo: null,
       pendingCosignLocksById: new Map(),
       pendingOrphanCosignCount: 0,
+      pendingRollovers: [],
       myPendingBitcoinCosignTxInfosByLockId: new Map(),
       nextCollectDueDate: 0,
       nextCosignDueDate: 0,
@@ -495,15 +530,23 @@ function bitcoinSource(args: {
   releaseErrorsByLockId?: Record<number, string>;
   releaseStates?: Record<number, { isReleaseStatus: boolean }>;
   unlockDeadlines?: Record<number, number>;
+  oracleBitcoinBlockHeight?: number;
   fundingDeadlines?: Record<number, number>;
+  config?: IBitcoinLockConfig;
 }) {
-  const source = Object.create(BitcoinLocks.prototype) as BitcoinLocks;
+  const source = createStore();
   Object.defineProperties(
     source,
     Object.getOwnPropertyDescriptors({
-      config: { securitizationHoldBlocks: 12 },
+      config: args.config ?? createBitcoinLockConfig({ securitizationHoldBlocks: 12 }),
       getLockById: (lockId: number) => args.locks.find(lock => lock.lockId === lockId),
-      getActiveLocks: () => args.locks,
+      data: {
+        financialRevision: 1,
+        readiness: 'ready',
+        locksByLockId: Object.fromEntries(args.locks.map(lock => [lock.lockId, lock])),
+        pendingLocks: [],
+        oracleBitcoinBlockHeight: args.oracleBitcoinBlockHeight ?? 500,
+      },
       releases: {
         getActiveForLock: (lock: IBitcoinLockRecord) => {
           const statusError = args.releaseErrorsByLockId?.[lock.lockId ?? 0];
