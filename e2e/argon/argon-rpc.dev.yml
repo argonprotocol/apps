@@ -27,7 +27,8 @@ extensions:
       burst: ${ARGON_RPC_CONNECTION_BURST:-100}
       period_secs: ${ARGON_RPC_CONNECTION_PERIOD_SECS:-1}
     ip:
-      burst: ${ARGON_RPC_IP_BURST:-500}
+      # Accelerated test chains share the host IP across the desktop and test helpers.
+      burst: ${ARGON_RPC_IP_BURST:-5000}
       period_secs: ${ARGON_RPC_IP_PERIOD_SECS:-10}
     use_xff: ${ARGON_RPC_USE_XFF:-true}
   prometheus:
