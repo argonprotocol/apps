@@ -181,7 +181,7 @@ export default new OperationalFlow<{ flow: IE2EFlowRuntime; liquidId?: number },
     );
     await flow.waitFor('StabilizerBuyOpportunity', { timeoutMs: 180_000 });
 
-    await flow.click({ selector: 'button[aria-label^="Needs attention"]' });
+    await flow.click({ selector: 'button[aria-label^="Notifications"]' });
     await flow.click("AlertDetailRow.emit('open')");
 
     const purchaseInput =
