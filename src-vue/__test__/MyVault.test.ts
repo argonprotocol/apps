@@ -2907,9 +2907,13 @@ describe('MyVault cosign recovery', () => {
   });
 });
 
-it.each([40n, 0n])(
-  'resumes composite collection paying %s vault revenue without duplicate payments or lost fees',
-  async paidRevenue => {
+it.each([
+  { eventVersion: 'historical', paidRevenue: 40n, grossRevenue: 40n },
+  { eventVersion: 'historical', paidRevenue: 0n, grossRevenue: 0n },
+  { eventVersion: 'current', paidRevenue: 20n, grossRevenue: 40n },
+])(
+  'resumes composite collection paying $paidRevenue vault revenue from $eventVersion events without duplicate payments or lost fees',
+  async ({ eventVersion, paidRevenue, grossRevenue }) => {
     const db = await createTestDb();
     const keys = createMockWalletKeys();
     const block = {
@@ -3108,8 +3112,13 @@ it.each([40n, 0n])(
         },
       };
       const paidEvents: AppsCore.RuntimeEvent[] = [payment];
-      if (paidRevenue > 0n)
-        paidEvents.unshift({ section: 'vaults', method: 'VaultCollected', data: { vaultId: 7, revenue: paidRevenue } });
+      if (grossRevenue > 0n) {
+        const data =
+          eventVersion === 'historical'
+            ? { vaultId: 7, revenue: paidRevenue }
+            : { vaultId: 7, collectedRevenueMicrogons: paidRevenue, grossRevenueMicrogons: grossRevenue };
+        paidEvents.unshift({ section: 'vaults', method: 'VaultCollected', data });
+      }
       collectionEvents.push(
         ...paidEvents.map(event => ({ event, phase: { type: 'ApplyExtrinsic' as const, value: 0 }, topics: [] })),
       );
@@ -3213,7 +3222,7 @@ it.each([40n, 0n])(
       expect(await db.vaultsTable.getCompletedCollectTransactions()).toEqual(new Set([vaultAttempt.tx.id]));
       expect(await db.accountCollectionsTable.fetchAll()).toHaveLength(1);
       const revenueHistory = await db.vaultRevenueEventsTable.fetchAll();
-      if (paidRevenue > 0n) expect(revenueHistory).toMatchObject([{ amount: paidRevenue, source: 'vaultCollect' }]);
+      if (grossRevenue > 0n) expect(revenueHistory).toMatchObject([{ amount: paidRevenue, source: 'vaultCollect' }]);
       else expect(revenueHistory).toEqual([]);
       await restarted.collect.load();
       await restarted.collect.collect(accounts);

@@ -3,8 +3,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.8.0] - 2026-12-03
-- Testing new dashboards
+## [2.8.0] - 2026-12-09
+- Redesign Mining and Vaulting dashboards with revenue charts, capital and earnings histories, and detailed asset views
+- Base automated mining bids on a minimum projected 10-day return, with adjustable growth assumptions and daily bid overrides
+- Simplify mining setup and capital management, with clearer views of winning bids, working and completed seats, and recent block rewards
+- Improve vault capital adjustments with withdrawal previews and schedules, member views, and stabilization asset breakdowns
+- Reorganize Treasury and Operations menus for easier access to investments, capital controls, and cloud machines
+- Highlight earnings ready to collect in the portfolio menu and keep portfolio totals accurate after collection
+- Add token market prices to Network Economics and honor selected currency and RTD, APR, and APY preferences across more views
+- Correct return calculations and Treasury projections, including how investment losses are displayed
+- Fix Bitcoin transfers to use the selected destination vault, including your own vault
+- Allow funds to be moved to another connected Ethereum wallet before disconnecting
+- Preserve Stabilizer purchase totals and transfer progress after reopening, and restore mining statistics when history has gaps
+- Improve account unlocking, memory use, and connection security
 
 ## [2.7.0] - 2026-11-30
 - Add support for collecting Treasury, mining, and vault earnings into the Internal App Wallet

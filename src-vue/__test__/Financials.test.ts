@@ -462,6 +462,7 @@ describe('financial position accounting', () => {
   it('adds Collect earnings to net worth only when collection credits the wallet', async () => {
     const account = createArgonAccount({ availableMicrogons: 100n });
     const registry = getOfflineRegistry();
+    let processedFrame = 6;
     let record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
       collectAccrued: {
         bondEarnings: 5n,
@@ -473,15 +474,18 @@ describe('financial position accounting', () => {
         vaultEarnings: 23n,
         miningMints: 3n,
       },
-      pendingMiningRewards: { frameId: 7, microgons: 13n, micronots: 2_000_000n },
+      pendingMiningRewards: [null, { frameId: 7, microgons: 13n, micronots: 2_000_000n }],
+      uncollectedMiningProfit: { expansionMintMicrogons: 3n },
     });
     const client = runtimeClient({
       consts: { treasuryPositions: { maxEarningChangesPerCall: registry.createType('u32', 2) } },
       query: {
+        accountCommitments: { activated: async () => registry.createType('bool', false) },
         treasuryPositions: {
           positionsByAccount: { multi: async () => [record] },
           earningsIndexes: async () => registry.createType('PalletTreasuryPositionsEarningsIndexState'),
-          miningMintIndex: async () => registry.createType('PalletTreasuryPositionsMiningMintIndexState'),
+          miningMintIndex: async () =>
+            registry.createType('PalletTreasuryPositionsMiningMintIndexState', { lastProcessedFrame: processedFrame }),
         },
         stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
       },
@@ -501,6 +505,7 @@ describe('financial position accounting', () => {
     expect(beforeTotal.netWorth).toBe(100n);
     expect(beforeTotal.accountReturn.availability).toBe('not-applicable');
 
+    processedFrame = 7;
     [account.earnings] = await positions.readAccounts(client, [account.address], { frameId: 8 });
     expect(account.earnings.available.miningEarnings).toBe(13n);
     expect(account.earnings.available.miningMicronots).toBe(2_000_000n);

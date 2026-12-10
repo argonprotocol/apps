@@ -211,7 +211,7 @@ export class VaultHistory {
       });
     } else if (event.method === 'VaultCollected') {
       await db.vaultRevenueEventsTable.insert({
-        amount: event.data.revenue,
+        amount: readVaultCollectedRevenue(event),
         source: 'vaultCollect',
         extrinsicIndex,
         blockNumber: block.blockNumber,
@@ -360,6 +360,12 @@ export async function readVaultNetworkPool({
   );
   if (!reserveTransferFailed) result.vaultPoolMicrogons = vaultPoolMicrogons;
   return result;
+}
+
+export function readVaultCollectedRevenue(event: Extract<HistoricalVaultEvent, { method: 'VaultCollected' }>): bigint {
+  const revenue = event.data.collectedRevenueMicrogons ?? event.data.revenue;
+  if (revenue === undefined) throw new Error('The vault collection event is missing its paid revenue.');
+  return revenue;
 }
 
 function readVaultSecuritization(

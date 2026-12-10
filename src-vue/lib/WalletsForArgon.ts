@@ -200,6 +200,7 @@ export class WalletsForArgon {
         !this.cachedEarnings || (await this.hasAccountUpdates(this.cachedEarnings.header, header, 'poolSettlement'));
       earnings = await this.treasuryPositions.readAccounts(runtimeClient(api), addresses, {
         frameId: header.frameId,
+        tick: header.tick,
         refreshPools,
       });
       if (!this.cachedEarnings || header.blockNumber >= this.cachedEarnings.header.blockNumber) {
@@ -420,6 +421,8 @@ export class WalletsForArgon {
     if (!previous) return true;
     if (previous.blockHash === current.blockHash) return false;
     if (previous.frameId !== current.frameId) return true;
+    const earnings = kind === 'earnings' ? this.cachedEarnings?.value : undefined;
+    if (earnings && this.treasuryPositions.isEarningsSnapshotStale(earnings, current.tick)) return true;
 
     const headers = this.blockWatch.latestHeaders.filter(
       header => header.blockNumber > previous.blockNumber && header.blockNumber <= current.blockNumber,
@@ -431,7 +434,13 @@ export class WalletsForArgon {
       const events = await this.blockWatch.getEvents(header);
       const hasBalanceEvent = events.some(({ event }) => {
         if (event.section === 'system' && event.method === 'CodeUpdated') return true;
-        if (kind !== 'balances' && this.treasuryPositions.isAccountEvent(event, addresses, kind === 'poolSettlement'))
+        if (
+          kind !== 'balances' &&
+          this.treasuryPositions.isAccountEvent(event, addresses, {
+            poolsOnly: kind === 'poolSettlement',
+            earnings,
+          })
+        )
           return true;
         if (event.section !== 'balances' && event.section !== 'ownership') return false;
         return Object.values(event.data).some(value => typeof value === 'string' && addresses.includes(value));

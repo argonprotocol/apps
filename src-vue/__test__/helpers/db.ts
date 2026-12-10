@@ -9,7 +9,7 @@ import { JsonExt } from '@argonprotocol/apps-core';
 import { u8aToHex } from '@argonprotocol/mainchain';
 
 const shouldLogDbQueries = process.env.TEST_DB_DEBUG === '1';
-const __dirname = fileURLToPath(new URL('.', import.meta.url));
+const __dirname = Path.dirname(fileURLToPath(import.meta.url));
 let migrationSqlStatementsPromise: Promise<{ version: number; sql: string }[]> | null = null;
 
 export async function createTestDb(filename = ':memory:'): Promise<Db> {

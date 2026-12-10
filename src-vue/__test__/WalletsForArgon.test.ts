@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AccountEventsFilter,
   createDeferred,
+  type ArgonQueryClient,
   type IBlockHeaderInfo,
   type RuntimeSystemEventRecord,
 } from '@argonprotocol/apps-core';
@@ -11,6 +12,9 @@ import { WalletForArgon } from '../lib/WalletForArgon.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
 import { WalletFinancials } from '../lib/financials/WalletBalances.ts';
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { Metadata } from '@polkadot/types';
+import { decorateConstants } from '@polkadot/types/metadata/decorate';
+import { runtimeClient } from '@argonprotocol/runtime-client';
 import { toHistoricalEvent } from '@argonprotocol/runtime-client/events';
 import { computed, shallowRef } from 'vue';
 import { getCollectAlertNotice } from '../lib/Alerts.ts';
@@ -18,6 +22,133 @@ import { createMockWalletKeys } from './helpers/wallet.ts';
 import { createHistoricalEventData } from '../../indexer/__test__/helpers/historicalEvents.ts';
 
 describe('WalletsForArgon live balance tracking', () => {
+  it('refreshes mining payouts on a new quote and expiry while ignoring referral accrual', async () => {
+    const db = await createTestDb();
+    const registry = getOfflineRegistry();
+    const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
+    const constants = decorateConstants(registry, metadata.asLatest, metadata.version);
+    const settings = runtimeClient({ registry, consts: constants, query: {} }).consts;
+    const account = registry.createType('AccountId32', new Uint8Array(32).fill(21)).toString();
+    const expiry = 102 + settings.priceIndex.maxDowntimeTicksBeforeReset + 1;
+    const headers = [100, 102, expiry - 1, expiry, expiry + 1].map((tick, index) => ({
+      ...blockHeader(index, String(index)),
+      parentHash: `0x${index - 1}`,
+      frameId: 8,
+      tick,
+    }));
+    const blockWatch = {
+      bestBlockHeader: headers[0],
+      latestHeaders: headers,
+      getApi: async () => api,
+      getEvents: async (header: IBlockHeaderInfo): Promise<RuntimeSystemEventRecord[]> => {
+        if (header.blockNumber === 2)
+          return [
+            {
+              event: {
+                section: 'operationalAccounts',
+                method: 'OperationalRewardEarned',
+                data: { account, rewardKind: { type: 'Certification' }, amount: 10n },
+              },
+              phase: { type: 'ApplyExtrinsic', value: 0 },
+              topics: [],
+            },
+          ];
+        if (header.blockNumber === 1 || header.blockNumber === 4)
+          return [
+            {
+              event: { section: 'priceIndex', method: 'NewIndex', data: {} },
+              phase: { type: 'ApplyExtrinsic', value: 0 },
+              topics: [],
+            },
+          ];
+        return [];
+      },
+    };
+    let quoteTick: number | undefined;
+    const position = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      miningCostBasisMicrogons: 30n * BigInt(settings.miningSlot.framesPerMiningTerm),
+      pendingMiningRewards: [null, { frameId: 7, microgons: 80n, micronots: 10n }],
+    });
+    const positionReads = vi.fn(async (addresses: readonly string[]) =>
+      addresses.map(address => (address === account ? position : null)),
+    );
+    const balances = balanceApi(100n);
+    const api = {
+      registry,
+      consts: constants,
+      query: {
+        ...balances.query,
+        balances: { holds: { multi: async (addresses: readonly string[]) => addresses.map(() => []) } },
+        ownership: {
+          ...balances.query.ownership,
+          holds: { multi: async (addresses: readonly string[]) => addresses.map(() => []) },
+        },
+        accountCommitments: { activated: async () => registry.createType('bool', false) },
+        treasuryPositions: {
+          ...balances.query.treasuryPositions,
+          positionsByAccount: { multi: positionReads },
+          miningMintIndex: async () =>
+            registry.createType('PalletTreasuryPositionsMiningMintIndexState', { lastProcessedFrame: 7 }),
+          miningArgonotPriceByFrame: {
+            multi: async () => [registry.createType('Option<PalletTreasuryPositionsMiningArgonotFrame>', null)],
+          },
+        },
+        priceIndex: {
+          historicArgonotAverageByFrame: async () => registry.createType('BTreeMap<u64,u128>'),
+          current: async () =>
+            registry.createType(
+              'Option<ArgonPrimitivesPriceIndex>',
+              quoteTick === undefined
+                ? null
+                : { argonUsdPrice: 10n ** 18n, argonotUsdPrice: 2n * 10n ** 18n, tick: quoteTick },
+            ),
+        },
+      },
+    };
+    const wallets = createWallets(db, blockWatch);
+    wallets.configureDefaultArgonWallet(account);
+    wallets.deferredLoading.resolve();
+    const readEarnings = async (header: IBlockHeaderInfo) => {
+      const { accounts } = await wallets.readAccountSnapshot({ api: api as unknown as ArgonQueryClient, header });
+      return accounts[0].earnings!.available;
+    };
+    try {
+      await wallets.loadBalancesAt(headers[0]);
+      let available = await readEarnings(headers[0]);
+      let refresh = Promise.resolve();
+      wallets.events.on('earnings:changed', header => {
+        refresh = readEarnings(header).then(value => {
+          available = value;
+        });
+      });
+      const advance = async (header: (typeof headers)[number]) => {
+        blockWatch.bestBlockHeader = header;
+        await wallets.loadBalancesAt(header);
+        await refresh;
+      };
+
+      expect(available.miningEarnings).toBe(50n);
+      quoteTick = 102;
+      await advance(headers[1]);
+      expect(available.miningEarnings).toBe(56n);
+
+      const readsBeforeReferral = positionReads.mock.calls.length;
+      await advance(headers[2]);
+      expect(available.miningEarnings).toBe(56n);
+      expect(positionReads).toHaveBeenCalledTimes(readsBeforeReferral);
+
+      await advance(headers[3]);
+      expect(available).toMatchObject({ miningEarnings: 50n, miningMicronots: 0n });
+
+      quoteTick = headers[4].tick;
+      await advance(headers[4]);
+      expect(available).toMatchObject({ miningEarnings: 56n, miningMicronots: 7n });
+    } finally {
+      await wallets.close();
+      await db.close();
+    }
+  });
+
   it('publishes an ID-only pool report that races the first membership snapshot', async () => {
     const db = await createTestDb();
     const keys = createMockWalletKeys();
@@ -202,7 +333,12 @@ describe('WalletsForArgon live balance tracking', () => {
       const positions = addresses.map(address =>
         registry.createType(
           'Option<PalletTreasuryPositionsPosition>',
-          address === keys.defaultArgonAddress ? { collectAccrued: { miningEarnings: available } } : null,
+          address === keys.defaultArgonAddress
+            ? {
+                collectAccrued: { miningEarnings: available },
+                uncollectedMiningProfit: { blockRewardMicrogons: available },
+              }
+            : null,
         ),
       );
       if (isInitialRead) {
@@ -723,14 +859,19 @@ describe('WalletsForArgon live balance tracking', () => {
       ...api,
       query: {
         ...api.query,
+        accountCommitments: { activated: async () => registry.createType('bool', false) },
         treasuryPositions: {
           ...api.query.treasuryPositions,
+          miningMintIndex: async () =>
+            registry.createType('PalletTreasuryPositionsMiningMintIndexState', {
+              lastProcessedFrame: released ? 1 : 0,
+            }),
           positionsByAccount: {
             multi: async (addresses: string[]) =>
               addresses.map((_, index) =>
                 registry.createType(
                   'Option<PalletTreasuryPositionsPosition>',
-                  index === 0 ? { pendingMiningRewards: { frameId: 1, microgons: 13n, micronots: 17n } } : null,
+                  index === 0 ? { pendingMiningRewards: [null, { frameId: 1, microgons: 13n, micronots: 17n }] } : null,
                 ),
               ),
           },

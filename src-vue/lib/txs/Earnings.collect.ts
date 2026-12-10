@@ -7,6 +7,7 @@ import { getTransactionFailureMessage, type TransactionInfo } from '../Transacti
 import { ExtrinsicType } from '../db/TransactionsTable.ts';
 import { getFinalizedClient, getMainchainClient } from '../../stores/mainchain.ts';
 import { TransactionOperation, type TransactionOperationBuild } from './TransactionOperation.ts';
+import { readVaultCollectedRevenue } from '../recovery/MyVault.ts';
 
 export class NoVaultCollectWork extends Error {}
 
@@ -129,7 +130,7 @@ export class VaultCollect extends TransactionOperation<
     );
     let revenue: bigint | undefined;
     if (collectedEvent?.section === 'vaults' && collectedEvent.method === 'VaultCollected')
-      revenue = collectedEvent.data.revenue;
+      revenue = readVaultCollectedRevenue(collectedEvent);
     await wallets.recordCollections(block, (await wallets.blockWatch.getEventsWithSpec(block)).events);
     await myVault.cosignBitcoinRollovers(metadata.cosignedRollovers ?? []);
     await myVault.applyCollectResult({ vaultId, revenue, block, extrinsicIndex, transaction: info.tx });

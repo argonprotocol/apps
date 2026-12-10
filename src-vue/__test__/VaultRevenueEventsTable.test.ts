@@ -1,9 +1,67 @@
 import type { IBlockHeaderInfo, RuntimeSystemEventRecord } from '@argonprotocol/apps-core';
+import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { Metadata, TypeRegistry } from '@polkadot/types';
+import { toHistoricalEvent } from '@argonprotocol/runtime-client/events';
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import { describe, expect, it } from 'vitest';
 import { VaultHistory } from '../lib/recovery/MyVault.ts';
-import { createTestDbAtMigration } from './helpers/db.ts';
+import { createTestDb, createTestDbAtMigration } from './helpers/db.ts';
 
 describe('VaultRevenueEventsTable', () => {
+  it.each([
+    { source: '1.7.0', spec: 162, paidRevenue: 40n, path: 'import' },
+    { source: '1.8.0', spec: 163, paidRevenue: 20n, path: 'import' },
+    { source: '1.8.0', spec: 163, paidRevenue: 0n, path: 'live observation' },
+  ])(
+    'records paid revenue from $source events paying $paidRevenue through $path',
+    async ({ source, spec, paidRevenue, path }) => {
+      const registry = source === '1.8.0' ? getOfflineRegistry() : new TypeRegistry();
+      if (source !== '1.8.0') {
+        const runtime = await readRuntimeSource(source);
+        registry.setMetadata(new Metadata(registry, JSON.parse(runtime.metadataSource!).result));
+      }
+      const vaults = registry.metadata.pallets.find(pallet => pallet.name.eq('Vaults'))!;
+      const accountId = registry.createType('AccountId32', new Uint8Array(32).fill(17)).toString();
+      const collected =
+        source === '1.8.0'
+          ? { vaultId: 7, collectedRevenueMicrogons: paidRevenue, grossRevenueMicrogons: 40n }
+          : { vaultId: 7, revenue: paidRevenue };
+      const events: RuntimeSystemEventRecord[] = [
+        registry.createType('PalletVaultsEvent', {
+          VaultCreated: { vaultId: 7, operatorAccountId: accountId, securitization: 100n },
+        }),
+        registry.createType('PalletVaultsEvent', { VaultCollected: collected }),
+      ].map((payload, index) => ({
+        event: toHistoricalEvent(
+          registry.createType('Event', new Uint8Array([vaults.index.toNumber(), ...payload.toU8a()])),
+        )!,
+        phase: { type: 'ApplyExtrinsic', value: index },
+        topics: [],
+      }));
+      const block: IBlockHeaderInfo = {
+        isFinalized: true,
+        blockNumber: 10,
+        blockHash: `0x${'22'.repeat(32)}`,
+        parentHash: `0x${'33'.repeat(32)}`,
+        blockTime: Date.UTC(2026, 0, 2),
+        author: accountId,
+        tick: 10,
+        frameId: 2,
+      };
+      const db = await createTestDb();
+      try {
+        const history = new VaultHistory(Promise.resolve(db), accountId);
+        if (path === 'live observation') await history.recordFinalizedRevenue(block, events, 7, spec);
+        else await history.importBlock(block, events, spec);
+        expect(await db.vaultRevenueEventsTable.fetchAll()).toMatchObject([
+          { amount: paidRevenue, source: 'vaultCollect', blockNumber: 10, extrinsicIndex: 1 },
+        ]);
+      } finally {
+        await db.close();
+      }
+    },
+  );
+
   it('preserves old collections and distinct frame burns without duplicating replayed revenue', async () => {
     const { db, migrateToLatest } = await createTestDbAtMigration(35);
     await db.execute(

@@ -1,5 +1,9 @@
-import { ExtrinsicType, type ITransactionRecord } from './db/TransactionsTable.ts';
+import type { RuntimeEvent } from '@argonprotocol/apps-core';
+import { ExtrinsicType, TransactionStatus, type ITransactionRecord } from './db/TransactionsTable.ts';
+import type { IVaultRevenueEventsRecord } from './db/VaultRevenueEventsTable.ts';
 import type { IWalletTransferRecord } from './db/WalletTransfersTable.ts';
+import { readVaultCollectedRevenue } from './recovery/MyVault.ts';
+import type { IVaultCollectMetadata } from './VaultCollectBuilder.ts';
 
 export type WalletActivityType = 'transfer' | 'ethereum' | 'tokenGateway' | 'faucet' | 'submittedTransaction';
 
@@ -27,8 +31,9 @@ export interface IWalletActivityRecord {
 export function buildWalletActivity(args: {
   transfers: IWalletTransferRecord[];
   transactions?: ITransactionRecord[];
+  vaultRevenueEvents?: readonly IVaultRevenueEventsRecord[];
 }): IWalletActivityRecord[] {
-  const transactions = args.transactions ?? [];
+  const { transfers, transactions = [], vaultRevenueEvents = [] } = args;
   const transactionsByBlockExtrinsic = new Map<string, ITransactionRecord>();
   for (const transaction of transactions) {
     if (!transaction.blockHash || transaction.blockExtrinsicIndex === undefined) continue;
@@ -41,13 +46,13 @@ export function buildWalletActivity(args: {
   const consumedTransferIds = new Set<number>();
   const activities: IWalletActivityRecord[] = [];
   const internalTransfersByIdentity = new Map<string, IWalletTransferRecord>();
-  for (const transfer of args.transfers) {
+  for (const transfer of transfers) {
     if (transfer.isInternal && transfer.otherParty) {
       internalTransfersByIdentity.set(internalTransferKey(transfer), transfer);
     }
   }
 
-  for (const transfer of args.transfers) {
+  for (const transfer of transfers) {
     if (consumedTransferIds.has(transfer.id)) continue;
 
     let activityTransfer = transfer;
@@ -122,7 +127,42 @@ export function buildWalletActivity(args: {
     activities.push(activity);
   }
 
+  const finalizedVaultPayouts = new Map<string, bigint>();
+  for (const { source, blockHash, extrinsicIndex, amount } of vaultRevenueEvents) {
+    if (source === 'vaultCollect' && extrinsicIndex != null)
+      finalizedVaultPayouts.set(blockExtrinsicKey(blockHash, extrinsicIndex), amount);
+  }
+  for (const activity of activities) {
+    if (activity.transaction?.extrinsicType !== ExtrinsicType.VaultCollect) continue;
+    activity.amount = readVaultCollectionAmount(activity.transaction, finalizedVaultPayouts);
+    activity.currency = 'argon';
+  }
   return activities.sort(compareActivityRecords);
+}
+
+function readVaultCollectionAmount(
+  transaction: ITransactionRecord<IVaultCollectMetadata>,
+  finalizedVaultPayouts: ReadonlyMap<string, bigint>,
+): bigint | undefined {
+  const { blockHash, blockExtrinsicIndex, isFinalized, metadataJson, status } = transaction;
+  if (!isFinalized) {
+    if (status !== TransactionStatus.Submitted && status !== TransactionStatus.InBlock) return;
+    if (metadataJson.actionType === 'collectRevenue' && metadataJson.expectedCollectRevenue > 0n)
+      return metadataJson.expectedCollectRevenue;
+    return;
+  }
+
+  const savedEvents: readonly ({ event: RuntimeEvent } | { raw: string })[] =
+    transaction.blockExtrinsicEventsJson ?? [];
+  for (const saved of savedEvents) {
+    if (!('event' in saved)) continue;
+    const { event } = saved;
+    if (event.section === 'vaults' && event.method === 'VaultCollected' && event.data.vaultId === metadataJson.vaultId)
+      return readVaultCollectedRevenue(event);
+  }
+
+  if (blockHash && blockExtrinsicIndex !== undefined)
+    return finalizedVaultPayouts.get(blockExtrinsicKey(blockHash, blockExtrinsicIndex));
 }
 
 function blockExtrinsicKey(blockHash: string, extrinsicIndex: number | null): string {
