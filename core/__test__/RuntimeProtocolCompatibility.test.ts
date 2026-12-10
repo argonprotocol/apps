@@ -15,14 +15,12 @@ const deployedSource = await readRuntimeSource('1.7.0');
 
 // Only storage transport is replaced; codecs and native decoding use the published runtime metadata.
 describe.each([162, 163])('runtime %s protocol normalization', spec => {
-  const registry = spec === 163 ? getOfflineRegistry() : new TypeRegistry();
-  let metadata: Metadata;
-  if (spec === 163) {
-    metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
-  } else {
-    metadata = new Metadata(registry, JSON.parse(deployedSource.metadataSource!).result);
-    registry.setMetadata(metadata);
-  }
+  const usesSlots = spec === 163;
+  const registry = usesSlots ? getOfflineRegistry() : new TypeRegistry();
+  const metadata = usesSlots
+    ? new Metadata(registry, { metadata: { V16: registry.metadata } })
+    : new Metadata(registry, JSON.parse(deployedSource.metadataSource!).result);
+  if (!usesSlots) registry.setMetadata(metadata);
   const ownerAccount = new Uint8Array(32).fill(17);
   const guarantee = {
     basis: { satoshis: 3n, microgonsAtTargetPerBtc: 1_000_000_000n, tick: 12 },
@@ -47,19 +45,30 @@ describe.each([162, 163])('runtime %s protocol normalization', spec => {
   });
 
   it('makes pending mining rewards collectable only after their earning frame closes', async () => {
+    let processedFrame = 5;
     let record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
       collectAccrued: { miningEarnings: 11n, miningMicronots: 9n },
-      pendingMiningRewards: { frameId: 7, microgons: 13n, micronots: 17n },
+      ...(usesSlots
+        ? {
+            pendingMiningRewards: [
+              { frameId: 6, microgons: 5n, micronots: 7n },
+              { frameId: 7, microgons: 13n, micronots: 17n },
+            ],
+            uncollectedMiningProfit: { blockRewardMicrogons: 11n, blockRewardMicronots: 9n },
+          }
+        : {}),
     });
     const client = runtimeClient({
       registry,
       consts: decorateConstants(registry, metadata.asLatest, metadata.version),
       query: {
+        accountCommitments: { activated: async () => registry.createType('bool', false) },
         stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
         treasuryPositions: {
           positionsByAccount: { multi: async () => [record] },
           earningsIndexes: async () => registry.createType('PalletTreasuryPositionsEarningsIndexState'),
-          miningMintIndex: async () => registry.createType('PalletTreasuryPositionsMiningMintIndexState'),
+          miningMintIndex: async () =>
+            registry.createType('PalletTreasuryPositionsMiningMintIndexState', { lastProcessedFrame: processedFrame }),
         },
       },
     }) as unknown as ArgonCurrentQueryClient;
@@ -69,16 +78,36 @@ describe.each([162, 163])('runtime %s protocol normalization', spec => {
     expect(earningFrame.available.miningEarnings).toBe(11n);
     expect(earningFrame.available.miningMicronots).toBe(9n);
 
-    // Frame closure makes the existing pending record collectable without another reward or storage write.
-    const [closedFrame] = await positions.readAccounts(client, [account], { frameId: 8 });
-    const miningEarnings = spec === 163 ? 24n : 11n;
-    const miningMicronots = spec === 163 ? 26n : 9n;
+    processedFrame = 6;
+    const [beforeMintSettlement] = await positions.readAccounts(client, [account], { frameId: 8 });
+    expect(beforeMintSettlement.available.miningEarnings).toBe(usesSlots ? 16n : 11n);
+    expect(beforeMintSettlement.available.miningMicronots).toBe(usesSlots ? 16n : 9n);
+
+    // A zero/failed mint still closes its frame; both slots settle without rewriting the position.
+    processedFrame = 7;
+    const closedEarnings = await positions.readAccounts(client, [account], { frameId: 8 });
+    const [closedFrame] = closedEarnings;
+    const miningEarnings = usesSlots ? 29n : 11n;
+    const miningMicronots = usesSlots ? 33n : 9n;
     expect(closedFrame.available.miningEarnings).toBe(miningEarnings);
     expect(closedFrame.available.miningMicronots).toBe(miningMicronots);
     expect(earningFrame.available.miningEarnings).toBe(11n);
+    expect(
+      positions.isAccountEvent({ section: 'accountCommitments', method: 'Activated', data: {} }, [account], {
+        earnings: closedEarnings,
+      }),
+    ).toBe(usesSlots);
+    expect(
+      positions.isAccountEvent(
+        { section: 'accountSecurity', method: 'GroupLinked', data: { defaultAccount: account } },
+        [account],
+        { earnings: closedEarnings },
+      ),
+    ).toBe(false);
 
     record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
       collectAccrued: { miningEarnings, miningMicronots },
+      uncollectedMiningProfit: { blockRewardMicrogons: miningEarnings, blockRewardMicronots: miningMicronots },
     });
     const [settled] = await positions.readAccounts(client, [account], { frameId: 8 });
     expect(settled.available).toEqual(closedFrame.available);

@@ -134,6 +134,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       micronots: stake * BigInt(client.consts.mint.maxPossibleMiners),
     });
     await accounts.registerKeys(network.archiveUrl);
+    await sudoSubmitAndFinalize(client, client.tx.balances.forceSetBalance(rival.fundingAccountId, 1_000_000_000n));
     const frameId = await prepareNextAuction();
     const seats = await accounts.getAvailableMinerAccounts(4);
     expect(seats).toHaveLength(4);
@@ -158,7 +159,8 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       frameId,
     });
     const revealed = await reveal.submit({ useLatestNonce: true, tip: 600_000n });
-    await revealed.waitForFinalizedBlock;
+    // Continue setup after inclusion; the four-maxima snapshot below verifies finalization.
+    await revealed.waitForInFirstBlock;
     expect(revealed.extrinsicError).toBeUndefined();
     await waitFor(
       30_000,
@@ -195,7 +197,6 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       const higherPrice = (budget / 3n / increment) * increment - increment;
       expect(higherPrice).toBeLessThan(maximum);
       const cohort = await client.query.miningSlot.nextCohortSize();
-      await sudoSubmitAndFinalize(client, client.tx.balances.forceSetBalance(rival.fundingAccountId, 1_000_000_000n));
       const competingSeats = await rival.getAvailableMinerAccounts(cohort - 2);
       const competition = await rival.createMiningBidTx({
         subaccounts: competingSeats,

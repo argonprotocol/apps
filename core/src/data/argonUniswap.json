@@ -1,6 +1,6 @@
 {
-  "throughDate": "2026-12-07",
-  "ethereumBlockNumber": 26581790,
+  "throughDate": "2026-12-09",
+  "ethereumBlockNumber": 26596069,
   "argonTokenAddress": "0xf3d6b714dc93bc6c44bc766cc92f4a0d99344932",
   "usdcTokenAddress": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
   "pools": [
@@ -48,10 +48,10 @@
     }
   ],
   "rewardFunding": {
-    "frameRange": [637, 640],
-    "argonBlockRange": [1020391, 1024711],
-    "frameCount": 4,
-    "averageArgonsPerFrame": "3577.374688"
+    "frameRange": [640, 640],
+    "argonBlockRange": [1024711, 1024711],
+    "frameCount": 1,
+    "averageArgonsPerFrame": "3621.220632"
   },
   "days": [
     { "date": "2026-06-22", "buyCount": 0, "argonBought": "0", "usdcSpent": "0", "costInTargetArgons": "0" },
@@ -710,6 +710,8 @@
       "costInTargetArgons": "173.7839276426800748363",
       "ethereumPurchaseBlockRange": [26577687, 26579634],
       "argonPriceBlockRange": [1033170, 1033560]
-    }
+    },
+    { "date": "2026-12-08", "buyCount": 0, "argonBought": "0", "usdcSpent": "0", "costInTargetArgons": "0" },
+    { "date": "2026-12-09", "buyCount": 0, "argonBought": "0", "usdcSpent": "0", "costInTargetArgons": "0" }
   ]
 }

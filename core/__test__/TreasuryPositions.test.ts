@@ -1,6 +1,8 @@
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
 import { runtimeClient } from '@argonprotocol/runtime-client';
-import { describe, expect, it } from 'vitest';
+import { Metadata } from '@polkadot/types';
+import { decorateConstants } from '@polkadot/types/metadata/decorate';
+import { describe, expect, it, vi } from 'vitest';
 import type { ArgonCurrentQueryClient } from '../src/MainchainClients.js';
 import { TreasuryPositions, totalCollectArgons } from '../src/TreasuryPositions.js';
 
@@ -71,6 +73,7 @@ describe('account collection earnings', () => {
     const registry = getOfflineRegistry();
     let position = registry.createType('Option<PalletTreasuryPositionsPosition>', {
       collectAccrued: { bondEarnings: 7, miningEarnings: 11, miningMints: 5, miningMicronots: 9 },
+      uncollectedMiningProfit: { blockRewardMicrogons: 11, expansionMintMicrogons: 5, blockRewardMicronots: 9 },
       earningPositions: {
         bonds: { quantity: 3, checkpoint: { index: 0, microgonRemainder: 0 } },
         nextChangeFrame: 2,
@@ -84,6 +87,7 @@ describe('account collection earnings', () => {
     const client = runtimeClient({
       consts: { treasuryPositions: { maxEarningChangesPerCall: registry.createType('u32', 2) } },
       query: {
+        accountCommitments: { activated: async () => registry.createType('bool', false) },
         stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
         treasuryPositions: {
           positionsByAccount: Object.assign(async () => position, { multi: async () => [position] }),
@@ -94,7 +98,12 @@ describe('account collection earnings', () => {
               lastProcessedFrame: 3,
             }),
           miningMintIndex: async () =>
-            registry.createType('PalletTreasuryPositionsMiningMintIndexState', { microgonsPerSeat: 15 }),
+            registry.createType('PalletTreasuryPositionsMiningMintIndexState', {
+              microgonsPerSeat: 15,
+              lastProcessedFrame: 3,
+            }),
+          miningMintPerSeatByFrame: async () =>
+            registry.createType('Vec<PalletTreasuryPositionsFrameMiningMint>', [{ frameId: 3, microgonsPerSeat: 5 }]),
           earningsIndexesAtFrameStart: async (frame: number) => {
             boundaryReads += 1;
             return registry.createType('Option<PalletTreasuryPositionsFrameEarningsIndexes>', {
@@ -121,6 +130,7 @@ describe('account collection earnings', () => {
     expect(position.toJSON()).toMatchObject({ earningPositions: { bonds: { quantity: 3 } } });
     position = registry.createType('Option<PalletTreasuryPositionsPosition>', {
       collectAccrued: { bondEarnings: 17, miningEarnings: 21, miningMints: 5, miningMicronots: 9 },
+      uncollectedMiningProfit: { blockRewardMicrogons: 21, expansionMintMicrogons: 5, blockRewardMicronots: 9 },
       earningPositions: {
         bonds: { quantity: 3, checkpoint: { index: 0, microgonRemainder: 0 } },
         nextChangeFrame: 2,
@@ -177,4 +187,215 @@ describe('account collection earnings', () => {
     ]);
     expect(earnings.available.bondEarnings).toBe(1n);
   });
+});
+
+describe('runtime 1.8 collection payouts', () => {
+  const registry = getOfflineRegistry();
+  const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
+  const constants = decorateConstants(registry, metadata.asLatest, metadata.version);
+  const settings = runtimeClient({ registry, consts: constants, query: {} }).consts;
+  const account = registry.createType('AccountId32', new Uint8Array(32).fill(21)).toString();
+  const operational = registry.createType('AccountId32', new Uint8Array(32).fill(22)).toString();
+  const vault = registry.createType('AccountId32', new Uint8Array(32).fill(23)).toString();
+  const terms = {
+    noticeFrames: settings.accountCommitments.maxNoticeFrames,
+    exitCirculation: (settings.accountCommitments.programExitCirculation * 3n) / 8n,
+  };
+  const ownerQueries = {
+    accountSecurity: {
+      managedWalletOwnerByAccount: { multi: async () => [registry.createType('Option<AccountId32>', null)] },
+    },
+    operationalAccounts: {
+      operationalAccounts: {
+        multi: async (owners: readonly string[]) =>
+          owners.map(owner =>
+            registry.createType(
+              'Option<PalletOperationalAccountsOperationalAccount>',
+              owner === operational ? { vaultAccount: vault } : null,
+            ),
+          ),
+      },
+      operationalAccountBySubAccount: {
+        multi: async () => [registry.createType('Option<AccountId32>', operational)],
+      },
+    },
+  };
+
+  it('nets mining costs per earning frame and excludes failed bid recovery from Collect', async () => {
+    let record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      miningCostBasisMicrogons: 10n * BigInt(settings.miningSlot.framesPerMiningTerm),
+      pendingMiningRewards: [
+        { frameId: 2, microgons: 16n, micronots: 0n },
+        { frameId: 1, microgons: 7n, micronots: 0n },
+      ],
+      collected: { miningEarnings: 31n },
+    });
+    const nextFrame = vi.fn(async () => registry.createType('u64', 4));
+    const client = runtimeClient({
+      registry,
+      consts: constants,
+      query: {
+        accountCommitments: { activated: async () => registry.createType('bool', false) },
+        miningSlot: { nextFrameId: nextFrame },
+        stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
+        treasuryPositions: {
+          positionsByAccount: { multi: async () => [record] },
+          earningsIndexes: async () => registry.createType('PalletTreasuryPositionsEarningsIndexState'),
+          miningMintIndex: async () =>
+            registry.createType('PalletTreasuryPositionsMiningMintIndexState', { lastProcessedFrame: 2 }),
+        },
+      },
+    }) as unknown as ArgonCurrentQueryClient;
+    const positions = new TreasuryPositions();
+    const [pending] = await positions.readAccounts(client, [account], { frameId: 3 });
+    // The loss in frame 1 cannot consume frame 2's six units of profit.
+    expect(pending.available.miningEarnings).toBe(6n);
+    expect(pending.collected.miningEarnings).toBe(31n);
+
+    record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      collectAccrued: { miningEarnings: 10n, miningMints: 10n, miningMicronots: 10n },
+      uncollectedMiningProfit: { blockRewardMicrogons: 6n, expansionMintMicrogons: 6n, blockRewardMicronots: 6n },
+      collected: { miningEarnings: 31n },
+    });
+    const [failedRecovery] = await positions.readAccounts(client, [account]);
+    expect(failedRecovery.available).toMatchObject({ miningEarnings: 6n, miningMints: 6n, miningMicronots: 6n });
+    expect(failedRecovery.collected).toEqual(pending.collected);
+    expect(nextFrame).not.toHaveBeenCalled();
+  });
+
+  it('prefers the retained ARGNOT price before applying the commitment share to each reward', async () => {
+    let retainedPrice: bigint | null = 2_000_000n;
+    const record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      collectAccrued: { bondEarnings: 18n, miningEarnings: 1_000n, miningMints: 1_000n, miningMicronots: 1_000n },
+      miningSeats: 1,
+      miningCostBasisMicrogons: 30n * BigInt(settings.miningSlot.framesPerMiningTerm),
+      pendingMiningRewards: [null, { frameId: 7, microgons: 80n, micronots: 10n }],
+      collected: { miningEarnings: 31n },
+    });
+    const client = runtimeClient({
+      registry,
+      consts: constants,
+      query: {
+        ...ownerQueries,
+        accountCommitments: {
+          activated: async () => registry.createType('bool', true),
+          circulationAtFrameStart: async () =>
+            registry.createType('Option<u128>', settings.accountCommitments.programExitCirculation / 5n),
+          commitmentsByDefaultAccount: {
+            multi: async (owners: readonly string[]) =>
+              owners.map(owner =>
+                registry.createType('PalletAccountCommitmentsAccountCommitment', {
+                  commitment: owner === vault ? { initial: terms, changedAtFrame: 7, change: 'Rolling' } : null,
+                }),
+              ),
+          },
+        },
+        stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
+        treasuryPositions: {
+          positionsByAccount: { multi: async () => [record] },
+          earningsIndexes: async () => registry.createType('PalletTreasuryPositionsEarningsIndexState'),
+          miningMintIndex: async () =>
+            registry.createType('PalletTreasuryPositionsMiningMintIndexState', {
+              microgonsPerSeat: 20n,
+              lastProcessedFrame: 7,
+            }),
+          miningMintPerSeatByFrame: async () =>
+            registry.createType('Vec<PalletTreasuryPositionsFrameMiningMint>', [{ frameId: 7, microgonsPerSeat: 20n }]),
+          miningArgonotPriceByFrame: {
+            multi: async () => [
+              registry.createType(
+                'Option<PalletTreasuryPositionsMiningArgonotFrame>',
+                retainedPrice === null ? null : { microgonsPerArgonot: retainedPrice, pendingAccounts: 1 },
+              ),
+            ],
+          },
+        },
+        priceIndex: {
+          historicArgonotAverageByFrame: async () =>
+            registry.createType('BTreeMap<u64,u128>', new Map([[7, 4_000_000n]])),
+        },
+      },
+    }) as unknown as ArgonCurrentQueryClient;
+    const positions = new TreasuryPositions();
+    const earnings = await positions.readAccounts(client, [account], { frameId: 8, tick: 100 });
+    expect(earnings[0].available).toMatchObject({
+      bondEarnings: 9n,
+      miningEarnings: 30n,
+      miningMints: 7n,
+      miningMicronots: 3n,
+    });
+    expect(earnings[0].collected.miningEarnings).toBe(31n);
+
+    retainedPrice = null;
+    const [withAverage] = await positions.readAccounts(client, [account], { frameId: 8, tick: 100 });
+    expect(withAverage.available.miningEarnings).toBe(31n);
+
+    // Referral rewards change the operational record's counters without changing a Collect payout.
+    expect(
+      positions.isAccountEvent(
+        {
+          section: 'operationalAccounts',
+          method: 'OperationalRewardEarned',
+          data: { account: operational, rewardKind: { type: 'Certification' }, amount: 10n },
+        },
+        [account],
+        { earnings },
+      ),
+    ).toBe(false);
+    expect(
+      positions.isAccountEvent(
+        {
+          section: 'accountCommitments',
+          method: 'CommitmentChanged',
+          data: { defaultAccount: vault, commitment: null },
+        },
+        [account],
+        { earnings },
+      ),
+    ).toBe(true);
+  });
+
+  it.each([
+    { change: { Shorten: { noticeFrames: 1 } }, frameId: 372, expected: 208n },
+    { change: { Replace: null }, frameId: 8, expected: 499n },
+    { change: { Replace: null }, frameId: 372, expected: 10n },
+  ])(
+    'resolves unindexed linked ownership and $change terms at frame $frameId',
+    async ({ change, frameId, expected }) => {
+      const client = runtimeClient({
+        registry,
+        consts: constants,
+        query: {
+          ...ownerQueries,
+          accountCommitments: {
+            activated: async () => registry.createType('bool', true),
+            circulationAtFrameStart: async () =>
+              registry.createType('Option<u128>', settings.accountCommitments.programExitCirculation / 5n),
+            commitmentsByDefaultAccount: {
+              multi: async (owners: readonly string[]) =>
+                owners.map(owner =>
+                  registry.createType('PalletAccountCommitmentsAccountCommitment', {
+                    commitment: owner === vault ? { initial: terms, changedAtFrame: 7, change } : null,
+                  }),
+                ),
+            },
+          },
+          stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
+          treasuryPositions: {
+            positionsByAccount: {
+              multi: async () => [
+                registry.createType('Option<PalletTreasuryPositionsPosition>', {
+                  collectAccrued: { bondEarnings: 1_000n },
+                }),
+              ],
+            },
+            earningsIndexes: async () => registry.createType('PalletTreasuryPositionsEarningsIndexState'),
+            miningMintIndex: async () => registry.createType('PalletTreasuryPositionsMiningMintIndexState'),
+          },
+        },
+      }) as unknown as ArgonCurrentQueryClient;
+      const [earnings] = await new TreasuryPositions().readAccounts(client, [account], { frameId });
+      expect(earnings.available.bondEarnings).toBe(expected);
+    },
+  );
 });

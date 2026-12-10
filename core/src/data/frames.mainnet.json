@@ -6190,5 +6190,23 @@
     "firstBlockHash": "0xa4de106d5d2667543b6ac3fc8c0ea7289d1a58c97cb1967b0c317a43aafc64aa",
     "firstBlockTick": 29945606,
     "firstBlockSpecVersion": 162
+  },
+  {
+    "frameId": 649,
+    "firstBlockNumber": 1036238,
+    "firstBlockHash": "0x3bbba263ef38e30ebf0f263505457d5818329a948f47da9bf9318ca060d7b0e7",
+    "firstBlockTick": 29947046,
+    "firstBlockSpecVersion": 162,
+    "frameStartTick": 29947046,
+    "dateStart": "2026-12-09T13:26:00.000Z"
+  },
+  {
+    "frameId": 650,
+    "firstBlockNumber": 1037681,
+    "firstBlockHash": "0xb785c8865f643f5bbc09da310bcf4c2d0f5d36432e4160c3a7d09c3f64a06578",
+    "firstBlockTick": 29948490,
+    "firstBlockSpecVersion": 162,
+    "frameStartTick": 29948490,
+    "dateStart": "2026-12-10T13:30:00.000Z"
   }
 ]

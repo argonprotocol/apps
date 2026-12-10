@@ -2,6 +2,7 @@ import { BaseTable, IFieldTypes } from './BaseTable';
 import { convertFromSqliteFields, toSqlParams } from '../Utils';
 import { ExtrinsicError } from '@argonprotocol/mainchain';
 import { filterUndefined, type RuntimeEvent } from '@argonprotocol/apps-core';
+import { shallowRef } from 'vue';
 import {
   TransactionHistorySource,
   TransactionHistoryStatus,
@@ -12,6 +13,7 @@ export { ExtrinsicType, type ITransactionRecord, TransactionStatus } from '../..
 // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
 type ITransactionRecordKey = keyof ITransactionRecord & string;
 export class TransactionsTable extends BaseTable {
+  private readonly terminalStatusChanges = this.getState(() => shallowRef(0));
   private bigIntFields: ITransactionRecordKey[] = ['txFeePlusTip', 'txTip'];
   private dateFields: ITransactionRecordKey[] = [
     'submittedAtTime',
@@ -36,6 +38,10 @@ export class TransactionsTable extends BaseTable {
       json: this.jsonFields,
       boolean: this.booleanFields,
     };
+  }
+
+  public get terminalStatusRevision(): number {
+    return this.terminalStatusChanges.value;
   }
 
   public async recordFollowOnTxId(record: ITransactionRecord, followOnTxId: number): Promise<ITransactionRecord> {
@@ -212,7 +218,7 @@ export class TransactionsTable extends BaseTable {
       record.finalizedHeadHeight = finalizedDetails.blockNumber;
       record.finalizedHeadTime = finalizedDetails.blockTime;
     }
-    await this.db.execute(
+    const result = await this.db.execute(
       `UPDATE Transactions SET
         isFinalized = ?,
         status = ?,
@@ -228,6 +234,7 @@ export class TransactionsTable extends BaseTable {
         record.id,
       ]),
     );
+    this.publishTerminalStatus(result.rowsAffected);
     await this.db.transactionStatusHistoryTable.record({
       transactionId: record.id,
       status: TransactionHistoryStatus.Finalized,
@@ -239,12 +246,13 @@ export class TransactionsTable extends BaseTable {
 
   public async markExpiredWaitingForBlock(record: ITransactionRecord): Promise<ITransactionRecord> {
     record.status = TransactionStatus.TimedOutWaitingForBlock;
-    await this.db.execute(
+    const result = await this.db.execute(
       `UPDATE Transactions SET status = ?
         WHERE id = ?
       `,
       toSqlParams([record.status, record.id]),
     );
+    this.publishTerminalStatus(result.rowsAffected);
     await this.db.transactionStatusHistoryTable.record({
       transactionId: record.id,
       status: TransactionHistoryStatus.TimedOutWaitingForBlock,
@@ -342,15 +350,23 @@ export class TransactionsTable extends BaseTable {
         })
       : undefined;
     record.status = TransactionStatus.Error;
-    await this.db.execute(
+    const result = await this.db.execute(
       `UPDATE Transactions SET submissionErrorJson = ?, status = ? WHERE id = ?`,
       toSqlParams([record.submissionErrorJson, record.status, record.id]),
     );
+    this.publishTerminalStatus(result.rowsAffected);
     await this.db.transactionStatusHistoryTable.record({
       transactionId: record.id,
       status: TransactionHistoryStatus.Error,
       source: TransactionHistorySource.Local,
     });
     return record;
+  }
+
+  private publishTerminalStatus(rowsAffected: number): void {
+    if (!rowsAffected) return;
+    this.db.afterCommit(() => {
+      this.terminalStatusChanges.value += 1;
+    });
   }
 }

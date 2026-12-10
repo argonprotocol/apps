@@ -2,6 +2,8 @@ FROM --platform=linux/amd64 debian:latest@sha256:3cda3ca472ce45507a5109c6a390709
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
+    libc-bin \
+    libc6 \
     libssl3t64 \
     openssl-provider-legacy \
   && rm -rf /var/lib/apt/lists/*

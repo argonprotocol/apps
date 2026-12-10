@@ -1,3 +1,4 @@
+import { shallowReactive } from 'vue';
 import { BaseTable, type IFieldTypes } from './BaseTable';
 import { convertFromSqliteFields, toSqlParams } from '../Utils';
 
@@ -19,7 +20,7 @@ export interface IVaultRevenueEventsTableState {
 }
 
 export class VaultRevenueEventsTable extends BaseTable {
-  public readonly state = this.getState<IVaultRevenueEventsTableState>(() => ({ revision: 0 }));
+  public readonly state = this.getState<IVaultRevenueEventsTableState>(() => shallowReactive({ revision: 0 }));
 
   private fields: IFieldTypes = {
     bigint: ['amount'],
@@ -57,7 +58,11 @@ export class VaultRevenueEventsTable extends BaseTable {
       toSqlParams([amount, source, frameId, blockNumber, blockHash, blockTime, extrinsicIndex]),
     );
     const record = convertFromSqliteFields<IVaultRevenueEventsRecord[]>(records, this.fields)[0];
-    if (record) this.revision += 1;
+    if (record) {
+      this.db.afterCommit(() => {
+        this.revision += 1;
+      });
+    }
     return record;
   }
 

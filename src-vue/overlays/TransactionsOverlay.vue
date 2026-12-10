@@ -99,27 +99,60 @@ const { microgonToArgonNm, micronotToArgonotNm, satToBtcNm } = createNumeralHelp
 const isOpen = Vue.ref(false);
 const isLoading = Vue.ref(true);
 const activities = Vue.ref<IWalletActivityRecord[]>([]);
+const hasOlderVaultReceipts = Vue.ref(false);
 let unsubscribe: (() => void) | undefined;
+let stopActivityUpdates: VoidFunction | undefined;
+let activityRead = 0;
 
 async function loadActivity(): Promise<void> {
-  isLoading.value = true;
+  const read = ++activityRead;
   const db = await getDbPromise();
   const [transfers, transactions] = await Promise.all([
     db.walletTransfersTable.fetchAll(),
     db.transactionsTable.fetchAll(),
   ]);
-  activities.value = buildWalletActivity({ transfers, transactions });
+  if (read !== activityRead || !isOpen.value) return;
+  hasOlderVaultReceipts.value = transactions.some(
+    tx =>
+      tx.extrinsicType === ExtrinsicType.VaultCollect &&
+      tx.isFinalized &&
+      tx.blockExtrinsicEventsJson?.some(receipt => 'raw' in receipt),
+  );
+  const vaultRevenueEvents = hasOlderVaultReceipts.value
+    ? await db.vaultRevenueEventsTable.fetchAll().catch(error => {
+        console.warn('[Transactions] Unable to load older vault payments', error);
+        return [];
+      })
+    : [];
+  if (read !== activityRead || !isOpen.value) return;
+  activities.value = buildWalletActivity({ transfers, transactions, vaultRevenueEvents });
   isLoading.value = false;
 }
 
 function closeOverlay(): void {
   isOpen.value = false;
   basics.overlayIsOpen = false;
+  stopActivityUpdates?.();
+  stopActivityUpdates = undefined;
 }
 
 async function openOverlay(): Promise<void> {
   isOpen.value = true;
+  isLoading.value = true;
   basics.overlayIsOpen = true;
+  const db = await getDbPromise();
+  if (!isOpen.value) return;
+  stopActivityUpdates ??= Vue.watch(
+    [
+      () => db.transactionsTable.terminalStatusRevision,
+      () => (hasOlderVaultReceipts.value ? db.vaultRevenueEventsTable.revision : undefined),
+    ],
+    ([status, revenue], [previousStatus, previousRevenue]) => {
+      if (status !== previousStatus || (previousRevenue !== undefined && revenue !== previousRevenue)) {
+        void loadActivity().catch(error => console.warn('[Transactions] Unable to refresh activity', error));
+      }
+    },
+  );
   await loadActivity();
 }
 
@@ -376,11 +409,8 @@ function amountLabel(activity: IWalletActivityRecord): string {
       const amounts = sumCollectedEarnings(transaction.blockExtrinsicEventsJson);
       return formatAssetAmounts(totalCollectArgons(amounts), amounts.miningMicronots);
     }
-    case ExtrinsicType.VaultCollect: {
-      const metadata = transaction.metadataJson as IVaultCollectMetadata;
-      if (metadata.expectedCollectRevenue > 0n) return formatTokenAmount(metadata.expectedCollectRevenue, 'argon');
-      return '--';
-    }
+    case ExtrinsicType.VaultCollect:
+      return activity.amount === undefined ? '--' : formatTokenAmount(activity.amount, 'argon');
     case ExtrinsicType.Transfer: {
       const metadata = transaction.metadataJson as ITransactionMoveMetadata;
       if (metadata.allocationChange) {
@@ -475,7 +505,9 @@ Vue.onMounted(async () => {
 });
 
 Vue.onBeforeUnmount(() => {
+  isOpen.value = false;
   basicEmitter.off('openTransactionsOverlay', openOverlay);
   unsubscribe?.();
+  stopActivityUpdates?.();
 });
 </script>
