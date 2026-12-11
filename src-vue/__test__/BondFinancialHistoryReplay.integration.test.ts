@@ -123,6 +123,7 @@ runWithReplay('Bond financial history replay corpus', { tags: ['no-argon-network
       const earliestEventBackedBondFrame = miningFrames.earliestWithSpec(151);
       const currentLotsByAccount = new Map<string, Awaited<ReturnType<ArgonBonds['getOwnBondLots']>>>();
       const assetsWithVerifiedApy = new Set<string>();
+      let futureScheduledCollectLots = 0;
       const resultsByPhase: {
         importedBlockCount: number;
         expectedBlockCount: number;
@@ -173,14 +174,38 @@ runWithReplay('Bond financial history replay corpus', { tags: ['no-argon-network
               console.info(`[Bond replay] Restored account ${accountIndex + 1}/${accountIds.length}`);
             expect(result.asOfBlock).toBe(latestBlock.blockNumber);
             expect(argonBonds.data.historyCoveragePending).toBe(false);
+            const completedFrame = (latestBlock.frameId ?? miningFrames.getForTick(latestBlock.tick)) - 1;
             const positions = new ArgonBondsFinancials(argonBonds).createFinancialPositions({
               bondLots: argonBonds.data.bondLots,
               historyRecords: argonBonds.data.bondHistory,
               dailyEarnings: argonBonds.data.dailyEarnings,
-              completedFrame: (latestBlock.frameId ?? miningFrames.getForTick(latestBlock.tick)) - 1,
+              completedFrame,
               liveArgonotRateMicrogons: 1_000_000n,
               frameDates: new Map(miningFrames.frames.map(frame => [frame.frameId, new Date(frame.dateStart)])),
             });
+            for (const lot of currentLots) {
+              if (lot.programType !== 'Argonot' || lot.earningsDestination !== 'Collect') continue;
+              const history = argonBonds.data.bondHistory.find(
+                record =>
+                  record.accountId === lot.owner &&
+                  record.programType === lot.programType &&
+                  record.bondLotId === lot.id,
+              );
+              if (!history || history.releaseFrame === undefined || history.releaseFrame <= completedFrame) continue;
+              if (!history.earningsComplete || history.nativePrincipal !== (lot.principalMicronots ?? 0n)) continue;
+              if ((history.earningsHistoryThroughFrame ?? -1) < completedFrame) continue;
+              const payouts = argonBonds.data.dailyEarnings.filter(
+                record =>
+                  record.accountId === lot.owner &&
+                  record.programType === lot.programType &&
+                  record.bondLotId === lot.id,
+              );
+              if (payouts.some(record => record.earningsMicrogons == null)) continue;
+
+              const position = positions.find(candidate => candidate.bondLot?.id === lot.id);
+              expect(position?.returnIsComplete, `Future release of Collect bond lot ${lot.id}`).toBe(true);
+              futureScheduledCollectLots += 1;
+            }
             for (const history of argonBonds.data.bondHistory) {
               const throughFrame = Math.min(
                 history.earningsHistoryThroughFrame ?? -1,
@@ -231,6 +256,7 @@ runWithReplay('Bond financial history replay corpus', { tags: ['no-argon-network
         },
       });
 
+      expect(futureScheduledCollectLots).toBeGreaterThan(0);
       expect([...assetsWithVerifiedApy].sort()).toEqual(['ARGN', 'ARGNOT']);
       for (const result of resultsByPhase) {
         expect(result.importedBlockCount).toBe(result.expectedBlockCount);

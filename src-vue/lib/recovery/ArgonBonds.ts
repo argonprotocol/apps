@@ -1,6 +1,7 @@
 import {
   BondLot,
   TreasuryBonds,
+  NetworkConfig,
   bigNumberToBigInt,
   fixedU128Rational,
   fixedU128Multiply,
@@ -289,6 +290,19 @@ export class ArgonBondsRecovery {
       // Genesis is the opening state of its frame; it has no preceding block.
       const previous = await this.miningFrames.blockWatch.getHeader(Math.max(0, frame.firstBlockNumber - 1));
       participation = await this.miningFrames.blockWatch.getApi(previous);
+      if (!('earningsIndexes' in participation.query.treasuryPositions)) {
+        // The first indexed frame uses the lots present at migration, which can occur mid-frame.
+        const openingBlock = NetworkConfig.get().indexedEarningsOpeningBlock;
+        if (!openingBlock) throw new Error('Indexed earnings opening block is unavailable for this network.');
+        if (openingBlock.blockNumber < previous.blockNumber || openingBlock.blockNumber >= block.blockNumber) {
+          throw new Error(`Recorded indexed earnings opening block is outside frame ${frameId}.`);
+        }
+        const opening = await this.miningFrames.blockWatch.getHeader(openingBlock.blockNumber);
+        if (opening.blockHash !== openingBlock.blockHash) {
+          throw new Error('Recorded indexed earnings opening block does not match the connected chain.');
+        }
+        participation = await this.miningFrames.blockWatch.getApi(opening);
+      }
       const parent = await this.miningFrames.blockWatch.getHeader(block.blockNumber - 1);
       beforePayout = await this.miningFrames.blockWatch.getApi(parent);
     } else if (paysOwners) {
@@ -384,7 +398,7 @@ async function readIndexedBondFrameEarnings({
     readHistoricalIndexedEarnings(payout, accountId),
   ]);
   const entries: IBondFrameEarnings[] = lots
-    .filter(lot => lot.createdFrameId < frameId && !lot.isReleasing)
+    .filter(lot => !lot.isReleasing && (lot.createdFrameId < frameId || before?.indexes.startFrame === frameId))
     .map(lot => ({
       lot,
       bonds: lot.bonds,

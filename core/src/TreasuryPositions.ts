@@ -439,19 +439,30 @@ export class TreasuryPositions {
           const value = (frame.micronots * price) / 1_000_000n;
           if (value <= U128_MAX) argonotValue = value;
         }
-        const total = bigIntMin(U128_MAX, frame.microgons + frame.mints + (argonotValue ?? 0n));
-        let share = FIXED_U128_ONE;
-        if (cost > 0n) share = total === 0n ? 0n : fixedU128Rational(bigIntMax(0n, total - cost), total);
+        const argonValue = bigIntMin(U128_MAX, frame.microgons + frame.mints);
+        let argonShare = FIXED_U128_ONE;
+        if (cost > 0n) {
+          argonShare = argonValue === 0n ? 0n : fixedU128Rational(bigIntMax(0n, argonValue - cost), argonValue);
+        }
         amounts.miningEarnings = bigIntMin(
           U128_MAX,
-          amounts.miningEarnings + (frame.microgons * share) / FIXED_U128_ONE,
+          amounts.miningEarnings + (frame.microgons * argonShare) / FIXED_U128_ONE,
         );
-        amounts.miningMints = bigIntMin(U128_MAX, amounts.miningMints + (frame.mints * share) / FIXED_U128_ONE);
-        if (argonotValue !== undefined || cost === 0n)
-          amounts.miningMicronots = bigIntMin(
-            U128_MAX,
-            amounts.miningMicronots + (frame.micronots * share) / FIXED_U128_ONE,
-          );
+        amounts.miningMints = bigIntMin(U128_MAX, amounts.miningMints + (frame.mints * argonShare) / FIXED_U128_ONE);
+
+        const unpaidCost = bigIntMax(0n, cost - argonValue);
+        let argonotShare = FIXED_U128_ONE;
+        if (unpaidCost > 0n) {
+          if (argonotValue !== undefined && argonotValue > 0n) {
+            argonotShare = fixedU128Rational(bigIntMax(0n, argonotValue - unpaidCost), argonotValue);
+          } else {
+            argonotShare = 0n;
+          }
+        }
+        amounts.miningMicronots = bigIntMin(
+          U128_MAX,
+          amounts.miningMicronots + (frame.micronots * argonotShare) / FIXED_U128_ONE,
+        );
       }
     }
     return plans.map(plan => plan.amounts);

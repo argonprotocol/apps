@@ -49,6 +49,10 @@
   },
   "testnet": {
     "archiveUrl": "wss://rpc.testnet.argonprotocol.org",
+    "indexedEarningsOpeningBlock": {
+      "blockNumber": 1078959,
+      "blockHash": "0x8ed175de4ac8d509f7bfc245984d101586349f08f0b0a2790cb54191aaacebc7"
+    },
     "tickMillis": 60000,
     "bitcoinBlockMillis": 600000,
     "esploraHost": "http://bitcoin-node0.testnet.argonprotocol.org:3002",
@@ -78,6 +82,10 @@
   },
   "mainnet": {
     "archiveUrl": "wss://rpc.argon.network",
+    "indexedEarningsOpeningBlock": {
+      "blockNumber": 1024947,
+      "blockHash": "0x626d27073675b0822340fa556fde5232622cb746761e04e74aa7b3c1f7bd503f"
+    },
     "tickMillis": 60000,
     "bitcoinBlockMillis": 600000,
     "esploraHost": "https://mempool.space/api",

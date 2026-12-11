@@ -72,10 +72,7 @@ export class ArgonBondsFinancials
       [...frameIds].map(frameId => [frameId, this.bonds.miningFrames.getFrameDate(frameId)] as const),
     );
 
-    const hasVaultBond =
-      bondLots.some(lot => lot.programType === 'Vault') ||
-      this.bonds.data.bondHistory.some(record => record.programType === 'Vault');
-    const completedFrame = hasVaultBond ? this.bonds.lastFinalizedCompletedFrameId : undefined;
+    const completedFrame = this.bonds.lastFinalizedCompletedFrameId;
 
     return this.createFinancialPositions({
       ...args,

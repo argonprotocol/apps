@@ -664,9 +664,13 @@ describe('MyVault cosign recovery', () => {
   it('updates collect alert state from finalized data', async () => {
     const unsubscribe = vi.fn();
     const subscribeStorage = vi.fn(async () => unsubscribe);
+    const initialRevenue = createDeferred<void>();
     const frameRevenues = vi
       .fn()
-      .mockResolvedValueOnce([{ frameId: 1, uncollectedRevenue: 42n }])
+      .mockImplementationOnce(async () => {
+        await initialRevenue.promise;
+        return [{ frameId: 1, uncollectedRevenue: 42n }];
+      })
       .mockResolvedValueOnce([{ frameId: 1, uncollectedRevenue: 84n }]);
     const pendingCosigns = vi
       .fn()
@@ -807,7 +811,62 @@ describe('MyVault cosign recovery', () => {
       return finalizedApi;
     });
 
-    await myVault.subscribe();
+    Object.assign(myVault.vaults, {
+      miningFrames: { getForTick: () => 0, framesById: {} },
+      stats: {
+        synchedToFrame: 1,
+        argonotStakingByFrame: [],
+        vaultsById: {
+          7: {
+            openedTick: 0,
+            baseline: { feeRevenue: 0n, bitcoinLocks: 0 },
+            changesByFrame: [
+              {
+                frameId: 1,
+                bitcoinFeeRevenue: 42n,
+                bitcoinFeeCouponValueUsed: 0n,
+                bitcoinLocksCreated: 1,
+                securitization: 5n,
+                securitizationActivated: 5n,
+                treasuryPool: { totalEarnings: 0n, vaultEarnings: 0n, vaultCapital: 0n, externalCapital: 0n },
+              },
+            ],
+          },
+        },
+      } satisfies AppsCore.IAllVaultStats,
+    });
+    const initialFinancials = new VaultFinancials(myVault, {
+      lastFinalizedCompletedFrameId: 1,
+      data: { bondLots: [], bondHistory: [], dailyEarnings: [], isLoaded: true },
+    });
+    const initialAccount: IArgonAccountBalance = {
+      address: myVault.walletKeys.vaultingAddress,
+      wallet: new WalletForArgon('operational', myVault.walletKeys.vaultingAddress, Promise.resolve(db)),
+      availableMicrogons: 0n,
+      availableMicronots: 0n,
+      reservedMicrogons: 47n,
+      reservedMicronots: 0n,
+      microgonHolds: [
+        { id: { type: 'Vaults', value: { type: 'EnterVault' } }, amount: 5n },
+        { id: { type: 'Vaults', value: { type: 'PendingCollect' } }, amount: 42n },
+      ],
+      micronotHolds: [],
+    };
+    const subscription = myVault.subscribe();
+    await vi.waitFor(() => expect(frameRevenues).toHaveBeenCalledOnce());
+    let earlyPositions: Awaited<ReturnType<VaultFinancials['loadPositions']>> | undefined;
+    const initialPositions = initialFinancials
+      .loadPositions({ account: initialAccount, liveArgonotRateMicrogons: 0n })
+      .then(positions => {
+        earlyPositions = positions;
+        return positions;
+      });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(earlyPositions).toBeUndefined();
+    initialRevenue.resolve();
+    await subscription;
+    const initialVaultPosition = (await initialPositions).find(position => position.kind === 'vault');
+    expect(initialVaultPosition?.frameEarnings?.find(frame => frame.frameId === 1)?.collectionStatus).toBe('waiting');
 
     expect(myVault.data.pendingOrphanCosignCount).toBe(2);
     expect(myVault.data.pendingCollectRevenue).toBe(42n);
@@ -1231,6 +1290,34 @@ describe('MyVault cosign recovery', () => {
       .mockResolvedValueOnce({ api: finalizedApi, events: [], specVersion: 161 });
     await onFinalized([{ blockNumber: 25, blockHash: '0x25' }]);
     expect(myVault.data.createdVault?.securitization).toBe(300n);
+    myVault.unsubscribe();
+
+    frameRevenues.mockRejectedValueOnce(new Error('initial revenue query temporarily unavailable'));
+    await myVault.subscribe();
+    const retryRefresh = book.beginRefresh('vaulting');
+    await expect(source.loadPositions({ account, liveArgonotRateMicrogons: 0n })).rejects.toThrow(
+      'initial revenue query temporarily unavailable',
+    );
+    book.fail(retryRefresh, 'initial revenue query temporarily unavailable');
+    expect(book.snapshots.find(snapshot => snapshot.group === 'vaulting')).toMatchObject({
+      state: 'stale',
+      positions: [expect.objectContaining({ currentValue: 5n, paidIncome: 84n })],
+    });
+    expect(myVault.pendingRevenueFrames).toEqual([{ frameId: 1, uncollectedEarnings: 84n }]);
+
+    frameRevenues.mockResolvedValue([]);
+    getBlockEventsWithSpec.mockResolvedValueOnce({ api: finalizedApi, events: [], specVersion: 161 });
+    const retryOnFinalized = blockWatchEventOn.mock.calls.filter(([event]) => event === 'finalized').at(-1)![1];
+    await retryOnFinalized([{ blockNumber: 26, blockHash: '0x26' }]);
+    book.publish(book.beginRefresh('vaulting'), await source.loadPositions({ account, liveArgonotRateMicrogons: 0n }), {
+      observedAt: new Date(),
+    });
+    expect(book.snapshots.find(snapshot => snapshot.group === 'vaulting')).toMatchObject({
+      state: 'ready',
+      positions: [expect.objectContaining({ currentValue: 5n, paidIncome: 84n })],
+    });
+    expect(myVault.pendingRevenueFrames).toEqual([]);
+    expect(myVault.data.pendingCollectRevenue).toBe(0n);
     myVault.unsubscribe();
     getMainchainClient.mockRestore();
     getMainchainClients.mockRestore();

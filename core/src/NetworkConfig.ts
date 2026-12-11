@@ -1,5 +1,6 @@
 import NetworkConfigSettings from '../network.config.json' with { type: 'json' };
 import type { ArgonQueryClient } from './MainchainClients.js';
+import type { IBlockHeaderInfo } from './BlockWatch.js';
 
 export { NetworkConfigSettings };
 export type INetworkConfigOverride = Partial<Omit<INetworkConfig, 'ethereumNetwork' | 'baseNetwork'>> & {
@@ -109,6 +110,7 @@ export class NetworkConfig {
       | 'websiteHost'
       | 'ethereumNetwork'
       | 'baseNetwork'
+      | 'indexedEarningsOpeningBlock'
     >
   > {
     const config = await client.query.miningSlot.miningConfig();
@@ -127,6 +129,8 @@ export class NetworkConfig {
 }
 
 export interface INetworkConfig {
+  /** Canonical snapshot immediately before the indexed earnings migration executes. */
+  indexedEarningsOpeningBlock?: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'>;
   ticksBetweenFrames: number;
   slotBiddingStartAfterTicks: number;
   genesisTick: number;

@@ -1696,6 +1696,7 @@ describe('ArgonBonds', () => {
       isFinalized: true,
     }));
     const blockWatch = {
+      finalizedBlockHeader: { ...headers[2], frameId: 7 },
       getApi: vi.fn(async (header: { blockNumber: number }) => ({
         runtimeVersion: { specVersion: registry.createType('u32', 160) },
         query: {
@@ -1839,6 +1840,7 @@ describe('ArgonBonds', () => {
       isFinalized: true,
     };
     const blockWatch = {
+      finalizedBlockHeader: { ...block, frameId: 7 },
       getParentHeader: vi.fn(async () => parent),
       getApi: vi.fn(async (header: typeof block) => ({
         runtimeVersion: { specVersion: registry.createType('u32', 160) },
@@ -3270,7 +3272,10 @@ describe('ArgonBonds', () => {
       Promise.resolve(db),
       { isLoadedPromise: Promise.resolve(), upstreamOperator: undefined },
       new Currency({ events: { on: vi.fn() } } as any),
-      { getFrameDate: () => new Date('2026-07-01T00:00:00Z') } as any,
+      {
+        blockWatch: { finalizedBlockHeader: { frameId: 7 } },
+        getFrameDate: () => new Date('2026-07-01T00:00:00Z'),
+      } as any,
       { defaultArgonAddress: accountId } as any,
     );
     argonBonds.data.currentFrameId = 7;
