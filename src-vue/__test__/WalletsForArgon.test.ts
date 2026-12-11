@@ -66,7 +66,7 @@ describe('WalletsForArgon live balance tracking', () => {
     };
     let quoteTick: number | undefined;
     const position = registry.createType('Option<PalletTreasuryPositionsPosition>', {
-      miningCostBasisMicrogons: 30n * BigInt(settings.miningSlot.framesPerMiningTerm),
+      miningCostBasisMicrogons: 90n * BigInt(settings.miningSlot.framesPerMiningTerm),
       pendingMiningRewards: [null, { frameId: 7, microgons: 80n, micronots: 10n }],
     });
     const positionReads = vi.fn(async (addresses: readonly string[]) =>
@@ -127,22 +127,22 @@ describe('WalletsForArgon live balance tracking', () => {
         await refresh;
       };
 
-      expect(available.miningEarnings).toBe(50n);
+      expect(available).toMatchObject({ miningEarnings: 0n, miningMicronots: 0n });
       quoteTick = 102;
       await advance(headers[1]);
-      expect(available.miningEarnings).toBe(56n);
+      expect(available).toMatchObject({ miningEarnings: 0n, miningMicronots: 5n });
 
       const readsBeforeReferral = positionReads.mock.calls.length;
       await advance(headers[2]);
-      expect(available.miningEarnings).toBe(56n);
+      expect(available).toMatchObject({ miningEarnings: 0n, miningMicronots: 5n });
       expect(positionReads).toHaveBeenCalledTimes(readsBeforeReferral);
 
       await advance(headers[3]);
-      expect(available).toMatchObject({ miningEarnings: 50n, miningMicronots: 0n });
+      expect(available).toMatchObject({ miningEarnings: 0n, miningMicronots: 0n });
 
       quoteTick = headers[4].tick;
       await advance(headers[4]);
-      expect(available).toMatchObject({ miningEarnings: 56n, miningMicronots: 7n });
+      expect(available).toMatchObject({ miningEarnings: 0n, miningMicronots: 5n });
     } finally {
       await wallets.close();
       await db.close();
