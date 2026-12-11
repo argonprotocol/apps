@@ -57,6 +57,9 @@ import {
 } from '../lib/financials/BitcoinLocks.ts';
 import type { IBitcoinLockSummary } from '../interfaces/IBitcoinLockSummary.ts';
 import { ArgonBondsFinancials } from '../lib/financials/ArgonBonds.ts';
+import { ArgonBonds } from '../lib/ArgonBonds.ts';
+import type { Db } from '../lib/Db.ts';
+import type { WalletKeys } from '../lib/WalletKeys.ts';
 import type { WalletForArgon } from '../lib/WalletForArgon.ts';
 import {
   createMiningCollectionReturns,
@@ -69,7 +72,6 @@ import { VaultFinancials } from '../lib/financials/MyVault.ts';
 import { ProfitAnalysis } from '../lib/ProfitAnalysis.ts';
 import { calculatePositionReturn, FinancialPositionBook, reduceFinancialPositions } from '../lib/financials/index.ts';
 import { WalletFinancials } from '../lib/financials/WalletBalances.ts';
-import type { ArgonBonds } from '../lib/ArgonBonds.ts';
 import { calculateRecognizedPerformance } from '../lib/financials/collections.ts';
 import { calculateCollectionEarnings } from '../lib/financials/CollectionEarnings.ts';
 
@@ -4781,6 +4783,69 @@ describe('financial position accounting', () => {
     );
   });
 
+  it('completes ARGNOT Collect returns through the last finalized frame without a Vault bond', async () => {
+    const lot = createBondLot({
+      id: 3,
+      bonds: 10,
+      cumulativeEarnings: 0n,
+      program: { Argonot: null },
+      releaseFrameId: 12,
+    });
+    lot.earningsDestination = 'Collect';
+    const miningFrames = financialFrames([7, 8, 9, 10, 11]);
+    Object.assign(miningFrames, { blockWatch: { finalizedBlockHeader: { frameId: 11 } } });
+    const bonds = new ArgonBonds(
+      Promise.resolve({} as Db),
+      { isLoadedPromise: Promise.resolve(), upstreamOperator: undefined },
+      {} as Currency,
+      miningFrames,
+      { defaultArgonAddress: lot.owner } as WalletKeys,
+    );
+    bonds.data.bondLots = [lot];
+    bonds.data.currentFrameId = 11;
+    bonds.data.bondHistory = [
+      {
+        id: 3,
+        accountId: lot.owner,
+        programType: 'Argonot',
+        bondLotId: lot.id,
+        nativeAsset: 'ARGNOT',
+        nativePrincipal: lot.principalMicronots!,
+        createdFrame: lot.createdFrameId,
+        firstObservedBlockNumber: 1,
+        firstObservedBlockHash: '0x01',
+        flexibilityHistory: [],
+        flexibilityHistoryComplete: true,
+        lastObservedBlockNumber: 100,
+        earningsDestination: 'Collect',
+        earningsBackfills: [],
+        earningsHistoryThroughFrame: 10,
+        earningsComplete: true,
+        releaseFrame: 12,
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+        updatedAt: new Date('2026-01-01T00:00:00Z'),
+      },
+    ];
+    bonds.data.dailyEarnings = [8, 9, 10].map(frameId => ({
+      accountId: lot.owner,
+      programType: 'Argonot',
+      bondLotId: lot.id,
+      frameId,
+      earningsMicrogons: 2_000_000n,
+      earningsDestination: 'Collect',
+      payoutBlockNumber: frameId * 10,
+      payoutBlockHash: `0x${frameId}`,
+    }));
+    const account = createArgonAccount({ address: lot.owner, micronotTreasuryHold: lot.principalMicronots! });
+
+    const [position] = await new ArgonBondsFinancials(bonds).loadPositions({
+      account,
+      liveArgonotRateMicrogons: 1_000_000n,
+    });
+    expect(position.returnIsComplete).toBe(true);
+    expect(position.dailyReturnPeriodDays).toBe(3);
+  });
+
   it('keeps flexible principal and income with the bond while preserving vault custody', () => {
     const startedAt = new Date('2026-01-01T00:00:00Z');
     const flexibleLot = createBondLot({ id: 3, bonds: 10, cumulativeEarnings: 2_000_000n, isFlexible: true });
@@ -5868,6 +5933,7 @@ function createBondLot(args: {
   bonds: number;
   cumulativeEarnings: bigint;
   isFlexible?: boolean;
+  releaseFrameId?: number;
   program?: { Vault: { vaultId: number; sharingPercent: number; bonusPercent: number } } | { Argonot: null };
 }): BondLot {
   const historicalRegistry = new TypeRegistry();
@@ -5884,7 +5950,7 @@ function createBondLot(args: {
     lastFrameEarnings: args.cumulativeEarnings,
     cumulativeEarnings: args.cumulativeEarnings,
     isFlexible: args.isFlexible ?? false,
-    releaseFrameId: null,
+    releaseFrameId: args.releaseFrameId ?? null,
     releaseReason: null,
   });
 

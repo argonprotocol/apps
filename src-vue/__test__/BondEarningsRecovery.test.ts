@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { getOfflineRegistry, type PalletTreasuryBondLot } from '@argonprotocol/mainchain';
 import {
   BondLot,
+  NetworkConfig,
   type IBlockHeaderInfo,
   type MiningFrames,
   type RuntimeSystemEventRecord,
@@ -16,7 +17,7 @@ import { ArgonBondsFinancials } from '../lib/financials/ArgonBonds.ts';
 import { VaultFinancials } from '../lib/financials/MyVault.ts';
 import { calculatePositionReturn } from '../lib/financials/index.ts';
 import { VaultHistory } from '../lib/recovery/MyVault.ts';
-import { didFailedReleaseRemoveHold, readHistoricalBondLot } from '../lib/recovery/ArgonBonds.ts';
+import { ArgonBondsRecovery, didFailedReleaseRemoveHold, readHistoricalBondLot } from '../lib/recovery/ArgonBonds.ts';
 import { createTestDb } from './helpers/db.ts';
 import { createMockWalletKeys } from './helpers/wallet.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
@@ -1414,6 +1415,107 @@ it('publishes indexed bond income after collection without losing first-block pa
   expect(restarted.data.dailyEarnings).toEqual(visible);
   expect(restarted.getEarningsHistory(7).lifetimeEarnings).toBe(2_000n);
   stop();
+});
+
+it('attributes the first indexed payout to the migrated lots despite equal-weight purchases and releases later in the frame', async () => {
+  const currentRegistry = getOfflineRegistry();
+  const headerReads: number[] = [];
+  const allocation: RuntimeSystemEventRecord = {
+    phase: { type: 'Initialization' },
+    topics: [],
+    event: {
+      section: 'treasury',
+      method: 'FrameEarningsAllocated',
+      data: {
+        frameId: 9,
+        bidPoolAllocated: 3_000n,
+        bondEarnings: 0n,
+        stakeEarnings: 3_000n,
+        bitcoinEarnings: 0n,
+        vaultEarnings: 0n,
+        reservedFromCirculation: 0n,
+        participatingVaults: 0,
+      },
+    },
+  };
+  const miningFrames = {
+    framesById: { 9: { firstBlockNumber: 140 } },
+    blockWatch: {
+      getHeader: async (height: number) => {
+        headerReads.push(height);
+        return { ...block, blockNumber: height, blockHash: `0x${height.toString(16)}` };
+      },
+      getApi: async (header: IBlockHeaderInfo) => {
+        const height = header.blockNumber;
+        const lotRegistry = height < 145 ? registry : currentRegistry;
+        const ids = [7];
+        if (height >= 142) ids.push(8);
+        if (height >= 147) ids.push(9);
+        const lots = new Map(
+          ids.map(id => [
+            id,
+            lotRegistry.createType('Option<PalletTreasuryBondLot>', {
+              owner,
+              program: { Argonot: null },
+              bonds: id === 8 ? 1 : 2,
+              createdFrameId: id === 7 ? 8 : 9,
+              releaseReason: id === 7 && height >= 147 ? 'UserLiquidation' : null,
+              releaseFrameId: id === 7 && height >= 147 ? 10 : null,
+            }),
+          ]),
+        );
+        const query = {
+          treasury: {
+            bondLotIdsByAccount: { keys: async () => ids.map(id => ({ args: [owner, id] })) },
+            bondLotById: Object.assign(async (id: number) => lots.get(id), {
+              multi: async (lotIds: number[]) => lotIds.map(id => lots.get(id)),
+            }),
+          },
+        };
+        if (height >= 145) {
+          Object.assign(query, {
+            treasuryPositions: {
+              positionsByAccount: async () =>
+                currentRegistry.createType('Option<PalletTreasuryPositionsPosition>', {
+                  earningPositions: { stakes: { quantity: 3 } },
+                }),
+              earningsIndexes: async () =>
+                currentRegistry.createType('PalletTreasuryPositionsEarningsIndexState', {
+                  values: { stakes: height === 150 ? 1_000_000_000_000_000_000_000n : 0 },
+                  startFrame: 9,
+                  lastProcessedFrame: height === 150 ? 9 : null,
+                }),
+            },
+          });
+        }
+        return runtimeClient({ registry: lotRegistry, query });
+      },
+    },
+  } as unknown as MiningFrames;
+  const recovery = new ArgonBondsRecovery({} as any, miningFrames, owner);
+  const previousNetwork = NetworkConfig.networkName;
+  NetworkConfig.setNetwork('dev-docker');
+  NetworkConfig.setRuntimeOverride('dev-docker', {
+    indexedEarningsOpeningBlock: { blockNumber: 144, blockHash: '0x90' },
+  });
+  try {
+    const facts = await recovery.readFrameEarnings(block, 9, [allocation]);
+    expect(facts.filter(fact => fact.kind === 'daily-earnings').map(fact => fact.record)).toEqual([
+      expect.objectContaining({ bondLotId: 7, earningsMicrogons: 2_000n, earningsDestination: 'Collect' }),
+      expect.objectContaining({ bondLotId: 8, earningsMicrogons: 1_000n, earningsDestination: 'Collect' }),
+    ]);
+    expect(headerReads).toEqual([139, 144, 149]);
+
+    NetworkConfig.setRuntimeOverride('dev-docker', {
+      indexedEarningsOpeningBlock: { blockNumber: 144, blockHash: '0xdead' },
+    });
+    await expect(recovery.readFrameEarnings(block, 9, [allocation])).rejects.toThrow(
+      'Recorded indexed earnings opening block does not match the connected chain',
+    );
+  } finally {
+    NetworkConfig.clearRuntimeOverride('dev-docker');
+    NetworkConfig.networkName = previousNetwork;
+  }
 });
 
 it('advances finalized bond history past the genesis-frame payout', async () => {

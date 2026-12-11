@@ -113,7 +113,7 @@ describe.skipIf(skipE2E).sequential('OperationalAccount integration tests', { ti
         walletKeys.treasuryAddress,
       );
       const transferTotalsValue = runtimeClient
-        .createType('PalletCrosschainTransferAccountTransferTotals', {
+        .createType('ArgonPrimitivesGatewayAccountTransferTotals', {
           microgonsIn: rewardConfig.treasuryMinimumUniswapTransfer,
           microgonsOut: 0n,
           argonTransfersInCount: 1,

@@ -263,9 +263,9 @@ describe('runtime 1.8 collection payouts', () => {
     expect(nextFrame).not.toHaveBeenCalled();
   });
 
-  it('prefers the retained ARGNOT price before applying the commitment share to each reward', async () => {
+  it('recovers mining cost from ARGON before ARGNOT and applies the commitment share', async () => {
     let retainedPrice: bigint | null = 2_000_000n;
-    const record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+    let record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
       collectAccrued: { bondEarnings: 18n, miningEarnings: 1_000n, miningMints: 1_000n, miningMicronots: 1_000n },
       miningSeats: 1,
       miningCostBasisMicrogons: 30n * BigInt(settings.miningSlot.framesPerMiningTerm),
@@ -320,15 +320,28 @@ describe('runtime 1.8 collection payouts', () => {
     const earnings = await positions.readAccounts(client, [account], { frameId: 8, tick: 100 });
     expect(earnings[0].available).toMatchObject({
       bondEarnings: 9n,
-      miningEarnings: 30n,
+      miningEarnings: 28n,
       miningMints: 7n,
-      miningMicronots: 3n,
+      miningMicronots: 5n,
     });
     expect(earnings[0].collected.miningEarnings).toBe(31n);
 
     retainedPrice = null;
     const [withAverage] = await positions.readAccounts(client, [account], { frameId: 8, tick: 100 });
-    expect(withAverage.available.miningEarnings).toBe(31n);
+    expect(withAverage.available.miningEarnings).toBe(28n);
+
+    retainedPrice = 2_000_000n;
+    record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      miningSeats: 1,
+      miningCostBasisMicrogons: 110n * BigInt(settings.miningSlot.framesPerMiningTerm),
+      pendingMiningRewards: [null, { frameId: 7, microgons: 80n, micronots: 10n }],
+    });
+    const [remainingCost] = await positions.readAccounts(client, [account], { frameId: 8, tick: 100 });
+    expect(remainingCost.available).toMatchObject({
+      miningEarnings: 0n,
+      miningMints: 0n,
+      miningMicronots: 2n,
+    });
 
     // Referral rewards change the operational record's counters without changing a Collect payout.
     expect(

@@ -34,7 +34,12 @@ export function getBondEarnings(
   if (chainEarnings !== undefined) lifetimeEarnings = bigIntMax(chainEarnings, observedEarnings);
   if (lifetimeEarnings !== undefined) lifetimeEarnings += indexedEarnings;
   observedEarnings += indexedEarnings;
-  const earningThroughFrame = history?.releaseFrame === undefined ? completedFrame : history.releaseFrame - 1;
+  let earningThroughFrame = completedFrame;
+  if (history?.releaseFrame !== undefined) {
+    const lastEarningFrame = history.releaseFrame - 1;
+    if (earningThroughFrame === undefined) earningThroughFrame = lastEarningFrame;
+    else earningThroughFrame = Math.min(earningThroughFrame, lastEarningFrame);
+  }
   const createdFrame = lot?.createdFrameId ?? history?.createdFrame;
   const historyThroughFrame = history?.earningsHistoryThroughFrame ?? (createdFrame ?? 0) - 1;
   const hasDailyCoverage = earningThroughFrame !== undefined && historyThroughFrame >= earningThroughFrame;

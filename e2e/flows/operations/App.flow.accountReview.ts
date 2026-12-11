@@ -665,16 +665,23 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
       for (const map of [
         {
           name: 'Bitcoin',
-          selector: '[BitcoinMap] [data-treemap-kind="item"]',
+          button: 'View Bitcoin Liquids',
+          selector:
+            '[data-testid="VaultingAssetsOverlay"] [aria-labelledby="vault-assets-bitcoin"] [data-treemap-kind="item"]',
           expectedCount: ready.uiState.expectedVaultBitcoinMapItemCount,
         },
         {
           name: 'bond',
-          selector: '[BondMap] [data-treemap-kind="item"]',
+          button: 'View Argon Bonds',
+          selector:
+            '[data-testid="VaultingAssetsOverlay"] [aria-labelledby="vault-assets-bonds"] [data-treemap-kind="item"]',
           expectedCount: ready.uiState.expectedVaultBondMapItemCount,
         },
       ]) {
         if (map.expectedCount === undefined) continue;
+        await flow.click({ selector: `[aria-label="${map.button}"]` });
+        await flow.waitFor('VaultingAssetsOverlay', { timeoutMs: 10_000 });
+        if (map.expectedCount > 0) await flow.waitFor({ selector: map.selector }, { timeoutMs: 10_000 });
         const visibleCount = await flow.count({ selector: map.selector });
         if (visibleCount < map.expectedCount) {
           throw new Error(
@@ -689,6 +696,8 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
             throw new Error(`Vault ${map.name} treemap position ${index + 1} has no visible area`);
           }
         }
+        await flow.click({ selector: '[data-testid="VaultingAssetsOverlay"] h2 button' });
+        await flow.waitFor('VaultingAssetsOverlay', { state: 'missing', timeoutMs: 10_000 });
       }
     }
     flow.setData('App.flow.accountReview.snapshot', financialSnapshot);

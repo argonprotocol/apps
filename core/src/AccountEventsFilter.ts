@@ -287,6 +287,7 @@ const allowedTransferEvents: Readonly<Record<string, '*' | readonly string[]>> =
   proxy: '*',
   multisig: '*',
   accountSecurity: ['Executed'],
+  accountCommitments: ['Withdrawn'],
   system: ['ExtrinsicSuccess', 'NewAccount', 'KilledAccount'],
   balances: ['Withdraw', 'Deposit', 'Transfer', 'Endowed'],
   ownership: ['Transfer', 'Endowed', 'Deposit', 'Withdraw'],

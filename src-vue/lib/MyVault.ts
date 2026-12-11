@@ -244,6 +244,7 @@ export class MyVault {
   // Serialize cosign submissions (collect + individual cosign) and track in-flight intent per UTXO.
   public readonly cosignQueue = new SingleFileQueue();
   #collectFrames: { frameId: number; uncollectedEarnings: bigint }[] = [];
+  #revenueNeedsRefresh = false;
   #finalizedBitcoinCosignUpdateSeq = 0;
   #rolloverRetryAt = 0;
   #pendingCosignUpdateSeq = 0;
@@ -347,14 +348,18 @@ export class MyVault {
     } else {
       this.#waitForLoad ??= createDeferred();
     }
-    this.#collectFrames = [];
     try {
       console.log('Loading MyVault...');
       await this.miningFrames.load();
       await this.vaults.loadCurrentState(reload);
       const table = await this.getTable();
       const client = await getMainchainClient(false);
-      this.data.metadata = (await table.get()) ?? null;
+      const metadata = (await table.get()) ?? null;
+      if (this.data.metadata?.id !== metadata?.id) {
+        this.#collectFrames = [];
+        this.data.pendingCollectRevenue = 0n;
+      }
+      this.data.metadata = metadata;
       // prefetch the config
       const timeToCollectFrames = client.consts.vaults.revenueCollectionExpirationFrames;
       this.#configs = {
@@ -425,6 +430,9 @@ export class MyVault {
           .catch(error => console.warn('[MyVault] Unable to load owned vault revenue history', error));
         this.data.stats = this.vaults.stats?.vaultsById[vaultId] ?? null;
         await this.refreshCurrentCapital(vaultId);
+        void this.subscribe().catch(error => {
+          console.warn('[MyVault] Unable to subscribe to current vault state', error);
+        });
 
         void this.refreshExternalLocks().catch(error => {
           console.warn('[MyVault] Error refreshing external locks during load', error);
@@ -509,9 +517,19 @@ export class MyVault {
         throw new Error('No vault created to subscribe to');
       }
       const vaultId = this.createdVault.vaultId;
+      const finalizedClientPromise = this.revenuePublication
+        .catch(() => undefined)
+        .then(() => this.miningFrames.blockWatch.getFinalizedApi());
+      this.revenuePublication = finalizedClientPromise.then(async client => {
+        this.#revenueNeedsRefresh = true;
+        await this.refreshFinalizedRevenueState(client, vaultId);
+        this.#revenueNeedsRefresh = false;
+      });
+      const initialRevenueRefresh = this.revenuePublication.catch(error => {
+        console.warn('[MyVault] Unable to refresh finalized vault revenue; retrying at finalization', error);
+      });
       const clients = getMainchainClients();
-      const client = await clients.get(false);
-      const finalizedClient = await this.miningFrames.blockWatch.getFinalizedApi();
+      const [client, finalizedClient] = await Promise.all([clients.get(false), finalizedClientPromise]);
       await Promise.all([
         this.refreshUpstreamContribution(finalizedClient).catch(error => {
           console.warn('[MyVault] Upstream contribution will retry at finalization', error);
@@ -519,7 +537,7 @@ export class MyVault {
         this.refreshCurrentCapital(vaultId).catch(error => {
           console.warn('[MyVault] Unable to refresh current vault capital; retrying at finalization', error);
         }),
-        this.refreshFinalizedRevenueState(finalizedClient, vaultId),
+        initialRevenueRefresh,
       ]);
       void this.bitcoinLocks.cooperativeReleases.refresh({
         finalizedClient,
@@ -562,6 +580,7 @@ export class MyVault {
             const pending = [...pendingRevenueBlocks.values()].sort((a, b) => a.blockNumber - b.blockNumber);
             for (const header of pending) {
               const { api, events, specVersion } = await this.miningFrames.blockWatch.getEventsWithSpec(header);
+              if (this.#revenueNeedsRefresh) latestRevenueClient = api;
               this.vaults.applyRewardEconomics(header, events);
               await this.history.recordFinalizedRevenue(header, events, vaultId, specVersion);
               if (header.isNewFrame) {
@@ -651,7 +670,11 @@ export class MyVault {
               refreshes.push(this.refreshCurrentCapital(vaultId));
             }
             if (latestRevenueClient) {
-              refreshes.push(this.refreshFinalizedRevenueState(latestRevenueClient, vaultId));
+              refreshes.push(
+                this.refreshFinalizedRevenueState(latestRevenueClient, vaultId).then(() => {
+                  this.#revenueNeedsRefresh = false;
+                }),
+              );
             }
             await Promise.all(refreshes);
             await this.reconcileBitcoinRollovers();

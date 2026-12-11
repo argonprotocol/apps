@@ -414,7 +414,7 @@ export class AppVaultOperator {
         this.walletKeys.treasuryAddress,
       );
       const transferTotalsValue = client
-        .createType('PalletCrosschainTransferAccountTransferTotals', {
+        .createType('ArgonPrimitivesGatewayAccountTransferTotals', {
           ...transferTotals,
           microgonsIn: rewardConfig.treasuryMinimumUniswapTransfer,
           argonTransfersInCount: transferTotals.argonTransfersInCount || 1,
