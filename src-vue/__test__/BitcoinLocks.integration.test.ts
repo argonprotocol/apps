@@ -287,7 +287,7 @@ describe.skipIf(skipE2E).sequential('BitcoinLocks integration', { timeout: 240e3
     }
   }, 300e3);
 
-  it('submits a capped renewal and restores failed local publication without resubmitting', async () => {
+  it('restores renewal publication after restart', { tags: ['exclusive-argon-network'], timeout: 420e3 }, async () => {
     const operator = await createHarness({
       archiveUrl: network.archiveUrl,
       esploraHost: network.networkConfigOverride.esploraHost,
@@ -493,11 +493,12 @@ describe.skipIf(skipE2E).sequential('BitcoinLocks integration', { timeout: 240e3
       await waitFor(30e3, 'canceled renewal leaves the pending list', () => {
         return getBitcoinRenewals(owner.bitcoinLocks, tracker).length === 0;
       });
-      const canceledAtTip = (await (await getFinalizedClient(client)).query.bitcoinUtxos.confirmedBitcoinBlockTip())!;
       generateBlocks(8, minerAddress);
-      await waitFor(60e3, 'a new Bitcoin tip for the next renewal', async () => {
+      // The Bitcoin oracle publishes the chain height minus six confirmations.
+      const confirmedHeight = Number(runBtcCli(['getblockcount'])) - 6;
+      await waitFor(60e3, 'the mined Bitcoin batch to finalize before renewing', async () => {
         const tip = await (await getFinalizedClient(client)).query.bitcoinUtxos.confirmedBitcoinBlockTip();
-        return tip && tip.blockHeight > canceledAtTip.blockHeight;
+        return tip && tip.blockHeight >= confirmedHeight;
       });
       const next = await getFinalizedClient(client);
       const remaining = (await BitcoinLock.get(next, lock.lockId))!;
@@ -576,7 +577,7 @@ describe.skipIf(skipE2E).sequential('BitcoinLocks integration', { timeout: 240e3
       await cleanupBitcoinLocksClientHarness(owner);
       await cleanupHarness(operator);
     }
-  }, 420e3);
+  });
 
   it('partially releases Bitcoin above an active Fission and resumes from durable state', async () => {
     const operator = await createHarness({
