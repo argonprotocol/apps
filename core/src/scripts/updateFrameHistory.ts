@@ -9,6 +9,7 @@ const ARGON_NETWORK_NAME = process.env.ARGON_NETWORK_NAME;
 const ARCHIVE_URL = process.env.ARGON_ARCHIVE_URL;
 
 (async () => {
+  let exitCode = 0;
   const dirname = Path.join(import.meta.dirname, '..', 'data');
   for (const [name, config] of Object.entries(NetworkConfigSettings)) {
     if (name !== 'testnet' && name !== 'mainnet') {
@@ -30,7 +31,7 @@ const ARCHIVE_URL = process.env.ARGON_ARCHIVE_URL;
       try {
         client = await Promise.race([
           clients.archiveClientPromise,
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Connection timeout')), 1e3)),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Connection timeout')), 30e3)),
         ]);
         while ((await client.rpc.chain.getHeader().then(x => x.number.toNumber())) === 0) {
           await new Promise(res => setTimeout(res, 100));
@@ -52,7 +53,8 @@ const ARCHIVE_URL = process.env.ARGON_ARCHIVE_URL;
       }
     } catch (e) {
       console.warn(`[${name}]`, e);
+      exitCode = 1;
     }
   }
-  process.exit(0);
+  process.exit(exitCode);
 })();
