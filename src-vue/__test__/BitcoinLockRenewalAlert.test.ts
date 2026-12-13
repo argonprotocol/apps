@@ -3,9 +3,12 @@ import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { h, nextTick, reactive, ref } from 'vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
-import { BitcoinLock, TxResult, createDeferred, type MainchainClients } from '@argonprotocol/apps-core';
+import { BitcoinLock, TxResult, Vault, createDeferred, type MainchainClients } from '@argonprotocol/apps-core';
+import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { toPlain } from '@argonprotocol/runtime-client';
 import { BitcoinNetwork, Transaction } from '@argonprotocol/bitcoin';
 import { getAccountSecurity, getWalletKeys } from '../stores/wallets.ts';
+import { getVaults } from '../stores/vaults.ts';
 import { createMockWalletKeys } from './helpers/wallet.ts';
 import { TransactionInfo } from '../lib/TransactionInfo.ts';
 import { ExtrinsicType, TransactionStatus } from '../interfaces/ITransactionRecord.ts';
@@ -21,7 +24,7 @@ import {
 } from '../lib/txs/BitcoinLock.renew.ts';
 import { getBitcoinLocks, getBitcoinTransactionOperations } from '../stores/bitcoin.ts';
 import { createVueTestRenderer, findByTestId, renderedText } from './helpers/vueRenderer.ts';
-import { createCurrentLock, createLock, createStore } from './helpers/bitcoin.ts';
+import { createCurrentLock, createLock, createStore, DEFAULT_BITCOIN_LOCK_CONFIG } from './helpers/bitcoin.ts';
 import { BITCOIN_BLOCK_MILLIS } from '../lib/Env.ts';
 
 vi.mock('../stores/wallets.ts', () => ({ getWalletKeys: vi.fn(), getAccountSecurity: vi.fn() }));
@@ -30,7 +33,7 @@ vi.mock('../stores/bitcoin.ts', async importOriginal => ({
   getBitcoinLocks: vi.fn(),
   getBitcoinTransactionOperations: vi.fn(),
 }));
-vi.mock('../stores/vaults.ts', () => ({ getVaults: () => ({ vaultsById: {}, operatorNamesByVaultId: {} }) }));
+vi.mock('../stores/vaults.ts', () => ({ getVaults: vi.fn() }));
 vi.mock('../stores/transactions.ts', () => ({ getTransactionTracker: () => ({ data: { txInfos: [] } }) }));
 vi.mock('../stores/config.ts', () => ({ getConfig: () => ({ returnMetric: 'APY' }) }));
 vi.mock('../assets/alert.svg?component', () => ({ default: { render: () => h('svg') } }));
@@ -56,6 +59,12 @@ const authenticate = vi.fn<ReturnType<typeof getAccountSecurity>['authenticate']
 
 beforeEach(() => {
   vi.mocked(getWalletKeys).mockReturnValue(createMockWalletKeys('//Alice'));
+  const rawVault = getOfflineRegistry().createType('ArgonPrimitivesVault');
+  const vault = new Vault(1, toPlain(rawVault) as ConstructorParameters<typeof Vault>[1], 1_000);
+  vi.mocked(getVaults, { partial: true }).mockReturnValue({
+    vaultsById: { 1: vault },
+    operatorNamesByVaultId: {},
+  });
   authenticate.mockReset().mockResolvedValue(undefined);
   vi.mocked(getAccountSecurity, { partial: true }).mockReturnValue({ authenticate });
 });
@@ -123,6 +132,7 @@ it('reopens a native renewal and follows cancellation and settlement while mount
     { ...rollover, acceptance: { request, acceptedAtBlockNumber: 11, repaidBitcoinNetworkFee: 100n } },
   ];
   await vi.waitFor(() => expect(renderedText(root)).toContain('Waiting for Bitcoin confirmation'));
+  expect(renderedText(root)).not.toContain('Your cosigner');
   locks.data.locksByLockId[8] = {
     ...createLock({ uuid: 'renewed-lock', utxoId: 8, status: BitcoinLockStatus.LockFunded, createdAt: '2026-01-02' }),
     renewedFromLockId: 7,
@@ -132,7 +142,8 @@ it('reopens a native renewal and follows cancellation and settlement while mount
   expect(prepare).not.toHaveBeenCalled();
 });
 
-it('reviews and approves one request, isolates retries, and resumes finalized publication', async () => {
+it.each([false, true])('reviews one renewal and resumes publication (own vault: %s)', async ownsVault => {
+  if (ownsVault) getVaults().vaultsById[1].operatorAccountId = getWalletKeys().vaultingAddress;
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-07T16:00:00Z'));
   onTestFinished(() => {
@@ -146,6 +157,8 @@ it('reviews and approves one request, isolates retries, and resumes finalized pu
   });
   const locks = createStore();
   locks.data = reactive(locks.data);
+  const config = vi.spyOn(locks, 'config', 'get').mockReturnValue(DEFAULT_BITCOIN_LOCK_CONFIG);
+  onTestFinished(() => config.mockRestore());
   locks.data.oracleBitcoinBlockHeight = 1_000;
   cached.scriptDetails!.vaultClaimHeight = 1_000 + Math.ceil((27 * 24 * 60 * 60_000) / BITCOIN_BLOCK_MILLIS);
   locks.data.locksByLockId[7] = cached;
@@ -155,6 +168,7 @@ it('reviews and approves one request, isolates retries, and resumes finalized pu
   const lock = new BitcoinLock(createCurrentLock({ fundedSatoshis: 20_000n }));
   let result: Awaited<ReturnType<BitcoinLockRenew['prepare']>> = {
     lock,
+    includesVaultCosign: ownsVault,
     quote: {
       currentVaultClaimHeight: lock.vaultClaimHeight,
       vaultClaimHeight: 53_000,
@@ -219,6 +233,14 @@ it('reviews and approves one request, isolates retries, and resumes finalized pu
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(renderedText(root)).toContain('0.0002 BTC lock');
   expect(renderedText(root)).toContain('1.52 ARGN');
+  if (ownsVault) {
+    expect(renderedText(root)).not.toContain('It requires a cosignature');
+    expect(renderedText(root)).not.toContain('vault approval');
+    expect(renderedText(root)).not.toContain('Collect');
+  } else {
+    expect(renderedText(root)).toContain('It requires a cosignature');
+    expect(renderedText(root)).not.toContain('No separate Collect action');
+  }
   expect(findByTestId(root, 'WalletViewBitcoinRenewal.approve')?.props.disabled).toBe(false);
   expect(authenticate).not.toHaveBeenCalled();
 
@@ -422,6 +444,7 @@ it('reviews and approves one request, isolates retries, and resumes finalized pu
   await (findByTestId(root, 'WalletViewBitcoinRenewal.approve')!.props.onClick as () => Promise<void>)();
   await new Promise(resolve => setTimeout(resolve, 20));
   expect(renderedText(root)).toContain('Renewal request confirmed');
+  expect(renderedText(root)).not.toContain('Your cosigner must still accept');
   expect(renderedText(root)).not.toContain('Waiting for confirmation on Argon');
 });
 
@@ -438,6 +461,8 @@ it('updates whole-day urgency and rejects approval when its deadline passes duri
   const notice: IBitcoinLockExpiryNotice = { lock, actionDueAt: deadline.valueOf() };
   const locks = createStore();
   locks.data = reactive(locks.data);
+  const config = vi.spyOn(locks, 'config', 'get').mockReturnValue(DEFAULT_BITCOIN_LOCK_CONFIG);
+  onTestFinished(() => config.mockRestore());
   locks.data.locksByLockId[7] = lock;
   locks.data.pendingRollovers = [];
   locks.data.bitcoinNetwork = BitcoinNetwork.Regtest;

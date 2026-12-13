@@ -1,4 +1,11 @@
-import { BitcoinFission, BitcoinLock, Currency, type ArgonClient, type TxSigner } from '@argonprotocol/apps-core';
+import {
+  BitcoinFission,
+  BitcoinLock,
+  Currency,
+  type ArgonClient,
+  type TxSigner,
+  type Vault,
+} from '@argonprotocol/apps-core';
 import { BitcoinNetwork, Transaction } from '@argonprotocol/bitcoin';
 import { u8aToHex } from '@polkadot/util';
 import { sha256AsU8a } from '@polkadot/util-crypto';
@@ -14,6 +21,7 @@ import { getFinalizedClient, getMainchainClient } from '../../stores/mainchain.t
 import { TransactionOperation, type TransactionOperationBuild } from './TransactionOperation.ts';
 
 export interface BitcoinLockRenewInput {
+  vault: Vault;
   lockId: number;
   feeRatePerSatVb?: bigint;
   bitcoinSigner: BitcoinSigner;
@@ -29,6 +37,7 @@ export type IBitcoinLockRenewMetadata = Omit<ReturnType<typeof BitcoinLock.quote
 
 type BitcoinLockRenewBuild = TransactionOperationBuild<IBitcoinLockRenewMetadata> & {
   lock: BitcoinLock;
+  includesVaultCosign: boolean;
   quote: ReturnType<typeof BitcoinLock.quoteRollover>;
   currentExpirationAt: number;
   actionDueAt: number;
@@ -59,6 +68,7 @@ export class BitcoinLockRenew extends TransactionOperation<
 
   protected async build(input: BitcoinLockRenewInput): Promise<BitcoinLockRenewBuild> {
     const {
+      vault,
       lockId,
       bitcoinSigner,
       txSigner,
@@ -77,6 +87,7 @@ export class BitcoinLockRenew extends TransactionOperation<
     const lock = await BitcoinLock.get(snapshot, lockId);
     if (!lock?.isFunded) throw new Error('This Bitcoin lock no longer has confirmed funding to renew.');
     if (lock.ownerAccount !== txSigner.address) throw new Error('This Bitcoin lock belongs to a different wallet.');
+    if (vault.vaultId !== lock.vaultId) throw new Error('The selected vault does not match this Bitcoin lock.');
     const rollovers = await BitcoinLock.getRollovers({ client: snapshot, vaultId: lock.vaultId, lockIds: [lockId] });
     if (rollovers.length) throw new Error('This Bitcoin lock already has a renewal in progress.');
 
@@ -129,6 +140,11 @@ export class BitcoinLockRenew extends TransactionOperation<
       return signature[1];
     });
     const expectedTransactionId = u8aToHex(sha256AsU8a(sha256AsU8a(psbt.unsignedTx)));
+    const txs = [BitcoinLock.createRolloverRequestTx({ client, lockId, quote, ownerSignatures })];
+    const includesVaultCosign = vault.operatorAccountId === txSigner.address;
+    if (includesVaultCosign) {
+      txs.push(BitcoinLock.createRolloverCosignTx({ client, lockId, expectedTransactionId }));
+    }
 
     const now = Date.now();
     const requestMarginMillis =
@@ -136,9 +152,10 @@ export class BitcoinLockRenew extends TransactionOperation<
     const currentExpirationAt = now + (lock.vaultClaimHeight - tip.blockHeight) * BITCOIN_BLOCK_MILLIS;
     return {
       lock,
+      includesVaultCosign,
       quote,
       client,
-      txs: [BitcoinLock.createRolloverRequestTx({ client, lockId, quote, ownerSignatures })],
+      txs,
       txSigner,
       tip: transactionTip,
       unavailableBalance: quote.redemptionAmount,
