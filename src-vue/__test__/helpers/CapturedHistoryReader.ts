@@ -164,6 +164,11 @@ export class CapturedHistoryReader {
     return await this.getApi(await this.getHeader(this.latestBlockNumber));
   }
 
+  public async getLatestFinalizedSnapshot(): ReturnType<BlockWatch['getLatestFinalizedSnapshot']> {
+    const block = await this.getHeader(this.latestBlockNumber);
+    return { block, api: runtimeClient(await this.getApi(block)) };
+  }
+
   public async getHeader(
     block: number | Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'>,
   ): Promise<IBlockHeaderInfo> {

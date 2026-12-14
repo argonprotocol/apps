@@ -23,6 +23,7 @@ import { runRecoveryLifecycle } from './helpers/RecoveryLifecycleRunner.ts';
 import { CapturedHistoryReader } from './helpers/CapturedHistoryReader.ts';
 import { getHistoricalBitcoinLock } from '../lib/recovery/BitcoinLockHistory.ts';
 import { getHistoricalBitcoinFissions } from '../lib/recovery/BitcoinFissions.ts';
+import { bitcoinGuaranteeLockAt } from '../lib/BitcoinSecuritizationTerms.ts';
 import BitcoinMempool from '../lib/BitcoinMempool.ts';
 
 const replayPath =
@@ -148,9 +149,9 @@ runWithReplay('Bitcoin financial history replay corpus', { tags: ['no-argon-netw
               });
               if (currentLock.createdAtArgonBlock === 0) {
                 migratedActiveLockCount += 1;
-                const fission = recovered.fissions.find(record => record.lockId === currentLock.utxoId);
+                const fission = recovered.fissions.find(record => record.fissionId === currentLock.utxoId);
                 expect(fission, `Migrated Bitcoin Fission ${currentLock.utxoId}`).toMatchObject({
-                  lockId: currentLock.utxoId,
+                  origin: 'lock-migration',
                 });
                 expect(
                   fission?.ratchets[0]?.blockNumber,
@@ -170,8 +171,14 @@ runWithReplay('Bitcoin financial history replay corpus', { tags: ['no-argon-netw
               });
             }
             for (const fission of recovered.fissions.filter(fission => fission.origin === 'lock-migration')) {
+              const position = {
+                blockNumber: fission.closedAtArgonBlock ?? corpusReader.latestBlockNumber,
+                extrinsicIndex: fission.closedExtrinsicIndex,
+              };
               expect(
-                recovered.securitization?.terms.some(term => term.lockId === fission.lockId),
+                recovered.securitization?.terms.some(
+                  term => bitcoinGuaranteeLockAt(term, position, recovered.locks) === fission.lockId,
+                ),
                 `Migrated Bitcoin Fission ${fission.fissionId} securitization history`,
               ).toBe(true);
             }
@@ -301,7 +308,7 @@ async function replayBitcoinAccount(args: {
         });
       }
       await recovery.beginHistoryReplay({ lockScope: 'all' });
-      const bitcoinFissions = new BitcoinFissions(Promise.resolve(db), accountId);
+      const bitcoinFissions = new BitcoinFissions(Promise.resolve(db), accountId, blockWatch);
       bitcoinFissions.data.fissionsById = Object.fromEntries(
         currentFissions.map(fission => [fission.fissionId, fission]),
       );
