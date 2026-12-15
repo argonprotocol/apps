@@ -1,4 +1,4 @@
 interface:
   display_name: 'Independent Diff Review'
   short_description: 'Review bugs, readability, and reused code patterns'
-  default_prompt: 'Use $independent-diff-review to review this change for actionable bugs, readability, and the suitability of reused patterns, validate findings against the real contracts, and report the evidence and separate verdicts.'
+  default_prompt: 'Use $independent-diff-review to review this change. Derive supported counterexamples from production contracts before reading test expectations, trace the actual consumer boundary, and report bugs, readability, pattern suitability, evidence, and review coverage.'

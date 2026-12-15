@@ -32,6 +32,9 @@ Audit the system model independently of the proposed implementation. The impleme
    - current and historical chain or service events;
    - live subscriptions, indexers, polling, and external observations;
    - import, restart, recovery, replay, replacement, and backfill paths.
+
+   Derive retained record shapes from their historical producers, not newer fixtures. Include supported same-account roles and shared funding identities when they change approval, accounting, or completion.
+
 6. Build a provenance matrix. Each supported production origin must map to normalization, durable state, loaded state, observers, and a terminal outcome. Include an exclusions row for authoritative variants that do not apply, with the domain reason.
 7. Build a transition and side-effect map. For every durable or external boundary, trace success, failure after the boundary, retry, restart, and concurrency with newer live work.
 8. Build a user-visible transition map. For each step, record what valid information remains visible, what disappears or becomes unavailable, the pending or error state shown, and the event that makes an already-mounted consumer leave that state. Treat loss of valid visible information and pending states without a reachable exit as defects unless an authoritative invalidation requires them.
