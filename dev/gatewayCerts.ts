@@ -63,10 +63,6 @@ export async function ensureDevGatewayCerts(options: DevGatewayCertOptions = {})
     setPrivateKeyMode(Path.join(target, 'privkey.pem'));
   }
 
-  if (env.SSL_CERT_FILE === undefined && env.SSL_CERT_DIR === undefined) {
-    env.SSL_CERT_FILE = rootCaPath;
-  }
-
   console.info(`[dev-gateway-certs] Gateway certificate ready for ${targets.length} nginx target(s)`);
 }
 
