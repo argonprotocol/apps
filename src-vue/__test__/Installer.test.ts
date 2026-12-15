@@ -173,17 +173,18 @@ it('ensures the mining bid proxy is funded when an existing miner starts', async
   }
   config.serverInstaller = config.serverInstaller;
 
-  let resolveProxySetupInBlock: () => void = () => undefined;
-  const proxySetupInBlock = new Promise<void>(resolve => {
-    resolveProxySetupInBlock = resolve;
+  let resolveProxySetupCompletion: () => void = () => undefined;
+  const proxySetupCompletion = new Promise<void>(resolve => {
+    resolveProxySetupCompletion = resolve;
   });
   const proxySetupSpy = vi.fn().mockResolvedValue({
-    kind: 'submitted',
+    kind: 'transaction',
+    waitForCompletion: proxySetupCompletion,
     txInfo: {
       txResult: {
-        waitForInFirstBlock: proxySetupInBlock,
+        waitForInFirstBlock: proxySetupCompletion,
       },
-      waitForPostProcessing: Promise.resolve(),
+      waitForPostProcessing: proxySetupCompletion,
     },
   } as any);
   const installer = new Installer(config, walletKeys, { ensureMiningBidProxy: proxySetupSpy });
@@ -196,7 +197,7 @@ it('ensures the mining bid proxy is funded when an existing miner starts', async
   expect(proxySetupSpy).toHaveBeenCalledOnce();
   expect(runSpy).not.toHaveBeenCalled();
 
-  resolveProxySetupInBlock();
+  resolveProxySetupCompletion();
   await loadPromise;
 
   expect(runSpy).toHaveBeenCalledOnce();
@@ -1094,22 +1095,23 @@ it('keeps installer failures visible when the remote installer is no longer runn
   expect(config.serverInstaller.errorType).toBe(InstallStepErrorType.ArgonInstall);
 });
 
-it('waits for the first Argon block before uploading bot config files', async () => {
+it('waits for mining proxy setup completion before uploading bot config files', async () => {
   const dbPromise = createMockedDbPromise({});
   const walletKeys = createMockWalletKeys();
   const config = new Config(dbPromise);
   await config.load();
   config.miningSetupStatus = MiningSetupStatus.Finished;
 
-  let resolveProxySetupInBlock: () => void = () => undefined;
-  const proxySetupInBlock = new Promise<void>(resolve => {
-    resolveProxySetupInBlock = resolve;
+  let resolveProxySetupCompletion: () => void = () => undefined;
+  const proxySetupCompletion = new Promise<void>(resolve => {
+    resolveProxySetupCompletion = resolve;
   });
   const proxySetupSpy = vi.fn().mockResolvedValue({
     kind: 'transaction',
+    waitForCompletion: proxySetupCompletion,
     txInfo: {
-      txResult: { waitForInFirstBlock: proxySetupInBlock },
-      waitForPostProcessing: new Promise<void>(() => undefined),
+      txResult: { waitForInFirstBlock: proxySetupCompletion },
+      waitForPostProcessing: proxySetupCompletion,
     },
   } as any);
   const installer = new Installer(config, walletKeys, { ensureMiningBidProxy: proxySetupSpy });
@@ -1150,28 +1152,29 @@ it('waits for the first Argon block before uploading bot config files', async ()
   await vi.waitFor(() => expect(proxySetupSpy).toHaveBeenCalledOnce());
   expect(uploadBotConfigFiles).not.toHaveBeenCalled();
 
-  resolveProxySetupInBlock();
+  resolveProxySetupCompletion();
   await runPromise;
 
   expect(uploadBotConfigFiles).toHaveBeenCalledOnce();
 });
 
-it('shows file-upload progress between 90 and 96 while waiting for proxy setup inclusion', async () => {
+it('shows file-upload progress between 90 and 96 while waiting for proxy setup completion', async () => {
   const dbPromise = createMockedDbPromise({});
   const walletKeys = createMockWalletKeys();
   const config = new Config(dbPromise);
   await config.load();
   config.miningSetupStatus = MiningSetupStatus.Finished;
 
-  let resolveProxySetupInBlock: () => void = () => undefined;
-  const proxySetupInBlock = new Promise<void>(resolve => {
-    resolveProxySetupInBlock = resolve;
+  let resolveProxySetupCompletion: () => void = () => undefined;
+  const proxySetupCompletion = new Promise<void>(resolve => {
+    resolveProxySetupCompletion = resolve;
   });
   const proxySetup = vi.fn().mockResolvedValue({
     kind: 'transaction',
+    waitForCompletion: proxySetupCompletion,
     txInfo: {
-      txResult: { waitForInFirstBlock: proxySetupInBlock },
-      waitForPostProcessing: new Promise<void>(() => undefined),
+      txResult: { waitForInFirstBlock: proxySetupCompletion },
+      waitForPostProcessing: proxySetupCompletion,
     },
   } as any);
   const installer = new Installer(config, walletKeys, { ensureMiningBidProxy: proxySetup });
@@ -1251,7 +1254,7 @@ it('shows file-upload progress between 90 and 96 while waiting for proxy setup i
     expect(installer.fileUploadProgress).toBe(95);
     expect(uploadBotConfigFiles).not.toHaveBeenCalled();
 
-    resolveProxySetupInBlock();
+    resolveProxySetupCompletion();
     await uploadBotConfigFilesStarted;
 
     expect(installer.fileUploadProgress).toBe(96);
@@ -1383,7 +1386,7 @@ it('does not fail installer proxy migration when the mining funding account is s
   config.miningSetupStatus = MiningSetupStatus.Finished;
 
   const proxySetupSpy = vi.fn().mockResolvedValue({
-    kind: 'insufficientFunds',
+    kind: 'blocked',
     error: 'Mining bid account needs 1 ARGN to seed its bid proxy.',
   });
   const installer = new Installer(config, walletKeys, { ensureMiningBidProxy: proxySetupSpy });
