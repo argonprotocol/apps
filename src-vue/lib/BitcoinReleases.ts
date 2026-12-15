@@ -933,10 +933,18 @@ export default class BitcoinReleases {
   ): Promise<void> {
     const tasks = this.getActiveDepositReleases()
       .filter(release => kind === undefined || release.kind === kind)
-      .filter(release => release.status === BitcoinReleaseStatus.ConfirmingOnBitcoin && release.bitcoinTxid)
       .map(async release => {
         const utxo = this.getInputUtxos(release)[0];
-        if (!utxo || utxo.activeReleaseId !== release.id || !release.bitcoinTxid) return;
+        if (!utxo || utxo.activeReleaseId !== release.id) return;
+
+        // Migration 33 put completed Orphan returns into the Lock's Argon-recognition state.
+        if (release.status === BitcoinReleaseStatus.WaitingForArgonRecognition) {
+          if (release.bitcoinConfirmedHeight === undefined) return;
+
+          await this.completeDepositRelease(utxo, release, release.bitcoinConfirmedHeight);
+          return;
+        }
+        if (release.status !== BitcoinReleaseStatus.ConfirmingOnBitcoin || !release.bitcoinTxid) return;
 
         try {
           await this.recordBitcoinConfirmationCheck(release, oracleBitcoinBlockHeight);
