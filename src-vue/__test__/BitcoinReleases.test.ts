@@ -36,7 +36,7 @@ import { BitcoinOrphanRelease } from '../lib/txs/BitcoinOrphan.release.ts';
 import * as mainchainStore from '../stores/mainchain.ts';
 import { createCurrentLock, createStore, historyBlock, historyEvent } from './helpers/bitcoin.ts';
 import { toBitcoinLockScriptDetails } from '../lib/db/BitcoinLocksTable.ts';
-import { createTestDb } from './helpers/db.ts';
+import { createTestDb, createTestDbAtMigration } from './helpers/db.ts';
 
 describe('Bitcoin lock release', () => {
   it('refuses to release Bitcoin that is still allocated to a Liquid', async () => {
@@ -995,6 +995,97 @@ describe('Bitcoin lock release', () => {
         endReason: 'released',
       }),
     ]);
+  });
+
+  it('clears a confirmed Orphan return migrated from the old completed state', async () => {
+    const { db, migrateToLatest } = await createTestDbAtMigration(32);
+    await db.execute(
+      `INSERT INTO BitcoinLocks (
+        uuid, status, utxoId, satoshis, lockedTargetPrice, liquidityPromised, ratchets,
+        cosignVersion, lockDetails, network, hdPath, vaultId
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        'migrated-orphan-lock',
+        'LockedAndMinted',
+        7,
+        1_000n,
+        3_000n,
+        0n,
+        [],
+        'v1',
+        { ownerAccount: '5owner', createdAtArgonBlock: 10 },
+        'regtest',
+        "m/84'/1'/0'/0/0",
+        3,
+      ],
+    );
+    await db.execute(
+      `INSERT INTO BitcoinUtxos (
+        id, lockUtxoId, txid, vout, satoshis, network, status, firstSeenAt, firstSeenBitcoinHeight
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [1, 7, '1'.repeat(64), 0, 1_000n, 'regtest', 'FundingUtxo', new Date('2026-01-01T00:00:00Z'), 100],
+    );
+    await db.execute(
+      `INSERT INTO BitcoinUtxos (
+        id, lockUtxoId, txid, vout, satoshis, network, status, firstSeenAt, firstSeenBitcoinHeight,
+        releaseToDestinationAddress, releaseBitcoinNetworkFee, releaseTxid, releasedAtBitcoinHeight
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        2,
+        7,
+        '2'.repeat(64),
+        0,
+        400n,
+        'regtest',
+        'ReleaseComplete',
+        new Date('2026-01-01T00:01:00Z'),
+        101,
+        `0x0020${'cd'.repeat(32)}`,
+        10n,
+        '3'.repeat(64),
+        110,
+      ],
+    );
+    await db.execute('UPDATE BitcoinLocks SET fundingUtxoRecordId = ? WHERE uuid = ?', [1, 'migrated-orphan-lock']);
+    await migrateToLatest();
+
+    const bitcoinLocks = await loadBitcoinLocksState(db);
+    bitcoinLocks.releases.data = reactive(bitcoinLocks.releases.data);
+    const pendingReturns = computed(() => bitcoinLocks.releases.getActiveDepositReleases());
+    expect(pendingReturns.value).toEqual([
+      expect.objectContaining({
+        id: 'migration-33-release-2',
+        kind: BitcoinReleaseKind.Orphan,
+        status: BitcoinReleaseStatus.WaitingForArgonRecognition,
+        bitcoinConfirmedHeight: 110,
+      }),
+    ]);
+
+    try {
+      await bitcoinLocks.releases.syncDepositBitcoinProcessing(200);
+
+      expect(pendingReturns.value).toHaveLength(0);
+      expect(await db.bitcoinReleasesTable.getById('migration-33-release-2')).toMatchObject({
+        status: BitcoinReleaseStatus.Complete,
+        bitcoinConfirmedHeight: 110,
+      });
+      expect(await db.bitcoinUtxosTable.getByLockOutpoint(7, '2'.repeat(64), 0)).toMatchObject({
+        spendStatus: BitcoinUtxoSpendStatus.Spent,
+        activeReleaseId: undefined,
+        spentByReleaseId: 'migration-33-release-2',
+      });
+      expect(await db.bitcoinLocksTable.getByLockId(7)).toMatchObject({
+        status: BitcoinLockStatus.LockFunded,
+        fundingUtxoIds: [1],
+        fundedSatoshis: 1_000n,
+      });
+      expect(await db.bitcoinUtxosTable.getByLockOutpoint(7, '1'.repeat(64), 0)).toMatchObject({
+        status: BitcoinUtxoStatus.FundingUtxo,
+        spendStatus: BitcoinUtxoSpendStatus.Unspent,
+      });
+    } finally {
+      await bitcoinLocks.releases.shutdown();
+    }
   });
 
   it('keeps an Orphan return separate from Lock funding through restart and completion', async () => {
