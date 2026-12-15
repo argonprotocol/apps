@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const getClient = vi.hoisted(() => vi.fn());
+const getMainchainClient = vi.hoisted(() => vi.fn());
 
-vi.mock('@argonprotocol/mainchain', async importOriginal => ({
-  ...(await importOriginal<typeof import('@argonprotocol/mainchain')>()),
-  getClient,
+vi.mock('../src/MainchainRpcProvider.ts', () => ({
+  getMainchainClient,
 }));
 
 describe('updateFrameHistory', () => {
@@ -14,7 +13,7 @@ describe('updateFrameHistory', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.resetModules();
-    getClient.mockReset();
+    getMainchainClient.mockReset();
     if (originalNetworkName === undefined) {
       delete process.env.ARGON_NETWORK_NAME;
     } else {
@@ -22,17 +21,22 @@ describe('updateFrameHistory', () => {
     }
   });
 
-  it('finishes after an archive connection times out without settling', async () => {
+  it('allows a slow archive connection to start and fails if it never settles', async () => {
     vi.useFakeTimers();
     process.env.ARGON_NETWORK_NAME = 'mainnet';
-    getClient.mockImplementation(() => new Promise(() => undefined));
+    getMainchainClient.mockImplementation(() => new Promise(() => undefined));
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     await import('../src/scripts/updateFrameHistory.ts');
     await vi.advanceTimersByTimeAsync(1_000);
 
+    expect(warning).not.toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(29_000);
+
     expect(warning).toHaveBeenCalledWith('[mainnet]', expect.objectContaining({ message: 'Connection timeout' }));
-    expect(exit).toHaveBeenCalledWith(0);
+    expect(exit).toHaveBeenCalledWith(1);
   });
 });

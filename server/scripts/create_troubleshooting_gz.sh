@@ -307,4 +307,11 @@ if ! tar -C "$(dirname "$OUTROOT")" -czf "$ARCHIVE" "$(basename "$OUTROOT")"; th
   exit 1
 fi
 
+if [[ -n "${SUDO_UID:-}" && -n "${SUDO_GID:-}" ]]; then
+  if ! chown -- "${SUDO_UID}:${SUDO_GID}" "$ARCHIVE"; then
+    echo "[x] Failed to make archive readable by the requesting user: $ARCHIVE" >&2
+    exit 1
+  fi
+fi
+
 echo "[✓] Bundle ready: $ARCHIVE"

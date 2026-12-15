@@ -182,7 +182,18 @@ describe.skipIf(SKIP_E2E)('Cohort Integration Bidder tests', { tags: ['isolated-
           `Alice #${cohortStartingFrameId}`,
         );
         trackedBidders.push(bobBidder, aliceBidder);
-        await Promise.all([bobBidder.start(), aliceBidder.start()]);
+
+        // Establish the lower maximum first so the higher bidder can enter above it.
+        await aliceBidder.start();
+        await vi.waitFor(
+          () => {
+            const aliceBids = aliceBidder.currentBids.bids.filter(bid => aliceBidder.myAddresses.has(bid.address));
+            expect(aliceBids).toHaveLength(10);
+            expect(aliceBids.every(bid => bid.maxMicrogons === 4_000_000n)).toBe(true);
+          },
+          { timeout: 30e3 },
+        );
+        await bobBidder.start();
       },
       async onBiddingEnd(cohortStartingFrameId) {
         if (hasStoppedBidders) return;

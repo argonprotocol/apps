@@ -272,7 +272,11 @@ impl SSH {
     ) -> Result<()> {
         let escaped_remote = shell_escape_remote_path(remote_path);
         let channel = Self::open_channel_on_client(client, config).await?;
-        let scp_command = format!("cat > {escaped_remote}");
+        let scp_command = format!(
+            "if [ -e {escaped_remote} ] && [ ! -w {escaped_remote} ]; then \
+             sudo -n tee -- {escaped_remote} > /dev/null; \
+             else cat > {escaped_remote}; fi"
+        );
         channel.exec(true, scp_command).await?;
 
         stream_channel_upload(channel, contents, |_| Ok(())).await
