@@ -4,14 +4,7 @@
       <div class="text-xl font-bold text-slate-800/80">Your Bitcoin is at risk</div>
     </template>
     <div class="px-6 py-5">
-      <p class="mb-3 text-slate-600">
-        These Bitcoin locks are due for renewal. Renew by the dates shown below; missing the deadline could lead to the
-        loss of your locked Bitcoin.
-      </p>
-      <p class="mb-6 text-sm text-slate-500">
-        You’ll review the new term and fees before signing a renewal request. Your cosigner must also accept and sign,
-        and Bitcoin must confirm the transaction. You can request an unlock instead, before the same deadline.
-      </p>
+      <p class="mb-6 text-slate-600">Renew or request an unlock by the dates below to avoid losing your Bitcoin.</p>
       <BitcoinLockRenewalNotice v-for="notice in notices" :key="notice.lock.uuid" :notice="notice" />
       <div class="mt-6 flex justify-end">
         <button

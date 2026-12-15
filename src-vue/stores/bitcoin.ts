@@ -53,8 +53,7 @@ export function getBitcoinRenewals(bitcoinLocks: BitcoinLocks, tracker: Transact
     if (rollover.acceptance?.request.expectedTransactionId === rollover.request.expectedTransactionId) {
       progress.progressPct = 66;
       progress.stepLabel = 'Waiting for Bitcoin confirmation';
-      progress.detail =
-        'Your cosigner accepted the renewal. Waiting for Bitcoin and Argon to confirm the renewed lock.';
+      progress.detail = 'Your renewal is approved. Waiting for Bitcoin and Argon to confirm the renewed lock.';
     }
     renewals.set(rollover.lock.lockId, { lock, progress });
   }

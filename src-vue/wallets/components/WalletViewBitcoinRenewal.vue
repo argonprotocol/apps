@@ -60,9 +60,7 @@
       <div v-if="progress.error" class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
         {{ progress.error }}
       </div>
-      <p class="text-center text-xs text-slate-500">
-        You can leave this screen; your renewal will continue in the background.
-      </p>
+      <p class="text-center text-xs text-slate-500">You can close this screen and return to check your renewal.</p>
       <button
         v-if="progress.error"
         type="button"
@@ -190,13 +188,10 @@
         >
           {{ isSubmitting ? 'Submitting...' : 'Renew lock' }}
         </button>
-        <p
-          v-if="renewalVault && renewalVault.operatorAccountId !== walletKeys.vaultingAddress"
-          class="text-center text-xs text-balance text-slate-500"
-        >
+        <p v-if="prepared && !prepared.includesVaultCosign" class="text-center text-xs text-balance text-slate-500">
           Renewal can take up to {{ bitcoinLocks.config.lockReleaseCosignDeadlineFrames }}
           {{ bitcoinLocks.config.lockReleaseCosignDeadlineFrames === 1 ? 'day' : 'days' }} to complete. It requires a
-          cosignature from {{ vaults.operatorNamesByVaultId[renewalVault.vaultId] ?? 'your vault' }}.
+          cosignature from {{ vaults.operatorNamesByVaultId[prepared.lock.vaultId] ?? 'your vault' }}.
         </p>
       </div>
     </CountdownClock>
@@ -238,7 +233,6 @@ const { satToBtcNm, microgonToArgonNm } = createNumeralHelpers(getCurrency());
 
 const bitcoinLocks = getBitcoinLocks();
 const vaults = getVaults();
-const walletKeys = getWalletKeys();
 const selectedLock = bitcoinLocks.getAllLocks().find(lock => lock.uuid === props.lockUuid);
 const isLoading = Vue.ref(true);
 const loadError = Vue.ref('');
@@ -247,9 +241,6 @@ const review = Vue.shallowRef<{
   prepared: Awaited<ReturnType<BitcoinLockRenew['prepare']>>;
 }>();
 const prepared = Vue.computed(() => review.value?.prepared);
-const renewalVault = Vue.computed(() => {
-  if (prepared.value) return vaults.vaultsById[prepared.value.lock.vaultId];
-});
 const currentExpirationAt = Vue.computed(() => {
   if (prepared.value) return prepared.value.currentExpirationAt;
   if (selectedLock?.scriptDetails) return bitcoinLocks.getLockExpirationTime(selectedLock);
@@ -312,7 +303,10 @@ async function loadPrepared(): Promise<void> {
     if (lock?.lockId === undefined) throw new Error('This Bitcoin lock is no longer available in your wallet.');
     if (pendingRollover.value && !liveProgress.value?.error) return;
     const keys = getWalletKeys();
+    const vault = getVaults().vaultsById[lock.vaultId];
+    if (!vault) throw new Error('Vault details are unavailable. Retry after the vault has finished loading.');
     const input: BitcoinLockRenewInput = {
+      vault,
       lockId: lock.lockId,
       txSigner: await keys.getLiquidLockingSigner(),
       bitcoinSigner: await keys.getBitcoinSigner(lock.hdPath, getBitcoinLocks().bitcoinNetwork),
@@ -455,7 +449,7 @@ function trackTransaction(info: TransactionInfo<IBitcoinLockRenewMetadata>, run:
       requestProgress.value = {
         progressPct: 33,
         stepLabel: 'Renewal request confirmed',
-        detail: 'Your cosigner must still accept the request before Bitcoin can confirm the renewal.',
+        detail: '',
         error: '',
       };
     },

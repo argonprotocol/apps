@@ -111,16 +111,23 @@ runWithReplay('Bond financial history replay corpus', { tags: ['no-argon-network
           (await reader.getEventsWithSpec(block)).events,
       }) as unknown as BlockWatch;
       const miningFrames = new MiningFrames({} as MainchainClients, blockWatch);
+      const earliestEventBackedBondFrame = miningFrames.earliestWithSpec(151);
+      expect(latestBlock.frameId, 'Replay checkpoint must identify its frame').toBeDefined();
+      const latestFrameId = latestBlock.frameId!;
+
       if (recordingClient) {
-        expect(latestBlock.frameId).toBeDefined();
         expect(
           miningFrames.frames
             .filter(frame => frame.firstBlockNumber !== null && frame.firstBlockNumber <= latestBlock.blockNumber)
             .at(-1)?.frameId,
           'Frame metadata must cover the replay checkpoint before capturing bond earnings',
-        ).toBe(latestBlock.frameId);
+        ).toBe(latestFrameId);
+      } else {
+        // The first payout can read participation from the preceding earning frame.
+        const frames = reader.readFrameHistory(earliestEventBackedBondFrame - 1, latestFrameId);
+        miningFrames.framesById = Object.fromEntries(frames.map(frame => [frame.frameId, frame]));
+        miningFrames.currentFrameId = latestFrameId;
       }
-      const earliestEventBackedBondFrame = miningFrames.earliestWithSpec(151);
       const currentLotsByAccount = new Map<string, Awaited<ReturnType<ArgonBonds['getOwnBondLots']>>>();
       const assetsWithVerifiedApy = new Set<string>();
       let futureScheduledCollectLots = 0;
@@ -174,7 +181,7 @@ runWithReplay('Bond financial history replay corpus', { tags: ['no-argon-network
               console.info(`[Bond replay] Restored account ${accountIndex + 1}/${accountIds.length}`);
             expect(result.asOfBlock).toBe(latestBlock.blockNumber);
             expect(argonBonds.data.historyCoveragePending).toBe(false);
-            const completedFrame = (latestBlock.frameId ?? miningFrames.getForTick(latestBlock.tick)) - 1;
+            const completedFrame = latestFrameId - 1;
             const positions = new ArgonBondsFinancials(argonBonds).createFinancialPositions({
               bondLots: argonBonds.data.bondLots,
               historyRecords: argonBonds.data.bondHistory,

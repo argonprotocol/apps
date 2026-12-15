@@ -4,11 +4,12 @@ import { EarningsCollect } from '../lib/EarningsCollect.ts';
 import { integrationNetwork as sharedNetwork } from '@argonprotocol/apps-core/__test__/integration.setup.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { it, beforeAll, afterAll, describe, expect, vi } from 'vitest';
+import { it, beforeAll, afterAll, describe, expect, inject, vi } from 'vitest';
 
 import { teardown } from '@argonprotocol/testing';
 import { BitcoinFission, BitcoinLock, Vault, MainchainClients, MoveTo, NetworkConfig } from '@argonprotocol/apps-core';
 import { type IntegrationNetwork } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
+import { integrationAccountUri } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
 import { waitFor } from '@argonprotocol/apps-core/__test__/helpers/waitFor.ts';
 import { sudoFundWallet } from '@argonprotocol/apps-core/__test__/helpers/sudoFundWallet.ts';
 import { submitAndFinalize } from '@argonprotocol/apps-core/__test__/helpers/mainchain.ts';
@@ -287,6 +288,93 @@ describe.skipIf(skipE2E).sequential('BitcoinLocks integration', { timeout: 240e3
     }
   }, 300e3);
 
+  it('renews a lock in its own vault with one approval and no Collect transaction', async () => {
+    const owner = await createHarness({
+      archiveUrl: network.archiveUrl,
+      esploraHost: network.networkConfigOverride.esploraHost,
+      network: 'dev-docker',
+      walletKeys: createMockWalletKeys(
+        integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'own-vault-renewal'),
+      ),
+    });
+    const tracker = owner.transactionTracker;
+    const fissions = new BitcoinFissions(
+      Promise.resolve(owner.db),
+      owner.walletKeys.defaultArgonAddress,
+      owner.miningFrames.blockWatch,
+    );
+    owner.bitcoinLocks.fissions = fissions;
+
+    try {
+      const vault = owner.myVault.createdVault!;
+      const lock = await createLock(owner, vault);
+      const funding = await fundLockWithTwoConfirmedUtxos(
+        owner,
+        lock,
+        owner.bitcoinLocks.formatP2wshAddress(lock.scriptDetails!.p2wshScriptHashHex),
+      );
+      await fissions.load();
+      const client = await owner.clients.get(false);
+      await waitFor(60e3, 'finalized Bitcoin funding before renewal', async () => {
+        const finalized = await getFinalizedClient(client);
+        const current = await BitcoinLock.get(finalized, lock.lockId!);
+        return current?.fundedSatoshis === funding.firstSatoshis + funding.secondSatoshis;
+      });
+      const operation = new BitcoinLockRenew(fissions, tracker);
+      const input = {
+        vault,
+        lockId: lock.lockId!,
+        feeRatePerSatVb: 5n,
+        txSigner: await owner.walletKeys.getLiquidLockingSigner(),
+        bitcoinSigner: await owner.walletKeys.getBitcoinSigner(lock.hdPath, owner.bitcoinLocks.bitcoinNetwork),
+        client,
+      };
+      const prepared = await operation.prepare(input);
+      const expectedSatoshis = prepared.lock.fundedSatoshis - prepared.quote.bitcoinNetworkFee;
+      const info = await operation.submit(input, prepared);
+      await info.waitForPostProcessing;
+
+      const finalized = await getFinalizedClient(client);
+      const acceptance = await finalized.query.bitcoinLocks.lockRolloverAcceptancesById(lock.lockId!);
+      expect(acceptance?.request.expectedTransactionId).toBe(info.tx.metadataJson.expectedTransactionId);
+      expect(info.txResult.events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ section: 'bitcoinLocks', method: 'BitcoinLockRolloverRequested' }),
+          expect.objectContaining({ section: 'bitcoinLocks', method: 'BitcoinLockRolloverAccepted' }),
+        ]),
+      );
+      const successorId = acceptance!.request.successorLockId;
+      const bitcoinTxid = info.tx.metadataJson.expectedTransactionId.slice(2).match(/../g)!.reverse().join('');
+      await waitFor(30e3, 'own-vault renewal broadcast without Collect', () => {
+        runBtcCli(['getrawtransaction', bitcoinTxid]);
+        return true;
+      });
+      const bitcoinTransaction = Transaction.fromRaw(Buffer.from(runBtcCli(['getrawtransaction', bitcoinTxid]), 'hex'));
+      expect(bitcoinTransaction.getOutput(0).amount).toBe(expectedSatoshis);
+      const successor = (await BitcoinLock.get(finalized, successorId))!;
+      expect(Buffer.from(bitcoinTransaction.getOutput(0).script!).toString('hex')).toBe(
+        successor.p2wshScriptHashHex.slice(2),
+      );
+
+      generateBlocks(8, minerAddress);
+      await waitFor(120e3, 'own-vault renewal settlement', () => {
+        const renewed = owner.bitcoinLocks.getLockById(successorId);
+        if (!renewed || renewed.renewedFromLockId !== lock.lockId) return false;
+        return owner.bitcoinLocks.isLockFunded(renewed);
+      });
+      expect(await owner.db.bitcoinLocksTable.getByLockId(successorId)).toMatchObject({
+        renewedFromLockId: lock.lockId,
+        fundedSatoshis: expectedSatoshis,
+        status: BitcoinLockStatus.LockFunded,
+      });
+      expect(getBitcoinRenewals(owner.bitcoinLocks, tracker)).toEqual([]);
+      expect(tracker.data.txInfos.filter(entry => entry.tx.extrinsicType === ExtrinsicType.VaultCollect)).toEqual([]);
+    } finally {
+      await fissions.shutdown();
+      await cleanupHarness(owner);
+    }
+  }, 300e3);
+
   it('restores renewal publication after restart', { tags: ['exclusive-argon-network'], timeout: 420e3 }, async () => {
     const operator = await createHarness({
       archiveUrl: network.archiveUrl,
@@ -351,6 +439,7 @@ describe.skipIf(skipE2E).sequential('BitcoinLocks integration', { timeout: 240e3
       const operation = new BitcoinLockRenew(fissions, tracker);
       const prepareStartedAt = Date.now();
       const input = {
+        vault: operator.myVault.createdVault!,
         lockId: lock.lockId,
         feeRatePerSatVb: 5n,
         txSigner,
