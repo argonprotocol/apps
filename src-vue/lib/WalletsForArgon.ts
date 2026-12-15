@@ -686,6 +686,13 @@ export class WalletsForArgon {
           shouldRefreshCommitment = true;
         }
       } else if (
+        (event.section === 'balances' || event.section === 'ownership') &&
+        event.method === 'Held' &&
+        event.data.reason.type === 'AccountCommitments' &&
+        relevantAccounts.has(event.data.who)
+      ) {
+        shouldRefreshCommitment = true;
+      } else if (
         event.section === 'accountSecurity' &&
         event.method === 'FeeWalletsLinked' &&
         relevantAccounts.has(event.data.account)
