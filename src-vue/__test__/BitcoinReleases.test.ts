@@ -25,6 +25,7 @@ import {
 import BitcoinLocks from '../lib/BitcoinLocks.ts';
 import type BitcoinMempool from '../lib/BitcoinMempool.ts';
 import BitcoinReleases from '../lib/BitcoinReleases.ts';
+import { WalletForBitcoin } from '../lib/WalletForBitcoin.ts';
 import * as securitizationTerms from '../lib/BitcoinSecuritizationTerms.ts';
 import BitcoinUtxoTracking from '../lib/BitcoinUtxoTracking.ts';
 import type { TransactionTracker } from '../lib/TransactionTracker.ts';
@@ -996,6 +997,166 @@ describe('Bitcoin lock release', () => {
       }),
     ]);
   });
+
+  it.each([
+    ['unsubmitted', undefined, undefined, undefined, BitcoinReleaseStatus.SubmittingRequestOnArgon],
+    ['requested', 123, undefined, undefined, BitcoinReleaseStatus.WaitingForVaultCosign],
+    ['cosigned', 123, new Uint8Array([1, 2, 3]), undefined, BitcoinReleaseStatus.ReadyForBitcoinBroadcast],
+    ['broadcast', 123, new Uint8Array([1, 2, 3]), '3'.repeat(64), BitcoinReleaseStatus.ConfirmingOnBitcoin],
+  ] as const)(
+    'resumes a migrated %s Orphan return independently of its released Lock',
+    async (_phase, requestedReleaseAtTick, vaultSignature, bitcoinTxid, expectedStatus) => {
+      const { db, migrateToLatest } = await createTestDbAtMigration(32);
+      const destinationScript = `0x0020${'cd'.repeat(32)}`;
+      await db.execute(
+        `INSERT INTO BitcoinLocks (
+          uuid, status, utxoId, satoshis, lockedTargetPrice, liquidityPromised, ratchets,
+          cosignVersion, lockDetails, network, hdPath, vaultId,
+          removalBlockNumber, removalBlockHash, removalBlockTime, removalExtrinsicIndex, removalReason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          'migrated-pending-orphan',
+          'Released',
+          7,
+          1_000n,
+          3_000n,
+          0n,
+          [],
+          'v1',
+          { ownerAccount: '5owner', createdAtArgonBlock: 10 },
+          'regtest',
+          "m/84'/1'/0'/0/0",
+          3,
+          100,
+          '0x100',
+          new Date('2026-01-01T00:00:00Z'),
+          1,
+          'released',
+        ],
+      );
+      await db.execute(
+        `INSERT INTO BitcoinUtxos (
+          id, lockUtxoId, txid, vout, satoshis, network, status, firstSeenAt, firstSeenBitcoinHeight,
+          releaseToDestinationAddress, releaseBitcoinNetworkFee
+        ) VALUES
+          (1, 7, ?, 0, 1000, 'regtest', 'FundingUtxo', ?, 90, ?, 10),
+          (2, 7, ?, 0, 400, 'regtest', 'Orphaned', ?, 91, ?, 10)`,
+        [
+          '1'.repeat(64),
+          new Date('2026-01-01T00:00:00Z'),
+          destinationScript,
+          '2'.repeat(64),
+          new Date('2026-01-01T00:01:00Z'),
+          destinationScript,
+        ],
+      );
+      await db.execute('UPDATE BitcoinLocks SET fundingUtxoRecordId = 1 WHERE uuid = ?', ['migrated-pending-orphan']);
+      await db.execute(
+        `UPDATE BitcoinUtxos SET status = 'ReleaseCompleteAcknowledged', releaseTxid = ?,
+          releasedAtBitcoinHeight = 95 WHERE id = 1`,
+        ['4'.repeat(64)],
+      );
+      let oldStatus = 'ReleaseIsProcessingOnArgon';
+      if (bitcoinTxid) oldStatus = 'ReleaseIsProcessingOnBitcoin';
+      await db.execute(
+        `UPDATE BitcoinUtxos SET status = ?, requestedReleaseAtTick = ?,
+          releaseCosignVaultSignature = ?, releaseCosignHeight = ?, releaseTxid = ? WHERE id = 2`,
+        [oldStatus, requestedReleaseAtTick, vaultSignature, vaultSignature ? 105 : undefined, bitcoinTxid],
+      );
+      await migrateToLatest();
+
+      const releaseId = 'migration-33-release-2';
+      const transactionTracker = {
+        findLatestTxInfo: vi.fn().mockReturnValue(undefined),
+      } as unknown as TransactionTracker;
+      const blockWatch = {
+        getFinalizedApi: async () => ({ query: { bitcoinLocks: { orphanedUtxosByAccount: async () => null } } }),
+      } as unknown as BlockWatch;
+      const mempool = {
+        getTxStatus: vi.fn().mockResolvedValue({ isConfirmed: true, transactionBlockHeight: 120 }),
+      } as unknown as BitcoinMempool;
+      let store = await loadBitcoinLocksState(db, transactionTracker, { blockWatch, mempool });
+
+      try {
+        const migratedRelease = (await db.bitcoinReleasesTable.getById(releaseId))!;
+        expect(migratedRelease).toMatchObject({
+          kind: BitcoinReleaseKind.Orphan,
+          status: expectedStatus,
+          inputUtxoIds: [2],
+          toScriptPubkey: destinationScript,
+          bitcoinNetworkFee: 10n,
+          destinationSatoshis: 390n,
+          vaultSignatures: vaultSignature ? [vaultSignature] : [],
+        });
+        expect(migratedRelease.requestedReleaseAtTick).toBe(requestedReleaseAtTick);
+        expect(migratedRelease.bitcoinTxid).toBe(bitcoinTxid);
+        expect(migratedRelease.argonCompletionBlockNumber).toBeUndefined();
+        expect(migratedRelease.argonCompletionBlockHash).toBeUndefined();
+        expect(migratedRelease.argonCompletionBlockTime).toBeUndefined();
+        expect(migratedRelease.argonCompletionExtrinsicIndex).toBeUndefined();
+        expect(store.releases.getActiveDepositReleases().map(release => release.id)).toEqual([releaseId]);
+        const wallet = new WalletForBitcoin(
+          () => store,
+          () => '5owner',
+          {} as never,
+        );
+        expect(wallet.getUnattachedDeposits().map(input => input.id)).toEqual([2]);
+
+        await store.releases.shutdown();
+        store = await loadBitcoinLocksState(db, transactionTracker, { blockWatch, mempool });
+        const input = store.utxoTracking.getUtxoRecordById(2)!;
+        const release = store.releases.getById(releaseId)!;
+        expect(release.status).toBe(expectedStatus);
+        expect(input).toMatchObject({
+          status: BitcoinUtxoStatus.Orphaned,
+          spendStatus: BitcoinUtxoSpendStatus.Unspent,
+          activeReleaseId: releaseId,
+        });
+        expect(store.releases.getActiveDepositReleases().map(record => record.id)).toEqual([releaseId]);
+
+        if (expectedStatus === BitcoinReleaseStatus.SubmittingRequestOnArgon) {
+          await store.releases.reconcileDepositReleases(store.getLockById(7)!);
+          expect(store.releases.canRetryDepositReturn(input)).toBe(true);
+          expect(await db.bitcoinReleasesTable.getById(releaseId)).toMatchObject({
+            status: BitcoinReleaseStatus.SubmittingRequestOnArgon,
+            toScriptPubkey: destinationScript,
+            bitcoinNetworkFee: 10n,
+            statusError: expect.stringContaining('Retry the return'),
+          });
+        }
+        if (expectedStatus === BitcoinReleaseStatus.ConfirmingOnBitcoin) {
+          store.releases.data = reactive(store.releases.data);
+          store.utxoTracking.data = reactive(store.utxoTracking.data);
+          const pendingDeposits = computed(() => wallet.getUnattachedDeposits());
+          expect(pendingDeposits.value.map(record => record.id)).toEqual([2]);
+          await store.releases.syncDepositBitcoinProcessing(130);
+          expect(pendingDeposits.value).toHaveLength(0);
+          expect(await db.bitcoinReleasesTable.getById(releaseId)).toMatchObject({
+            status: BitcoinReleaseStatus.Complete,
+            bitcoinConfirmedHeight: 120,
+          });
+          expect(await db.bitcoinUtxosTable.getByLockOutpoint(7, '2'.repeat(64), 0)).toMatchObject({
+            spendStatus: BitcoinUtxoSpendStatus.Spent,
+            activeReleaseId: undefined,
+            spentByReleaseId: releaseId,
+          });
+        }
+
+        expect(await db.bitcoinLocksTable.getByLockId(7)).toMatchObject({
+          status: BitcoinLockStatus.Released,
+          activeReleaseId: undefined,
+          removalBlockNumber: 100,
+        });
+        expect(await db.bitcoinReleasesTable.getById('lock:7:1')).toMatchObject({
+          kind: BitcoinReleaseKind.Lock,
+          status: BitcoinReleaseStatus.Complete,
+          bitcoinConfirmedHeight: 95,
+        });
+      } finally {
+        await store.releases.shutdown();
+      }
+    },
+  );
 
   it('clears a confirmed Orphan return migrated from the old completed state', async () => {
     const { db, migrateToLatest } = await createTestDbAtMigration(32);
