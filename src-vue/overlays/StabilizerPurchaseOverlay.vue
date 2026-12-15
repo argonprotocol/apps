@@ -40,9 +40,9 @@
 
         <div class="mt-4 flex flex-col">
           <div class="mb-2 flex flex-row items-center">
-            <label class="grow font-bold text-gray-600/60">Amount to Buy</label>
+            <label class="grow font-bold text-gray-600/60">Amount to Spend</label>
             <span v-if="minUsdcAmount !== undefined && usdcAmount === minUsdcAmount" class="text-sm text-gray-600/60">
-              Already at Min Amount
+              Minimum purchase: {{ numeral(minUsdcAmount).format('0,0.[000000]') }} USDC
             </span>
             <button
               v-else
@@ -92,15 +92,16 @@
             <input
               :value="usdcAmount"
               type="range"
-              :min="minUsdcAmount ?? 0"
+              min="0"
               :max="availableUsdcAmount"
-              step="1"
+              step="0.000001"
+              :disabled="minUsdcAmount === undefined"
               aria-label="USDC purchase amount slider"
-              class="accent-argon-button mt-3 w-full cursor-pointer"
-              @input="setCustomAmount(Number(($event.target as HTMLInputElement).value))"
+              class="accent-argon-button mt-3 w-full cursor-pointer disabled:cursor-default"
+              @input="setSliderAmount"
             />
             <div class="mt-1 flex justify-between font-light text-slate-500">
-              <span>{{ numeral(minUsdcAmount ?? 0).format('0,0.[00]') }} USDC</span>
+              <span>0 USDC</span>
               <span>{{ numeral(availableUsdcAmount).format('0,0') }} USDC</span>
             </div>
           </template>
@@ -852,6 +853,13 @@ onScopeDispose(() => {
   quoteRequest?.abort();
   clearTimeout(quoteTimer);
 });
+
+function setSliderAmount(event: Event) {
+  const slider = event.target as HTMLInputElement;
+  const amount = Math.max(minUsdcAmount.value ?? 0, slider.valueAsNumber);
+  slider.valueAsNumber = amount;
+  setCustomAmount(amount);
+}
 
 function setCustomAmount(amount: number) {
   // InputNumber also emits on blur; keep an unchanged, accepted quote ready to purchase.
