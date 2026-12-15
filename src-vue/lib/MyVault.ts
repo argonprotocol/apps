@@ -58,7 +58,7 @@ import { MyVaultRecovery } from './recovery/MyVaultRecovery.ts';
 import { type IBitcoinLockRecord } from './db/BitcoinLocksTable.ts';
 import { BitcoinReleaseStatus } from '../interfaces/IBitcoinReleaseRecord.ts';
 import { TransactionTracker, TxAttemptState } from './TransactionTracker.ts';
-import { TransactionInfo } from './TransactionInfo.ts';
+import { getTransactionFailureMessage, TransactionInfo } from './TransactionInfo.ts';
 import { ExtrinsicType } from './db/TransactionsTable.ts';
 import { computeCollectDeadline } from './VaultDeadlineWatcher.ts';
 import { WalletKeys } from './WalletKeys.ts';
@@ -76,6 +76,8 @@ import { BitcoinLockCosign, type IBitcoinLockCosignMetadata } from './txs/Bitcoi
 import type { ServerApiClient } from './ServerApiClient.ts';
 import type { ArgonBonds } from './ArgonBonds.ts';
 import { VaultSetFlexibleAssets } from './txs/Vault.setFlexibleAssets.ts';
+import type { FeeWalletLinkMetadata, LinkFeeWallets } from './txs/AccountSecurity.linkFeeWallets.ts';
+import type { AccountCommitmentCollectMetadata } from './txs/AccountCommitment.collect.ts';
 
 export const DEFAULT_MASTER_XPUB_PATH = "m/84'/0'/0'";
 const MINIMUM_BITCOIN_BASE_FEE = BigInt(MICROGONS_PER_ARGON);
@@ -195,7 +197,7 @@ export class MyVault {
     expiringCollectAmount: bigint;
     finalizeMyBitcoinError?: { lockId: number; error: string };
     currentFrameId: number;
-    pendingCollectTxInfo: TransactionInfo<IVaultCollectMetadata> | null;
+    pendingCollectTxInfo: TransactionInfo<IVaultCollectMetadata | AccountCommitmentCollectMetadata> | null;
     externalLocks: { [lockId: number]: IExternalBitcoinLock };
     bitcoinCollateralByLockId: Record<number, bigint>;
     bitcoinLiquidSecuredValueMicrogons?: bigint;
@@ -276,6 +278,7 @@ export class MyVault {
     public readonly globalCouncil: GlobalCouncil,
     public readonly mintingAuthorities: MintingAuthorities,
     private readonly getArgonBonds: () => ArgonBonds,
+    private readonly linkFeeWallets: LinkFeeWallets,
     private readonly getOperatorServer: () => ServerApiClient | undefined = () => undefined,
   ) {
     this.data = {
@@ -368,7 +371,7 @@ export class MyVault {
 
       await this.#transactionTracker.load();
       await this.bitcoinLockCosign.load();
-      this.#singleRunTransactions.delete(ExtrinsicType.VaultSetBitcoinLockDelegate);
+      await this.linkFeeWallets.load();
 
       for (const txInfo of this.#transactionTracker.pendingBlockTxInfosAtLoad) {
         const { tx } = txInfo;
@@ -383,7 +386,9 @@ export class MyVault {
           });
           this.#singleRunTransactions.set(tx.extrinsicType, Promise.resolve(txInfo));
         } else if (tx.extrinsicType === ExtrinsicType.VaultSetBitcoinLockDelegate) {
-          this.#singleRunTransactions.set(tx.extrinsicType, Promise.resolve(txInfo));
+          void this.onVaultDelegateConfigured(txInfo).catch(error => {
+            console.warn(`[MyVault] Unable to finish delegate setup transaction #${tx.id}`, error);
+          });
         } else if (tx.extrinsicType === ExtrinsicType.VaultModifySettings) {
           void this.onModifySettings(txInfo).catch(error => {
             console.warn(`[MyVault] Unable to finish vault settings transaction #${txInfo.tx.id}`, error);
@@ -986,50 +991,41 @@ export class MyVault {
         },
       });
       if (pendingAttempt?.txAttemptState === TxAttemptState.Pending) {
-        return pendingAttempt.txInfo;
-      }
-      if (pendingAttempt) {
-        this.#singleRunTransactions.delete(ExtrinsicType.VaultSetBitcoinLockDelegate);
-      }
-
-      const existing = this.#singleRunTransactions.get(ExtrinsicType.VaultSetBitcoinLockDelegate);
-      if (existing) {
-        return await existing;
+        const root = this.findPendingVaultDelegateSetup(delegateAddress) ?? pendingAttempt.txInfo;
+        return await this.resumeVaultDelegateSetup(root, await getMainchainClient(false), delegateAddress);
       }
 
       const client = await getMainchainClient(false);
-      const { txs } = await this.buildVaultDelegateSetupTxs({
+      const pending = this.findPendingVaultDelegateSetup(delegateAddress);
+      if (pending) return await this.resumeVaultDelegateSetup(pending, client, delegateAddress);
+
+      const txs = await this.buildVaultDelegateSetupTxs({
         client,
         delegateAddress,
       });
       if (args.currentOperatorName.trim() !== operatorName) {
         txs.push(client.tx.operationalAccounts.setName(operatorName));
       }
-      if (!txs.length) return;
+      if (!txs.length) return await this.queueVaultDelegateFunding({ client, delegateAddress });
 
-      const deferred = createDeferred<TransactionInfo>();
-      this.#singleRunTransactions.set(ExtrinsicType.VaultSetBitcoinLockDelegate, deferred.promise);
-
-      try {
-        const txSigner = await this.walletKeys.getVaultingSigner();
-        const txInfo = await this.#transactionTracker.submitAndWatch({
-          tx: client.tx.utility.batchAll(txs),
-          txSigner,
-          useLatestNonce: true,
-          extrinsicType: ExtrinsicType.VaultSetBitcoinLockDelegate,
-          metadata: {
-            vaultId,
-            delegateAddress,
-            operatorName,
-          },
-        });
-        deferred.resolve(txInfo);
-      } catch (error) {
-        deferred.reject(error as Error);
-        this.#singleRunTransactions.delete(ExtrinsicType.VaultSetBitcoinLockDelegate);
-      }
-
-      return await deferred.promise;
+      const txSigner = await this.walletKeys.getVaultingSigner();
+      const txInfo = await this.#transactionTracker.submitAndWatch({
+        client,
+        tx: client.tx.utility.batchAll(txs),
+        txSigner,
+        useLatestNonce: true,
+        extrinsicType: ExtrinsicType.VaultSetBitcoinLockDelegate,
+        metadata: {
+          vaultId,
+          delegateAddress,
+          operatorName,
+        },
+      });
+      void this.onVaultDelegateConfigured(txInfo).catch(error => {
+        console.warn(`[MyVault] Unable to publish delegate setup transaction #${txInfo.tx.id}`, error);
+      });
+      await this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: txInfo });
+      return txInfo;
     }).promise;
   }
 
@@ -1114,9 +1110,7 @@ export class MyVault {
     operatorName,
     bitcoinChanges,
     bondChanges,
-  }: IVaultFlexibleAssetChanges & { operatorName: string }): Promise<
-    TransactionInfo<IVaultFlexibleAssetMetadata> | undefined
-  > {
+  }: IVaultFlexibleAssetChanges & { operatorName: string }): Promise<TransactionInfo | undefined> {
     const vault = this.createdVault;
     if (!vault) {
       throw new Error('Create your vault before sending member invites.');
@@ -1133,92 +1127,43 @@ export class MyVault {
     return await this.#vaultQueue.add(async () => {
       const client = await getMainchainClient(false);
       const delegateAddress = await this.walletKeys.getVaultDelegateSigner().then(x => x.address);
-      const { txs } = await this.buildVaultDelegateSetupTxs({ client, delegateAddress });
+      const txs = await this.buildVaultDelegateSetupTxs({ client, delegateAddress });
 
-      if (!txs.length && !bitcoinChanges.length && !bondChanges.length) return;
+      if (!txs.length && !bitcoinChanges.length && !bondChanges.length) {
+        return await this.queueVaultDelegateFunding({ client, delegateAddress });
+      }
 
-      return await this.flexibleAssets.submit({ bitcoinChanges, bondChanges, client, delegateSetupTxs: txs });
+      const root = await this.flexibleAssets.submit({ bitcoinChanges, bondChanges, client, delegateSetupTxs: txs });
+      await this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: root });
+      return root;
     }).promise;
   }
 
-  // The shared vault delegate fronts both bitcoin lock and Ethereum proof relay submissions.
+  // The shared delegate pays for Bitcoin cosigns and Ethereum proofs.
   public async ensureVaultDelegateReady(): Promise<TransactionInfo | undefined> {
     if (!this.createdVault) return;
 
-    const client = await getMainchainClient(false);
-    const delegateAddress = await this.walletKeys.getVaultDelegateSigner().then(x => x.address);
-    const vaultId = this.createdVault.vaultId;
-
     return await this.#vaultQueue.add(async () => {
-      const { needsSetup, txs } = await this.buildVaultDelegateSetupTxs({
+      const delegateAddress = (await this.walletKeys.getVaultDelegateSigner()).address;
+      const pending = this.findPendingVaultDelegateSetup(delegateAddress);
+      const client = await getMainchainClient(false);
+      if (pending) return await this.resumeVaultDelegateSetup(pending, client, delegateAddress);
+      const txs = await this.buildVaultDelegateSetupTxs({ client, delegateAddress });
+      if (!txs.length) return await this.queueVaultDelegateFunding({ client, delegateAddress });
+
+      const root = await this.#transactionTracker.submitAndWatch({
         client,
-        delegateAddress,
+        tx: txs.length === 1 ? txs[0] : client.tx.utility.batchAll(txs),
+        txSigner: await this.walletKeys.getVaultingSigner(),
+        useLatestNonce: true,
+        extrinsicType: ExtrinsicType.VaultSetBitcoinLockDelegate,
+        metadata: { vaultId: this.createdVault!.vaultId, delegateAddress },
       });
-      if (!txs.length) {
-        return;
-      }
-
-      const extrinsicType = needsSetup
-        ? ExtrinsicType.VaultSetBitcoinLockDelegate
-        : ExtrinsicType.VaultTopUpBitcoinLockDelegate;
-      const pendingAttempt = await this.#transactionTracker.findLatestTxAttempt<{
-        vaultId?: number;
-        delegateAddress?: string;
-      }>({
-        extrinsicType,
-        waitForConfirmations: 2,
-        matches: txInfo => {
-          return (
-            txInfo.tx.metadataJson.vaultId === vaultId && txInfo.tx.metadataJson.delegateAddress === delegateAddress
-          );
-        },
+      void this.onVaultDelegateConfigured(root).catch(error => {
+        console.warn(`[MyVault] Unable to publish delegate setup transaction #${root.tx.id}`, error);
       });
-      if (pendingAttempt?.txAttemptState === TxAttemptState.Pending) {
-        return pendingAttempt.txInfo;
-      }
-      if (pendingAttempt) {
-        this.#singleRunTransactions.delete(extrinsicType);
-      }
-
-      if (needsSetup) {
-        const existing = this.#singleRunTransactions.get(ExtrinsicType.VaultSetBitcoinLockDelegate);
-        if (existing) {
-          return await existing;
-        }
-
-        const deferred = createDeferred<TransactionInfo>();
-        this.#singleRunTransactions.set(ExtrinsicType.VaultSetBitcoinLockDelegate, deferred.promise);
-
-        try {
-          const txSigner = await this.walletKeys.getVaultingSigner();
-          const txInfo = await this.#transactionTracker.submitAndWatch({
-            tx: txs.length === 1 ? txs[0] : client.tx.utility.batchAll(txs),
-            txSigner,
-            extrinsicType: ExtrinsicType.VaultSetBitcoinLockDelegate,
-            metadata: {
-              vaultId,
-              delegateAddress,
-            },
-          });
-          deferred.resolve(txInfo);
-        } catch (error) {
-          deferred.reject(error as Error);
-          this.#singleRunTransactions.delete(ExtrinsicType.VaultSetBitcoinLockDelegate);
-        }
-
-        return await deferred.promise;
-      }
-
-      const txSigner = await this.walletKeys.getVaultingSigner();
-      return await this.#transactionTracker.submitAndWatch({
-        tx: txs[0],
-        txSigner,
-        extrinsicType: ExtrinsicType.VaultTopUpBitcoinLockDelegate,
-        metadata: {
-          vaultId,
-          delegateAddress,
-        },
-      });
+      await this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: root });
+      return root;
     }).promise;
   }
 
@@ -1661,11 +1606,20 @@ export class MyVault {
     masterXpubPath: string;
   }): Promise<TransactionInfo<{ masterXpubPath: string; masterXpub: string }>> {
     const pendingTxInfo = this.#singleRunTransactions.get(ExtrinsicType.VaultCreate);
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-return
-    if (pendingTxInfo) return pendingTxInfo as any;
+    if (pendingTxInfo) {
+      const root = (await pendingTxInfo) as TransactionInfo<{ masterXpubPath: string; masterXpub: string }>;
+      const needsContinuation = root.getStatus().error && !getTransactionFailureMessage(root);
+      if (this.#transactionTracker.pendingBlockTxInfosAtLoad.includes(root) || needsContinuation) {
+        const client = await getMainchainClient(false);
+        const delegate = await this.walletKeys.getVaultDelegateSigner();
+        await this.resumeVaultDelegateSetup(root, client, delegate.address);
+      }
+      return root;
+    }
 
     const deferred = createDeferred<TransactionInfo<{ masterXpubPath: string; masterXpub: string }>>();
     this.#singleRunTransactions.set(ExtrinsicType.VaultCreate, deferred.promise);
+    let acceptedCreation: Awaited<typeof deferred.promise> | undefined;
     try {
       const txSigner = await this.walletKeys.getVaultingSigner();
       console.log('Creating a vault with address', txSigner.address);
@@ -1703,10 +1657,6 @@ export class MyVault {
       if (vaultSetup.committedMicronots > 0n) {
         txs.push(Vault.buildSetArgonotSecuritizationTx(client, vaultSetup.committedMicronots));
       }
-      const delegateTopUpAmount = await MyVault.getVaultDelegateTopUpAmount(client, delegateAddress);
-      if (delegateTopUpAmount) {
-        txs.push(client.tx.balances.transferKeepAlive(delegateAddress, delegateTopUpAmount));
-      }
       const registerCouncilSignerTx = await this.globalCouncil.buildRegisterCouncilSignerTx(client);
       if (registerCouncilSignerTx) txs.push(registerCouncilSignerTx);
       if (config)
@@ -1724,13 +1674,21 @@ export class MyVault {
         extrinsicType: ExtrinsicType.VaultCreate,
         metadata: { masterXpub, masterXpubPath },
       });
+      acceptedCreation = txInfo;
 
       void this.onVaultCreated(txInfo).catch(error => {
         console.warn(`[MyVault] Unable to finish vault creation transaction #${txInfo.tx.id}`, error);
       });
+      await this.#vaultQueue.add(() =>
+        this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: txInfo }),
+      ).promise;
       deferred.resolve(txInfo);
     } catch (error) {
-      this.#singleRunTransactions.delete(ExtrinsicType.VaultCreate);
+      if (acceptedCreation && !getTransactionFailureMessage(acceptedCreation)) {
+        this.#singleRunTransactions.set(ExtrinsicType.VaultCreate, Promise.resolve(acceptedCreation));
+      } else {
+        this.#singleRunTransactions.delete(ExtrinsicType.VaultCreate);
+      }
       deferred.reject(error as Error);
     }
     return deferred.promise;
@@ -1795,41 +1753,176 @@ export class MyVault {
     }
   }
 
-  private async buildVaultDelegateSetupTxs(args: { client: ArgonClient; delegateAddress: string }): Promise<{
-    needsSetup: boolean;
-    txs: SubmittableExtrinsic[];
-  }> {
+  private async resumeVaultDelegateSetup(
+    root: TransactionInfo,
+    client: ArgonClient,
+    delegateAddress: string,
+  ): Promise<TransactionInfo> {
+    const steps = [root];
+    let tail = root;
+    while (tail.tx.followOnTxId) {
+      const child = await tail.followOnTxInfo;
+      if (!child) break;
+      steps.push(child);
+      tail = child;
+    }
+    const continuation = tail.registerDeferredFollowOnTx();
+    void this.#vaultQueue
+      .add(async () => {
+        await Promise.all(steps.map(info => info.waitForPostProcessing));
+        if (tail.tx.followOnTxId) return;
+        await this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: tail });
+      })
+      .promise.catch(error => continuation.reject(error));
+    return root;
+  }
+
+  private async queueVaultDelegateFunding({
+    client,
+    delegateAddress,
+    followOnFrom,
+  }: {
+    client: ArgonClient;
+    delegateAddress: string;
+    followOnFrom?: TransactionInfo;
+  }): Promise<TransactionInfo | undefined> {
+    let root = followOnFrom;
+    let tail = followOnFrom;
+    if (root && getTransactionFailureMessage(root)) return root;
+
+    tail?.registerDeferredFollowOnTx();
+    try {
+      const delegate = await this.walletKeys.getVaultDelegateSigner();
+      const link = await this.linkFeeWallets.ensure({
+        client,
+        requireHistory: true,
+        feeWallets: [delegate],
+        followOnFrom: tail,
+      });
+      if (link) {
+        if (tail && tail.tx.followOnTxId !== link.tx.id) {
+          this.#transactionTracker.createIntentForFollowOnTx(tail).resolve(link);
+          await tail.followOnTxInfo;
+        }
+        root ??= link;
+        tail = link;
+        if (getTransactionFailureMessage(link)) return root;
+      }
+
+      const pendingFunding = this.#transactionTracker.data.txInfos.find(info => {
+        if (info.tx.extrinsicType !== ExtrinsicType.VaultTopUpBitcoinLockDelegate) return false;
+        if (info.tx.accountAddress !== this.walletKeys.vaultingAddress) return false;
+        if ((info.tx.metadataJson as { delegateAddress?: string }).delegateAddress !== delegateAddress) return false;
+        if (getTransactionFailureMessage(info)) return false;
+        if (info.tx.isFinalized || info.txResult.isFinalized) return info.hasPendingPostProcessing;
+        return true;
+      });
+      if (pendingFunding) {
+        if (tail && tail.tx.followOnTxId !== pendingFunding.tx.id) {
+          this.#transactionTracker.createIntentForFollowOnTx(tail).resolve(pendingFunding);
+          await tail.followOnTxInfo;
+        }
+        return root ?? pendingFunding;
+      }
+
+      const amountToFund = await MyVault.getVaultDelegateTopUpAmount(client, delegateAddress);
+      if (amountToFund > 0n) {
+        tail?.registerDeferredFollowOnTx();
+        const txSigner = await this.walletKeys.getVaultingSigner();
+        const balance = (await client.query.system.account(txSigner.address)).data.free;
+        if (balance < amountToFund + vaultDelegateFeeBuffer) {
+          throw new Error('Your app wallet needs more usable ARGN to fund the vault delegate.');
+        }
+        const funded = await this.#transactionTracker.submitAndWatch({
+          client,
+          tx: client.tx.balances.transferKeepAlive(delegateAddress, amountToFund),
+          txSigner,
+          useLatestNonce: true,
+          extrinsicType: ExtrinsicType.VaultTopUpBitcoinLockDelegate,
+          metadata: { vaultId: this.vaultId ?? this.createdVault?.vaultId, delegateAddress },
+          followOnFrom: tail,
+        });
+        root ??= funded;
+        tail = funded;
+      }
+      if (tail) {
+        this.#transactionTracker.createIntentForFollowOnTx(tail).resolve(undefined);
+        await tail.followOnTxInfo;
+      }
+      return root;
+    } catch (error) {
+      tail?.registerDeferredFollowOnTx().reject(error);
+      throw error;
+    }
+  }
+
+  private findPendingVaultDelegateSetup(delegateAddress: string): TransactionInfo | undefined {
+    const attempts = this.#transactionTracker.data.txInfos
+      .filter(info => {
+        if (info.tx.extrinsicType === ExtrinsicType.AccountSecurityLinkFeeWallets) {
+          const metadata = info.tx.metadataJson as FeeWalletLinkMetadata;
+          return (
+            (metadata.group ?? info.tx.accountAddress) === this.walletKeys.defaultArgonAddress &&
+            metadata.feeWallets.includes(delegateAddress)
+          );
+        }
+        if (info.tx.accountAddress !== this.walletKeys.vaultingAddress) return false;
+        if (info.tx.extrinsicType === ExtrinsicType.VaultCreate) return true;
+        if (info.tx.extrinsicType === ExtrinsicType.VaultSetFlexibleAssets) {
+          return !!(info.tx.metadataJson as IVaultFlexibleAssetMetadata).includesDelegateSetup;
+        }
+        if (
+          info.tx.extrinsicType !== ExtrinsicType.VaultSetBitcoinLockDelegate &&
+          info.tx.extrinsicType !== ExtrinsicType.VaultTopUpBitcoinLockDelegate
+        )
+          return false;
+        return (info.tx.metadataJson as { delegateAddress?: string }).delegateAddress === delegateAddress;
+      })
+      .toSorted((left, right) => right.tx.id - left.tx.id);
+    let root = attempts.find(info => {
+      if (getTransactionFailureMessage(info)) return false;
+      if (info.tx.isFinalized || info.txResult.isFinalized) return info.hasPendingPostProcessing;
+      return true;
+    });
+    if (!root) return;
+
+    while (true) {
+      const parent = attempts.find(info => info.tx.followOnTxId === root!.tx.id);
+      if (!parent) return root;
+      if (getTransactionFailureMessage(parent) && parent.tx.extrinsicType === root.tx.extrinsicType) return root;
+      root = parent;
+    }
+  }
+
+  private async onVaultDelegateConfigured(info: TransactionInfo): Promise<void> {
+    const postProcessor = info.createPostProcessor();
+    try {
+      const blockHash = await info.txResult.waitForFinalizedBlock;
+      const client = await getMainchainClient(false);
+      const api = runtimeClient(await client.at(blockHash));
+      await this.refreshCurrentCapital(this.createdVault!.vaultId);
+      await this.globalCouncil.refresh(api);
+      postProcessor.resolve();
+    } catch (error) {
+      postProcessor.reject(error);
+      throw error;
+    }
+  }
+
+  private async buildVaultDelegateSetupTxs({
+    client,
+    delegateAddress,
+  }: {
+    client: ArgonClient;
+    delegateAddress: string;
+  }): Promise<SubmittableExtrinsic[]> {
     const txs: SubmittableExtrinsic[] = [];
-    const needsDelegateSetup = this.createdVault?.delegateAccountId !== args.delegateAddress;
-    const amountToFund = await MyVault.getVaultDelegateTopUpAmount(args.client, args.delegateAddress);
-
-    if (needsDelegateSetup) {
-      const vaultBalance = await args.client.query.system
-        .account(this.createdVault!.operatorAccountId)
-        .then(x => x.data.free);
-      if (vaultBalance < amountToFund + vaultDelegateFeeBuffer) {
-        throw new Error(
-          `Your Argon wallet must have a minimum of ${amountToFund + vaultDelegateFeeBuffer} balance to activate the vault delegate.`,
-        );
-      }
-
-      if (amountToFund) {
-        txs.push(args.client.tx.balances.transferKeepAlive(args.delegateAddress, amountToFund));
-      }
-      txs.push(args.client.tx.vaults.setDelegateAccount(args.delegateAddress));
-    } else if (amountToFund) {
-      txs.push(args.client.tx.balances.transferKeepAlive(args.delegateAddress, amountToFund));
+    if (this.createdVault?.delegateAccountId !== delegateAddress) {
+      txs.push(client.tx.vaults.setDelegateAccount(delegateAddress));
     }
-
-    const registerCouncilSignerTx = await this.globalCouncil.buildRegisterCouncilSignerTx(args.client);
-    if (registerCouncilSignerTx) {
-      txs.push(registerCouncilSignerTx);
-    }
-
-    return {
-      needsSetup: needsDelegateSetup || !!registerCouncilSignerTx,
-      txs,
-    };
+    const registerCouncilSignerTx = await this.globalCouncil.buildRegisterCouncilSignerTx(client);
+    if (registerCouncilSignerTx) txs.push(registerCouncilSignerTx);
+    return txs;
   }
 
   public async updateRevenueStats(frameRevenues?: RuntimeVaultFrameRevenues): Promise<void> {

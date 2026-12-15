@@ -5,7 +5,6 @@ import { getOfflineRegistry } from '@argonprotocol/mainchain';
 import { fn, userEvent, within } from 'storybook/test';
 import {
   createBitcoinRelease,
-  createBitcoinUtxo,
   setupBitcoinOverlayScenario,
   type BitcoinOverlayScenario,
 } from '../../scenarios/setupBitcoinOverlayScenario.ts';
@@ -17,7 +16,6 @@ import { useWallets } from '../../../src-vue/stores/wallets.ts';
 import AlertBars from '../../../src-vue/navigation/AlertBars.vue';
 import ConnectorChannel from '../../../src-vue/wallets/components/ConnectorChannel.vue';
 import BitcoinLocks from '../../../src-vue/lib/BitcoinLocks.ts';
-import { OperationalStepId, useCertificationController } from '../../../src-vue/stores/certificationController.ts';
 
 let scenario: BitcoinOverlayScenario;
 let open = true;
@@ -176,23 +174,6 @@ export const FailedChannel: Story = {
   },
 };
 
-export const OrphanAfterLastChannelClosed: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario(BitcoinLockStatus.Released);
-    isInteractive = true;
-    requestedChannelUuid = undefined;
-    scenario.replaceUtxoRecords([
-      scenario.fundingUtxo,
-      createBitcoinUtxo({
-        id: 202,
-        lockId: scenario.lock.lockId!,
-        status: BitcoinUtxoStatus.Orphaned,
-      }),
-    ]);
-    return cleanup;
-  },
-};
-
 export const ArchivedChannel: Story = {
   name: 'Archived channels',
   beforeEach: () => {
@@ -227,54 +208,6 @@ export const Form: Story = {
   beforeEach: () => useScenario(),
 };
 
-export const FormWithCosignerGuarantee: Story = {
-  beforeEach: () => useScenario(),
-  play: async () => {
-    const canvas = within(document.body);
-    const guarantee = await canvas.findByTestId('ConnectorChannel.cosignerGuaranteeAmount');
-    const amount = within(guarantee).getByTestId('input-number');
-    await userEvent.clear(amount);
-    await userEvent.type(amount, '100');
-    await userEvent.tab();
-  },
-};
-
-export const EstimatingRequiredBalance: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario();
-    scenario.bitcoinLockCreate.preview = fn<typeof scenario.bitcoinLockCreate.preview>(() => new Promise(() => {}));
-    return cleanup;
-  },
-};
-
-export const RequiredBalanceUnavailable: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario();
-    scenario.bitcoinLockCreate.preview = fn(async () => {
-      throw new Error('Network unavailable');
-    });
-    return cleanup;
-  },
-};
-
-export const CosignerInfo: Story = {
-  beforeEach: () => useScenario(),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.hover(await canvas.findByRole('button', { name: 'About this cosigner' }));
-  },
-};
-
-export const FormInMyVault: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario();
-    scenario.config.upstreamOperator = undefined;
-    scenario.myVault.data.createdVault = scenario.ownVault;
-    requestedChannelUuid = undefined;
-    return cleanup;
-  },
-};
-
 export const FormWithCosignerChoice: Story = {
   beforeEach: () => {
     const cleanup = useScenario();
@@ -283,129 +216,8 @@ export const FormWithCosignerChoice: Story = {
   },
 };
 
-export const BitcoinReceiveGuideInteractive: Story = {
-  name: 'Bitcoin Receive Guide (Interactive)',
-  beforeEach: () => {
-    const cleanup = useScenario();
-    scenario.myVault.data.createdVault = scenario.ownVault;
-    scenario.bitcoinFissions.data.fissionsById = {};
-    isInteractive = true;
-    const controller = useCertificationController();
-    controller.chainProgress.hasOperationalAccount = true;
-    controller.chainProgress.hasBitcoinLock = false;
-    controller.activeGuideId = OperationalStepId.LiquidLock;
-    return cleanup;
-  },
-};
-
-export const CosignerChoiceWithExistingAddress: Story = {
-  name: 'Cosigner Choice With Existing Address (Interactive)',
-  beforeEach: () => {
-    const cleanup = useScenario();
-    isInteractive = true;
-    scenario.myVault.data.createdVault = scenario.ownVault;
-    scenario.lock.status = BitcoinLockStatus.LockPendingFunding;
-    scenario.lock.fundedSatoshis = 0n;
-    scenario.locks.push(scenario.lock);
-    scenario.replaceUtxoRecords([]);
-    return cleanup;
-  },
-};
-
-export const ExpiredRequestedChannel: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario(BitcoinLockStatus.LockFunded);
-    scenario.bitcoinLocks.isSecuritizationHoldExpired = fn(() => true);
-    return cleanup;
-  },
-};
-
-export const CreateWithoutCosignerGuarantee: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario();
-    isInteractive = true;
-    const submit = scenario.bitcoinLockCreate.submit;
-    scenario.bitcoinLockCreate.submit = fn(async input => {
-      const txInfo = await submit(input);
-      scenario.lock.status = BitcoinLockStatus.LockIsProcessingOnArgon;
-      scenario.locks.push(scenario.lock);
-      return txInfo;
-    });
-    return cleanup;
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    const createButton = await canvas.findByRole('button', { name: /Create Channel/ });
-
-    await userEvent.click(createButton);
-  },
-};
-
-export const CreatedChannelSurvivesFinalizationHandoff: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario();
-    isInteractive = true;
-    scenario.lock.fundedSatoshis = 0n;
-    scenario.replaceUtxoRecords([]);
-    scenario.bitcoinLocks.getLockByUuid = fn(() => scenario.lock);
-    const submit = scenario.bitcoinLockCreate.submit;
-    scenario.bitcoinLockCreate.submit = fn(async input => {
-      const txInfo = await submit(input);
-      scenario.lock.status = BitcoinLockStatus.LockIsProcessingOnArgon;
-      return txInfo;
-    });
-    return cleanup;
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('button', { name: /Create Channel/ }));
-  },
-};
-
-export const FeeWaiver: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario();
-    isInteractive = true;
-    scenario.setFeeWaiver();
-    const submit = scenario.bitcoinLockCreate.submit;
-    scenario.bitcoinLockCreate.submit = fn(async input => {
-      const txInfo = await submit(input);
-      scenario.lock.status = BitcoinLockStatus.LockIsProcessingOnArgon;
-      scenario.locks.push(scenario.lock);
-      return txInfo;
-    });
-    return cleanup;
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    const input = await canvas.findByTestId('input-number');
-    await userEvent.click(input);
-    await userEvent.keyboard('{Control>}a{/Control}10');
-  },
-};
-
 export const CreatingOnArgon: Story = {
   beforeEach: () => useScenario(BitcoinLockStatus.LockIsProcessingOnArgon),
-};
-
-export const PreparingRequest: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario();
-    isInteractive = true;
-    const request = scenario.defer();
-    scenario.bitcoinLockCreate.submit = fn(async () => {
-      await request.promise;
-      throw new Error('Story cleanup ended the pending request.');
-    });
-    return cleanup;
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    const input = await canvas.findByTestId('input-number');
-    await userEvent.click(input);
-    await userEvent.keyboard('10');
-    await userEvent.click(canvas.getByRole('button', { name: /Create Channel/ }));
-  },
 };
 
 export const ReadyForBitcoin: Story = {
@@ -417,116 +229,12 @@ export const ReadyForBitcoin: Story = {
   },
 };
 
-export const FundedReceiveWithReservation: Story = {
-  beforeEach: () => useScenario(BitcoinLockStatus.LockFunded),
-};
-
-export const FundedReceiveWithoutReservation: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario(BitcoinLockStatus.LockFunded);
-    scenario.bitcoinLocks.isSecuritizationHoldExpired = fn(() => true);
-    scenario.lock.securitizationCoverageMicrogons = 0n;
-    return cleanup;
-  },
-};
-
-export const RestoredPendingFunding: Story = {
-  beforeEach: () => useScenario(BitcoinLockStatus.LockPendingFunding),
-};
-
-export const FocusedPendingChannel: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario(BitcoinLockStatus.LockPendingFunding);
-    scenario.locks.unshift({
-      ...scenario.lock,
-      uuid: 'different-pending-channel',
-      lockId: 202,
-      scriptDetails: {
-        ...scenario.lock.scriptDetails!,
-        p2wshScriptHashHex: `0020${'55'.repeat(32)}`,
-      },
-    });
-    requestedChannelUuid = scenario.lock.uuid;
-    return cleanup;
-  },
-};
-
-export const FundingObservedDuringCurrentVisit: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario(BitcoinLockStatus.LockPendingFunding);
-    observeFunding = () => {
-      scenario.fundingUtxo.status = BitcoinUtxoStatus.SeenOnMempool;
-      scenario.replaceUtxoRecords([scenario.fundingUtxo]);
-    };
-    return cleanup;
-  },
-  play: async () => {
-    observeFunding();
-    await Vue.nextTick();
-  },
-};
-
 export const PendingChannelFunding: Story = {
   beforeEach: () => {
     const cleanup = useScenario(BitcoinLockStatus.LockPendingFunding, true);
     scenario.fundingUtxo.satoshis = 5_000_000n;
     scenario.lock.fundedSatoshis = 0n;
     scenario.lockProcessing.receivedSatoshis = scenario.fundingUtxo.satoshis;
-    return cleanup;
-  },
-};
-
-export const AdditionalFundingDetected: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario(BitcoinLockStatus.LockFunded);
-    scenario.bitcoinLocks.isSecuritizationHoldExpired = fn(() => true);
-    scenario.replaceUtxoRecords([
-      scenario.fundingUtxo,
-      createBitcoinUtxo({
-        id: 202,
-        lockId: scenario.lock.lockId!,
-        status: BitcoinUtxoStatus.SeenOnMempool,
-        isDepositAcknowledged: false,
-        satoshis: 5_000_000n,
-      }),
-    ]);
-    return cleanup;
-  },
-};
-
-export const FundingFinalizesDuringCurrentVisit: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario(BitcoinLockStatus.LockFunded);
-    scenario.fundingUtxo.satoshis = 5_000_000n;
-    scenario.fundingUtxo.isDepositAcknowledged = false;
-    scenario.replaceUtxoRecords([scenario.fundingUtxo]);
-    return cleanup;
-  },
-};
-
-export const FundingAcknowledgmentUnavailable: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario(BitcoinLockStatus.LockFunded);
-    scenario.fundingUtxo.satoshis = 5_000_000n;
-    scenario.fundingUtxo.isDepositAcknowledged = false;
-    scenario.replaceUtxoRecords([scenario.fundingUtxo]);
-    scenario.bitcoinLocks.utxoTracking.acknowledgeFunding = fn(async () => {
-      throw new Error('Synthetic database write failure');
-    });
-    return cleanup;
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    const done = await canvas.findByRole('button', { name: 'Done' });
-    done.click();
-    await Vue.nextTick();
-  },
-};
-
-export const PreviousFundedChannel: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario(BitcoinLockStatus.LockPendingFunding, true);
-    isInteractive = true;
     return cleanup;
   },
 };
@@ -557,50 +265,6 @@ export const RestoreError: Story = {
     });
     scenario.bitcoinLocks.load = retryLoad;
     isInteractive = true;
-    return cleanup;
-  },
-};
-
-export const __namedExportsOrder = [
-  'WalletOverview',
-  'Form',
-  'FormWithCosignerGuarantee',
-  'EstimatingRequiredBalance',
-  'RequiredBalanceUnavailable',
-  'CosignerInfo',
-  'FormInMyVault',
-  'FormWithCosignerChoice',
-  'BitcoinReceiveGuideInteractive',
-  'CosignerChoiceWithExistingAddress',
-  'ExpiredRequestedChannel',
-  'RetiredChannel',
-  'CreateWithoutCosignerGuarantee',
-  'CreatedChannelSurvivesFinalizationHandoff',
-  'FeeWaiver',
-  'PreparingRequest',
-  'CreatingOnArgon',
-  'ReadyForBitcoin',
-  'FundedReceiveWithReservation',
-  'FundedReceiveWithoutReservation',
-  'RestoredPendingFunding',
-  'FocusedPendingChannel',
-  'RestoreError',
-  'FundingObservedDuringCurrentVisit',
-  'PendingChannelFunding',
-  'AdditionalFundingDetected',
-  'FundingFinalizesDuringCurrentVisit',
-  'FundingAcknowledgmentUnavailable',
-  'PreviousFundedChannel',
-  'FailedChannel',
-  'ArchivedChannel',
-  'OrphanAfterLastChannelClosed',
-];
-
-export const RetiredChannel: Story = {
-  beforeEach: () => {
-    const cleanup = useScenario(BitcoinLockStatus.LockPendingFunding);
-    scenario.lock.removalReason = 'expired';
-    requestedChannelUuid = scenario.lock.uuid;
     return cleanup;
   },
 };

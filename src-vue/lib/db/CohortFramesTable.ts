@@ -12,13 +12,14 @@ export class CohortFramesTable extends BaseTable {
     cache: new LRU<Partial<ICohortFrameRecord>>(25),
   }));
 
-  public async fetchFinancialHistory(): Promise<IMiningCohortFrameFinancialRecord[]> {
+  public async fetchFinancialHistory(fromFrameId = 0): Promise<IMiningCohortFrameFinancialRecord[]> {
     const records = await this.db.select<IMiningCohortFrameFinancialRecord[]>(
       `SELECT cf.*, COALESCE(f.microgonToArgonot, '[]') AS microgonToArgonot FROM CohortFrames cf
        JOIN Cohorts c ON c.id = cf.cohortId
        LEFT JOIN Frames f ON f.id = cf.frameId
-       WHERE c.seatCountWon > 0
+       WHERE c.seatCountWon > 0 AND cf.cohortId >= ?
        ORDER BY cf.cohortId, cf.frameId`,
+      [fromFrameId],
     );
     return convertFromSqliteFields(records, {
       bigint: ['micronotsMinedTotal', 'microgonsMinedTotal', 'microgonsMintedTotal', 'microgonFeesCollectedTotal'],

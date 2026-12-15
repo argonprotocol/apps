@@ -5,6 +5,7 @@ import {
   MoveTo,
   MoveToken,
   type TxSigner,
+  bigIntMax,
 } from '@argonprotocol/apps-core';
 import type { SubmittableExtrinsic } from '@argonprotocol/mainchain';
 
@@ -60,6 +61,7 @@ export interface BalanceTransferInput {
   workflow?: 'miningSetup' | 'legacyMiningHoldCleanup';
   txSigner?: TxSigner;
   client?: ArgonClient;
+  withdrawableMicrogons?: bigint;
 }
 
 type BalanceTransferBuild = TransactionOperationBuild<ITransactionMoveMetadata>;
@@ -104,11 +106,19 @@ export class BalanceTransfer extends TransactionOperation<
     const client = input.client ?? (await getMainchainClient(false));
     const destinationAddress = this.getDestinationAddress(input);
 
+    const txs = this.createTransactions(client, destinationAddress, input.assetsToMove);
+    const txSigner = input.txSigner ?? (await this.getSigner(input.moveFrom));
+
+    let unavailableBalance = input.assetsToMove[MoveToken.ARGN] ?? 0n;
+    if (input.moveTo === MoveTo.External) {
+      unavailableBalance -= input.withdrawableMicrogons ?? 0n;
+    }
+
     return {
       client,
-      txs: this.createTransactions(client, destinationAddress, input.assetsToMove),
-      txSigner: input.txSigner ?? (await this.getSigner(input.moveFrom)),
-      unavailableBalance: input.assetsToMove[MoveToken.ARGN] ?? 0n,
+      txs,
+      txSigner,
+      unavailableBalance: bigIntMax(unavailableBalance, 0n),
       metadata: {
         moveFrom: input.moveFrom,
         moveTo: input.moveTo,

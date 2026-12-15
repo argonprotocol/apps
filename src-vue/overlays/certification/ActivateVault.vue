@@ -5,7 +5,13 @@
       class="text-md leading-7"
     >
       Increase your vault's Argon securitization to at least
-      {{ microgonToArgonNm(controller.rewardConfig.operationalMinimumVaultSecuritization).format('0,0.[000000]') }}
+      <FormattedMoney
+        symbol=""
+        :microgons="controller.rewardConfig.operationalMinimumVaultSecuritization"
+        :fixedCurrency="UnitOfMeasurement.ARGN"
+        :decimals="6"
+        :trimDecimals="true"
+      />
       ARGN to complete this step. Start this task to open your vault's funding settings.
     </p>
     <template v-else>
@@ -26,12 +32,13 @@
 </template>
 
 <script setup lang="ts">
-import { createNumeralHelpers } from '../../lib/numeral.ts';
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
+
 import { OperationalStepId, useCertificationController } from '../../stores/certificationController.ts';
-import { getCurrency } from '../../stores/currency.ts';
+
 import { getMyVault } from '../../stores/vaults.ts';
 
 const controller = useCertificationController();
 const myVault = getMyVault();
-const { microgonToArgonNm } = createNumeralHelpers(getCurrency());
 </script>

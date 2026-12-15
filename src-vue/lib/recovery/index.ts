@@ -773,15 +773,9 @@ async function restoreFinancialHistoryDomain(args: {
   const hasPendingBitcoinRecovery = domain === 'bitcoin' && bitcoinLockRecovery?.hasPendingHistoryRecovery;
   const shouldRestartBitcoinRecovery =
     domain === 'bitcoin' && (hasPendingBitcoinRecovery || checkpoint?.partialRecovery);
-  let afterBlock =
-    args.force ||
-    !checkpoint ||
-    checkpoint.partialRecovery ||
-    recoveryVersionChanged ||
-    shouldRestartBitcoinRecovery ||
-    (domain === 'bonds' && args.repairIncompleteBondHistory)
-      ? 0
-      : checkpoint.asOfBlock;
+  let afterBlock = checkpoint?.asOfBlock ?? 0;
+  if (args.force || recoveryVersionChanged || shouldRestartBitcoinRecovery) afterBlock = 0;
+  if (domain === 'bonds' && (checkpoint?.partialRecovery || args.repairIncompleteBondHistory)) afterBlock = 0;
 
   if (domain === 'bonds') {
     if (!argonBonds) throw new Error('Bond history recovery is not configured');
@@ -872,7 +866,10 @@ async function restoreFinancialHistoryDomain(args: {
   }
 
   const recoveredThroughBlock = Math.min(indexedHistory.asOfBlock, args.targetBlock);
-  if (afterBlock === 0 && recoveredThroughBlock >= args.targetBlock) {
+  if (
+    recoveredThroughBlock >= args.targetBlock &&
+    (afterBlock === 0 || (domain === 'vaulting' && checkpoint?.partialRecovery))
+  ) {
     // Live positions can advance while replay runs; completeness belongs to its cutoff.
     const recoveredBlock = await blockWatch.getHeader(recoveredThroughBlock);
     const recoveredApi = await blockWatch.getApi(recoveredBlock);

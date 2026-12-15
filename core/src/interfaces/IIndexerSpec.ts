@@ -31,7 +31,7 @@ export enum AccountActivityKind {
   StabilizerPool = 1 << 15,
 }
 
-export const ACCOUNT_ACTIVITY_DEFINITION_VERSION = 7;
+export const ACCOUNT_ACTIVITY_DEFINITION_VERSION = 8;
 
 export interface IAccountActivityQuery {
   afterBlock?: number;

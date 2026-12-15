@@ -67,7 +67,7 @@
                   <span v-else class="block py-3 text-slate-500">—</span>
                 </td>
                 <td class="py-3 text-right font-mono">
-                  {{ currency.symbol }}{{ microgonToMoneyNm(point.microgonsPerSeat).format('0,0.00') }}
+                  <FormattedMoney :microgons="point.microgonsPerSeat" />
                 </td>
                 <td class="py-3 text-right font-mono">
                   <template v-if="point.increase === null">
@@ -76,7 +76,8 @@
                   </template>
                   <template v-else>
                     <span v-if="point.increase > 0n">+</span>
-                    {{ currency.symbol }}{{ microgonToMoneyNm(point.increase).format('0,0.00') }}
+
+                    <FormattedMoney :microgons="point.increase" />
                   </template>
                 </td>
               </tr>
@@ -93,6 +94,7 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import { useIntervalFn } from '@vueuse/core';
 import dayjs from 'dayjs';
@@ -233,12 +235,12 @@ Vue.watchEffect(
               tooltipFormat: 'MMM D, YYYY h:mm:ss A',
             },
           },
-          y: { ticks: { callback: value => `${symbol}${numeral(value).format('0,0.[00]')}` } },
+          y: { ticks: { callback: value => numeral(value).formatCurrency(symbol, 1_000) } },
         },
         plugins: {
           tooltip: {
             callbacks: {
-              label: item => `${symbol}${numeral(item.parsed.y).format('0,0.00')} per seat`,
+              label: item => `${numeral(item.parsed.y).formatCurrency(symbol, 1_000)} per seat`,
             },
           },
         },

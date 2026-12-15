@@ -11,6 +11,7 @@ import { findAddressActivity } from '../IndexerClient.ts';
 import { WalletForArgon } from '../WalletForArgon.ts';
 import { readCollectionReceipts, type IWalletHistoryRevisions } from '../WalletsForArgon.ts';
 import { type ISyncSchemas, SyncStateKeys } from '../db/SyncStateTable.ts';
+import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
 
 export type IIndexedWalletActivityBlock = IIndexerSpec['/v2/activity/:address']['responseType']['blocks'][number];
 
@@ -119,6 +120,20 @@ export class WalletHistoryRecovery {
 
   public close(): Promise<void> {
     return this.scheduler.close();
+  }
+
+  public async readCollections(receipts: readonly IAccountCollectionRecord[]): Promise<IAccountCollectionRecord[]> {
+    const blocks = new Map(receipts.map(receipt => [receipt.blockNumber, receipt]));
+    const recovered: IAccountCollectionRecord[] = [];
+    for (const receipt of blocks.values()) {
+      const records = await this.blockWatch.withBackgroundArchiveRead(async () => {
+        const block = await this.blockWatch.getHeader(receipt);
+        const { events } = await this.blockWatch.getEventsWithSpec(block);
+        return readCollectionReceipts(block, events, this.ownedAddresses);
+      });
+      recovered.push(...records);
+    }
+    return recovered;
   }
 
   public async findActivityBlocks(

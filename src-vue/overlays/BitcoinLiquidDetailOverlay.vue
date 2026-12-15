@@ -32,7 +32,9 @@
           <div v-if="hasFlexibleBitcoin" class="mt-1 text-xs font-semibold tracking-wide text-slate-400 uppercase">
             Flexible
             <template v-if="flexibleBitcoinDisplacementPercent !== undefined">
-              &middot; {{ numeral(flexibleBitcoinDisplacementPercent).format('0,0.[00]') }}% displaced
+              &middot;
+              <FormattedPercent :value="flexibleBitcoinDisplacementPercent" />
+              displaced
             </template>
           </div>
           <PopoverPortal>
@@ -72,10 +74,10 @@
             <div class="w-1/3 px-3">
               <header class="text-sm font-bold opacity-40">LIQUIDITY RECEIVED</header>
               <div data-testid="BitcoinLiquid.details.receivedLiquidity" class="py-1 text-2xl font-bold text-slate-600">
-                {{ argonSymbol
-                }}{{
-                  microgonToArgonNm(financialPosition?.receivedLiquidity ?? liquid.receivedLiquidity).format('0,0.00')
-                }}
+                <FormattedMoney
+                  :microgons="financialPosition?.receivedLiquidity ?? liquid.receivedLiquidity"
+                  :fixedCurrency="UnitOfMeasurement.ARGN"
+                />
               </div>
               <TooltipProvider v-if="liquid.pendingLiquidity" :delayDuration="100">
                 <TooltipRoot>
@@ -83,7 +85,8 @@
                     <button
                       class="inline-flex cursor-pointer items-center gap-x-1 text-sm text-slate-500 hover:text-slate-700"
                     >
-                      {{ argonSymbol }}{{ microgonToArgonNm(liquid.pendingLiquidity).format('0,0.00') }} still minting
+                      <FormattedMoney :microgons="liquid.pendingLiquidity" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                      still minting
                       <InformationCircleIcon class="size-3.5" />
                     </button>
                   </TooltipTrigger>
@@ -100,7 +103,10 @@
                       <div class="mt-3 flex items-baseline justify-between gap-6">
                         <span class="text-slate-500">Next daily payout</span>
                         <span class="font-medium whitespace-nowrap text-slate-600">
-                          {{ argonSymbol }}{{ microgonToArgonNm(liquid.expectedMintPerFrame).format('0,0.00') }}
+                          <FormattedMoney
+                            :microgons="liquid.expectedMintPerFrame"
+                            :fixedCurrency="UnitOfMeasurement.ARGN"
+                          />
                         </span>
                       </div>
                       <div v-if="liquid.estimatedMintFramesRemaining" class="mt-1 flex justify-between gap-6">
@@ -156,14 +162,7 @@
                             {{ dayjs(receipt.blockTime).format('MMM D, YYYY h:mm A') }}
                           </span>
                           <strong class="whitespace-nowrap text-slate-700">
-                            {{ currency.symbol
-                            }}{{
-                              microgonToMoneyNm(receipt.bitcoinEarningsByLiquid![liquid.liquidId]).formatIfElse(
-                                '< 0.01',
-                                '0,0.00[0000]',
-                                '0,0.00',
-                              )
-                            }}
+                            <FormattedMoney :microgons="receipt.bitcoinEarningsByLiquid![liquid.liquidId]" />
                           </strong>
                         </li>
                       </ol>
@@ -178,7 +177,7 @@
                 data-testid="BitcoinLiquid.details.disbursements"
                 class="py-1 text-2xl font-bold text-slate-600"
               >
-                {{ currency.symbol }}{{ microgonToMoneyNm(financialPosition.paidIncome).format('0,0.00') }}
+                <FormattedMoney :microgons="financialPosition.paidIncome" />
               </div>
               <div
                 v-else
@@ -243,21 +242,28 @@
                 <div class="min-w-0 grow">
                   <div class="flex items-baseline gap-x-2">
                     <strong class="text-slate-700">
-                      {{ argonSymbol }}{{ microgonToArgonNm(prospectiveLiquidity).format('0,0.00') }}
+                      <FormattedMoney :microgons="prospectiveLiquidity" :fixedCurrency="UnitOfMeasurement.ARGN" />
                     </strong>
                     <span class="text-sm text-slate-400">
-                      (BTC change {{ ratchetPercent > 0 ? '+' : '' }}{{ numeral(ratchetPercent).format('0,0.[00]') }}%)
+                      (BTC change {{ ratchetPercent > 0 ? '+' : '' }}
+                      <FormattedPercent :value="ratchetPercent" />
+                      )
                     </span>
                   </div>
                 </div>
                 <div v-if="ratchetPreview || ratchetTransaction.status !== 'idle'" class="text-right text-sm">
                   <div class="flex justify-end gap-x-2 font-semibold">
                     <span v-if="ratchetPocketed" class="text-slate-600">
-                      Would pocket {{ argonSymbol }}{{ microgonToArgonNm(ratchetPocketed).format('0,0.00') }}
+                      Would pocket
+                      <FormattedMoney :microgons="ratchetPocketed" :fixedCurrency="UnitOfMeasurement.ARGN" />
                     </span>
                     <span v-else-if="ratchetPreview?.amountToMint" class="text-slate-600">
                       Would unlock
-                      {{ argonSymbol }}{{ microgonToArgonNm(ratchetPreview.amountToMint).format('0,0.00') }}
+
+                      <FormattedMoney
+                        :microgons="ratchetPreview.amountToMint"
+                        :fixedCurrency="UnitOfMeasurement.ARGN"
+                      />
                     </span>
                     <span
                       v-if="ratchetPreview?.canRatchet && (ratchetPreview.amountToMint || ratchetPocketed)"
@@ -272,7 +278,8 @@
                       Calculating fees...
                     </span>
                     <span v-else-if="ratchetPreview?.canRatchet && ratchetQuote" class="font-normal text-slate-500">
-                      {{ argonSymbol }}{{ microgonToArgonNm(ratchetQuote.feeMicrogons).format('0,0.00') }} fees
+                      <FormattedMoney :microgons="ratchetQuote.feeMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                      fees
                     </span>
                     <span
                       v-else-if="ratchetPreview?.canRatchet && (ratchetPreview.amountToMint || ratchetPocketed)"
@@ -320,19 +327,27 @@
                         <p v-if="ratchetPercent > 0 && ratchetPreview.amountToMint" class="mt-2">
                           Unlock
                           <strong>
-                            {{ argonSymbol }}{{ microgonToArgonNm(ratchetPreview.amountToMint).format('0,0.00') }}
+                            <FormattedMoney
+                              :microgons="ratchetPreview.amountToMint"
+                              :fixedCurrency="UnitOfMeasurement.ARGN"
+                            />
                           </strong>
                           additional liquidity at the new Bitcoin price.
                         </p>
                         <p v-else-if="ratchetPocketed" class="mt-2">
                           Keep
-                          <strong>{{ argonSymbol }}{{ microgonToArgonNm(ratchetPocketed).format('0,0.00') }}</strong>
+                          <strong>
+                            <FormattedMoney :microgons="ratchetPocketed" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                          </strong>
                           and reset this Liquid to the lower Bitcoin floor.
                         </p>
                         <p v-if="ratchetPreview.amountToBurn" class="mt-3 text-slate-500">
                           A downward ratchet requires
                           <strong class="font-semibold text-slate-700">
-                            {{ argonSymbol }}{{ microgonToArgonNm(ratchetPreview.amountToBurn).format('0,0.00') }}
+                            <FormattedMoney
+                              :microgons="ratchetPreview.amountToBurn"
+                              :fixedCurrency="UnitOfMeasurement.ARGN"
+                            />
                           </strong>
                           in your wallet to be burned and re-minted at the lower Liquid amount.
                         </p>
@@ -340,7 +355,10 @@
                           <template v-if="ratchetQuote">
                             This ratchet costs
                             <strong class="font-semibold text-slate-700">
-                              {{ argonSymbol }}{{ microgonToArgonNm(ratchetQuote.feeMicrogons).format('0,0.00') }}
+                              <FormattedMoney
+                                :microgons="ratchetQuote.feeMicrogons"
+                                :fixedCurrency="UnitOfMeasurement.ARGN"
+                              />
                             </strong>
                             in fees.
                           </template>
@@ -358,11 +376,17 @@
                         </button>
                         <p v-if="ratchetWalletIsInsufficient" class="mt-3 text-red-700">
                           Your Internal App Wallet needs
-                          {{ argonSymbol
-                          }}{{ microgonToArgonNm(ratchetQuote!.requiredWalletBalanceMicrogons).format('0,0.00') }}
+
+                          <FormattedMoney
+                            :microgons="ratchetQuote!.requiredWalletBalanceMicrogons"
+                            :fixedCurrency="UnitOfMeasurement.ARGN"
+                          />
                           to continue. It currently has
-                          {{ argonSymbol
-                          }}{{ microgonToArgonNm(ratchetQuote!.availableWalletBalanceMicrogons).format('0,0.00') }}
+
+                          <FormattedMoney
+                            :microgons="ratchetQuote!.availableWalletBalanceMicrogons"
+                            :fixedCurrency="UnitOfMeasurement.ARGN"
+                          />
                           available.
                         </p>
                         <p v-if="ratchetPreview.skippedFissionIds.length" class="mt-3 text-slate-500">
@@ -522,8 +546,9 @@
                           >
                             <template v-if="closeTransaction.status === 'pending'">Closing Liquid...</template>
                             <template v-else>
-                              Repay {{ argonSymbol }}{{ microgonToArgonNm(repaymentAmount).format('0,0.00') }} &amp;
-                              Close Liquid
+                              Repay
+                              <FormattedMoney :microgons="repaymentAmount" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                              &amp; Close Liquid
                               <InformationCircleIcon v-if="actionUnavailableReason" class="size-4" />
                             </template>
                           </button>
@@ -580,33 +605,43 @@
                   <template v-else>
                     <h2 class="font-bold text-slate-700">Close this Liquid</h2>
                     <p class="mt-2">
-                      Repay {{ argonSymbol }}{{ microgonToArgonNm(repaymentAmount).format('0,0.00') }} to re-fuse this
-                      Liquid and unlock {{ satToBtcNm(liquid.satoshis).format('0,0.[00000000]') }} BTC in your Bitcoin
-                      wallet.
+                      Repay
+                      <FormattedMoney :microgons="repaymentAmount" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                      to re-fuse this Liquid and unlock {{ satToBtcNm(liquid.satoshis).format('0,0.[00000000]') }} BTC
+                      in your Bitcoin wallet.
                     </p>
                     <dl class="mt-3 grid grid-cols-[1fr_auto] gap-x-5 gap-y-1.5">
                       <dt>Repayment amount</dt>
                       <dd v-if="closeQuote" class="text-right font-mono tabular-nums">
-                        {{ argonSymbol
-                        }}{{
-                          microgonToArgonNm(closeQuote.requiredWalletBalanceMicrogons - closeQuote.feeMicrogons).format(
-                            '0,0.000000',
-                          )
-                        }}
+                        <FormattedMoney
+                          :microgons="closeQuote.requiredWalletBalanceMicrogons - closeQuote.feeMicrogons"
+                          :fixedCurrency="UnitOfMeasurement.ARGN"
+                          :decimals="6"
+                          :trimDecimals="false"
+                        />
                       </dd>
                       <dd v-else-if="closeQuoteState.status === 'loading'" class="text-right">Calculating...</dd>
                       <dd v-else class="text-right">Unavailable</dd>
                       <dt>Estimated fees</dt>
                       <dd v-if="closeQuote" class="text-right font-mono tabular-nums">
-                        {{ argonSymbol }}{{ microgonToArgonNm(closeQuote.feeMicrogons).format('0,0.000000') }}
+                        <FormattedMoney
+                          :microgons="closeQuote.feeMicrogons"
+                          :fixedCurrency="UnitOfMeasurement.ARGN"
+                          :decimals="6"
+                          :trimDecimals="false"
+                        />
                       </dd>
                       <dd v-else-if="closeQuoteState.status === 'loading'" class="text-right">Calculating...</dd>
                       <dd v-else class="text-right">Unavailable</dd>
                       <template v-if="closeQuote">
                         <dt class="mt-1 border-t border-slate-200 pt-2 font-semibold">Amount removed from wallet</dt>
                         <dd class="mt-1 border-t border-slate-200 pt-2 text-right font-mono font-semibold tabular-nums">
-                          {{ argonSymbol
-                          }}{{ microgonToArgonNm(closeQuote.requiredWalletBalanceMicrogons).format('0,0.000000') }}
+                          <FormattedMoney
+                            :microgons="closeQuote.requiredWalletBalanceMicrogons"
+                            :fixedCurrency="UnitOfMeasurement.ARGN"
+                            :decimals="6"
+                            :trimDecimals="false"
+                          />
                         </dd>
                       </template>
                     </dl>
@@ -622,10 +657,17 @@
                     </button>
                     <p v-if="closeWalletIsInsufficient" class="mt-3 text-red-700">
                       Your Internal App Wallet needs
-                      {{ argonSymbol
-                      }}{{ microgonToArgonNm(closeQuote!.requiredWalletBalanceMicrogons).format('0,0.00') }} to
-                      continue. It currently has {{ argonSymbol
-                      }}{{ microgonToArgonNm(closeQuote!.availableWalletBalanceMicrogons).format('0,0.00') }} available.
+
+                      <FormattedMoney
+                        :microgons="closeQuote!.requiredWalletBalanceMicrogons"
+                        :fixedCurrency="UnitOfMeasurement.ARGN"
+                      />
+                      to continue. It currently has
+                      <FormattedMoney
+                        :microgons="closeQuote!.availableWalletBalanceMicrogons"
+                        :fixedCurrency="UnitOfMeasurement.ARGN"
+                      />
+                      available.
                     </p>
                     <button
                       :disabled="!canSubmitClose"
@@ -647,6 +689,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import FormattedPercent from '../components/FormattedPercent.vue';
 import { bigIntMax, SATOSHIS_PER_BITCOIN, UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { ChevronDownIcon, InformationCircleIcon } from '@heroicons/vue/24/outline';
 import dayjs from 'dayjs';
@@ -675,7 +719,7 @@ import type { BitcoinLiquid } from '../lib/BitcoinLiquid.ts';
 import { getTransactionFailureMessage, type TransactionInfo } from '../lib/TransactionInfo.ts';
 import type { IBitcoinLiquidRatchetPreview } from '../lib/txs/BitcoinLiquid.ratchet.ts';
 import { createNumeralHelpers } from '../lib/numeral.ts';
-import numeral from '../lib/numeral.ts';
+
 import { getCurrency } from '../stores/currency.ts';
 import { useFinancials } from '../stores/financials.ts';
 import { useMarketStabilizers } from '../stores/marketStabilizers.ts';
@@ -731,8 +775,7 @@ const { bitcoinLiquidClose, bitcoinLiquidRatchet } = getBitcoinTransactionOperat
 const vaults = getVaults();
 const myVault = getMyVault();
 const walletKeys = getWalletKeys();
-const { microgonToMoneyNm, microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
-const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
+const { satToBtcNm } = createNumeralHelpers(currency);
 
 const liquid = Vue.toRef(props, 'liquid');
 const isClosed = Vue.computed(() => liquid.value.isClosed);

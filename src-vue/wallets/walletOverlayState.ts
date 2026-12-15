@@ -1,4 +1,4 @@
-import type { MoveToken } from '@argonprotocol/apps-core';
+import type { AccountWithdrawalNotice, MoveToken } from '@argonprotocol/apps-core';
 import type { WalletForArgon } from '../lib/WalletForArgon.ts';
 import type { WalletForBitcoin } from '../lib/WalletForBitcoin.ts';
 import type { WalletForEthereum } from '../lib/WalletForEthereum.ts';
@@ -24,11 +24,13 @@ export type IWalletView =
   | { type: 'main'; bitcoinRenewalLockUuid: string }
   | { type: 'bitcoinRenewal'; lockUuid: string }
   | { type: 'send'; moveToken?: MoveToken }
+  | { type: 'withdrawals'; asset: AccountWithdrawalNotice['asset']; returnTo?: 'send' }
   | { type: 'unattachedBitcoin'; recordId: number };
 export type IWalletOverlayCenterView =
   | { type: 'main'; bitcoinRenewalLockUuid?: string }
   | { type: 'bitcoinRenewal'; lockUuid: string }
   | { type: 'send'; moveToken?: MoveToken }
+  | { type: 'withdrawals'; asset: AccountWithdrawalNotice['asset']; returnTo?: 'send' }
   | { type: 'receive' }
   | { type: 'privateKey' }
   | { type: 'unattachedBitcoinList' }

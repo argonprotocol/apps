@@ -17,7 +17,16 @@
         data-testid="MiningCapitalForm.argonShortfall"
         class="flex grow items-center"
       >
-        <span>Your wallet needs {{ microgonToArgonNm(walletShortfalls.microgons).format('0,0.[00]') }} more ARGN.</span>
+        <span>
+          Your wallet needs
+          <FormattedMoney
+            :decimals="6"
+            trimDecimals
+            :microgons="walletShortfalls.microgons"
+            :fixedCurrency="UnitOfMeasurement.ARGN"
+          />
+          more ARGN.
+        </span>
         <button
           type="button"
           :disabled="isSaving"
@@ -33,7 +42,14 @@
         class="flex grow items-center"
       >
         <span>
-          Your wallet needs {{ micronotToArgonotNm(walletShortfalls.micronots).format('0,0.[000000]') }} more ARGNOT.
+          Your wallet needs
+          <FormattedMoney
+            :micronots="walletShortfalls.micronots"
+            :fixedCurrency="UnitOfMeasurement.ARGNOT"
+            :decimals="6"
+            :trimDecimals="true"
+          />
+          more ARGNOT.
         </span>
         <button
           type="button"
@@ -142,11 +158,15 @@
           <span class="opacity-50">0</span>
         </span>
         <span v-if="lockedMicrogons > 0n" class="self-end opacity-50">
-          {{ microgonToArgonNm(lockedMicrogons).format('0,0') }} locked
+          <FormattedMoney :microgons="lockedMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+          locked
         </span>
         <span class="flex flex-col items-end">
           <span aria-hidden="true" class="h-1.5 border-l border-slate-400" />
-          <span class="opacity-50">{{ microgonToArgonNm(maximumMicrogons).format('0,0') }} max</span>
+          <span class="opacity-50">
+            <FormattedMoney :microgons="maximumMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+            max
+          </span>
         </span>
       </div>
     </section>
@@ -187,7 +207,8 @@
         v-model="argonotTarget"
         :min="minimumAllocatedMicronots"
         :max="maximumMicronots"
-        :maxDecimals="6"
+        :maxDecimals="2"
+        roundUp
         suffix=" ARGNOT"
         :hideArrows="true"
         class="w-full"
@@ -224,11 +245,15 @@
           <span class="opacity-50">0</span>
         </span>
         <span v-if="lockedMicronots > 0n" class="self-end opacity-50">
-          {{ micronotToArgonotNm(lockedMicronots).format('0,0') }} locked
+          <FormattedMoney :micronots="lockedMicronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+          locked
         </span>
         <span class="flex flex-col items-end">
           <span aria-hidden="true" class="h-1.5 border-l border-slate-400" />
-          <span class="opacity-50">{{ micronotToArgonotNm(maximumMicronots).format('0,0') }} max</span>
+          <span class="opacity-50">
+            <FormattedMoney :micronots="maximumMicronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+            max
+          </span>
         </span>
       </div>
     </section>
@@ -258,6 +283,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import BigNumber from 'bignumber.js';
 import {
@@ -271,10 +298,9 @@ import {
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui';
 import AlertIcon from '../../assets/alert.svg?component';
 import InputToken from '../../components/InputToken.vue';
-import { createNumeralHelpers } from '../../lib/numeral.ts';
 import { getConfig } from '../../stores/config.ts';
 import { getBot } from '../../stores/startup.ts';
-import { getCurrency } from '../../stores/currency.ts';
+
 import { getBiddingCalculator, getBiddingCalculatorData, getMiningFrames } from '../../stores/mainchain.ts';
 import { existentialDepositMicronots } from '../../lib/WalletForArgon.ts';
 import { MiningSetupStatus } from '../../interfaces/IConfig.ts';
@@ -296,13 +322,12 @@ const emit = defineEmits<{
   (event: 'save', value: { microgons: bigint; micronots: bigint }): void;
 }>();
 
-const currency = getCurrency();
 const config = getConfig();
 const bot = getBot();
 const miningFrames = getMiningFrames();
 const biddingCalculator = getBiddingCalculator();
 const biddingCalculatorData = getBiddingCalculatorData();
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+
 const botMicrogons = Vue.computed(() => props.allocation.microgons);
 const botMicronots = Vue.computed(() => props.allocation.micronots);
 const walletMicronots = Vue.computed(() =>

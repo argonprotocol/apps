@@ -285,6 +285,8 @@ export class ArgonBondsRecovery {
     let participation: ArgonApi;
     let beforePayout: ArgonApi;
     if (isIndexed) {
+      if (!this.miningFrames.framesById[frameId]) await this.miningFrames.waitForFrameId(frameId);
+
       const frame = this.miningFrames.framesById[frameId];
       if (frame?.firstBlockNumber == null) throw new Error('Indexed earning frame start is unavailable.');
       // Genesis is the opening state of its frame; it has no preceding block.

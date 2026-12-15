@@ -36,6 +36,7 @@ import VaultIcon from '../../assets/vault.svg?component';
 import { abbreviateAddress, generateProgressLabel } from '../../lib/Utils.ts';
 import { getWalletKeys } from '../../stores/wallets.ts';
 import { VaultingSetupStatus } from '../../interfaces/IConfig.ts';
+import type { TransactionInfo } from '../../lib/TransactionInfo.ts';
 
 const config = getConfig();
 const walletKeys = getWalletKeys();
@@ -60,20 +61,22 @@ let unsubscribeCreation: (() => void) | null = null;
 async function createVault() {
   await myVault.load();
 
-  if (myVault.createdVault) {
-    progressPct.value = 100;
-    void finalizeVault();
-    return;
-  }
-
-  const masterXpubPath = DEFAULT_MASTER_XPUB_PATH;
-
   try {
-    const txInfo = await myVault.createNew({
-      vaultSetup: config.vaultSetup,
-      masterXpubPath,
-      config: config as Config,
-    });
+    let txInfo: TransactionInfo | undefined;
+    if (myVault.createdVault) {
+      txInfo = await myVault.ensureVaultDelegateReady();
+    } else {
+      txInfo = await myVault.createNew({
+        vaultSetup: config.vaultSetup,
+        masterXpubPath: DEFAULT_MASTER_XPUB_PATH,
+        config: config as Config,
+      });
+    }
+    if (!txInfo) {
+      progressPct.value = 100;
+      finalizeVault();
+      return;
+    }
 
     unsubscribeCreation = txInfo.subscribeToProgress(
       (
@@ -90,13 +93,13 @@ async function createVault() {
         }
       },
     );
-    void txInfo.waitForPostProcessing.then(finalizeVault).catch(error => {
+    void txInfo.waitForCompletion.then(finalizeVault).catch(error => {
       console.error('Error finalizing vault setup:', error);
-      errorMessage.value = error instanceof Error ? error.message : 'Unknown error occurred while creating vault.';
+      errorMessage.value = error instanceof Error ? error.message : String(error);
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error('Error creating vault:', error);
-    errorMessage.value = error.message || 'Unknown error occurred while creating vault.';
+    errorMessage.value = error instanceof Error ? error.message : String(error);
   }
 }
 

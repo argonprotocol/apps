@@ -72,9 +72,15 @@
         <WalletTransferForm
           :fromWallet="wallets.argonWallets.defaultArgonWallet"
           :toWallets="toWallets"
+          :commitmentSnapshot="props.commitmentSnapshot"
+          :isCommitmentLoading="props.isCommitmentLoading"
+          :commitmentError="props.commitmentError"
+          :microgonsToMint="financials.bitcoinLiquidPendingMintMicrogons"
           testIdPrefix="WalletViewSend"
           ref="transferForm"
           @selectDestinationWallet="selectDestinationWallet"
+          @requestWithdrawal="emit('goto', { type: 'withdrawals', asset: $event, returnTo: 'send' })"
+          @refreshCommitment="emit('refreshCommitment')"
         />
       </fieldset>
       <div v-if="transferForm?.hasTokens" class="mt-8 mb-2 flex flex-row gap-x-2">
@@ -105,7 +111,7 @@
 <script setup lang="ts">
 import * as Vue from 'vue';
 import { MoveToken } from '@argonprotocol/apps-core';
-import type { IWalletGuidanceContext } from '../../emitters/basicEmitter.ts';
+import type { AccountCommitmentReady } from '@argonprotocol/apps-core';
 import type { IEthereumOutboundActiveTransfer } from '../../lib/EthereumOutboundTransferTracker.ts';
 import type { ITransactionMoveMetadata } from '../../lib/txs/Balance.transfer.ts';
 import type { TransactionInfo } from '../../lib/TransactionInfo.ts';
@@ -114,6 +120,7 @@ import type { WalletForEthereum } from '../../lib/WalletForEthereum.ts';
 import { createNumeralHelpers } from '../../lib/numeral.ts';
 import numeral from '../../lib/numeral.ts';
 import { getCurrency } from '../../stores/currency.ts';
+import { useFinancials } from '../../stores/financials.ts';
 import { getEthereumOutboundTransferTracker } from '../../stores/moveToEthereum.ts';
 import { getBitcoinLocks, getBitcoinTransactionOperations } from '../../stores/bitcoin.ts';
 import { getTransactionTracker } from '../../stores/transactions.ts';
@@ -131,17 +138,20 @@ const props = defineProps<{
   showBack: boolean;
   activeConnector?: IWalletConnector;
   moveToken?: MoveToken;
-  showGuidance?: boolean;
-  guidanceContext?: IWalletGuidanceContext;
+  commitmentSnapshot?: AccountCommitmentReady;
+  isCommitmentLoading?: boolean;
+  commitmentError?: string;
 }>();
 
 const emit = defineEmits<{
   (event: 'dragStart', mouseEvent: MouseEvent): void;
   (event: 'goto', view: IWalletView): void;
   (event: 'close'): void;
+  (event: 'refreshCommitment'): void;
 }>();
 
 const currency = getCurrency();
+const financials = useFinancials();
 const wallets = useWallets();
 const outboundTracker = getEthereumOutboundTransferTracker();
 const moveCapital = getMoveCapital();
@@ -332,6 +342,7 @@ async function initiateArgonTransfer(form: InstanceType<typeof WalletTransferFor
       amount,
       availableMicrogons: wallets.defaultArgonWallet.availableMicrogons,
       availableMicronots: wallets.defaultArgonWallet.availableMicronots,
+      withdrawableAmount: form.withdrawableAmount,
     });
     trackArgonTransfer(txInfo);
   } catch (error) {

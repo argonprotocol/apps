@@ -9,8 +9,11 @@ def run(plan, args):
         "storage": {},
         "nonce": 1,
     }
-    if args["network_params"]["preset"] == "minimal":
-        for participant in args["participants"]:
+    for participant in args["participants"]:
+        if participant.get("cl_type") == "lighthouse":
+            # Includes the light-client update range-query fix needed for committee catch-up.
+            participant.setdefault("cl_image", "sigp/lighthouse:v8.3.3")
+        if args["network_params"]["preset"] == "minimal":
             for field in ["cl_extra_env_vars", "vc_extra_env_vars"]:
                 environment = participant.setdefault(field, {})
                 environment.setdefault("TOKIO_WORKER_THREADS", "2")

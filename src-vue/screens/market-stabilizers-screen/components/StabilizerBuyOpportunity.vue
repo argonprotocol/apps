@@ -44,7 +44,7 @@
           <template v-else>USDC balance unavailable</template>
         </span>
         <span v-if="availableUsdc !== undefined && availableUsdc > 0n" class="col-start-3 text-right">
-          <Returns v-if="opportunityApy !== undefined" :returns="{ apy: opportunityApy }" metric="APY" :hideDecimalsAt="10" />
+          <Returns v-if="opportunityApy !== undefined" :returns="{ apy: opportunityApy }" metric="APY"  />
           <template v-else>Choose an amount to estimate returns.</template>
         </span>
       </div>

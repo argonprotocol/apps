@@ -7,7 +7,7 @@ import {
   type IBitcoinFissionRatchet,
   type IBitcoinFissionRepayment,
 } from '@argonprotocol/apps-core';
-import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
+import { compareCollectionLocations, type IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
 import { readHistoricalIndexedEarnings } from './TreasuryPositions.ts';
 
 type BitcoinEarningInterval = { indexDelta: bigint; quantities: ReadonlyMap<number, bigint> };
@@ -32,20 +32,21 @@ export async function readBitcoinEarningsBreakdown(request: {
 
   const priorCollections: IAccountCollectionRecord[] = [];
   let collectedThroughBlock = 0n;
+  let withheldThroughBlock = 0n;
   for (const collection of collections) {
     if (collection.account !== receipt.account) continue;
     if (collection.blockNumber > receipt.blockNumber) continue;
     collectedThroughBlock += collection.amounts.bitcoinEarnings;
+    withheldThroughBlock += collection.withheld?.bitcoinEarnings ?? 0n;
 
-    if (collection.blockNumber === receipt.blockNumber) {
-      if (collection.extrinsicIndex > receipt.extrinsicIndex) continue;
-      if (collection.extrinsicIndex === receipt.extrinsicIndex && collection.collectionIndex >= receipt.collectionIndex)
-        continue;
-    }
-    if (collection.amounts.bitcoinEarnings > 0n && !collection.bitcoinEarningsByLiquid) return;
+    if (compareCollectionLocations(collection, receipt) >= 0) continue;
+
+    const gross = collection.amounts.bitcoinEarnings + (collection.withheld?.bitcoinEarnings ?? 0n);
+    if (gross > 0n && !collection.bitcoinEarningsByLiquid) return;
     priorCollections.push(collection);
   }
   if (collectedThroughBlock !== native.collected.bitcoinEarnings) return;
+  if (withheldThroughBlock !== (native.withheld?.bitcoinEarnings ?? 0n)) return;
 
   const intervals = await readBitcoinEarningIntervals({ ...request, indexes: native.indexes });
   if (!intervals) return;
@@ -61,22 +62,38 @@ export async function readBitcoinEarningsBreakdown(request: {
     native.earningPositions.bitcoinLiquidity.checkpoint.microgonRemainder;
   if (reconstructedEarnings !== nativeEarnings) return;
 
-  const previouslyCollected = priorCollections.reduce(
-    (sum, collection) => sum + collection.amounts.bitcoinEarnings,
-    0n,
-  );
-  const weights = bitcoinEarningWeights(intervals, previouslyCollected + receipt.amounts.bitcoinEarnings);
-  for (const collection of priorCollections) {
-    for (const [id, amount] of Object.entries(collection.bitcoinEarningsByLiquid ?? {})) {
-      const liquid = Number(id);
-      weights.set(liquid, (weights.get(liquid) ?? 0n) - amount * FIXED_U128_ONE);
+  let consumed = 0n;
+  const consumedByLiquid = new Map<number, bigint>();
+  for (const collection of priorCollections.sort(compareCollectionLocations)) {
+    const withheld = collection.withheld?.bitcoinEarnings ?? 0n;
+    const gross = collection.amounts.bitcoinEarnings + withheld;
+    consumed += gross;
+    let allocation = new Map(
+      Object.entries(collection.bitcoinEarningsByLiquid ?? {}).map(([id, amount]) => [Number(id), amount]),
+    );
+    if (withheld > 0n) {
+      const grossWeights = bitcoinEarningWeights(intervals, consumed);
+      for (const [id, amount] of consumedByLiquid) {
+        const weight = (grossWeights.get(id) ?? 0n) - amount * FIXED_U128_ONE;
+        grossWeights.set(id, weight > 0n ? weight : 0n);
+      }
+      allocation = TreasuryBonds.allocateIndexedEarnings(gross, grossWeights);
     }
+    for (const [id, amount] of allocation) consumedByLiquid.set(id, (consumedByLiquid.get(id) ?? 0n) + amount);
+  }
+
+  const gross = receipt.amounts.bitcoinEarnings + (receipt.withheld?.bitcoinEarnings ?? 0n);
+  const weights = bitcoinEarningWeights(intervals, consumed + gross);
+  for (const [id, amount] of consumedByLiquid) {
+    weights.set(id, (weights.get(id) ?? 0n) - amount * FIXED_U128_ONE);
   }
   for (const [id, weight] of weights) weights.set(id, weight > 0n ? weight : 0n);
   if (![...weights.values()].some(weight => weight > 0n)) return;
 
-  const allocation = TreasuryBonds.allocateIndexedEarnings(receipt.amounts.bitcoinEarnings, weights);
-  return Object.fromEntries([...allocation].filter(([, amount]) => amount > 0n));
+  const grossAllocation = TreasuryBonds.allocateIndexedEarnings(gross, weights);
+  const allocation = TreasuryBonds.allocateIndexedEarnings(receipt.amounts.bitcoinEarnings, grossAllocation);
+  // A zero cash entry still identifies the Liquid whose earnings were withheld.
+  return Object.fromEntries([...allocation].filter(([id]) => (grossAllocation.get(id) ?? 0n) > 0n));
 }
 
 async function readBitcoinEarningIntervals({

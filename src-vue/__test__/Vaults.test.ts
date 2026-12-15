@@ -343,6 +343,7 @@ describe('Vaults stats storage', () => {
       const events = createTypedEventEmitter<{ finalized: (headers: IBlockHeaderInfo[]) => void }>();
       const frames = {
         load: async () => undefined,
+        getForBlock: async () => frames.currentFrameId,
         currentFrameId: 21,
         frameIds: [21],
         framesById: { 21: { firstBlockHash: '0x21' } },
@@ -733,6 +734,7 @@ describe('Vaults cache upgrades', () => {
     const readFrames: number[] = [];
     const frames = {
       load: async () => undefined,
+      getForBlock: async () => frames.currentFrameId,
       currentFrameId: 40,
       frameIds: Array.from({ length: 40 }, (_, i) => i + 1),
       framesById: Object.fromEntries(

@@ -9,8 +9,7 @@
 
     <div class="mx-1 px-4 py-6 text-center">
       <div class="text-argon-700/70 flex flex-row justify-center text-6xl font-bold">
-        <span>{{ currency.symbol }}</span>
-        <FormattedMoney :isLoaded="walletValueIsLoaded" :value="walletTotalValue" />
+        <FormattedMoney dimDecimals :isLoaded="walletValueIsLoaded" :microgons="walletTotalValue" />
       </div>
     </div>
 
@@ -35,26 +34,205 @@
       </div>
       <div class="relative px-4">
         <ArgonTokens
-          :microgonsToMint="financials.bitcoinLiquidPendingMintMicrogons"
-          :microgons="defaultArgonWallet.availableMicrogons"
-          :micronots="defaultArgonWallet.availableMicronots"
+          :microgons="argonTotalMicrogons"
+          :micronots="argonotTotalMicronots"
           :satoshis="financials.bitcoinWalletTotalSatoshis"
           :showBitcoin="true"
         >
+          <template #argonAction>
+            <button
+              v-if="argonHasDetails"
+              type="button"
+              class="relative z-10 ml-1 flex cursor-pointer items-center text-slate-500 hover:text-slate-700"
+              :aria-expanded="argonDetailsAreExpanded"
+              :aria-label="argonDetailsAreExpanded ? 'Hide ARGN details' : 'Show ARGN details'"
+              @click="argonDetailsAreExpanded = !argonDetailsAreExpanded"
+            >
+              (
+              <MinusIcon v-if="argonDetailsAreExpanded" class="size-3" />
+              <PlusIcon v-else class="size-3" />
+              )
+            </button>
+          </template>
+          <template #argonDetails>
+            <li
+              v-if="argonDetailsAreExpanded"
+              class="mb-2 ml-4 overflow-hidden rounded-bl-lg border-b border-l border-slate-300/70 pt-2 pr-2 pb-3 pl-3 text-sm text-slate-700"
+            >
+              <table class="w-full border-collapse">
+                <tbody>
+                  <tr class="border-t border-slate-200 first:border-t-0">
+                    <td class="w-px py-1.5 pr-3 pl-2 text-right font-mono whitespace-nowrap">
+                      {{ microgonToArgonNm(argonInAppMicrogons).format('0,0.[00]') }} ARGN
+                    </td>
+                    <td>Usable in app</td>
+                    <td class="w-px pr-2"></td>
+                  </tr>
+                  <tr
+                    v-if="!argonWithdrawalDetailsKnown && financials.walletWithdrawalBalances.microgons > 0n"
+                    role="button"
+                    tabindex="0"
+                    aria-label="Manage ARGN withdrawals"
+                    class="hover:bg-argon-100/30 focus-visible:outline-argon-600 cursor-pointer border-t border-slate-200 focus-visible:outline-2"
+                    @click="emit('goto', { type: 'withdrawals', asset: 'Argon' })"
+                    @keydown.enter="emit('goto', { type: 'withdrawals', asset: 'Argon' })"
+                    @keydown.space.prevent="emit('goto', { type: 'withdrawals', asset: 'Argon' })"
+                  >
+                    <td class="w-px py-1.5 pr-3 pl-2 text-right font-mono whitespace-nowrap">
+                      {{ microgonToArgonNm(financials.walletWithdrawalBalances.microgons).format('0,0.[00]') }} ARGN
+                    </td>
+                    <td>Held for withdrawal</td>
+                    <td class="w-px pr-2"><ChevronRightIcon class="size-3.5 text-slate-400" /></td>
+                  </tr>
+                  <tr
+                    v-if="argonWithdrawalDetailsKnown && props.commitmentSnapshot?.held.Argon.eligible"
+                    role="button"
+                    tabindex="0"
+                    aria-label="Manage ARGN withdrawals"
+                    class="hover:bg-argon-100/30 focus-visible:outline-argon-600 cursor-pointer border-t border-slate-200 focus-visible:outline-2"
+                    @click="emit('goto', { type: 'withdrawals', asset: 'Argon' })"
+                    @keydown.enter="emit('goto', { type: 'withdrawals', asset: 'Argon' })"
+                    @keydown.space.prevent="emit('goto', { type: 'withdrawals', asset: 'Argon' })"
+                  >
+                    <td class="w-px py-1.5 pr-3 pl-2 text-right font-mono whitespace-nowrap">
+                      {{ microgonToArgonNm(props.commitmentSnapshot.held.Argon.eligible).format('0,0.[00]') }} ARGN
+                    </td>
+                    <td>Withdrawable</td>
+                    <td class="w-px pr-2"><ChevronRightIcon class="size-3.5 text-slate-400" /></td>
+                  </tr>
+                  <tr
+                    v-if="argonWithdrawalDetailsKnown && waitingArgons > 0n"
+                    role="button"
+                    tabindex="0"
+                    aria-label="Manage ARGN withdrawals"
+                    class="hover:bg-argon-100/30 focus-visible:outline-argon-600 cursor-pointer border-t border-slate-200 focus-visible:outline-2"
+                    @click="emit('goto', { type: 'withdrawals', asset: 'Argon' })"
+                    @keydown.enter="emit('goto', { type: 'withdrawals', asset: 'Argon' })"
+                    @keydown.space.prevent="emit('goto', { type: 'withdrawals', asset: 'Argon' })"
+                  >
+                    <td class="w-px py-1.5 pr-3 pl-2 text-right font-mono whitespace-nowrap">
+                      {{ microgonToArgonNm(waitingArgons).format('0,0.[00]') }} ARGN
+                    </td>
+                    <td>Withdrawable in {{ waitingArgonDays }} days</td>
+                    <td class="w-px pr-2"><ChevronRightIcon class="size-3.5 text-slate-400" /></td>
+                  </tr>
+                  <tr v-if="financials.bitcoinLiquidPendingMintMicrogons > 0n" class="border-t border-slate-200">
+                    <td class="w-px py-1.5 pr-3 pl-2 text-right font-mono whitespace-nowrap">
+                      {{ microgonToArgonNm(financials.bitcoinLiquidPendingMintMicrogons).format('0,0.[00]') }} ARGN
+                    </td>
+                    <td>Waiting to mint</td>
+                    <td class="w-px pr-2"></td>
+                  </tr>
+                </tbody>
+              </table>
+            </li>
+          </template>
+          <template #argonotAction>
+            <button
+              v-if="argonotHasDetails"
+              type="button"
+              class="relative z-10 ml-1 flex cursor-pointer items-center text-slate-500 hover:text-slate-700"
+              :aria-expanded="argonotDetailsAreExpanded"
+              :aria-label="argonotDetailsAreExpanded ? 'Hide ARGNOT details' : 'Show ARGNOT details'"
+              @click="argonotDetailsAreExpanded = !argonotDetailsAreExpanded"
+            >
+              (
+              <MinusIcon v-if="argonotDetailsAreExpanded" class="size-3" />
+              <PlusIcon v-else class="size-3" />
+              )
+            </button>
+          </template>
+          <template #argonotDetails>
+            <li
+              v-if="argonotDetailsAreExpanded"
+              class="mb-2 ml-4 overflow-hidden rounded-bl-lg border-b border-l border-slate-300/70 pt-2 pr-2 pb-3 pl-3 text-sm text-slate-700"
+            >
+              <table class="w-full border-collapse">
+                <tbody>
+                  <tr class="border-t border-slate-200 first:border-t-0">
+                    <td class="w-px py-1.5 pr-3 pl-2 text-right font-mono whitespace-nowrap">
+                      {{ micronotToArgonotNm(argonotInAppMicronots).format('0,0.[00]') }} ARGNOT
+                    </td>
+                    <td>Usable in app</td>
+                    <td class="w-px pr-2"></td>
+                  </tr>
+                  <tr
+                    v-if="!argonotWithdrawalDetailsKnown && financials.walletWithdrawalBalances.micronots > 0n"
+                    role="button"
+                    tabindex="0"
+                    aria-label="Manage ARGNOT withdrawals"
+                    class="hover:bg-argon-100/30 focus-visible:outline-argon-600 cursor-pointer border-t border-slate-200 focus-visible:outline-2"
+                    @click="emit('goto', { type: 'withdrawals', asset: 'Argonot' })"
+                    @keydown.enter="emit('goto', { type: 'withdrawals', asset: 'Argonot' })"
+                    @keydown.space.prevent="emit('goto', { type: 'withdrawals', asset: 'Argonot' })"
+                  >
+                    <td class="w-px py-1.5 pr-3 pl-2 text-right font-mono whitespace-nowrap">
+                      {{ micronotToArgonotNm(financials.walletWithdrawalBalances.micronots).format('0,0.[00]') }} ARGNOT
+                    </td>
+                    <td>Held for withdrawal</td>
+                    <td class="w-px pr-2"><ChevronRightIcon class="size-3.5 text-slate-400" /></td>
+                  </tr>
+                  <tr
+                    v-if="argonotWithdrawalDetailsKnown && props.commitmentSnapshot?.held.Argonot.eligible"
+                    role="button"
+                    tabindex="0"
+                    aria-label="Manage ARGNOT withdrawals"
+                    class="hover:bg-argon-100/30 focus-visible:outline-argon-600 cursor-pointer border-t border-slate-200 focus-visible:outline-2"
+                    @click="emit('goto', { type: 'withdrawals', asset: 'Argonot' })"
+                    @keydown.enter="emit('goto', { type: 'withdrawals', asset: 'Argonot' })"
+                    @keydown.space.prevent="emit('goto', { type: 'withdrawals', asset: 'Argonot' })"
+                  >
+                    <td class="w-px py-1.5 pr-3 pl-2 text-right font-mono whitespace-nowrap">
+                      {{ micronotToArgonotNm(props.commitmentSnapshot.held.Argonot.eligible).format('0,0.[00]') }}
+                      ARGNOT
+                    </td>
+                    <td>Withdrawable</td>
+                    <td class="w-px pr-2"><ChevronRightIcon class="size-3.5 text-slate-400" /></td>
+                  </tr>
+                  <tr
+                    v-if="argonotWithdrawalDetailsKnown && waitingArgonots > 0n"
+                    role="button"
+                    tabindex="0"
+                    aria-label="Manage ARGNOT withdrawals"
+                    class="hover:bg-argon-100/30 focus-visible:outline-argon-600 cursor-pointer border-t border-slate-200 focus-visible:outline-2"
+                    @click="emit('goto', { type: 'withdrawals', asset: 'Argonot' })"
+                    @keydown.enter="emit('goto', { type: 'withdrawals', asset: 'Argonot' })"
+                    @keydown.space.prevent="emit('goto', { type: 'withdrawals', asset: 'Argonot' })"
+                  >
+                    <td class="w-px py-1.5 pr-3 pl-2 text-right font-mono whitespace-nowrap">
+                      {{ micronotToArgonotNm(waitingArgonots).format('0,0.[00]') }} ARGNOT
+                    </td>
+                    <td>Withdrawable in {{ waitingArgonotDays }} days</td>
+                    <td class="w-px pr-2"><ChevronRightIcon class="size-3.5 text-slate-400" /></td>
+                  </tr>
+                </tbody>
+              </table>
+            </li>
+          </template>
           <template #argonMenu>
             <WalletTokenMenu
               :moveToken="MoveToken.ARGN"
-              :canSend="defaultArgonWallet.availableMicrogons > 0n"
+              :canSend="argonReadyMicrogons > 0n"
+              :canManageCommitmentWithdrawals="
+                !!props.commitmentSnapshot?.hasEnrolled ||
+                !!props.withdrawalNotices?.some(notice => notice.asset === 'Argon')
+              "
               @send="emit('goto', { type: 'send', moveToken: MoveToken.ARGN })"
               @receive="emit('goto', 'receive')"
+              @manageCommitmentWithdrawals="emit('goto', { type: 'withdrawals', asset: 'Argon' })"
             />
           </template>
           <template #argonotMenu>
             <WalletTokenMenu
               :moveToken="MoveToken.ARGNOT"
-              :canSend="defaultArgonWallet.availableMicronots > 0n"
+              :canSend="argonotReadyMicronots > 0n"
+              :canManageCommitmentWithdrawals="
+                !!props.commitmentSnapshot?.hasEnrolled ||
+                !!props.withdrawalNotices?.some(notice => notice.asset === 'Argonot')
+              "
               @send="emit('goto', { type: 'send', moveToken: MoveToken.ARGNOT })"
               @receive="emit('goto', 'receive')"
+              @manageCommitmentWithdrawals="emit('goto', { type: 'withdrawals', asset: 'Argonot' })"
             />
           </template>
           <template #bitcoinMenu>
@@ -324,7 +502,12 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { bigIntMax, MoveToken } from '@argonprotocol/apps-core';
+import {
+  bigIntMax,
+  MoveToken,
+  type AccountCommitmentReady,
+  type AccountWithdrawalNotice,
+} from '@argonprotocol/apps-core';
 import { ChevronRightIcon, MinusIcon, PlusIcon } from '@heroicons/vue/20/solid';
 import dayjs from 'dayjs';
 import { PopoverArrow, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
@@ -348,6 +531,7 @@ import { getBitcoinLocks, getBitcoinTransactionOperations } from '../../stores/b
 import { getConfig } from '../../stores/config.ts';
 import { getCurrency } from '../../stores/currency.ts';
 import { useFinancials } from '../../stores/financials.ts';
+import { useEarnings } from '../../stores/earnings.ts';
 import { getMiningFrames } from '../../stores/mainchain.ts';
 import { getMyVault, getVaults } from '../../stores/vaults.ts';
 import { useWallets } from '../../stores/wallets.ts';
@@ -391,6 +575,8 @@ const props = defineProps<{
   bitcoinExpiryNotices?: IBitcoinLockExpiryNotice[];
   bitcoinRenewals?: IBitcoinRenewalProgress[];
   bitcoinRenewalLockUuid?: string;
+  commitmentSnapshot?: AccountCommitmentReady;
+  withdrawalNotices?: readonly AccountWithdrawalNotice[];
 }>();
 
 const emit = defineEmits<{
@@ -401,6 +587,7 @@ const emit = defineEmits<{
 }>();
 
 const financials = useFinancials();
+const earnings = useEarnings();
 const bitcoinLocks = getBitcoinLocks();
 const { bitcoinLockRelease } = getBitcoinTransactionOperations();
 const config = getConfig();
@@ -410,8 +597,10 @@ const myVault = getMyVault();
 const vaults = getVaults();
 const wallets = useWallets();
 
-const { microgonToMoneyNm, satToBtcNm } = createNumeralHelpers(currency);
+const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm, satToBtcNm } = createNumeralHelpers(currency);
 
+const argonDetailsAreExpanded = ref(false);
+const argonotDetailsAreExpanded = ref(false);
 const bitcoinDetailsAreExpanded = ref(false);
 watch(
   () => props.bitcoinRenewalLockUuid,
@@ -427,9 +616,74 @@ const floatingZIndex = useFloatingZIndex(2);
 const progressNow = ref(Date.now());
 let progressRefreshInterval: ReturnType<typeof setInterval> | undefined;
 
-const defaultArgonWallet = computed(() => wallets.defaultArgonWallet);
+const defaultArgonWallet = computed(() => financials.defaultWalletAccount ?? wallets.defaultArgonWallet);
 const walletValueIsLoaded = computed(() => financials.savingsIsLoaded);
+const hasActiveCommitment = computed(
+  () => !!props.commitmentSnapshot?.hasEnrolled && !!props.commitmentSnapshot.currentTerms,
+);
+const argonTotalMicrogons = computed(
+  () =>
+    defaultArgonWallet.value.availableMicrogons +
+    financials.walletWithdrawalBalances.microgons +
+    financials.bitcoinLiquidPendingMintMicrogons,
+);
+const argonotTotalMicronots = computed(
+  () => defaultArgonWallet.value.availableMicronots + financials.walletWithdrawalBalances.micronots,
+);
 const walletTotalValue = computed(() => financials.savingsTotalValue);
+
+const argonWithdrawalDetailsKnown = computed(
+  () =>
+    !earnings.commitmentError &&
+    props.commitmentSnapshot?.held.Argon.total === financials.walletWithdrawalBalances.microgons,
+);
+const argonotWithdrawalDetailsKnown = computed(
+  () =>
+    !earnings.commitmentError &&
+    props.commitmentSnapshot?.held.Argonot.total === financials.walletWithdrawalBalances.micronots,
+);
+
+const waitingArgonNotices = computed(
+  () => props.commitmentSnapshot?.notices.filter(notice => notice.asset === 'Argon' && !notice.eligibleNow) ?? [],
+);
+const waitingArgonotNotices = computed(
+  () => props.commitmentSnapshot?.notices.filter(notice => notice.asset === 'Argonot' && !notice.eligibleNow) ?? [],
+);
+const waitingArgons = computed(() => waitingArgonNotices.value.reduce((total, notice) => total + notice.amount, 0n));
+const waitingArgonots = computed(() =>
+  waitingArgonotNotices.value.reduce((total, notice) => total + notice.amount, 0n),
+);
+const waitingArgonDays = computed(() =>
+  Math.max(
+    0,
+    ...waitingArgonNotices.value.map(notice => notice.maturesAtFrame - (props.commitmentSnapshot?.frameId ?? 0)),
+  ),
+);
+const waitingArgonotDays = computed(() =>
+  Math.max(
+    0,
+    ...waitingArgonotNotices.value.map(notice => notice.maturesAtFrame - (props.commitmentSnapshot?.frameId ?? 0)),
+  ),
+);
+
+const argonInAppMicrogons = computed(() => defaultArgonWallet.value.availableMicrogons);
+const argonotInAppMicronots = computed(() => defaultArgonWallet.value.availableMicronots);
+const argonReadyMicrogons = computed(
+  () => argonInAppMicrogons.value + (props.commitmentSnapshot?.held.Argon.eligible ?? 0n),
+);
+const argonotReadyMicronots = computed(
+  () => argonotInAppMicronots.value + (props.commitmentSnapshot?.held.Argonot.eligible ?? 0n),
+);
+
+const argonHasDetails = computed(
+  () =>
+    hasActiveCommitment.value ||
+    financials.walletWithdrawalBalances.microgons > 0n ||
+    financials.bitcoinLiquidPendingMintMicrogons > 0n,
+);
+const argonotHasDetails = computed(
+  () => hasActiveCommitment.value || financials.walletWithdrawalBalances.micronots > 0n,
+);
 
 const unattachedBitcoinDeposits = computed(() => wallets.bitcoinWallet.getUnattachedDeposits());
 const unattachedBitcoinSatoshis = computed(() =>

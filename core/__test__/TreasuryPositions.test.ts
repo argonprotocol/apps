@@ -4,7 +4,7 @@ import { Metadata } from '@polkadot/types';
 import { decorateConstants } from '@polkadot/types/metadata/decorate';
 import { describe, expect, it, vi } from 'vitest';
 import type { ArgonCurrentQueryClient } from '../src/MainchainClients.js';
-import { TreasuryPositions, totalCollectArgons } from '../src/TreasuryPositions.js';
+import { estimateCollectionPayout, TreasuryPositions, totalCollectArgons } from '../src/TreasuryPositions.js';
 
 const account = `0x${'11'.repeat(32)}`;
 
@@ -73,7 +73,8 @@ describe('account collection earnings', () => {
     const registry = getOfflineRegistry();
     let position = registry.createType('Option<PalletTreasuryPositionsPosition>', {
       collectAccrued: { bondEarnings: 7, miningEarnings: 11, miningMints: 5, miningMicronots: 9 },
-      uncollectedMiningProfit: { blockRewardMicrogons: 11, expansionMintMicrogons: 5, blockRewardMicronots: 9 },
+      uncollectedMiningProfit: { blockRewardMicrogons: 3, expansionMintMicrogons: 2, blockRewardMicronots: 5 },
+      withheld: { bondEarnings: 4 },
       earningPositions: {
         bonds: { quantity: 3, checkpoint: { index: 0, microgonRemainder: 0 } },
         nextChangeFrame: 2,
@@ -123,9 +124,37 @@ describe('account collection earnings', () => {
     const treasuryPositions = new TreasuryPositions();
     const [earnings] = await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [account]);
     expect(earnings.available.bondEarnings).toBe(9n);
-    expect(earnings.available.miningMints).toBe(15n);
-    expect(earnings.available.miningMicronots).toBe(9n);
-    expect(totalCollectArgons(earnings.available)).toBe(35n);
+    expect(earnings.available.miningMints).toBe(12n);
+    expect(earnings.available.miningMicronots).toBe(5n);
+    expect(totalCollectArgons(earnings.available)).toBe(24n);
+    expect(earnings.collectionEstimateBasis.settledGross).toMatchObject({
+      bondEarnings: 9n,
+      miningEarnings: 3n,
+      miningMints: 2n,
+      miningMicronots: 5n,
+    });
+    expect(earnings.collectionEstimateBasis.pendingBidCostRecovery).toMatchObject({
+      miningEarnings: 8n,
+      miningMints: 3n,
+      miningMicronots: 4n,
+    });
+    expect(earnings.collectionEstimateBasis.withheldToDate.bondEarnings).toBe(4n);
+    expect(earnings.collectionEstimateBasis.partialReasons).toContain('pending-bid-cost-recovery');
+    expect(earnings.collectionEstimateBasis.partialReasons).toContain('unsettled-mining-mints');
+    const estimate = estimateCollectionPayout(earnings.collectionEstimateBasis, 500_000);
+    expect(estimate.status).toBe('partial');
+    expect(estimate.payableFromSettled).toMatchObject({
+      bondEarnings: 4n,
+      miningEarnings: 1n,
+      miningMints: 1n,
+      miningMicronots: 2n,
+    });
+    expect(estimate.withheldFromSettled).toMatchObject({
+      bondEarnings: 5n,
+      miningEarnings: 2n,
+      miningMints: 1n,
+      miningMicronots: 3n,
+    });
     expect(position.toJSON()).toMatchObject({ collectAccrued: { bondEarnings: 7 } });
     expect(position.toJSON()).toMatchObject({ earningPositions: { bonds: { quantity: 3 } } });
     position = registry.createType('Option<PalletTreasuryPositionsPosition>', {
@@ -148,6 +177,21 @@ describe('account collection earnings', () => {
     const [nextFrame] = await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [account]);
     expect(nextFrame.available.bondEarnings).toBe(20n);
     expect(boundaryReads).toBe(4);
+
+    position = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      collectAccrued: { miningEarnings: 21, miningMicronots: 9 },
+      uncollectedMiningProfit: { blockRewardMicrogons: 21, blockRewardMicronots: 9 },
+      pendingMiningRewards: [
+        { frameId: 1, microgons: 6, micronots: 4 },
+        { frameId: 3, microgons: 8, micronots: 5 },
+      ],
+    });
+    const [pending] = await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [account], {
+      frameId: 3,
+    });
+    expect(pending.available.miningEarnings).toBe(27n);
+    expect(pending.available.miningMicronots).toBe(13n);
+    expect(pending.collectionEstimateBasis.partialReasons).toEqual(['pending-mining-rewards']);
   });
 
   it('does not apply current indexes over a quantity boundary left for a later collection', async () => {
@@ -186,6 +230,8 @@ describe('account collection earnings', () => {
       account,
     ]);
     expect(earnings.available.bondEarnings).toBe(1n);
+    expect(earnings.collectionEstimateBasis.partialReasons).toContain('bounded-index-settlement');
+    expect(estimateCollectionPayout(earnings.collectionEstimateBasis, 500_000).status).toBe('partial');
   });
 });
 

@@ -1,15 +1,23 @@
 import {
   AccountEventsFilter,
   type ArgonQueryClient,
+  type ArgonCurrentQueryClient,
   BlockWatch,
   createDeferred,
   createTypedEventEmitter,
+  emptyCollectAmounts,
   Currency as CurrencyBase,
   IBlockHeaderInfo,
   SingleFileQueue,
   TreasuryPositions,
   runtimeClient,
+  readAccountCommitment,
+  readAccountWithdrawalNotices,
+  resolveAccountCommitmentDefaultAccount,
   type AccountEarnings,
+  type AccountCommitmentSnapshot,
+  type TxSigner,
+  type MainchainClients,
   type RuntimeSystemEventRecord,
 } from '@argonprotocol/apps-core';
 import { WalletKeys } from './WalletKeys.ts';
@@ -19,6 +27,15 @@ import { SyncStateKeys } from './db/SyncStateTable.ts';
 import { type IFinancialObservation } from '../interfaces/IFinancialPosition.ts';
 import type { HistoricalQueryResultVariants } from '@argonprotocol/runtime-client';
 import type { IAccountCollectionRecord } from './db/AccountCollectionsTable.ts';
+import { getFinalizedClient } from '../stores/mainchain.ts';
+import type { LinkFeeWallets } from './txs/AccountSecurity.linkFeeWallets.ts';
+import type {
+  SetAccountCommitment,
+  SetAccountCommitmentInput,
+  SetAccountCommitmentMetadata,
+} from './txs/AccountCommitment.set.ts';
+import type { TransactionInfo } from './TransactionInfo.ts';
+import type { WalletHistoryRecovery } from './recovery/WalletHistory.ts';
 
 export type IWalletHistoryRevisions = {
   transfers: number;
@@ -60,6 +77,17 @@ type IWalletFlatList<T extends IWalletEventKeys = IWalletEventKeys> = Parameters
 
 /** Publishes current wallet balances and records finalized wallet transfers. */
 export class WalletsForArgon {
+  public data: {
+    commitmentSnapshots: Map<string, AccountCommitmentSnapshot>;
+    isCommitmentLoading: boolean;
+    commitmentError: string;
+    commitmentObservation?: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'>;
+    commitmentSubmission?: Promise<TransactionInfo<SetAccountCommitmentMetadata>>;
+  } = {
+    commitmentSnapshots: new Map<string, AccountCommitmentSnapshot>(),
+    isCommitmentLoading: false,
+    commitmentError: '',
+  };
   public deferredLoading = createDeferred<void>(false);
   public events = createTypedEventEmitter<IWalletEvents>();
 
@@ -98,7 +126,16 @@ export class WalletsForArgon {
   private treasuryPositions = new TreasuryPositions();
   private unsubscribes: VoidFunction[] = [];
   private collections?: { revision: number; records: IAccountCollectionRecord[] };
+  private collectionRepair?: Promise<void>;
+  private collectionRepairAttempts = 0;
   public readonly legacyMiningHoldAddress: string;
+  private readonly feeWalletAddresses: Promise<readonly string[]>;
+  private commitmentFrameId?: number;
+  private commitmentRead = 0;
+  private commitmentRefresh?: Promise<void>;
+  private readonly getFeeWalletLink?: () => LinkFeeWallets;
+  private readonly runtimeEvents?: MainchainClients['events'];
+  private readonly getHistoryRecovery?: () => WalletHistoryRecovery;
 
   public get wallets(): WalletForArgon[] {
     return [this.defaultArgonWallet, this.miningBotWallet, this.operationalWallet].filter(wallet => wallet.address);
@@ -127,36 +164,149 @@ export class WalletsForArgon {
     dbPromise,
     blockWatch,
     currency,
+    getFeeWalletLink,
+    runtimeEvents,
+    getHistoryRecovery,
   }: {
     walletKeys: WalletKeys;
     dbPromise: Promise<Db>;
     blockWatch: BlockWatch;
     currency: CurrencyBase;
+    getFeeWalletLink?: () => LinkFeeWallets;
+    runtimeEvents?: MainchainClients['events'];
+    getHistoryRecovery?: () => WalletHistoryRecovery;
   }) {
     this.dbPromise = dbPromise;
     this.blockWatch = blockWatch;
     this.currency = currency;
+    this.getFeeWalletLink = getFeeWalletLink;
+    this.runtimeEvents = runtimeEvents;
+    this.getHistoryRecovery = getHistoryRecovery;
     this.legacyMiningHoldAddress = walletKeys.legacyMiningHoldAddress;
     this.defaultArgonWallet = new WalletForArgon('argon', walletKeys.defaultArgonAddress, dbPromise);
     this.miningBotWallet = new WalletForArgon('miningBot', walletKeys.miningBotAddress, dbPromise);
     this.operationalWallet = new WalletForArgon('operational', walletKeys.operationalAddress, dbPromise);
+
+    if (walletKeys.canSign) {
+      this.feeWalletAddresses = Promise.all([
+        walletKeys.getVaultDelegateSigner(),
+        walletKeys.getMiningBidProxySigner(),
+      ]).then(signers => signers.map(signer => signer.address));
+    } else {
+      this.feeWalletAddresses = Promise.resolve([]);
+    }
   }
 
   public configureDefaultArgonWallet(address: string): void {
-    if (this.defaultArgonWallet.address !== address) {
-      this.bestBlock = undefined;
-      this.cachedAccountSnapshot = undefined;
-      this.cachedEarnings = undefined;
-      this.collections = undefined;
-      this.treasuryPositions = new TreasuryPositions();
-    }
+    if (this.defaultArgonWallet.address === address) return;
+
+    this.commitmentRead++;
+    delete this.commitmentRefresh;
+    this.data.commitmentSnapshots = new Map();
+    delete this.data.commitmentObservation;
+    this.data.commitmentError = '';
+    this.bestBlock = undefined;
+    this.cachedAccountSnapshot = undefined;
+    this.cachedEarnings = undefined;
+    this.collections = undefined;
+    this.collectionRepairAttempts = 0;
+    this.treasuryPositions = new TreasuryPositions();
     this.defaultArgonWallet.data.address = address;
+    void this.refreshCommitment();
   }
 
   public async readWalletCapitalTransfers(address: string) {
     const db = await this.dbPromise;
     const transfers = await db.walletTransfersTable.fetchByWalletAddress(address);
     return transfers.filter(transfer => transfer.amount !== 0n && transfer.otherParty !== address);
+  }
+
+  public async refreshCommitment(throughBlockNumber = this.finalizedBlock?.blockNumber ?? 0): Promise<void> {
+    if (this.commitmentRefresh) {
+      await this.commitmentRefresh;
+      if ((this.data.commitmentObservation?.blockNumber ?? -1) >= throughBlockNumber) return;
+      if (this.commitmentRefresh !== undefined) return this.commitmentRefresh;
+    }
+
+    const read = ++this.commitmentRead;
+    this.data.isCommitmentLoading = true;
+    this.commitmentRefresh = (async () => {
+      try {
+        const { block, api } = await this.blockWatch.getLatestFinalizedSnapshot();
+        const snapshots = await this.readAccountCommitments(this.addresses, api);
+        if (read !== this.commitmentRead || this.isClosed) return;
+        if (block.blockNumber < throughBlockNumber) {
+          throw new Error('Withdrawal limits are still updating. Retry the wallet refresh.');
+        }
+        if ((this.data.commitmentObservation?.blockNumber ?? -1) > block.blockNumber) return;
+
+        this.data.commitmentSnapshots = snapshots;
+        this.data.commitmentObservation = block;
+        this.data.commitmentError = '';
+      } catch (error) {
+        if (read === this.commitmentRead) {
+          this.data.commitmentError = error instanceof Error ? error.message : String(error);
+        }
+      } finally {
+        if (read === this.commitmentRead) this.data.isCommitmentLoading = false;
+      }
+    })().finally(() => {
+      if (read === this.commitmentRead) this.commitmentRefresh = undefined;
+    });
+    return this.commitmentRefresh;
+  }
+
+  public async confirmCommitment(info: TransactionInfo): Promise<void> {
+    const block = await info.getFinalizedBlock();
+    await this.refreshCommitment(block.blockNumber);
+    if ((this.data.commitmentObservation?.blockNumber ?? -1) >= block.blockNumber) return;
+
+    throw new Error(this.data.commitmentError || 'Unable to refresh withdrawal limits. Retry the wallet refresh.');
+  }
+
+  public setCommitment(
+    input: Omit<SetAccountCommitmentInput, 'txSigner'> & { txSigner: TxSigner | Promise<TxSigner> },
+    {
+      linkFeeWallets,
+      setAccountCommitment,
+    }: { linkFeeWallets: LinkFeeWallets; setAccountCommitment: SetAccountCommitment },
+  ): Promise<TransactionInfo<SetAccountCommitmentMetadata>> {
+    if (this.data.commitmentSubmission) return this.data.commitmentSubmission;
+
+    this.data.commitmentSubmission = (async () => {
+      const { txSigner: signer, ...selection } = input;
+      const txSigner = await signer;
+      const link = await linkFeeWallets.ensure({ client: selection.client, requireHistory: true });
+      link?.registerDeferredFollowOnTx();
+
+      let info: TransactionInfo<SetAccountCommitmentMetadata>;
+      try {
+        info = await setAccountCommitment.submit({ txSigner, ...selection, followOnFrom: link });
+      } catch (error) {
+        link?.registerDeferredFollowOnTx().reject(error);
+        throw error;
+      }
+
+      await info.waitForCanonicalInclusion();
+      return info;
+    })().finally(() => {
+      this.data.commitmentSubmission = undefined;
+    });
+    return this.data.commitmentSubmission;
+  }
+
+  public async readAccountCommitments(accounts: readonly string[], client?: ArgonCurrentQueryClient) {
+    client ??= await getFinalizedClient();
+    const snapshots = await Promise.all(accounts.map(account => readAccountCommitment(client, account)));
+    return new Map(accounts.map((account, index) => [account, snapshots[index]]));
+  }
+
+  public async readAccountWithdrawalNotices() {
+    return await readAccountWithdrawalNotices(await getFinalizedClient(), this.defaultArgonWallet.address);
+  }
+
+  public async resolveAccountCommitmentDefaultAccount(account: string) {
+    return await resolveAccountCommitmentDefaultAccount(await getFinalizedClient(), account);
   }
 
   public async readAccountSnapshot({
@@ -179,10 +329,12 @@ export class WalletsForArgon {
       accounts = cached.value.accounts;
       hasHolds = cached.includeHolds;
     } else {
-      const [balances, microgonHolds, micronotHolds] = await Promise.all([
-        readArgonWalletBalanceValues(api, addresses),
-        includeHolds ? api.query.balances.holds.multi(addresses) : Promise.resolve([]),
-        includeHolds ? api.query.ownership.holds.multi(addresses) : Promise.resolve([]),
+      const balances = await readArgonWalletBalanceValues(api, addresses);
+      hasHolds =
+        includeHolds || balances.some(balance => balance.reservedMicrogons > 0n || balance.reservedMicronots > 0n);
+      const [microgonHolds, micronotHolds] = await Promise.all([
+        hasHolds ? api.query.balances.holds.multi(addresses) : Promise.resolve([]),
+        hasHolds ? api.query.ownership.holds.multi(addresses) : Promise.resolve([]),
       ]);
 
       accounts = wallets.map((wallet, index) => ({
@@ -247,12 +399,14 @@ export class WalletsForArgon {
   public async readCollectionHistory(): Promise<IAccountCollectionRecord[]> {
     const table = (await this.dbPromise).accountCollectionsTable;
     const revision = table.state.revision;
-    if (this.collections?.revision === revision) return this.collections.records;
-
-    const records = (await table.fetchAll()).filter(
-      record => this.ownedAddresses.includes(record.account) || this.ownedAddresses.includes(record.recipient),
-    );
-    this.collections = { revision, records };
+    if (this.collections?.revision !== revision) {
+      const records = (await table.fetchAll()).filter(
+        record => this.ownedAddresses.includes(record.account) || this.ownedAddresses.includes(record.recipient),
+      );
+      this.collections = { revision, records };
+    }
+    const records = this.collections.records;
+    this.repairCollectionHistory(records);
     return records;
   }
 
@@ -301,6 +455,11 @@ export class WalletsForArgon {
         }),
       ];
 
+      if (this.runtimeEvents) {
+        this.unsubscribes.push(this.runtimeEvents.on('runtime-ready', () => this.refreshAccountSetup()));
+      }
+      this.requestFeeWalletLink();
+
       stage = 'loadCurrentBalances';
       await this.loadBalancesAt(this.blockWatch.bestBlockHeader);
       void db.syncStateTable
@@ -325,6 +484,7 @@ export class WalletsForArgon {
 
   public async close() {
     this.isClosed = true;
+    this.commitmentRead++;
     for (const unsubscribe of this.unsubscribes) unsubscribe();
     this.unsubscribes.length = 0;
     await Promise.all([this.blockQueue.stop(true), this.finalizedBlockQueue.stop(true)]);
@@ -462,11 +622,93 @@ export class WalletsForArgon {
     return { balances, api };
   }
 
+  private repairCollectionHistory(records: readonly IAccountCollectionRecord[]): void {
+    if (!this.getHistoryRecovery) return;
+    if (this.collectionRepair) return;
+    if (this.collectionRepairAttempts >= 3) return;
+
+    const missing = records.filter(record => record.withheld === undefined);
+    if (!missing.length) return;
+
+    this.collectionRepairAttempts += 1;
+    this.collectionRepair = (async () => {
+      const recovered = await this.getHistoryRecovery!().readCollections(missing);
+      if (this.isClosed || !recovered.length) return;
+
+      const db = await this.dbPromise;
+      const revision = db.accountCollectionsTable.state.revision;
+      await db.transaction(async transaction => {
+        for (const record of recovered) await transaction.accountCollectionsTable.insert(record);
+      });
+      if (revision !== db.accountCollectionsTable.state.revision) {
+        await this.readCollectionHistory();
+        this.events.emit('collections:changed');
+      }
+    })()
+      .catch(error => console.warn('[WalletsForArgon] Unable to restore collection withholding', error))
+      .finally(() => {
+        this.collectionRepair = undefined;
+      });
+  }
+
   private async processFinalizedBlock(block: IBlockHeaderInfo): Promise<void> {
     const wallets = this.wallets;
     const addresses = this.addresses;
     const { events, api } = await this.blockWatch.getEventsWithSpec(block);
+
     await this.recordCollections(block, events);
+
+    const relevantAccounts = new Set([...this.ownedAddresses, ...(await this.feeWalletAddresses)]);
+    let shouldRefreshCommitment = this.commitmentFrameId !== undefined && block.frameId !== this.commitmentFrameId;
+    this.commitmentFrameId = block.frameId;
+    let shouldLinkFeeWallets = false;
+
+    for (const { event } of events) {
+      if (event.section === 'accountCommitments') {
+        if (event.method === 'Activated' || event.method === 'InvestmentHistoryBackfillCompleted') {
+          shouldLinkFeeWallets = true;
+          shouldRefreshCommitment = true;
+        } else if (
+          event.method === 'InvestmentHistoryImportResult' &&
+          relevantAccounts.has(event.data.account) &&
+          event.data.result.type === 'Ok'
+        ) {
+          shouldLinkFeeWallets = true;
+          shouldRefreshCommitment = true;
+        } else if (event.method === 'CommitmentChanged' && relevantAccounts.has(event.data.defaultAccount)) {
+          shouldRefreshCommitment = true;
+        } else if (
+          (event.method === 'WithdrawableFundsReserved' ||
+            event.method === 'WithdrawableFundsCommitted' ||
+            event.method === 'Withdrawn') &&
+          relevantAccounts.has(event.data.account)
+        ) {
+          shouldRefreshCommitment = true;
+        }
+      } else if (
+        event.section === 'accountSecurity' &&
+        event.method === 'FeeWalletsLinked' &&
+        relevantAccounts.has(event.data.account)
+      ) {
+        shouldRefreshCommitment = true;
+      } else if (
+        event.section === 'proxy' &&
+        event.method === 'ProxyAdded' &&
+        event.data.delegator === this.miningBotWallet.address
+      ) {
+        shouldLinkFeeWallets = true;
+      } else if (
+        event.section === 'operationalAccounts' &&
+        event.method === 'OperationalAccountRegistered' &&
+        event.data.vaultAccount === this.defaultArgonWallet.address
+      ) {
+        shouldLinkFeeWallets = true;
+        shouldRefreshCommitment = true;
+      }
+    }
+    if (shouldRefreshCommitment) void this.refreshCommitment(block.blockNumber);
+    if (shouldLinkFeeWallets) this.requestFeeWalletLink();
+
     const transfersByWallet: IWalletBalanceTransfer[][] = [];
     for (let index = 0; index < wallets.length; index += 1) {
       const filter = new AccountEventsFilter(wallets[index].address, this.ownedAddresses);
@@ -497,10 +739,23 @@ export class WalletsForArgon {
     }
   }
 
+  private refreshAccountSetup(): void {
+    void this.refreshCommitment();
+    this.requestFeeWalletLink();
+  }
+
+  private requestFeeWalletLink(): void {
+    if (!this.getFeeWalletLink || this.isClosed) return;
+    void this.getFeeWalletLink()
+      .ensure()
+      .catch(error => console.warn('[Account commitments] Unable to link fee wallets', error));
+  }
+
   private emitHistoryGap(afterBlock: number, toBlock: number): void {
     if (afterBlock >= toBlock) return;
 
     const gap = { afterBlock, toBlock };
+    this.refreshAccountSetup();
     this.events.emit('history:gap', gap);
     if (!this.deferredLoading.isSettled) {
       this.loadEvents['history:gap'].push([gap]);
@@ -566,16 +821,55 @@ export function readCollectionReceipts(
   const records: IAccountCollectionRecord[] = [];
   const indexes = new Map<number, number>();
   for (const [eventIndex, { event, phase }] of events.entries()) {
-    if (event.section !== 'treasuryPositions' || event.method !== 'Collected') continue;
+    if (event.section !== 'treasuryPositions') continue;
+    if (event.method !== 'Collected' && event.method !== 'RewardsWithheld') continue;
+
     const extrinsicIndex = phase.type === 'ApplyExtrinsic' ? phase.value : -1;
-    const collectionIndex = indexes.get(extrinsicIndex) ?? 0;
-    indexes.set(extrinsicIndex, collectionIndex + 1);
-    const { account, recipient, amounts } = event.data;
+    const { account } = event.data;
+    let recipient = account;
+    let amounts = emptyCollectAmounts();
+    let withheld = emptyCollectAmounts();
+    let collectionIndex: number;
+
+    if (event.method === 'Collected') {
+      collectionIndex = indexes.get(extrinsicIndex) ?? 0;
+      indexes.set(extrinsicIndex, collectionIndex + 1);
+      recipient = event.data.recipient;
+      amounts = event.data.amounts;
+
+      const previous = events[eventIndex - 1];
+      if (
+        previous?.event.section === 'treasuryPositions' &&
+        previous.event.method === 'RewardsWithheld' &&
+        previous.event.data.account === account &&
+        previous.phase.type === phase.type &&
+        (previous.phase.type !== 'ApplyExtrinsic' || previous.phase.value === extrinsicIndex)
+      ) {
+        withheld = previous.event.data.amounts;
+      }
+    } else {
+      const next = events[eventIndex + 1];
+      if (
+        next?.event.section === 'treasuryPositions' &&
+        next.event.method === 'Collected' &&
+        next.event.data.account === account &&
+        next.phase.type === phase.type &&
+        (next.phase.type !== 'ApplyExtrinsic' || next.phase.value === extrinsicIndex)
+      )
+        continue;
+
+      withheld = event.data.amounts;
+      // Zero-payment settlements have no recipient; use the earning account.
+      // Negative event identities preserve every existing paid receipt index.
+      collectionIndex = -(eventIndex + 1);
+    }
+
     if (!ownedAddresses.includes(account) && !ownedAddresses.includes(recipient)) continue;
     records.push({
       account,
       recipient,
       amounts,
+      withheld,
       blockNumber: block.blockNumber,
       blockHash: block.blockHash,
       blockTime: new Date(block.blockTime),

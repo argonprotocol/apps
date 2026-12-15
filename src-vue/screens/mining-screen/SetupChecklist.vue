@@ -80,7 +80,7 @@
                 <BotCapital align="start" :alignOffset="alignOffsetForBotCapital">
                   <span @mouseenter="alignOffsetForBotCapital = calculateAlignOffset($event, botCreateOverlayReferenceElement, 'start')" class="underline decoration-dashed underline-offset-4 decoration-slate-600/80 cursor-pointer">
                     capital commitment of
-                    {{ currency.symbol }}{{ microgonToMoneyNm(capitalCommitment || 0n).formatIfElse('< 100_000_000', '0,0.00', '0,0.[00]') }}
+                    <FormattedMoney :microgons="capitalCommitment || 0n" />
                   </span>
                 </BotCapital>
                 with an
@@ -119,7 +119,7 @@
               <p v-else-if="walletIsPartiallyFunded">
                 Your account already has
                 <template v-if="wallets.totalMiningMicrogons">
-                  {{ microgonToArgonNm(wallets.totalMiningMicrogons).format('0,0.[00000000]') }} argon{{
+                  <FormattedMoney  :microgons="wallets.totalMiningMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" :decimals="8" :trimDecimals="true" /> argon{{
                     microgonToArgonNm(wallets.totalMiningMicrogons).format('0.00000000') === '1.00000000' ? '' : 's'
                   }}
                 </template>
@@ -127,7 +127,7 @@
                   and
                 </template>
                 <template v-if="wallets.miningBotWallet.availableMicronots">
-                  {{ micronotToArgonotNm(wallets.miningBotWallet.availableMicronots || 0n).format('0,0.[00000000]') }} argonot{{
+                  <FormattedMoney :micronots="wallets.miningBotWallet.availableMicronots || 0n" :fixedCurrency="UnitOfMeasurement.ARGNOT" :decimals="8" :trimDecimals="true" /> argonot{{
                     micronotToArgonotNm(wallets.miningBotWallet.availableMicronots || 0n).format('0.00000000') === '1.00000000' ? '' : 's'
                   }}
                 </template>.
@@ -135,7 +135,7 @@
                 However you <strong class="opacity-80">still need</strong> another
 
                 <template v-if="additionalMicrogonsNeeded">
-                  {{ microgonToArgonNm(additionalMicrogonsNeeded).format('0,0.[00000000]') }} argon{{
+                  <FormattedMoney  :microgons="additionalMicrogonsNeeded" :fixedCurrency="UnitOfMeasurement.ARGN" :decimals="8" :trimDecimals="true" /> argon{{
                     microgonToArgonNm(additionalMicrogonsNeeded).format('0.00000000') === '1.00000000' ? '' : 's'
                   }}
                 </template>
@@ -143,7 +143,7 @@
                   and
                 </template>
                 <template v-if="additionalMicronotsNeeded">
-                  {{ micronotToArgonotNm(additionalMicronotsNeeded).format('0,0.[00000000]') }} argonot{{
+                  <FormattedMoney :micronots="additionalMicronotsNeeded" :fixedCurrency="UnitOfMeasurement.ARGNOT" :decimals="8" :trimDecimals="true" /> argonot{{
                     micronotToArgonotNm(additionalMicronotsNeeded).format('0.00000000') === '1.00000000' ? '' : 's'
                   }}
                 </template>.
@@ -151,13 +151,11 @@
               </p>
               <p v-else-if="config.hasSavedBiddingRules">
                 Your account needs a minimum of
-                {{ microgonToArgonNm(minimumMicrogonsNeeded).format('0,0.[00000000]') }} argon{{
+                <FormattedMoney  :microgons="minimumMicrogonsNeeded" :fixedCurrency="UnitOfMeasurement.ARGN" :decimals="8" :trimDecimals="true" /> argon{{
                   microgonToArgonNm(minimumMicrogonsNeeded).format('0.00000000') === '1.00000000' ? '' : 's'
                 }}
                 and
-                {{
-                  micronotToArgonotNm(config.biddingRules?.initialMicronotRequirement || 0n).format('0,0.[00000000]')
-                }}
+                <FormattedMoney :micronots="config.biddingRules?.initialMicronotRequirement || 0n" :fixedCurrency="UnitOfMeasurement.ARGNOT" :decimals="8" :trimDecimals="true" />
                 argonot{{
                   micronotToArgonotNm(config.biddingRules?.initialMicronotRequirement || 0n).format('0.00000000') === '1.00000000' ? '' : 's'
                 }}
@@ -202,6 +200,7 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import Returns from '../../components/Returns.vue';
 import dayjs from 'dayjs';
@@ -211,7 +210,7 @@ import { getConfig } from '../../stores/config.ts';
 import { useWallets } from '../../stores/wallets.ts';
 import { getCurrency } from '../../stores/currency.ts';
 import Checkbox from '../../components/Checkbox.vue';
-import numeral, { createNumeralHelpers } from '../../lib/numeral.ts';
+import { createNumeralHelpers } from '../../lib/numeral.ts';
 import { ArrowLeftIcon } from '@heroicons/vue/24/outline';
 import { getBiddingCalculator } from '../../stores/mainchain.ts';
 import BotReturns from '../../overlays/bot/BotReturns.vue';
@@ -234,7 +233,7 @@ const currency = getCurrency();
 const controller = useCertificationController();
 const calculator = getBiddingCalculator();
 
-const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 
 const botCreateOverlayReferenceElement = Vue.ref<HTMLElement | null>(null);
 const alignOffsetForBotReturns = Vue.ref(0);

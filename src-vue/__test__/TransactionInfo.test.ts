@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { TransactionInfo } from '../lib/TransactionInfo';
 import { ITransactionRecord } from '../lib/db/TransactionsTable';
-import { TxResult } from '@argonprotocol/apps-core';
+import { TxResult, type ArgonClient } from '@argonprotocol/apps-core';
 
 it('should update progress before the transaction has been added to a block', async () => {
   const progressUpdates: { progressPct: number; confirmations: number }[] = [];
@@ -148,4 +148,91 @@ it('rejects waitForPostProcessing when post-processing fails', async () => {
   retry.resolve();
   await txInfo.waitForPostProcessing;
   expect(txInfo.isPostProcessed).toBe(true);
+});
+
+it('keeps setup progress active across an unresolved link and its funding transaction', async () => {
+  const registration = new TransactionInfo({
+    tx: { blockHeight: 100, isFinalized: true } as ITransactionRecord,
+    txResult: { isFinalized: true } as TxResult,
+  });
+  const linking = new TransactionInfo({
+    tx: { blockHeight: 101, isFinalized: true } as ITransactionRecord,
+    txResult: { isFinalized: true } as TxResult,
+  });
+  const waitingForLink = registration.registerDeferredFollowOnTx();
+  registration.finalizedHeadHeight = 102;
+  linking.finalizedHeadHeight = 102;
+  expect(registration.getStatus().progressPct).toBeLessThan(100);
+
+  const waitingForFunding = linking.registerDeferredFollowOnTx();
+  waitingForLink.resolve(linking);
+  await Promise.resolve();
+  expect(registration.getStatus().progressPct).toBeLessThan(100);
+
+  const funding = new TransactionInfo({
+    tx: {
+      blockHeight: 102,
+      isFinalized: true,
+      blockExtrinsicErrorJson: { message: 'Synthetic funding failure' },
+    } as ITransactionRecord,
+    txResult: { isFinalized: true } as TxResult,
+  });
+  waitingForFunding.resolve(funding);
+  funding.finalizedHeadHeight = 102;
+  await Promise.resolve();
+  expect(registration.getStatus().error?.message).toBe('Synthetic funding failure');
+
+  const retry = linking.registerDeferredFollowOnTx();
+  expect(registration.getStatus().progressPct).toBeLessThan(100);
+  retry.resolve(undefined);
+  await Promise.resolve();
+  expect(registration.getStatus()).toMatchObject({ progressPct: 100, error: undefined });
+});
+
+it('tracks the first unfinished queued transaction and waits for every native result and post-processor', async () => {
+  const steps = [1, 2, 3].map(id => {
+    const txResult = new TxResult({
+      signedHash: `0x${id}`,
+      method: {},
+      nonce: id,
+      accountAddress: 'synthetic-account',
+      submittedTime: new Date(),
+      submittedAtBlockNumber: 99,
+    });
+    txResult.blockHash = new Uint8Array([id]);
+    txResult.blockNumber = 100 + id;
+    return new TransactionInfo({ tx: { id, blockHeight: 100 + id } as ITransactionRecord, txResult });
+  });
+  const [registration, linking, funding] = steps;
+  registration.registerDeferredFollowOnTx().resolve(linking);
+  linking.registerDeferredFollowOnTx().resolve(funding);
+  const publication = registration.createPostProcessor();
+  let complete = false;
+  const completion = registration.waitForCompletion.then(() => {
+    complete = true;
+  });
+  await Promise.resolve();
+
+  registration.finalizedHeadHeight = 100;
+  expect(registration.getStatus().progressMessage).toBe('Waiting for 5th Block...');
+  expect(registration.getStatus().progressPct).toBe(Math.min(...steps.map(step => step.getStatus().progressPct)));
+  await registration.txResult.setFinalized({} as ArgonClient);
+  expect(registration.getStatus().progressMessage).toBe(linking.getStatus().progressMessage);
+  expect(registration.getStatus().isFinalized).toBe(false);
+
+  await linking.txResult.setFinalized({} as ArgonClient);
+  await funding.txResult.setFinalized({} as ArgonClient);
+  await Promise.resolve();
+  expect(complete).toBe(false);
+  expect(registration.getStatus().progressPct).toBe(99);
+  publication.resolve();
+  await completion;
+  expect(registration.getStatus().progressPct).toBe(100);
+
+  // A later successful child cannot hide the earlier transaction's dispatch failure.
+  registration.tx.blockExtrinsicErrorJson = {
+    message: 'Synthetic role registration failed',
+  } as ITransactionRecord['blockExtrinsicErrorJson'];
+  registration.tx.isFinalized = true;
+  expect(registration.getStatus().error?.message).toBe('Synthetic role registration failed');
 });

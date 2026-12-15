@@ -89,7 +89,7 @@ export async function startDesktop(
     fs.mkdirSync(appInstanceDir, { recursive: true });
     process.env.ARGON_DEV_UPSTREAM_DIR = devUpstreamDir;
     tauriEnv.ARGON_DEV_UPSTREAM_DIR = devUpstreamDir;
-    await ensureDevGatewayCerts({ appInstance: argonAppInstance, network });
+    await ensureDevGatewayCerts({ appInstance: argonAppInstance, network, env: tauriEnv });
 
     console.log('[tauri-dev] Resolving dev-docker compose ports');
     const composePorts = await resolveDevDockerComposePorts();

@@ -15,6 +15,7 @@ import { getUpstreamOperatorClient } from './upstreamOperator.ts';
 import { getArgonBonds } from './argonBonds.ts';
 import { CrosschainHistory } from '../lib/CrosschainHistory.ts';
 import { createKnownCrosschainSourceIdentities, getCrosschainAccessState } from '../lib/CrosschainTransferView.ts';
+import { getLinkFeeWallets } from './transactionOperations.ts';
 
 export { type Vaults };
 
@@ -160,6 +161,7 @@ export function getMyVault(): MyVault {
       globalCouncil,
       mintingAuthorities,
       getArgonBonds,
+      getLinkFeeWallets(),
       () => (config.serverDetails.ipAddress ? getServerApiClient() : undefined),
     );
     myVault.data = reactive(myVault.data) as any;

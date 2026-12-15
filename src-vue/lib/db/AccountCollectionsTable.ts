@@ -6,6 +6,7 @@ export type IAccountCollectionRecord = {
   account: string;
   recipient: string;
   amounts: CollectAmounts;
+  withheld?: CollectAmounts;
   blockNumber: number;
   blockHash: string;
   blockTime: Date;
@@ -25,9 +26,11 @@ export class AccountCollectionsTable extends BaseTable {
       `INSERT INTO AccountCollections (${fields.join(', ')}) VALUES (${fields.map(() => '?').join(', ')})
        ON CONFLICT(blockNumber, extrinsicIndex, collectionIndex) DO UPDATE SET
          eventIndex = COALESCE(AccountCollections.eventIndex, excluded.eventIndex),
-         frameId = COALESCE(AccountCollections.frameId, excluded.frameId)
+         frameId = COALESCE(AccountCollections.frameId, excluded.frameId),
+         withheld = COALESCE(AccountCollections.withheld, excluded.withheld)
        WHERE (AccountCollections.eventIndex IS NULL AND excluded.eventIndex IS NOT NULL)
-          OR (AccountCollections.frameId IS NULL AND excluded.frameId IS NOT NULL)`,
+          OR (AccountCollections.frameId IS NULL AND excluded.frameId IS NOT NULL)
+          OR (AccountCollections.withheld IS NULL AND excluded.withheld IS NOT NULL)`,
       toSqlParams(Object.values(record)),
     );
     if (result.rowsAffected)
@@ -38,9 +41,12 @@ export class AccountCollectionsTable extends BaseTable {
 
   public async fetchAll(): Promise<IAccountCollectionRecord[]> {
     const rows = await this.db.select<IAccountCollectionRecord[]>(
-      'SELECT * FROM AccountCollections ORDER BY blockNumber, extrinsicIndex, collectionIndex',
+      'SELECT * FROM AccountCollections ORDER BY blockNumber, extrinsicIndex, COALESCE(eventIndex, collectionIndex)',
     );
-    return convertFromSqliteFields(rows, { json: ['amounts', 'bitcoinEarningsByLiquid'], date: ['blockTime'] });
+    return convertFromSqliteFields(rows, {
+      json: ['amounts', 'withheld', 'bitcoinEarningsByLiquid'],
+      date: ['blockTime'],
+    });
   }
 
   public async recordBitcoinEarnings(record: IAccountCollectionRecord): Promise<void> {
@@ -54,4 +60,18 @@ export class AccountCollectionsTable extends BaseTable {
         this.state.revision += 1;
       });
   }
+}
+
+export function compareCollectionLocations(
+  a: Pick<IAccountCollectionRecord, 'blockNumber'> &
+    Partial<Pick<IAccountCollectionRecord, 'extrinsicIndex' | 'collectionIndex' | 'eventIndex'>>,
+  b: Pick<IAccountCollectionRecord, 'blockNumber'> &
+    Partial<Pick<IAccountCollectionRecord, 'extrinsicIndex' | 'collectionIndex' | 'eventIndex'>>,
+): number {
+  return (
+    a.blockNumber - b.blockNumber ||
+    (a.extrinsicIndex ?? Number.MAX_SAFE_INTEGER) - (b.extrinsicIndex ?? Number.MAX_SAFE_INTEGER) ||
+    (a.eventIndex != null && b.eventIndex != null ? a.eventIndex - b.eventIndex : 0) ||
+    (a.collectionIndex ?? Number.MAX_SAFE_INTEGER) - (b.collectionIndex ?? Number.MAX_SAFE_INTEGER)
+  );
 }

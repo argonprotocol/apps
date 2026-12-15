@@ -44,12 +44,14 @@ export class TransactionsTable extends BaseTable {
     return this.terminalStatusChanges.value;
   }
 
-  public async recordFollowOnTxId(record: ITransactionRecord, followOnTxId: number): Promise<ITransactionRecord> {
-    record.followOnTxId = followOnTxId;
+  public async recordFollowOnTxId(record: ITransactionRecord, followOnTxId?: number): Promise<ITransactionRecord> {
     await this.db.execute(
       `UPDATE Transactions SET followOnTxId = ? WHERE id = ?`,
-      toSqlParams([record.followOnTxId, record.id]),
+      toSqlParams([followOnTxId ?? null, record.id]),
     );
+    this.db.afterCommit(() => {
+      record.followOnTxId = followOnTxId;
+    });
     return record;
   }
 

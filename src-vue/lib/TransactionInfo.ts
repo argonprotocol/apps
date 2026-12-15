@@ -1,3 +1,4 @@
+import type { ITransactionStatusHistoryRecord } from './db/TransactionStatusHistoryTable.ts';
 import { ITransactionRecord, TransactionStatus } from './db/TransactionsTable';
 import { createDeferred, IDeferred, TxResult, type IBlockHeaderInfo } from '@argonprotocol/apps-core';
 import { u8aToHex } from '@argonprotocol/mainchain';
@@ -31,7 +32,10 @@ export class TransactionInfo<MetadataType = unknown> {
   public tx: ITransactionRecord<MetadataType>;
   public txResult: TxResult;
   public statusAtLoad?: TransactionStatus;
+  public observedStatus?: ITransactionStatusHistoryRecord;
   public postProcessingError?: Error;
+  public canonicalInclusion?: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'>;
+  public canonicalConfirmations = 0;
 
   public get isPostProcessed(): boolean {
     return this.postProcessingStatus !== 'pending';
@@ -53,15 +57,70 @@ export class TransactionInfo<MetadataType = unknown> {
     return this.followOnTxInfoDeferred?.promise ?? Promise.resolve(undefined);
   }
 
+  public get waitForCompletion(): Promise<void> {
+    return (async () => {
+      await this.waitForPostProcessing;
+      const next = await this.followOnTxInfo;
+      if (next) await next.waitForCompletion;
+    })();
+  }
+
+  public get hasPendingCanonicalInclusionWaiters(): boolean {
+    return [...this.canonicalInclusionWaiters].some(waiter => !waiter.result.isSettled);
+  }
+
+  /** Confirmations count best-chain blocks, including the inclusion block. */
+  public async waitForCanonicalInclusion(minimumConfirmations = 1): Promise<void> {
+    if (this.canonicalInclusionError) throw this.canonicalInclusionError;
+    if (this.canonicalInclusion && this.canonicalConfirmations >= minimumConfirmations) return;
+
+    const waiter = { minimumConfirmations, result: createDeferred() };
+    this.canonicalInclusionWaiters.add(waiter);
+    try {
+      await Promise.all([this.onAwaitCanonicalInclusion?.(), waiter.result.promise]);
+    } finally {
+      this.canonicalInclusionWaiters.delete(waiter);
+    }
+  }
+
+  public setCanonicalInclusion(
+    inclusion: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash'> | undefined,
+    bestBlockHeight: number,
+    error?: Error,
+  ): void {
+    this.canonicalInclusion = inclusion;
+    this.canonicalConfirmations = inclusion ? bestBlockHeight - inclusion.blockNumber + 1 : 0;
+    this.canonicalInclusionError = error;
+    if (error) {
+      this.rejectCanonicalInclusionWaiters(error);
+      return;
+    }
+    if (!inclusion) return;
+
+    for (const waiter of this.canonicalInclusionWaiters) {
+      if (this.canonicalConfirmations >= waiter.minimumConfirmations) waiter.result.resolve();
+    }
+  }
+
+  public rejectCanonicalInclusionWaiters(error: Error): void {
+    for (const waiter of this.canonicalInclusionWaiters) waiter.result.reject(error);
+  }
+
   private postProcessor?: IDeferred;
   private postProcessingStatus?: 'pending' | 'complete' | 'failed';
-  private followOnTxInfoDeferred?: IDeferred<TransactionInfo>;
+  private followOnTxInfoDeferred?: IDeferred<TransactionInfo | undefined>;
+  private followOnError?: Error;
   private resolvedFollowOnTxInfo?: TransactionInfo;
 
   private progressCallbacks: { runFn: IProgressCallback; unsubscribeFn: () => void }[] = [];
   private blockProgress: BlockProgress;
+  private canonicalInclusionError?: Error;
+  private canonicalInclusionWaiters = new Set<{ minimumConfirmations: number; result: IDeferred }>();
 
-  constructor(args: { tx: ITransactionRecord; txResult: TxResult }) {
+  constructor(
+    args: { tx: ITransactionRecord; txResult: TxResult },
+    private readonly onAwaitCanonicalInclusion?: () => Promise<void>,
+  ) {
     this.tx = args.tx;
     this.txResult = args.txResult;
     this.statusAtLoad = args.tx.status;
@@ -108,20 +167,26 @@ export class TransactionInfo<MetadataType = unknown> {
     return { blockNumber: this.txResult.blockNumber!, blockHash: u8aToHex(blockHash) };
   }
 
-  public registerDeferredFollowOnTx<L>(): IDeferred<TransactionInfo<L>> {
-    if (!this.followOnTxInfoDeferred || this.followOnTxInfoDeferred.isRejected) {
-      this.followOnTxInfoDeferred = createDeferred<TransactionInfo<L>>(false);
-      void this.followOnTxInfoDeferred.promise
-        .then(x => {
-          this.resolvedFollowOnTxInfo = x;
+  public registerDeferredFollowOnTx<L>(): IDeferred<TransactionInfo<L> | undefined> {
+    const child = this.resolvedFollowOnTxInfo;
+    const childFailed = child && (getTransactionFailureMessage(child) || child.hasFailedPostProcessing);
+    if (!this.followOnTxInfoDeferred || this.followOnTxInfoDeferred.isRejected || childFailed) {
+      this.resolvedFollowOnTxInfo = undefined;
+      this.followOnError = undefined;
+      this.followOnTxInfoDeferred = createDeferred<TransactionInfo<L> | undefined>(false);
+      void this.followOnTxInfoDeferred.promise.then(
+        next => {
+          this.resolvedFollowOnTxInfo = next;
           this.updateProgress();
-        })
-        .catch(() => {
+        },
+        error => {
+          this.followOnError = error instanceof Error ? error : new Error(String(error));
           this.updateProgress();
-        });
+        },
+      );
     }
 
-    return this.followOnTxInfoDeferred as IDeferred<TransactionInfo<L>>;
+    return this.followOnTxInfoDeferred as IDeferred<TransactionInfo<L> | undefined>;
   }
 
   public subscribeToProgress(callback: IProgressCallback): () => void {
@@ -186,7 +251,7 @@ export class TransactionInfo<MetadataType = unknown> {
     }
   }
 
-  public getStatus() {
+  public getStatus(): IProgressCallbackArgs & { error?: Error; isFinalized: boolean } {
     const isFinalized = this.tx.isFinalized || this.txResult.isFinalized;
 
     this.blockProgress.setIsFinalized(isFinalized);
@@ -200,8 +265,10 @@ export class TransactionInfo<MetadataType = unknown> {
       progressPct = 99;
     }
 
-    const error = this.txResult.submissionError ?? this.txResult.extrinsicError;
-    return {
+    const failure = getTransactionFailureMessage(this);
+    let error = this.postProcessingError ?? this.followOnError;
+    if (failure) error = this.txResult.extrinsicError ?? new Error(failure);
+    const status = {
       progressPct,
       confirmations,
       expectedConfirmations,
@@ -209,6 +276,27 @@ export class TransactionInfo<MetadataType = unknown> {
       isFinalized,
       isMaxed: progress.isMaxed,
     };
+    let progressMessage = this.getWaitingForFinalizationMessage(status);
+    if (status.error) return { ...status, progressMessage };
+
+    if (this.followOnTxInfoDeferred && !this.followOnTxInfoDeferred.isSettled) {
+      status.progressPct = Math.min(status.progressPct, 99);
+      status.isFinalized = false;
+      if (isFinalized) progressMessage = 'Preparing next transaction...';
+    } else if (this.resolvedFollowOnTxInfo) {
+      const currentBlockHeight = this.blockProgress.blockHeightCurrent;
+      if (currentBlockHeight !== undefined) this.resolvedFollowOnTxInfo.finalizedHeadHeight = currentBlockHeight;
+      const childStatus = this.resolvedFollowOnTxInfo.getStatus();
+      status.progressPct = Math.min(status.progressPct, childStatus.progressPct);
+      status.isFinalized &&= childStatus.isFinalized;
+      status.error = childStatus.error;
+      if (isFinalized || childStatus.error) {
+        status.confirmations = childStatus.confirmations;
+        status.expectedConfirmations = childStatus.expectedConfirmations;
+        progressMessage = childStatus.progressMessage;
+      }
+    }
+    return { ...status, progressMessage };
   }
 
   private updateProgress() {
@@ -216,23 +304,9 @@ export class TransactionInfo<MetadataType = unknown> {
 
     const status = this.getStatus();
 
-    if (this.followOnTxInfoDeferred && this.resolvedFollowOnTxInfo) {
-      const currentBlockHeight = this.blockProgress.blockHeightCurrent;
-      if (currentBlockHeight !== undefined) this.resolvedFollowOnTxInfo.finalizedHeadHeight = currentBlockHeight;
-      const followOnStatus = this.resolvedFollowOnTxInfo.getStatus();
-      console.log('Merging follow-on tx status', { followOnStatus, status });
-      if (followOnStatus) {
-        status.progressPct = (followOnStatus.progressPct + status.progressPct) / 2;
-        status.confirmations = followOnStatus.confirmations;
-        status.expectedConfirmations = followOnStatus.expectedConfirmations;
-        status.isFinalized &&= followOnStatus.isFinalized;
-      }
-    }
-
-    const progressMessage = this.getWaitingForFinalizationMessage(status);
     for (const { runFn } of this.progressCallbacks) {
       try {
-        void runFn({ ...status, progressMessage }, status.error);
+        void runFn(status, status.error);
       } catch (e) {
         console.error('Error in transaction progress callback', e);
       }

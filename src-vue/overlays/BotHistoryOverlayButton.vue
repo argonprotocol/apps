@@ -50,10 +50,10 @@
                 </template>
                 <td v-else colspan="2" class="pl-[30px]">
                   <template v-if="activity.record.type === BotActivityType.BidsSubmitted && activity.record.data.kind === 'maximum'">
-                    The maximum bid was updated to {{ currency.symbol }}{{ microgonToMoneyNm(activity.record.data.maxMicrogonsPerSeat ?? activity.record.data.microgonsPerSeat).format('0,0.00') }} per seat
+                    The maximum bid was updated to <FormattedMoney :microgons="activity.record.data.maxMicrogonsPerSeat ?? activity.record.data.microgonsPerSeat" /> per seat
                   </template>
                   <template v-else-if="activity.record.type === BotActivityType.BidsRejected && activity.record.data.kind === 'maximum'">
-                    The maximum bid update to {{ currency.symbol }}{{ microgonToMoneyNm(activity.record.data.maxMicrogonsPerSeat ?? activity.record.data.microgonsPerSeat).format('0,0.00') }} per seat was rejected
+                    The maximum bid update to <FormattedMoney :microgons="activity.record.data.maxMicrogonsPerSeat ?? activity.record.data.microgonsPerSeat" /> per seat was rejected
                   </template>
                   <template v-else>{{ activity.message }}</template>
                 </td>
@@ -73,6 +73,7 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import { getCurrency } from '../stores/currency.ts';
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';

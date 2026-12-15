@@ -41,12 +41,11 @@
                   {{ block.timestamp.fromNow() }}
                 </td>
                 <td class="border-t border-slate-400/30 text-left">
-                  {{ currency.symbol
-                  }}{{
-                    microgonToMoneyNm(
-                      currency.convertMicronotTo(block.micronots, UnitOfMeasurement.Microgon) + block.microgons,
-                    ).formatIfElse('< 1_000', '0,0.00', '0,0')
-                  }}
+                  <FormattedMoney
+                    :microgons="
+                      currency.convertMicronotTo(block.micronots, UnitOfMeasurement.Microgon) + block.microgons
+                    "
+                  />
                 </td>
                 <td class="relative border-t border-slate-400/30 text-right">
                   <span>{{ abbreviateAddress(block.author, 10) }}</span>
@@ -79,10 +78,11 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import { IBlock, useBlockchainStore } from '../stores/blockchain.ts';
 import { getCurrency } from '../stores/currency.ts';
-import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
+import numeral from '../lib/numeral.ts';
 import { abbreviateAddress } from '../lib/Utils.ts';
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
 import { getWalletKeys } from '../stores/wallets.ts';
@@ -94,8 +94,6 @@ import { useFloatingZIndex } from './helpers/OverlayZIndex.ts';
 const walletKeys = getWalletKeys();
 const currency = getCurrency();
 const floatingZIndex = useFloatingZIndex();
-
-const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const blockchainStore = useBlockchainStore();
 

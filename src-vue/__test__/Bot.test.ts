@@ -22,7 +22,7 @@ import { Bot } from '../lib/Bot.ts';
 import { ServerAdmin } from '../lib/ServerAdmin.ts';
 import { MiningSetupStatus } from '../interfaces/IConfig.ts';
 import { BotStatus, BotSyncer } from '../lib/BotSyncer.ts';
-import type { BotWsClient } from '../lib/BotWsClient.ts';
+import { BotWsClient } from '../lib/BotWsClient.ts';
 import { Config } from '../lib/Config.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -32,10 +32,112 @@ import { MiningActivities } from '../../bot/src/MiningActivities.ts';
 import type { MoveCapital } from '../lib/MoveCapital.ts';
 import { createTestDb } from './helpers/db.ts';
 import { instanceChecks } from '../lib/Utils.ts';
+import type Installer from '../lib/Installer.ts';
+import type { ServerApiClient } from '../lib/ServerApiClient.ts';
 
 describe('Bot', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('publishes completed pushed activities while local server metadata is still syncing', async () => {
+    const db = await createTestDb();
+    const directory = await mkdtemp(Path.join(tmpdir(), 'desktop-mining-push-'));
+    const storage = new Storage(directory);
+    const timestamp = createDeferred<Date>();
+    let syncer: BotSyncer | undefined;
+    try {
+      instanceChecks.delete(Config);
+      const config = new Config(Promise.resolve(db));
+      await config.load();
+      const activities = new MiningActivities(storage);
+      await activities.initializeRules(config.biddingRules);
+      const facts = {
+        currentFrameId: 11,
+        winningBids: [],
+        isBiddingOpen: true,
+        isBidInProgress: true,
+        maximumBidMicrogonsPerSeat: 2_000_000n,
+      };
+      await activities.observeBids({ facts, blockNumber: 100, finalized: false });
+      const pending = await activities.snapshot();
+      const state: IBotState = {
+        ...facts,
+        isReady: true,
+        isSyncing: true,
+        serverError: '',
+        miningActivities: pending,
+        botLastActiveBlockNumber: 100,
+        botLastActiveDate: new Date('2026-01-01T00:00:00Z'),
+        argonBlockNumbers: { localNode: 100, mainNode: 100 },
+        bitcoinBlockNumbers: { localNode: 1, mainNode: 1, localNodeBlockTime: 1 },
+        bidsInCurrentFrame: 0,
+        bidsInPreviousFrame: 0,
+        maxSeatsInPlay: 1,
+        syncProgress: 100,
+        bidsLastModifiedAt: new Date('2026-01-01T00:00:00Z'),
+        earningsLastModifiedAt: new Date('2026-01-01T00:00:00Z'),
+        oldestFrameIdToSync: 11,
+        lastProcessedBlockNumber: 100,
+        lastProcessedBlockHash: '0x100',
+        lastFinalizedProcessedBlockNumber: 99,
+        lastFinalizedProcessedBlockHash: '0x99',
+        hasMiningBids: true,
+        hasMiningSeats: false,
+        currentTick: 100,
+        finalizedFrameId: 10,
+      };
+      const server = { isGatewayReady: async () => true } as unknown as ServerApiClient;
+      const bot = new Bot(config, Promise.resolve(db), server);
+      bot.updateState({ ...state, argonBlockNumbers: { localNode: 99, mainNode: 99 } });
+      const events = createTypedEventEmitter<{ '/state': (snapshot: IBotState | IBotStateStarting) => void }>();
+      const client = { events, dispose: vi.fn() } as unknown as BotWsClient;
+      vi.spyOn(BotWsClient, 'connectToServerGateway').mockResolvedValue(client);
+      const getBlockTime = vi.fn(() => timestamp.promise);
+      syncer = new BotSyncer(
+        config,
+        db,
+        {} as Installer,
+        server,
+        {} as Mining,
+        { blockWatch: { getBlockTime } } as unknown as MiningFrames,
+        {
+          onEvent: vi.fn(),
+          setStatus: vi.fn(),
+          setServerSyncProgress: vi.fn(),
+          setDbSyncProgress: vi.fn(),
+          setDbHistoryError: vi.fn(),
+          setServerError: vi.fn(),
+          setBotState: snapshot => bot.updateState(snapshot),
+          setMiningActivities: snapshot => bot['applyMiningActivities'](snapshot),
+        },
+      );
+      await syncer.getClient();
+      events.emit('/state', state);
+      await vi.waitFor(() => expect(getBlockTime).toHaveBeenCalled());
+
+      await activities.observeBids({
+        facts: { ...facts, isBidInProgress: false, submittedBidRange: { minimum: 100_000n, maximum: 2_000_000n } },
+        blockNumber: 101,
+        finalized: true,
+      });
+      const complete = await activities.snapshot();
+      events.emit('/state', { ...state, miningActivities: complete });
+      expect(bot.miningActivities?.bid?.status).toBe('complete');
+      expect(bot.state?.argonBlockNumbers.localNode).toBe(99);
+      events.emit('/state', state);
+      expect(bot.miningActivities?.revision).toBe(complete.revision);
+
+      timestamp.resolve(new Date('2026-01-01T00:00:00Z'));
+      await vi.waitFor(() => expect(bot.state?.argonBlockNumbers.localNode).toBe(100));
+      expect(bot.miningActivities?.bid?.status).toBe('complete');
+    } finally {
+      timestamp.resolve(new Date('2026-01-01T00:00:00Z'));
+      syncer?.dispose();
+      await storage.close();
+      await rm(directory, { recursive: true, force: true });
+      await db.close();
+    }
   });
 
   it('applies the acknowledged server activity before saving resolves and keeps the server policy after cache failure', async () => {

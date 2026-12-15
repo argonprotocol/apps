@@ -16,6 +16,7 @@ import {
   minimumVaultDelegateBalance,
   MoveToken,
   NetworkConfig,
+  readAccountCommitment,
   Vault,
 } from '@argonprotocol/apps-core';
 import {
@@ -61,7 +62,7 @@ import { CrosschainInboundTransferStatus } from '../lib/db/CrosschainInboundTran
 import { CrosschainOutboundTransferStatus } from '../lib/db/CrosschainOutboundTransfersTable.ts';
 import { WalletType } from '../lib/Wallet.ts';
 import { WalletForEthereum } from '../lib/WalletForEthereum.ts';
-import { setMainchainClients } from '../stores/mainchain.ts';
+import { getFinalizedClient as getCurrentFinalizedClient, setMainchainClients } from '../stores/mainchain.ts';
 import { createTestDb } from './helpers/db.ts';
 import { createMockWalletKeys } from './helpers/wallet.ts';
 import {
@@ -69,6 +70,8 @@ import {
   loadDevEthereumActivationRepaymentPricing,
   syncEthereumGatewayActiveCouncilToArgon,
 } from '../../e2e/devEthereumRuntimeSetup.ts';
+import { LinkFeeWallets } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
+import { SetAccountCommitment } from '../lib/txs/AccountCommitment.set.ts';
 
 vi.mock('../lib/Env.ts', async () => {
   const actual = await vi.importActual<typeof import('../lib/Env.ts')>('../lib/Env.ts');
@@ -322,6 +325,7 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
       globalCouncil,
       mintingAuthorities,
     () => { throw new Error('Flexible-asset reads are not used by this fixture.'); },
+      new LinkFeeWallets(walletKeys, transactionTracker),
     );
     Object.assign(vaults, {
       load: async () => {},
@@ -765,146 +769,267 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
   );
 
   it.sequential.each([MoveToken.ARGN, MoveToken.ARGNOT] as const)(
-    'transfers the maximum %s balance to Ethereum and retains the minimum balance',
+    'transfers the maximum %s balance with and without a commitment',
     async moveToken => {
       if (!didActivateMintingAuthority) {
         throw new Error('Run the whole EthereumCrosschain integration suite. The minting authority must be active.');
       }
 
-      // This fixture has no price oracle; earlier transfers can outlive the runtime's price window.
-      await submitAndFinalize(
-        client,
-        client.tx.priceIndex.submit(
-          { ...TEST_PRICES, tick: BigInt(await client.query.ticks.currentTick()) },
-          null,
-          null,
-        ),
-        new Keyring({ type: 'sr25519' }).addFromUri('//Eve//oracle'),
-      );
-
-      const senderKeys = WalletKeys.fromMnemonic(TEST_WALLET_MNEMONIC, {
-        substrateSuri: integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, `maximum-${moveToken}`),
-      });
-      await sudoFundWallet({
-        client,
-        address: senderKeys.defaultArgonAddress,
-        microgons: 200_000n,
-        micronots: 100_000n,
-      });
-      const senderTracker = new EthereumOutboundTransferTracker(
-        Promise.resolve(db),
-        transactionTracker,
-        miningFrames.blockWatch,
-        senderKeys,
-        () => new AccountSecurityBatch(async () => {}), ethereumClient,
-      );
-      const ethereumWallet = new WalletForEthereum(walletKeys.coreEthereumAddress, undefined, undefined, true);
-      const finalizedClient = await getFinalizedClient(client);
-      const [argonAccount, argonotAccount] = await Promise.all([
-        finalizedClient.query.system.account(senderKeys.defaultArgonAddress),
-        finalizedClient.query.ownership.account(senderKeys.defaultArgonAddress),
-      ]);
-      let availableAmount = argonAccount.data.free;
-      let minimumBalance = client.consts.balances.existentialDeposit;
-      let tokenAddress = argonTokenAddress;
-      if (moveToken === MoveToken.ARGNOT) {
-        availableAmount = argonotAccount.free;
-        minimumBalance = client.consts.ownership.existentialDeposit;
-        tokenAddress = argonotTokenAddress;
-      }
-
-      const quote = await senderTracker.quoteTransferOut({
-        amount: availableAmount,
-        availableAmount,
-        moveToken,
-        sourceWalletType: WalletType.argon,
-        ethereumWallet,
-      });
-      expect(quote.amountToTransfer).toBeGreaterThan(0n);
-      expect(quote.amountToSpend + minimumBalance).toBeLessThanOrEqual(availableAmount);
-      const tipBasisPoints = BigInt(client.consts.crosschainTransfer.transferOutMintingAuthorityTipBasisPoints);
-      const amountAboveMaximum = quote.amountToTransfer + 1n;
-      let costAboveMaximum = amountAboveMaximum + (amountAboveMaximum * tipBasisPoints) / 10_000n;
-      if (moveToken === MoveToken.ARGN) costAboveMaximum += quote.transactionFeeMicrogons;
-      expect(costAboveMaximum + minimumBalance).toBeGreaterThan(availableAmount);
-      const startingEthereumBalance = (await publicClient.readContract({
-        address: tokenAddress,
-        abi: EvmContracts.argonTokenArtifact.abi,
-        functionName: 'balanceOf',
-        args: [walletKeys.coreEthereumAddress as Address],
-      })) as bigint;
-
-      const transfer = await senderTracker.startMove({
-        amount: quote.amountToTransfer,
-        amountToSpend: quote.amountToSpend,
-        availableAmount,
-        availableArgonAmount: argonAccount.data.free,
-        moveToken,
-        sourceWalletType: WalletType.argon,
-        ethereumWallet,
-      });
-      expect(transfer).toBeDefined();
-      await vi.waitFor(async () => {
-        const activeTransfer = senderTracker.getTransfer(transfer!.id);
-        if (activeTransfer?.transferState.error) throw new Error(activeTransfer.transferState.error);
-        const request = await db.crosschainOutboundTransfersTable.get(transfer!.id);
-        expect(request?.status).toBe(CrosschainOutboundTransferStatus.RequestFinalizedOnArgon);
-        expect(request?.amount).toBe(quote.amountToTransfer);
-      }, 120_000);
-
-      const request = (await db.crosschainOutboundTransfersTable.get(transfer!.id))!;
-      const requestFinalizedClient = await getFinalizedClient(client);
-      const [chainTransfer, remainingArgons, remainingArgonots] = await Promise.all([
-        requestFinalizedClient.query.crosschainTransfer.transferOutById(request.transferId!),
-        requestFinalizedClient.query.system.account(senderKeys.defaultArgonAddress),
-        requestFinalizedClient.query.ownership.account(senderKeys.defaultArgonAddress),
-      ]);
-      expect(chainTransfer?.amount).toBe(quote.amountToTransfer);
-      expect(chainTransfer?.mintingAuthorityTip).toBe(quote.mintingAuthorityTip);
-      expect(remainingArgons.data.free).toBeGreaterThanOrEqual(client.consts.balances.existentialDeposit);
-      if (moveToken === MoveToken.ARGN) {
-        const senderTransactions = await db.transactionsTable.fetchByAccountAddress(senderKeys.defaultArgonAddress);
-        const requestTransaction = senderTransactions.find(tx => tx.id === request.argonRequestTransactionId);
-        expect(requestTransaction?.txFeePlusTip).toBeDefined();
-        expect(remainingArgons.data.free).toBe(
-          argonAccount.data.free - quote.amountToTransfer - quote.mintingAuthorityTip - requestTransaction!.txFeePlusTip!,
+      for (const committed of [false, true]) {
+        // This fixture has no oracle; each transfer needs a price within the runtime's window.
+        await submitAndFinalize(
+          client,
+          client.tx.priceIndex.submit(
+            { ...TEST_PRICES, tick: BigInt(await client.query.ticks.currentTick()) },
+            null,
+            null,
+          ),
+          new Keyring({ type: 'sr25519' }).addFromUri('//Eve//oracle'),
         );
-        expect(remainingArgons.data.free).toBeLessThanOrEqual(minimumBalance + quote.transactionFeeMicrogons);
-        expect(remainingArgonots.free).toBe(argonotAccount.free);
-      } else {
-        expect(remainingArgonots.free).toBe(availableAmount - quote.amountToSpend);
-        expect(remainingArgonots.free).toBeGreaterThanOrEqual(minimumBalance);
-        expect(remainingArgonots.free).toBeLessThanOrEqual(minimumBalance + 1n);
-        expect(remainingArgons.data.free).toBeLessThan(argonAccount.data.free);
+
+        const senderKeys = WalletKeys.fromMnemonic(TEST_WALLET_MNEMONIC, {
+          substrateSuri: integrationAccountUri(
+            inject('argonIntegrationRunId'),
+            import.meta.filename,
+            `maximum-${moveToken}-${committed}`,
+          ),
+        });
+        const sender = await senderKeys.getDefaultArgonSigner();
+        const heldAmount = committed ? 200_000n : 0n;
+        const asset = moveToken === MoveToken.ARGN ? 'Argon' : 'Argonot';
+        await sudoFundWallet({
+          client,
+          address: sender.address,
+          microgons: committed ? 1_000_000n : 200_000n,
+          micronots: committed ? 200_000n : 100_000n,
+        });
+        const ethereumWallet = new WalletForEthereum(walletKeys.coreEthereumAddress, undefined, undefined, true);
+        const senderTracker = new EthereumOutboundTransferTracker(
+          Promise.resolve(db),
+          transactionTracker,
+          miningFrames.blockWatch,
+          senderKeys,
+          () => new AccountSecurityBatch(async () => {}),
+          ethereumClient,
+        );
+
+        try {
+          let sourceGas = 0n;
+          let minimumBalance = client.consts.ownership.existentialDeposit;
+          let tokenAddress = argonotTokenAddress;
+          if (moveToken === MoveToken.ARGN) {
+            minimumBalance = client.consts.balances.existentialDeposit;
+            tokenAddress = argonTokenAddress;
+          }
+
+          if (committed) {
+            if (!(await client.query.accountCommitments.activated())) {
+              await sudoSubmitAndFinalize(client, client.tx.accountCommitments.activate());
+            }
+            const historyStart = await client.query.accountCommitments.investmentHistoryBackfilledToBlock();
+            if (historyStart) {
+              await sudoSubmitAndFinalize(client, client.tx.accountCommitments.importInvestment(historyStart, [], true));
+            }
+            const commitmentWallets = new WalletsForArgon({ walletKeys: senderKeys, dbPromise: Promise.resolve(db), blockWatch: miningFrames.blockWatch, currency });
+            const enrollment = await new SetAccountCommitment(senderKeys, transactionTracker, commitmentWallets).submit({
+              client,
+              txSigner: sender,
+              terms: {
+                noticeFrames: client.consts.accountCommitments.maxNoticeFrames,
+                exitCirculation: client.consts.accountCommitments.programExitCirculation,
+              },
+              withdrawableArgons: moveToken === MoveToken.ARGN ? heldAmount : 0n,
+              withdrawableArgonots: moveToken === MoveToken.ARGNOT ? heldAmount : 0n,
+            });
+            await enrollment.waitForPostProcessing;
+
+            const fees = await senderTracker.estimateArgonFees({
+              amount: heldAmount,
+              moveToken,
+              sourceWalletType: WalletType.argon,
+              ethereumWallet,
+            });
+            if (moveToken === MoveToken.ARGN) sourceGas = fees.transactionFeeMicrogons;
+            let looseAmount = sourceGas + minimumBalance;
+            let looseBalance = client.tx.ownership.forceSetBalance(sender.address, looseAmount);
+            if (moveToken === MoveToken.ARGN)
+              looseBalance = client.tx.balances.forceSetBalance(sender.address, looseAmount);
+            await sudoSubmitAndFinalize(client, looseBalance);
+
+            if (expectedRuntimeSpec === 164) {
+              await expect(
+                senderTracker.quoteTransferOut({
+                  amount: heldAmount / 2n,
+                  availableAmount: heldAmount + looseAmount,
+                  eligibleCommitmentAmount: heldAmount,
+                  heldAmount,
+                  moveToken,
+                  sourceWalletType: WalletType.argon,
+                  ethereumWallet,
+                }),
+              ).rejects.toThrow(`Keep some ${moveToken} usable in app to cover transfer fees and the minimum balance.`);
+
+              const nonce = await client.query.crosschainTransfer.nextTransferOutNonceBySendingAccountId(sender.address);
+              await expect(
+                submitAndFinalize(
+                  client,
+                  client.tx.crosschainTransfer.transferOut('Ethereum', asset, ethereumWallet.address, heldAmount / 2n),
+                  sender,
+                ),
+              ).rejects.toThrow();
+              const afterRejection = await getCurrentFinalizedClient(client);
+              expect(
+                await afterRejection.query.crosschainTransfer.nextTransferOutNonceBySendingAccountId(sender.address),
+              ).toBe(nonce);
+              const unchanged = await readAccountCommitment(afterRejection, sender.address);
+              expect(unchanged).toEqual(
+                expect.objectContaining({
+                  status: 'ready',
+                  held: expect.objectContaining({ [asset]: { total: heldAmount, eligible: heldAmount } }),
+                }),
+              );
+
+              looseAmount = fees.mintingAuthorityTip + minimumBalance + sourceGas * 2n;
+              let feeBalance = client.tx.ownership.forceSetBalance(sender.address, looseAmount);
+              if (moveToken === MoveToken.ARGN)
+                feeBalance = client.tx.balances.forceSetBalance(sender.address, looseAmount);
+              await sudoSubmitAndFinalize(client, feeBalance);
+            }
+          }
+
+          const finalizedClient = await getCurrentFinalizedClient(client);
+          const [argonAccount, argonotAccount] = await Promise.all([
+            finalizedClient.query.system.account(sender.address),
+            finalizedClient.query.ownership.account(sender.address),
+          ]);
+          let availableAmount = argonAccount.data.free + heldAmount;
+          if (moveToken === MoveToken.ARGNOT) availableAmount = argonotAccount.free + heldAmount;
+          const quote = await senderTracker.quoteTransferOut({
+            amount: availableAmount,
+            availableAmount,
+            moveToken,
+            heldAmount,
+            eligibleCommitmentAmount: committed ? heldAmount : undefined,
+            sourceWalletType: WalletType.argon,
+            ethereumWallet,
+          });
+          expect(quote.amountToTransfer).toBeGreaterThan(0n);
+          expect(quote.amountToSpend + minimumBalance).toBeLessThanOrEqual(availableAmount);
+          if (committed) {
+            if (expectedRuntimeSpec === 164) {
+              expect(quote.amountToTransfer).toBe(heldAmount);
+            } else {
+              expect(quote.amountToTransfer + quote.mintingAuthorityTip).toBe(heldAmount);
+            }
+          } else {
+            const tipBasisPoints = BigInt(client.consts.crosschainTransfer.transferOutMintingAuthorityTipBasisPoints);
+            const aboveMaximum = quote.amountToTransfer + 1n;
+            let costAboveMaximum = aboveMaximum + (aboveMaximum * tipBasisPoints) / 10_000n;
+            if (moveToken === MoveToken.ARGN) costAboveMaximum += quote.transactionFeeMicrogons;
+            expect(costAboveMaximum + minimumBalance).toBeGreaterThan(availableAmount);
+          }
+
+          const startingEthereumBalance = await publicClient.readContract({
+            address: tokenAddress,
+            abi: EvmContracts.argonTokenArtifact.abi,
+            functionName: 'balanceOf',
+            args: [walletKeys.coreEthereumAddress as Address],
+          });
+          const transfer = await senderTracker.startMove({
+            amount: quote.amountToTransfer,
+            amountToSpend: quote.amountToSpend,
+            availableAmount,
+            availableArgonAmount: argonAccount.data.free,
+            moveToken,
+            sourceWalletType: WalletType.argon,
+            ethereumWallet,
+          });
+          expect(transfer).toBeDefined();
+          await vi.waitFor(async () => {
+            const active = senderTracker.getTransfer(transfer!.id);
+            if (active?.transferState.error) throw new Error(active.transferState.error);
+            const request = await db.crosschainOutboundTransfersTable.get(transfer!.id);
+            expect(request?.status).toBe(CrosschainOutboundTransferStatus.RequestFinalizedOnArgon);
+            expect(request?.amount).toBe(quote.amountToTransfer);
+          }, 120_000);
+
+          const request = (await db.crosschainOutboundTransfersTable.get(transfer!.id))!;
+          const requestedClient = await getCurrentFinalizedClient(client);
+          const [chainTransfer, remainingArgons, remainingArgonots] = await Promise.all([
+            requestedClient.query.crosschainTransfer.transferOutById(request.transferId!),
+            requestedClient.query.system.account(sender.address),
+            requestedClient.query.ownership.account(sender.address),
+          ]);
+          expect(chainTransfer?.amount).toBe(quote.amountToTransfer);
+          expect(chainTransfer?.mintingAuthorityTip).toBe(quote.mintingAuthorityTip);
+          expect(remainingArgons.data.free).toBeGreaterThanOrEqual(client.consts.balances.existentialDeposit);
+          const transactions = await db.transactionsTable.fetchByAccountAddress(sender.address);
+          const requestTx = transactions.find(tx => tx.id === request.argonRequestTransactionId)!;
+          expect(requestTx.txFeePlusTip).toBeDefined();
+          let looseSpent = quote.amountToSpend;
+          if (committed) {
+            looseSpent = 0n;
+            if (expectedRuntimeSpec === 164) looseSpent = quote.mintingAuthorityTip;
+            if (moveToken === MoveToken.ARGN) looseSpent += requestTx.txFeePlusTip!;
+            const remaining = await readAccountCommitment(requestedClient, sender.address);
+            let expectedHeld = heldAmount - quote.amountToTransfer;
+            if (expectedRuntimeSpec === 163) expectedHeld -= quote.mintingAuthorityTip;
+            expect(remaining).toEqual(
+              expect.objectContaining({
+                status: 'ready',
+                held: expect.objectContaining({ [asset]: expect.objectContaining({ total: expectedHeld }) }),
+              }),
+            );
+            const pallet =
+              moveToken === MoveToken.ARGN ? requestedClient.query.balances : requestedClient.query.ownership;
+            expect(
+              (await pallet.holds(sender.address))
+                .filter(hold => hold.id.type === 'CrosschainTransfer')
+                .map(hold => hold.amount),
+            ).toEqual([quote.mintingAuthorityTip]);
+          } else if (moveToken === MoveToken.ARGN) {
+            looseSpent = quote.amountToTransfer + quote.mintingAuthorityTip + requestTx.txFeePlusTip!;
+          }
+          if (moveToken === MoveToken.ARGN) {
+            expect(remainingArgons.data.free).toBe(argonAccount.data.free - looseSpent);
+            expect(remainingArgonots.free).toBe(argonotAccount.free);
+          } else {
+            expect(remainingArgonots.free).toBe(argonotAccount.free - looseSpent);
+            expect(remainingArgonots.free).toBeGreaterThanOrEqual(minimumBalance);
+            expect(remainingArgons.data.free).toBe(argonAccount.data.free - requestTx.txFeePlusTip!);
+          }
+
+          await mintingAuthorities.refresh(requestedClient);
+          expect(
+            mintingAuthorities.data.pendingMintingAuthorizations.find(
+              authorization => authorization.transferId === request.transferId,
+            )?.moveToken,
+          ).toBe(moveToken);
+          const authorization = await mintingAuthorities.authorize();
+          await authorization.waitForPostProcessing;
+          await vi.waitFor(async () => {
+            const active = senderTracker.getTransfer(transfer!.id);
+            if (active?.transferState.error) throw new Error(active.transferState.error);
+            const completed = await db.crosschainOutboundTransfersTable.get(transfer!.id);
+            expect(completed?.status).toBe(CrosschainOutboundTransferStatus.TransferFinalizedOnTargetChain);
+            expect(completed?.finalizeRequestJson?.amount).toBe(quote.amountToTransfer);
+            expect(active?.transferState.isComplete).toBe(true);
+            expect(active?.transferState.progress.overallProgressPct).toBe(100);
+          }, 120_000);
+          const finalEthereumBalance = await publicClient.readContract({
+            address: tokenAddress,
+            abi: EvmContracts.argonTokenArtifact.abi,
+            functionName: 'balanceOf',
+            args: [walletKeys.coreEthereumAddress as Address],
+          });
+          expect(finalEthereumBalance).toBe(
+            (startingEthereumBalance as bigint) +
+              quote.amountToTransfer * EvmContracts.MINTING_GATEWAY_RUNTIME_TO_ERC20_SCALE,
+          );
+        } finally {
+          senderTracker.shutdown();
+        }
       }
-
-      await mintingAuthorities.refresh(requestFinalizedClient);
-      const pendingAuthorization = mintingAuthorities.data.pendingMintingAuthorizations.find(
-        authorization => authorization.transferId === request.transferId,
-      );
-      expect(pendingAuthorization?.moveToken).toBe(moveToken);
-      const authorizeTx = await mintingAuthorities.authorize();
-      await authorizeTx.txResult.waitForFinalizedBlock;
-      await authorizeTx.waitForPostProcessing;
-      await vi.waitFor(async () => {
-        const activeTransfer = senderTracker.getTransfer(transfer!.id);
-        if (activeTransfer?.transferState.error) throw new Error(activeTransfer.transferState.error);
-        const completed = await db.crosschainOutboundTransfersTable.get(transfer!.id);
-        expect(completed?.status).toBe(CrosschainOutboundTransferStatus.TransferFinalizedOnTargetChain);
-        expect(completed?.finalizeRequestJson?.amount).toBe(quote.amountToTransfer);
-        expect(activeTransfer?.transferState.isComplete).toBe(true);
-        expect(activeTransfer?.transferState.progress.overallProgressPct).toBe(100);
-      }, 120_000);
-
-      const finalEthereumBalance = await publicClient.readContract({
-        address: tokenAddress,
-        abi: EvmContracts.argonTokenArtifact.abi,
-        functionName: 'balanceOf',
-        args: [walletKeys.coreEthereumAddress as Address],
-      });
-      expect(finalEthereumBalance).toBe(
-        startingEthereumBalance + quote.amountToTransfer * EvmContracts.MINTING_GATEWAY_RUNTIME_TO_ERC20_SCALE,
-      );
     },
     420_000,
   );

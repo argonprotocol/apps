@@ -9,7 +9,7 @@ import { AccountAuthenticationError } from '../lib/AccountSecurity.ts';
 import { WalletRecovery } from '../lib/WalletRecovery.ts';
 import { Config, getConfig } from './config.ts';
 // prettier-ignore
-import { initializeWalletKeys, getWalletKeys, getWalletsForArgon, getMiningBidProxySetup, getMoveCapital, useWallets } from './wallets.ts';
+import { initializeWalletKeys, getWalletKeys, getWalletsForArgon, getMiningSetup, getMoveCapital, useWallets } from './wallets.ts';
 import { getMyVault } from './vaults.ts';
 import { getMainchainClients, getMiningFrames, getMining, refreshPrunedClientFromConfig } from './mainchain.ts';
 import { getDbPromise } from './helpers/dbPromise.ts';
@@ -135,7 +135,7 @@ export const useStartupStore = defineStore('startup', () => {
           isAppUpdateBlockingInstall: isAppUpdateBlockingServerInstall,
           publishOwnServer,
           publishOwnServerEndpoint,
-          ensureMiningBidProxy: () => getMiningBidProxySetup().ensure(),
+          ensureMiningBidProxy: () => getMiningSetup().ensureProxyReady(),
         }),
       );
       installer.value = serverInstaller;

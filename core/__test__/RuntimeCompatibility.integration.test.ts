@@ -234,17 +234,27 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
     const vaultCollection = collection.events.find(
       event => event.section === 'vaults' && event.method === 'VaultCollected',
     );
-    expect(vaultCollection?.data).toMatchObject({ vaultId });
+    if (!vaultCollection || vaultCollection.section !== 'vaults' || vaultCollection.method !== 'VaultCollected') {
+      throw new Error('Vault collection event is missing');
+    }
+    expect(vaultCollection.data.vaultId).toBe(vaultId);
+    if (spec === 163) {
+      expect(vaultCollection.data.collectedRevenueMicrogons).toBeDefined();
+      expect(vaultCollection.data.grossRevenueMicrogons).toBeDefined();
+    }
+    const paidVaultRevenue = vaultCollection.data.collectedRevenueMicrogons ?? vaultCollection.data.revenue;
+    expect(paidVaultRevenue).toBeGreaterThan(0n);
     const collected = collection.events.find(
       event => event.section === 'treasuryPositions' && event.method === 'Collected',
     );
     const collectedApi = await client.at(collection.blockHash!);
     const collectionHeader = await client.rpc.chain.getHeader(collection.blockHash);
+    const collectionEvents = await collectedApi.query.system.events();
     const beforeCollectApi = await client.at(collectionHeader.parentHash);
     const balanceBeforeCollect = await beforeCollectApi.query.system.account(signer.address);
     const ownershipBeforeCollect = await beforeCollectApi.query.ownership.account(signer.address);
     // Bitcoin mint instalments can credit the account independently in the collection block.
-    const mintedMicrogons = (await collectedApi.query.system.events()).reduce((sum, { event }) => {
+    const mintedMicrogons = collectionEvents.reduce((sum, { event }) => {
       if (event.section === 'mint' && event.method === 'BitcoinMint' && event.data.accountId === signer.address) {
         return sum + event.data.amount;
       }

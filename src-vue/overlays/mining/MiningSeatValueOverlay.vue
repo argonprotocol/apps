@@ -14,8 +14,7 @@
           <div class="flex justify-between gap-4">
             <dt class="text-slate-500">Current Price</dt>
             <dd class="font-medium tabular-nums" data-testid="MiningSeatValueOverlay.currentPrice">
-              <template v-if="currentPrice !== null">₳{{ microgonToArgonNm(currentPrice).format('0,0.00') }}</template>
-              <template v-else>--</template>
+              <FormattedMoney :microgons="currentPrice" fixedCurrency="ARGN" />
             </dd>
           </div>
         </dl>
@@ -54,13 +53,13 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+
 import type { BiddingCalculator } from '@argonprotocol/apps-core';
 import OverlayBase from '../OverlayBase.vue';
 import MiningSeatRevenue from '../../components/MiningSeatRevenue.vue';
 import Returns from '../../components/Returns.vue';
 import type { IFinancialReturnSummary } from '../../interfaces/IFinancialPosition.ts';
-import { getCurrency } from '../../stores/currency.ts';
-import { createNumeralHelpers } from '../../lib/numeral.ts';
 
 defineProps<{
   isOpen: boolean;
@@ -70,6 +69,4 @@ defineProps<{
   returns?: Pick<IFinancialReturnSummary, 'percent' | 'apr' | 'apy'>;
 }>();
 const emit = defineEmits<{ (event: 'close'): void }>();
-
-const { microgonToArgonNm } = createNumeralHelpers(getCurrency());
 </script>

@@ -23,11 +23,12 @@
       </div>
       <div class="flex flex-row items-stretch border-t border-slate-400/30 pt-3 pb-3 whitespace-nowrap text-slate-500">
         <span v-if="financials.bitcoinLockPerformanceByUuid[lock.uuid]">
-          {{ currency.symbol
-          }}{{ microgonToMoneyNm(financials.bitcoinLockPerformanceByUuid[lock.uuid]?.profit ?? 0n).format('0,0.[00]') }}
+          <FormattedMoney :microgons="financials.bitcoinLockPerformanceByUuid[lock.uuid]?.profit ?? 0n" />
           profit
           <template v-if="lock.pendingLiquidity > 0n">
-            · {{ currency.symbol }}{{ microgonToMoneyNm(lock.pendingLiquidity).format('0,0.00') }} pending
+            ·
+            <FormattedMoney :microgons="lock.pendingLiquidity" />
+            pending
           </template>
         </span>
         <span v-else-if="isReturnLoading(lock)">Loading profit...</span>
@@ -35,20 +36,23 @@
         <div class="flex grow flex-row items-stretch justify-center">
           <span class="h-full w-px bg-slate-400/50"></span>
         </div>
-        <span>{{ currency.symbol }}{{ microgonToMoneyNm(lock.securityFees).format('0,0.00') }} vault fees</span>
+        <span>
+          <FormattedMoney :microgons="lock.securityFees" />
+          vault fees
+        </span>
         <div class="flex grow flex-row items-stretch justify-center">
           <span class="h-full w-px bg-slate-400/50"></span>
         </div>
         <span>
-          {{ currency.symbol
-          }}{{ microgonToMoneyNm(lock.historicalTransactionFees ?? lock.transactionFees).format('0,0.00') }}
+          <FormattedMoney :microgons="lock.historicalTransactionFees ?? lock.transactionFees" />
           {{ hasCompleteTransactionFees(lock) ? 'transaction fees' : 'known transaction fees' }}
         </span>
         <div class="flex grow flex-row items-stretch justify-center">
           <span class="h-full w-px bg-slate-400/50"></span>
         </div>
         <span v-if="financials.bitcoinLockPerformanceByUuid[lock.uuid]" class="pr-1">
-          {{ numeral(financials.bitcoinLockPerformanceByUuid[lock.uuid]?.percent ?? 0).format('0,0.[00]') }}% return
+          <FormattedPercent :value="financials.bitcoinLockPerformanceByUuid[lock.uuid]?.percent ?? 0" />
+          return
         </span>
         <span v-else-if="isReturnLoading(lock)" class="pr-1">Loading return...</span>
         <span v-else class="pr-1">Return unavailable</span>
@@ -57,10 +61,12 @@
   </section>
 </template>
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import FormattedPercent from '../components/FormattedPercent.vue';
 import dayjs from 'dayjs';
 import BitcoinIcon from '../assets/wallets/bitcoin.svg?component';
 import { getCurrency } from '../stores/currency.ts';
-import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
+import { createNumeralHelpers } from '../lib/numeral.ts';
 import type { IBitcoinLockRecord } from '../interfaces/IBitcoinLockRecord.ts';
 import type { IBitcoinLockSummary } from '../interfaces/IBitcoinLockSummary.ts';
 import { useFinancials } from '../stores/financials.ts';
@@ -71,7 +77,7 @@ const emit = defineEmits<{
 
 const currency = getCurrency();
 const financials = useFinancials();
-const { microgonToMoneyNm, satToBtcNm } = createNumeralHelpers(currency);
+const { satToBtcNm } = createNumeralHelpers(currency);
 
 function openDetail(lock: IBitcoinLockSummary) {
   emit('openDetail', lock);

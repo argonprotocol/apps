@@ -13,9 +13,11 @@
           {{ capitalTransfer.isComplete ? 'Mining Capital Updated' : 'Changing Mining Capital' }}
         </h3>
         <p class="text-center font-mono">
-          {{ microgonToArgonNm(capitalTransfer.microgons).format('0,0.[00]') }} ARGN
+          <FormattedMoney symbol="" :microgons="capitalTransfer.microgons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+          ARGN
           <span class="mx-1 text-slate-400">·</span>
-          {{ micronotToArgonotNm(capitalTransfer.micronots).format('0,0.[00]') }} ARGNOT
+          <FormattedMoney :micronots="capitalTransfer.micronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+          ARGNOT
         </p>
         <p v-if="capitalTransfer.isComplete" class="mt-3 text-center text-slate-500">
           Your mining capital change is complete.
@@ -94,11 +96,24 @@
           <span v-if="config.hasSavedBiddingRules">
             Add
             <template v-if="funding.additionalMicrogonsNeeded > 0n">
-              {{ microgonToArgonNm(funding.additionalMicrogonsNeeded).format('0,0.[00]') }} ARGN
+              <FormattedMoney
+                :decimals="6"
+                trimDecimals
+                symbol=""
+                :microgons="funding.additionalMicrogonsNeeded"
+                :fixedCurrency="UnitOfMeasurement.ARGN"
+              />
+              ARGN
             </template>
             <template v-if="funding.additionalMicronotsNeeded > 0n">
               <span v-if="funding.additionalMicrogonsNeeded > 0n">and</span>
-              {{ micronotToArgonotNm(funding.additionalMicronotsNeeded).format('0,0.[00]') }} ARGNOT
+              <FormattedMoney
+                :decimals="6"
+                trimDecimals
+                :micronots="funding.additionalMicronotsNeeded"
+                :fixedCurrency="UnitOfMeasurement.ARGNOT"
+              />
+              ARGNOT
             </template>
             to your wallet to fund your mining setup.
           </span>
@@ -135,15 +150,17 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import { MoveFrom, MoveTo } from '@argonprotocol/apps-core';
 import OverlayBase from '../OverlayBase.vue';
 import MiningCapitalForm from './MiningCapitalForm.vue';
 import ProgressBar from '../../components/ProgressBar.vue';
-import { createNumeralHelpers } from '../../lib/numeral.ts';
+
 import type { ITransactionMoveMetadata } from '../../lib/txs/Balance.transfer.ts';
 import type { TransactionInfo } from '../../lib/TransactionInfo.ts';
-import { getCurrency } from '../../stores/currency.ts';
+
 import { getMoveCapital, useWallets } from '../../stores/wallets.ts';
 import { getConfig } from '../../stores/config.ts';
 import { MiningSetupStatus } from '../../interfaces/IConfig.ts';
@@ -169,7 +186,6 @@ const config = getConfig();
 const bot = getBot();
 const moveCapital = getMoveCapital();
 const capitalForm = Vue.useTemplateRef<InstanceType<typeof MiningCapitalForm>>('capitalForm');
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(getCurrency());
 
 const capitalTransfer = Vue.ref<IMiningCapitalTransferProgress>();
 const capitalChangeError = Vue.ref<string>();

@@ -6,7 +6,7 @@
   "semi": true,
   "printWidth": 120,
   "htmlWhitespaceSensitivity": "ignore",
-  "plugins": ["prettier-plugin-tailwindcss"],
+  "plugins": ["./scripts/prettier/vueSingleAttribute.mjs"],
   "endOfLine": "lf",
   "bracketSameLine": true,
   "overrides": [

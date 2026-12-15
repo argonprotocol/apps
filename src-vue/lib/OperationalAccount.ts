@@ -260,9 +260,8 @@ export async function activateOperationalAccountSetup(args: {
 
   if (args.onTransaction) {
     await args.onTransaction(transaction);
-  } else {
-    await transaction?.waitForPostProcessing;
   }
+  await transaction?.waitForCompletion;
   if (hasVault) {
     await args.myVault.load(true);
   }
@@ -286,9 +285,8 @@ export async function activateOperationalAccountSetup(args: {
     const delegateTransaction = await args.myVault.ensureVaultDelegateReady();
     if (args.onTransaction) {
       await args.onTransaction(delegateTransaction);
-    } else {
-      await delegateTransaction?.waitForPostProcessing;
     }
+    await delegateTransaction?.waitForCompletion;
 
     await args.myVault.load(true);
     const finalizedVault = await getVaultByOperator({

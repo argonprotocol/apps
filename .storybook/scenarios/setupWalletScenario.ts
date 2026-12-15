@@ -1185,7 +1185,7 @@ function createOutboundTransferTracker(
   });
   tracker.load = fn(async () => undefined);
   tracker.getTransfer = fn((id: string) => tracker.data.transfersById[id]);
-  tracker.quoteTransferOut = fn(async ({ amount, availableAmount, moveToken }) => {
+  tracker.quoteTransferOut = fn(async ({ amount, availableAmount, eligibleCommitmentAmount, moveToken }) => {
     const transactionFeeMicrogons = 25_000n;
     const mintingAuthorityTip = 50_000n;
     let costs = mintingAuthorityTip;
@@ -1193,7 +1193,11 @@ function createOutboundTransferTracker(
       costs += transactionFeeMicrogons;
     }
 
-    const maximumAmount = bigIntMax(availableAmount - costs - 10_000n, 0n);
+    let maximumAmount = bigIntMax(availableAmount - costs - 10_000n, 0n);
+    if (eligibleCommitmentAmount !== undefined) {
+      const commitmentMaximum = bigIntMax(eligibleCommitmentAmount - mintingAuthorityTip, 0n);
+      if (commitmentMaximum < maximumAmount) maximumAmount = commitmentMaximum;
+    }
     let amountToTransfer = amount;
     if (amountToTransfer > maximumAmount) {
       amountToTransfer = maximumAmount;

@@ -25,6 +25,7 @@ import { setDbPromise } from '../../stores/helpers/dbPromise.ts';
 import { setMainchainClients } from '../../stores/mainchain.ts';
 import { createTestDb } from './db.ts';
 import { createMockWalletKeys } from './wallet.ts';
+import { LinkFeeWallets } from '../../lib/txs/AccountSecurity.linkFeeWallets.ts';
 
 export const walletFundingMicrogons = 100_000_000n;
 
@@ -170,6 +171,7 @@ export async function createBitcoinLocksHarness(args: {
     () => {
       throw new Error('Flexible-asset reads are not used by this fixture.');
     },
+    new LinkFeeWallets(walletKeys, transactionTracker),
     args.getOperatorServer,
   );
 
@@ -187,7 +189,7 @@ export async function createBitcoinLocksHarness(args: {
     vaultSetup,
   });
   await vaultCreation.txResult.waitForFinalizedBlock;
-  await vaultCreation.waitForPostProcessing;
+  await vaultCreation.waitForCompletion;
   await myVault.subscribe();
 
   await waitFor(60e3, 'vault securitization availability', () =>

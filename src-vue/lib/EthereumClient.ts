@@ -33,6 +33,7 @@ import {
   getContractError,
   InsufficientFundsError,
   formatEther,
+  formatUnits,
   keccak256,
   hexToBytes,
   type Hash,
@@ -1214,17 +1215,17 @@ export class EthereumClient {
     destinationAddress: string;
     ethereumWallet: WalletForEthereum;
   }) {
-    const { moveToken, amountBaseUnits, destinationAddress } = args;
+    const { moveToken, amountBaseUnits, destinationAddress, ethereumWallet } = args;
     const mainchainClient = await getMainchainClient(false);
     const chainConfig = await this.loadChainConfig();
     const tokenAddress =
       moveToken === MoveToken.ARGNOT ? chainConfig.argonotTokenAddress : chainConfig.argonTokenAddress;
     const { chain, publicClient } = await this.createExecutionClient();
-    const from = getAddress(args.ethereumWallet.address);
+    const from = getAddress(ethereumWallet.address);
     const runtimeAmount = convertEthereumBaseUnitsToRuntimeAmount(amountBaseUnits);
     const latestBlock = await publicClient.getBlock();
     const permitDeadline = latestBlock.timestamp + 3600n;
-    const [permitNonce, tokenName] = await Promise.all([
+    const [permitNonce, tokenName, tokenBalance] = await Promise.all([
       publicClient.readContract({
         address: tokenAddress,
         abi: EvmContracts.argonTokenAbi,
@@ -1236,7 +1237,27 @@ export class EthereumClient {
         abi: EvmContracts.argonTokenAbi,
         functionName: 'name',
       }),
+      publicClient.readContract({
+        address: tokenAddress,
+        abi: EvmContracts.argonTokenAbi,
+        functionName: 'balanceOf',
+        args: [from],
+      }),
     ]);
+
+    if (tokenBalance < amountBaseUnits) {
+      await ethereumWallet.refresh();
+      const available = tokenBalance - (tokenBalance % EvmContracts.MINTING_GATEWAY_RUNTIME_TO_ERC20_SCALE);
+      if (available < ETHEREUM_MIN_TRANSFER_AMOUNT * EvmContracts.MINTING_GATEWAY_RUNTIME_TO_ERC20_SCALE) {
+        throw new Error(
+          `Your Ethereum wallet has ${formatUnits(available, 18)} ${moveToken}. Add ${moveToken} to reach the 0.01 ${moveToken} minimum transfer.`,
+        );
+      }
+      throw new Error(
+        `Your Ethereum wallet has ${formatUnits(available, 18)} ${moveToken}. Choose a smaller amount and retry.`,
+      );
+    }
+
     await this.configureSignerPolicy(chainConfig);
     const permitSignature = await this.walletKeys.signEthereumPermit({
       tokenAddress,
@@ -1246,7 +1267,7 @@ export class EthereumClient {
       value: amountBaseUnits,
       nonce: permitNonce,
       deadline: permitDeadline,
-      wallet: args.ethereumWallet,
+      wallet: ethereumWallet,
     });
     const argonDestination = mainchainClient.createType('AccountId32', destinationAddress).toHex();
     const callData = encodeFunctionData({

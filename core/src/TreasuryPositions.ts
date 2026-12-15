@@ -21,6 +21,19 @@ export type CollectAmounts = Position['collectAccrued'];
 export type CollectCategory = keyof CollectAmounts;
 type MutableCollectAmounts = { -readonly [Category in CollectCategory]: bigint };
 export type AccountEarnings = Awaited<ReturnType<TreasuryPositions['readAccounts']>>[number];
+export type CollectionEstimatePartialReason =
+  | 'pending-mining-rewards'
+  | 'pending-bid-cost-recovery'
+  | 'unsettled-mining-mints'
+  | 'pending-pool-settlement'
+  | 'bounded-index-settlement'
+  | 'vault-collection';
+export type CollectionEstimateBasis = {
+  settledGross: CollectAmounts;
+  withheldToDate: CollectAmounts;
+  pendingBidCostRecovery: CollectAmounts;
+  partialReasons: readonly CollectionEstimatePartialReason[];
+};
 
 export const collectCategories = [
   'bondEarnings',
@@ -55,6 +68,23 @@ export function sumCollectedEarnings(events: readonly RuntimeEvent[]): CollectAm
   return amounts;
 }
 
+/** Project only settled gross earnings. The caller supplies the share from the same runtime snapshot. */
+export function estimateCollectionPayout(basis: CollectionEstimateBasis, rewardShareParts: number) {
+  const payableFromSettled = { ...emptyCollectAmounts() };
+  const withheldFromSettled = { ...emptyCollectAmounts() };
+  for (const category of collectCategories) {
+    payableFromSettled[category] = (basis.settledGross[category] * BigInt(rewardShareParts)) / 1_000_000n;
+    withheldFromSettled[category] = basis.settledGross[category] - payableFromSettled[category];
+  }
+  return {
+    status: basis.partialReasons.length ? ('partial' as const) : ('complete' as const),
+    settledGross: basis.settledGross,
+    payableFromSettled,
+    withheldFromSettled,
+    partialReasons: basis.partialReasons,
+  };
+}
+
 /** Current account earnings; historical translation remains with account recovery. */
 export class TreasuryPositions {
   // Match invalidation to the earnings array the wallet actually cached.
@@ -68,6 +98,48 @@ export class TreasuryPositions {
     string,
     { key: string; result: Awaited<ReturnType<typeof TreasuryPositions.readIndexedEarnings>> }
   >();
+
+  /** Split one earning frame before the commitment share; bid recovery is never shared. */
+  public static calculateMiningFrameProfit({
+    microgons,
+    micronots,
+    mints,
+    cost,
+    argonotPrice,
+  }: Pick<MiningReward, 'microgons' | 'micronots'> & {
+    mints: bigint;
+    cost: bigint;
+    argonotPrice?: bigint;
+  }): MiningAmounts {
+    let argonotValue: bigint | undefined;
+    if (micronots === 0n) argonotValue = 0n;
+    else if (argonotPrice !== undefined) {
+      const value = (micronots * argonotPrice) / 1_000_000n;
+      if (value <= U128_MAX) argonotValue = value;
+    }
+
+    const argonValue = bigIntMin(U128_MAX, microgons + mints);
+    let argonShare = FIXED_U128_ONE;
+    if (cost > 0n) {
+      argonShare = argonValue === 0n ? 0n : fixedU128Rational(bigIntMax(0n, argonValue - cost), argonValue);
+    }
+
+    const unpaidCost = bigIntMax(0n, cost - argonValue);
+    let argonotShare = FIXED_U128_ONE;
+    if (unpaidCost > 0n) {
+      if (argonotValue !== undefined && argonotValue > 0n) {
+        argonotShare = fixedU128Rational(bigIntMax(0n, argonotValue - unpaidCost), argonotValue);
+      } else {
+        argonotShare = 0n;
+      }
+    }
+
+    return {
+      miningEarnings: (microgons * argonShare) / FIXED_U128_ONE,
+      miningMints: (mints * argonShare) / FIXED_U128_ONE,
+      miningMicronots: (micronots * argonotShare) / FIXED_U128_ONE,
+    };
+  }
 
   public static buildCollectTx(client: ArgonClient, { account }: { account?: string } = {}) {
     if (account) return client.tx.treasuryPositions.collectFor(account);
@@ -146,11 +218,19 @@ export class TreasuryPositions {
     const earnings = await Promise.all(
       positions.map(async (position, index) => {
         if (!position) {
+          const partialReasons: CollectionEstimatePartialReason[] = [];
+          if (poolSettlement.has(accounts[index])) partialReasons.push('pending-pool-settlement');
           return {
             account: accounts[index],
             earningsStartFrame: indexes.startFrame,
             available: emptyCollectAmounts(),
             collected: emptyCollectAmounts(),
+            collectionEstimateBasis: {
+              settledGross: emptyCollectAmounts(),
+              withheldToDate: emptyCollectAmounts(),
+              pendingBidCostRecovery: emptyCollectAmounts(),
+              partialReasons,
+            } satisfies CollectionEstimateBasis,
             hasMoreIndexedEarnings: false,
             hasPoolPositions: (poolPositions[index]?.length ?? 0) > 0,
             canSettlePoolEarnings: poolSettlement.has(accounts[index]),
@@ -179,12 +259,54 @@ export class TreasuryPositions {
         const available = { ...position.collectAccrued };
         for (const category of collectCategories) available[category] += indexed.result.available[category];
         const { hasMoreIndexedEarnings } = indexed.result;
+        const pendingMints =
+          bigIntMax(0n, mintIndex.microgonsPerSeat - position.miningMintCheckpoint) * BigInt(position.miningSeats);
+
+        const settledGross = { ...position.collectAccrued };
+        for (const category of collectCategories) settledGross[category] += indexed.result.available[category];
+        const pendingBidCostRecovery = { ...emptyCollectAmounts() };
+        let withheldToDate = emptyCollectAmounts();
+        if ('uncollectedMiningProfit' in position) {
+          const profit = position.uncollectedMiningProfit;
+          settledGross.miningEarnings = profit.blockRewardMicrogons;
+          settledGross.miningMints = profit.expansionMintMicrogons;
+          settledGross.miningMicronots = profit.blockRewardMicronots;
+          pendingBidCostRecovery.miningEarnings = bigIntMax(
+            0n,
+            position.collectAccrued.miningEarnings - profit.blockRewardMicrogons,
+          );
+          pendingBidCostRecovery.miningMints = bigIntMax(
+            0n,
+            position.collectAccrued.miningMints - profit.expansionMintMicrogons,
+          );
+          pendingBidCostRecovery.miningMicronots = bigIntMax(
+            0n,
+            position.collectAccrued.miningMicronots - profit.blockRewardMicronots,
+          );
+          withheldToDate = position.withheld;
+        }
+
+        const partialReasons: CollectionEstimatePartialReason[] = [];
+        if (collectCategories.some(category => pendingBidCostRecovery[category] > 0n)) {
+          partialReasons.push('pending-bid-cost-recovery');
+        }
+        if (hasMoreIndexedEarnings) partialReasons.push('bounded-index-settlement');
+        if (pendingMints > 0n) partialReasons.push('unsettled-mining-mints');
+        if (poolSettlement.has(accounts[index])) partialReasons.push('pending-pool-settlement');
+        if (settledGross.vaultEarnings > 0n) partialReasons.push('vault-collection');
+        if (pendingRewards[index].some(Boolean)) partialReasons.push('pending-mining-rewards');
         Object.assign(available, mining[index]);
         return {
           account: accounts[index],
           earningsStartFrame: indexes.startFrame,
           available,
           collected: position.collected,
+          collectionEstimateBasis: {
+            settledGross,
+            withheldToDate,
+            pendingBidCostRecovery,
+            partialReasons,
+          } satisfies CollectionEstimateBasis,
           hasMoreIndexedEarnings,
           hasPoolPositions: (poolPositions[index]?.length ?? 0) > 0,
           canSettlePoolEarnings: poolSettlement.has(accounts[index]),
@@ -433,36 +555,10 @@ export class TreasuryPositions {
     for (const { amounts, frames, cost } of plans) {
       for (const frame of frames) {
         const price = prices.get(frame.frameId);
-        let argonotValue: bigint | undefined;
-        if (frame.micronots === 0n) argonotValue = 0n;
-        else if (price !== undefined) {
-          const value = (frame.micronots * price) / 1_000_000n;
-          if (value <= U128_MAX) argonotValue = value;
-        }
-        const argonValue = bigIntMin(U128_MAX, frame.microgons + frame.mints);
-        let argonShare = FIXED_U128_ONE;
-        if (cost > 0n) {
-          argonShare = argonValue === 0n ? 0n : fixedU128Rational(bigIntMax(0n, argonValue - cost), argonValue);
-        }
-        amounts.miningEarnings = bigIntMin(
-          U128_MAX,
-          amounts.miningEarnings + (frame.microgons * argonShare) / FIXED_U128_ONE,
-        );
-        amounts.miningMints = bigIntMin(U128_MAX, amounts.miningMints + (frame.mints * argonShare) / FIXED_U128_ONE);
-
-        const unpaidCost = bigIntMax(0n, cost - argonValue);
-        let argonotShare = FIXED_U128_ONE;
-        if (unpaidCost > 0n) {
-          if (argonotValue !== undefined && argonotValue > 0n) {
-            argonotShare = fixedU128Rational(bigIntMax(0n, argonotValue - unpaidCost), argonotValue);
-          } else {
-            argonotShare = 0n;
-          }
-        }
-        amounts.miningMicronots = bigIntMin(
-          U128_MAX,
-          amounts.miningMicronots + (frame.micronots * argonotShare) / FIXED_U128_ONE,
-        );
+        const profit = TreasuryPositions.calculateMiningFrameProfit({ ...frame, cost, argonotPrice: price });
+        amounts.miningEarnings = bigIntMin(U128_MAX, amounts.miningEarnings + profit.miningEarnings);
+        amounts.miningMints = bigIntMin(U128_MAX, amounts.miningMints + profit.miningMints);
+        amounts.miningMicronots = bigIntMin(U128_MAX, amounts.miningMicronots + profit.miningMicronots);
       }
     }
     return plans.map(plan => plan.amounts);

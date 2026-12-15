@@ -37,12 +37,12 @@
               </span>
             </span>
             <span class="whitespace-nowrap text-gray-400">
-              {{ currency.symbol
-              }}{{
-                microgonToMoneyNm(
-                  card.block.microgons + currency.convertMicronotTo(card.block.micronots, UnitOfMeasurement.Microgon),
-                ).format('0,0.00')
-              }},
+              <FormattedMoney
+                :microgons="
+                  card.block.microgons + currency.convertMicronotTo(card.block.micronots, UnitOfMeasurement.Microgon)
+                "
+              />
+              ,
               <template v-if="card.ageSeconds < 60">{{ card.ageSeconds }}s ago</template>
               <template v-else-if="card.ageSeconds < 3600">{{ Math.floor(card.ageSeconds / 60) }}m ago</template>
               <template v-else-if="card.ageSeconds < 86400">{{ Math.floor(card.ageSeconds / 3600) }}h ago</template>
@@ -52,11 +52,15 @@
           <dl class="divide-y divide-slate-200">
             <div class="flex justify-between pt-1">
               <dt>ARGN</dt>
-              <dd>{{ microgonToArgonNm(card.block.microgons).format('0,0.[00]') }}</dd>
+              <dd>
+                <FormattedMoney :microgons="card.block.microgons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+              </dd>
             </div>
             <div class="flex justify-between">
               <dt>ARGNOT</dt>
-              <dd>{{ micronotToArgonotNm(card.block.micronots).format('0,0.[00]') }}</dd>
+              <dd>
+                <FormattedMoney :micronots="card.block.micronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+              </dd>
             </div>
             <div class="flex justify-between">
               <dt>TXN</dt>
@@ -93,6 +97,7 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import { useNow, usePreferredReducedMotion } from '@vueuse/core';
@@ -101,7 +106,7 @@ import type { IMiningSeat, IMiningSlot } from '@argonprotocol/apps-core';
 import CountdownClock from '../../../components/CountdownClock.vue';
 import { useBlockchainStore, type IBlock } from '../../../stores/blockchain.ts';
 import { getCurrency } from '../../../stores/currency.ts';
-import numeral, { createNumeralHelpers } from '../../../lib/numeral.ts';
+import numeral from '../../../lib/numeral.ts';
 import { UnitOfMeasurement } from '../../../lib/Currency.ts';
 import { TICK_MILLIS } from '../../../lib/Env.ts';
 import { getAddressBook } from '../../../stores/addressBook.ts';
@@ -110,7 +115,6 @@ const props = defineProps<{ frameSlots: IMiningSlot[] }>();
 const { recentBlocks } = useBlockchainStore();
 const currency = getCurrency();
 const addressBook = getAddressBook();
-const { microgonToMoneyNm, microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 
 const blockTrack = Vue.ref<HTMLElement>();
 const displayedBlocks = Vue.shallowRef(recentBlocks.blocks);

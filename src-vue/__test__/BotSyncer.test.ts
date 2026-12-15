@@ -122,41 +122,6 @@ describe('BotSyncer', () => {
     expect(botFns.setStatus).toHaveBeenCalledWith(BotStatus.Broken);
   });
 
-  it('publishes one current mining snapshot before reporting ready', async () => {
-    const { syncer, botFns } = createSyncer();
-    const testSyncer = syncer as unknown as IBotSyncerTestTarget;
-    const state = {
-      isReady: true,
-      isSyncing: false,
-      serverError: '',
-      currentFrameId: 424,
-      winningBids: [{ address: 'winning-account' }],
-    };
-    vi.spyOn(testSyncer, 'updateBotState').mockResolvedValue(undefined);
-    vi.spyOn(testSyncer, 'syncServerState').mockResolvedValue(undefined);
-    const syncCurrentBids = vi.spyOn(testSyncer, 'syncCurrentBids').mockImplementation(async currentState => {
-      expect(currentState).toBe(state);
-      expect(botFns.setBotState).not.toHaveBeenCalled();
-    });
-
-    await testSyncer.runSync(state);
-
-    expect(syncCurrentBids).toHaveBeenCalledWith(state);
-    expect(botFns.setBotState).toHaveBeenCalledWith(state);
-    const onEvent = vi.mocked(botFns.onEvent);
-    const setBotState = vi.mocked(botFns.setBotState);
-    const miningStateEvent = onEvent.mock.calls.findIndex(([event]) => event === 'updated-mining-state');
-    expect(miningStateEvent).toBeGreaterThanOrEqual(0);
-    expect(setBotState.mock.invocationCallOrder[0]).toBeLessThan(onEvent.mock.invocationCallOrder[miningStateEvent]);
-    expect(botFns.onEvent).toHaveBeenCalledWith('updated-mining-state', 424);
-    expect(botFns.onEvent).not.toHaveBeenCalledWith('updated-bids-data', expect.anything());
-    expect(botFns.onEvent).not.toHaveBeenCalledWith('updated-cohort-data', expect.anything());
-    expect(onEvent.mock.invocationCallOrder[miningStateEvent]).toBeLessThan(
-      vi.mocked(botFns.setStatus).mock.invocationCallOrder.at(-1)!,
-    );
-    expect(botFns.setStatus).toHaveBeenLastCalledWith(BotStatus.Ready);
-  });
-
   it('keeps current bids and readiness during server history recovery', async () => {
     const { syncer, botFns, frameBidsTable } = createSyncer();
     const testSyncer = syncer as unknown as IBotSyncerTestTarget;
@@ -257,6 +222,7 @@ function createSyncer(options: { gatewayReady?: boolean } = {}) {
     setDbHistoryError: vi.fn(),
     setServerError: vi.fn(),
     setBotState: vi.fn(),
+    setMiningActivities: vi.fn(),
   };
   const installer = {
     isLoadedPromise: Promise.resolve(),

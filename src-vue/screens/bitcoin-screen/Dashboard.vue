@@ -3,12 +3,7 @@
     <section class="mt-5 flex flex-row items-end gap-x-2 px-9 text-center">
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 inline-flex text-5xl font-bold">
-          <span>{{ currency.symbol }}</span>
-          <FormattedMoney
-            :value="totalLiquidSatoshis"
-            :unitOfMeasurement="UnitOfMeasurement.Satoshi"
-            :hideDecimalsAt="1_000"
-          />
+          <FormattedMoney dimDecimals :satoshis="totalLiquidSatoshis" />
         </div>
         <div>Market Value of Liquid BTC</div>
       </div>
@@ -16,10 +11,10 @@
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 inline-flex text-5xl font-bold">
           <FormattedMoney
+            dimDecimals
             v-if="!isSummaryReady || financials.liquidDistributedEarnings !== undefined"
             :isLoaded="isSummaryReady"
-            :value="financials.liquidDistributedEarnings ?? 0n"
-            :symbol="currency.symbol"
+            :microgons="financials.liquidDistributedEarnings ?? 0n"
           />
           <span v-else>{{ currency.symbol }}&mdash;</span>
         </div>
@@ -28,12 +23,7 @@
       <div class="h-full w-px bg-slate-400/30" />
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 text-5xl font-bold">
-          <Returns
-            :returns="bitcoinSummary.returnSummary"
-            :showLabel="false"
-            :hideDecimalsAt="1_000"
-            decimalFormat="0,0.00"
-          />
+          <Returns :returns="bitcoinSummary.returnSummary" :showLabel="false" />
         </div>
         <div>
           {{ config.returnMetric }}

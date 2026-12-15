@@ -4,13 +4,12 @@ import { BitcoinFission, BondLot, emptyCollectAmounts, NetworkConfig } from '@ar
 import BigNumber from 'bignumber.js';
 import { useEarnings } from '../../src-vue/stores/earnings.ts';
 import { useFinancials } from '../../src-vue/stores/financials.ts';
-import { getWalletsForArgon, useWallets } from '../../src-vue/stores/wallets.ts';
+import { getWalletsForArgon } from '../../src-vue/stores/wallets.ts';
 import { getTransactionTracker } from '../../src-vue/stores/transactions.ts';
 import { EarningsCollect } from '../../src-vue/lib/EarningsCollect.ts';
 import { ExtrinsicType, TransactionStatus } from '../../src-vue/interfaces/ITransactionRecord.ts';
 import type { IAccountCollectionRecord } from '../../src-vue/lib/db/AccountCollectionsTable.ts';
 import type { IArgonAccountSnapshot } from '../../src-vue/lib/WalletsForArgon.ts';
-import type { WalletForArgon } from '../../src-vue/lib/WalletForArgon.ts';
 import { createScenarioTransactionInfo } from './setupBitcoinOverlayScenario.ts';
 import { createFinancialPosition } from '../../src-vue/interfaces/IFinancialPosition.ts';
 import { BitcoinLiquid } from '../../src-vue/lib/BitcoinLiquid.ts';
@@ -25,9 +24,6 @@ export async function setupCollectScenario({ restored = false, finalizeOnCollect
   const financials = useFinancials();
   const tracker = getTransactionTracker();
   tracker.data = Vue.shallowReactive(tracker.data);
-  mocked(getWalletsForArgon, { partial: true }).mockReturnValue({
-    defaultArgonWallet: useWallets().defaultArgonWallet as unknown as WalletForArgon<'argon'>,
-  });
   const wallet = getWalletsForArgon().defaultArgonWallet;
   setupCollectCapital(wallet.address);
   const dayMillis = NetworkConfig.rewardTicksPerFrame * NetworkConfig.tickMillis;
@@ -60,6 +56,12 @@ export async function setupCollectScenario({ restored = false, finalizeOnCollect
           account: wallet.address,
           available: { ...amounts },
           collected: { ...receipts[0].amounts },
+          collectionEstimateBasis: {
+            settledGross: { ...amounts },
+            withheldToDate: emptyCollectAmounts(),
+            pendingBidCostRecovery: emptyCollectAmounts(),
+            partialReasons: [],
+          },
           hasPoolPositions: false,
           canSettlePoolEarnings: false,
           earningsStartFrame: 1,
@@ -90,7 +92,9 @@ export async function setupCollectScenario({ restored = false, finalizeOnCollect
     return [info];
   });
   mocked(useEarnings).mockReset();
-  useEarnings();
+  getWalletsForArgon().data.commitmentSnapshots = new Map([
+    [wallet.address, { status: 'not-activated', defaultAccount: wallet.address, rewardShareParts: 1_000_000 }],
+  ]);
   advance = async stage => {
     if (!tracker.data.txInfos.includes(info)) tracker.data.txInfos = [...tracker.data.txInfos, info];
     info.tx.blockHeight = receipt.blockNumber;
@@ -110,6 +114,7 @@ export async function setupCollectScenario({ restored = false, finalizeOnCollect
     ];
     snapshot.observation = { blockNumber: receipt.blockNumber, observedAt: receipt.blockTime };
     snapshot.accounts[0].earnings!.available = emptyCollectAmounts();
+    snapshot.accounts[0].earnings!.collectionEstimateBasis.settledGross = emptyCollectAmounts();
     if (stage === 'finalize') {
       snapshot.collections = receipts;
       snapshot.accounts[0].earnings!.collected = {

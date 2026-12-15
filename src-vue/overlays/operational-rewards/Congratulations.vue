@@ -14,14 +14,15 @@
 
         <p class="mt-5 text-base leading-7 text-slate-700">
           You’ve earned an upgrade code. Use the Onboarding tab to upgrade a treasury user you trust to an operator.
-          When they complete the Argon Operational Certification, you both earn {{ currency.symbol
-          }}{{ microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]') }}.
+          When they complete the Argon Operational Certification, you both earn
+          <FormattedMoney :microgons="controller.rewardConfig.operationalActivationReward" />
+          .
         </p>
 
         <div class="text-argon-700 mt-6 text-4xl leading-tight font-bold">
           Every {{ controller.rewardConfig.operationalReferralsPerBonusReward }} successful referrals earns a
-          {{ currency.symbol
-          }}{{ microgonToMoneyNm(controller.rewardConfig.operationalReferralBonusReward).format('0,0.[00]') }}
+
+          <FormattedMoney :microgons="controller.rewardConfig.operationalReferralBonusReward" />
           bonus.
         </div>
 
@@ -38,14 +39,13 @@
       >
         <div class="text-argon-700/70 text-xs font-semibold tracking-widest uppercase">Rewards</div>
         <div class="text-argon-700 mt-2 text-4xl font-bold">
-          {{ currency.symbol
-          }}{{ microgonToMoneyNm(controller.inviteSlotProgress.rewardsEarnedAmount).format('0,0.[00]') }}
+          <FormattedMoney :microgons="controller.inviteSlotProgress.rewardsEarnedAmount" />
         </div>
         <div class="mt-2 text-sm leading-6 text-slate-500">
-          {{ currency.symbol
-          }}{{ microgonToMoneyNm(controller.inviteSlotProgress.rewardsCollectedAmount).format('0,0.[00]') }} has been
-          claimed. {{ currency.symbol }}{{ microgonToMoneyNm(controller.pendingRewardsAmount).format('0,0.[00]') }} is
-          waiting for you to claim.
+          <FormattedMoney :microgons="controller.inviteSlotProgress.rewardsCollectedAmount" />
+          has been claimed.
+          <FormattedMoney :microgons="controller.pendingRewardsAmount" />
+          is waiting for you to claim.
         </div>
       </div>
 
@@ -66,8 +66,8 @@
     >
       <div class="text-argon-700/70 text-xs font-semibold tracking-widest uppercase">Referrer Reward</div>
       <div class="mt-2 text-sm leading-6 text-slate-600">
-        {{ referrerRewardName }} also received {{ currency.symbol
-        }}{{ microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]') }}
+        {{ referrerRewardName }} also received
+        <FormattedMoney :microgons="controller.rewardConfig.operationalActivationReward" />
         because you activated your certification through their invite code.
       </div>
     </div>
@@ -92,12 +92,11 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import { TopTab } from '../../interfaces/IConfig.ts';
 import { useCertificationController } from '../../stores/certificationController.ts';
 import { getConfig } from '../../stores/config.ts';
-import { getCurrency } from '../../stores/currency.ts';
-import { createNumeralHelpers } from '../../lib/numeral.ts';
 
 const emit = defineEmits<{
   close: [];
@@ -105,9 +104,7 @@ const emit = defineEmits<{
 
 const controller = useCertificationController();
 const config = getConfig();
-const currency = getCurrency();
 
-const { microgonToMoneyNm } = createNumeralHelpers(currency);
 const referrerRewardName = Vue.computed(() => {
   const upstreamOperator = config.upstreamOperator;
   if (!upstreamOperator?.name) return '';

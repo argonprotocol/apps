@@ -38,6 +38,7 @@ import type { IBitcoinReleaseRecord } from '../interfaces/IBitcoinReleaseRecord.
 import type { IAccountCollectionRecord } from '../lib/db/AccountCollectionsTable.ts';
 import type { IWalletEvents, IArgonAccountBalance, IArgonAccountSnapshot } from '../lib/WalletsForArgon.ts';
 import type { WalletForArgon } from '../lib/WalletForArgon.ts';
+import type { WalletTransfersTable } from '../lib/db/WalletTransfersTable.ts';
 import type { IMiningCohortFinancialRecord } from '../interfaces/db/ICohortFrameRecord.ts';
 import type { IVaultCapitalHistoryRecord } from '../lib/db/VaultCapitalHistoryTable.ts';
 import type { IVaultRevenueEventsRecord } from '../lib/db/VaultRevenueEventsTable.ts';
@@ -65,7 +66,7 @@ const mocks = vi.hoisted(() => {
     otherTokens: [],
     fetchErrorMsg: '',
   });
-  const fetchArgonotCustody = vi.fn(async () => []);
+  const fetchArgonotCustody = vi.fn<WalletTransfersTable['fetchArgonotCustody']>(async () => []);
 
   return {
     argonBonds: {
@@ -1022,11 +1023,19 @@ describe('financials store lifecycle', () => {
     mocks.blockWatch.finalizedBlockHeader = header;
     mocks.blockWatch.latestHeaders = [header];
     const snapshot = createAccountSnapshot(header);
+    snapshot.accounts[0].availableMicronots = 1_000_000n;
+    mocks.currency.microgonsPer.ARGNOT = 2_000_000n;
     snapshot.collections = [];
     snapshot.accounts[0].earnings = {
       account: snapshot.accounts[0].address,
       available: { ...emptyCollectAmounts(), vaultEarnings: 10n },
       collected: { ...emptyCollectAmounts(), bitcoinEarnings: 55n, vaultEarnings: 100n },
+      collectionEstimateBasis: {
+        settledGross: { ...emptyCollectAmounts(), vaultEarnings: 10n },
+        withheldToDate: emptyCollectAmounts(),
+        pendingBidCostRecovery: emptyCollectAmounts(),
+        partialReasons: ['vault-collection'],
+      },
       earningsStartFrame: 1,
       hasMoreIndexedEarnings: false,
       hasPoolPositions: false,
@@ -1036,6 +1045,10 @@ describe('financials store lifecycle', () => {
     const financials = useFinancials();
     await vi.waitFor(() => expect(financials.savingsIsLoaded).toBe(true));
     expect(financials.liquidDistributedEarnings).toBe(55n);
+    const currentWalletValue = financials.financialPositionAggregate.groupSummaries.liquid.currentValue;
+    expect(financials.financialPositionAggregate.groupSummaries.liquid.positions).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: 'wallet-holding', lifecycle: 'unavailable' })]),
+    );
 
     const dayMillis = NetworkConfig.rewardTicksPerFrame * NetworkConfig.tickMillis;
     const frames = new MiningFrames({} as MainchainClients, mocks.blockWatch as unknown as BlockWatch);
@@ -1109,16 +1122,52 @@ describe('financials store lifecycle', () => {
     };
     // The domain publishes coherent backfill while current balances and native earnings stay unchanged.
     mocks.walletsForArgon.readAccountSnapshot.mockResolvedValue({ ...snapshot, collections: [receipt] });
+    mocks.walletHistoryRecovery.hasCompleteCoverage.mockResolvedValue(true);
+    mocks.walletsForArgon.fetchArgonotCustody.mockResolvedValue([
+      {
+        id: 1,
+        walletAddress: '5default',
+        walletName: 'argon',
+        amount: 1_000_000n,
+        currency: 'argonot',
+        transferType: 'transfer',
+        isInternal: false,
+        extrinsicIndex: 0,
+        microgonsForArgonot: 1_000_000n,
+        microgonsForUsd: 1_000_000n,
+        blockNumber: 5,
+        blockHash: '0x5',
+        blockTime: openedAt,
+        createdAt: openedAt,
+        updatedAt: openedAt,
+      },
+    ]);
+    (await mocks.walletsForArgon.dbPromise).walletTransfersTable.argonotCustodyRevision += 1;
     const recovered = mocks.walletsForArgon.events.on.mock.calls.find(
       ([event]) => event === 'history:recovered',
     )![1] as IWalletEvents['history:recovered'];
-    recovered({ transfers: 1, argonotCustody: 0, asOfBlock: 19 });
+    recovered({ transfers: 1, argonotCustody: 1, asOfBlock: 19 });
     await vi.waitFor(() => expect(returns.value).toMatchObject({ isPartial: false, totalProfits: 10n, percent: 1 }));
     expect(returns.value?.apy).toBeCloseTo((1.01 ** (365 / 5) - 1) * 100);
     expect(financials.liquidDistributedEarnings).toBe(55n);
+    await vi.waitFor(() => {
+      const liquid = financials.financialPositionAggregate.groupSummaries.liquid;
+      expect(liquid.positions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'wallet-holding',
+            lifecycle: 'active',
+            nativeAmount: 1_000_000n,
+            investedCost: 1_000_000n,
+            currentValue: 2_000_000n,
+          }),
+        ]),
+      );
+      expect(liquid.currentValue).toBe(currentWalletValue);
+    });
   });
 
-  it('excludes Treasury-held ARGN from the Internal App Wallet total', async () => {
+  it('includes withdrawal holds while excluding Treasury-held ARGN from the Internal App Wallet total', async () => {
     const registry = getOfflineRegistry();
     const treasuryHold = toPlain(
       registry.createType<FrameSupportTokensMiscIdAmountRuntimeHoldReason>(
@@ -1127,17 +1176,24 @@ describe('financials store lifecycle', () => {
       ),
     ) as IArgonAccountBalance['microgonHolds'][number];
     const snapshot = createAccountSnapshot(mocks.blockWatch.bestBlockHeader, 100n);
-    snapshot.accounts[0].reservedMicrogons = 17n;
-    snapshot.accounts[0].microgonHolds = [treasuryHold];
+    snapshot.accounts[0].reservedMicrogons = 40n;
+    snapshot.accounts[0].microgonHolds = [
+      treasuryHold,
+      {
+        id: { type: 'AccountCommitments', value: { type: 'WithdrawableFunds' } },
+        amount: 23n,
+      },
+    ];
     mocks.walletsForArgon.readAccountSnapshot.mockResolvedValue(snapshot);
     mocks.wallets.defaultArgonWallet.availableMicrogons = 100n;
-    mocks.wallets.defaultArgonWallet.reservedMicrogons = 17n;
+    mocks.wallets.defaultArgonWallet.reservedMicrogons = 40n;
 
     const financials = useFinancials();
 
     await vi.waitFor(() => expect(financials.savingsIsLoaded).toBe(true));
-    expect(financials.financialPositionAggregate.groupSummaries.liquid.currentValue).toBe(117n);
-    expect(financials.savingsTotalValue).toBe(100n);
+    expect(financials.financialPositionAggregate.groupSummaries.liquid.currentValue).toBe(140n);
+    expect(financials.savingsTotalValue).toBe(123n);
+    expect(financials.savingsTotalReadyToUse).toBe(100n);
   });
 
   it.each([
@@ -1538,6 +1594,9 @@ describe('financials store lifecycle', () => {
       BitcoinLocks.prototype.isInactiveForVaultDisplay.bind(BitcoinLocks.prototype),
     );
     mocks.wallets.defaultArgonWallet.availableMicrogons = 50n;
+    mocks.walletsForArgon.readAccountSnapshot.mockResolvedValue(
+      createAccountSnapshot(mocks.blockWatch.finalizedBlockHeader, 50n),
+    );
 
     const financials = useFinancials();
 
@@ -1563,7 +1622,15 @@ describe('financials store lifecycle', () => {
     fission.reconcilePendingMints([]);
     mocks.bitcoinFissions.data.financialRevision += 1;
     mocks.wallets.defaultArgonWallet.availableMicrogons = 100n;
+    mocks.walletsForArgon.readAccountSnapshot.mockResolvedValue(
+      createAccountSnapshot(mocks.blockWatch.finalizedBlockHeader, 100n),
+    );
+    const balanceListener = mocks.wallets.on.mock.calls.find(([event]) => event === 'balance-change')?.[1] as
+      | (() => void)
+      | undefined;
+    balanceListener!();
     await vi.waitFor(() => expect(financials.bitcoinLiquidPendingMintMicrogons).toBe(0n));
+    await vi.waitFor(() => expect(financials.defaultWalletAccount?.availableMicrogons).toBe(100n));
 
     expect(financials.savingsTotalValue).toBe(100n);
   });
@@ -1690,7 +1757,9 @@ describe('financials store lifecycle', () => {
     async hasHeaderFrame => {
       mocks.miningFinancials.loadPositions.mockRestore();
       mocks.config.hasExtensionOperations = true;
+      mocks.walletHistoryRecovery.hasCompleteCoverage.mockResolvedValue(true);
       mocks.currency.microgonsPer.ARGNOT = 1_000_000n;
+      mocks.myMiningSeats = shallowReactive(mocks.myMiningSeats);
       const cohort: IMiningCohortFinancialRecord = {
         id: 12,
         progress: 100,
@@ -1702,7 +1771,7 @@ describe('financials store lifecycle', () => {
         micronotsToBeMinedPerSeat: 0n,
         argonotPriceAtBid: 1_000_000n,
         closingArgonotPrice: 1_000_000n,
-        micronotsMinedTotal: 0n,
+        micronotsMinedTotal: 1_000_000n,
         microgonsMinedTotal: 20_000_000n,
         microgonsMintedTotal: 0n,
         microgonFeesCollectedTotal: 0n,
@@ -1749,7 +1818,7 @@ describe('financials store lifecycle', () => {
           ...snapshot.accounts[0],
           address: '5miner',
           wallet: mocks.wallets.miningBotWallet as unknown as WalletForArgon,
-          availableMicronots: 10_000_000n,
+          availableMicronots: 11_000_000n,
           micronotHolds:
             header.blockNumber === 1
               ? [{ id: { type: 'MiningSlot', value: { type: 'RegisterAsMiner' } }, amount: 10_000_000n }]
@@ -1770,6 +1839,7 @@ describe('financials store lifecycle', () => {
 
       mocks.blockWatch.bestBlockHeader = nextBest;
       mocks.blockWatch.latestHeaders = [firstBest, nextBest];
+      cohort.closingArgonotPrice = 0n;
       if (!hasHeaderFrame) {
         vi.useFakeTimers();
         isFrameAvailable = false;
@@ -1798,13 +1868,28 @@ describe('financials store lifecycle', () => {
         expect(financials.financialPositionAggregate.groupSummaries.mining).toMatchObject({
           state: 'ready',
           observation: { blockHash: nextBest.blockHash },
-          currentValue: 10_000_000n,
+          currentValue: 11_000_000n,
           positions: expect.arrayContaining([
             expect.objectContaining({ kind: 'mining-cohort', lifecycle: 'completed', currentValue: 0n }),
             expect.objectContaining({ kind: 'mining-argonot', lifecycle: 'active', micronots: 10_000_000n }),
           ]),
         });
       });
+      expect(financials.financialPositionAggregate.groupSummaries.mining.returnSummary.isStale).toBe(true);
+      expect(financials.financialPositionAggregate.accountReturn.availability).toBe('partial');
+
+      // The finalized closing mark arrives after the account snapshot, while the server head is further ahead.
+      cohort.closingArgonotPrice = 1_000_000n;
+      mocks.myMiningSeats.serverState.argonLocalNodeBlockNumber = 3;
+      mocks.myMiningSeats.financialRevision += 1;
+      await vi.waitFor(() => {
+        const mining = financials.financialPositionAggregate.groupSummaries.mining;
+        expect(mining.returnSummary.availability).toBe('available');
+        expect(mining.returnSummary.isStale ?? false).toBe(false);
+        expect(mining.observation?.blockHash).toBe(nextBest.blockHash);
+        expect(financials.financialPositionAggregate.accountReturn.availability).toBe('available');
+      });
+      expect(financials.financialPositionAggregate.groupSummaries.liquid.state).toBe('ready');
       expect(console.error).not.toHaveBeenCalled();
     },
   );

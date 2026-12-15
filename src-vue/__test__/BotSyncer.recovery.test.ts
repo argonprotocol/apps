@@ -37,6 +37,8 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     framesById: {},
     load: async () => undefined,
     waitForFrameId: async () => undefined,
+    getForBlock: async (block: number) => Math.floor(block / 100),
+    blockWatch: { getBlockTime: async () => new Date('2026-09-14T00:00:00Z') },
     getTickStart: (id: number) => id * 1_440,
     getFrameDate: (id: number) => new Date(Date.UTC(2026, 8, id)),
   } as unknown as MiningFrames;
@@ -48,14 +50,18 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     setDbHistoryError: vi.fn(),
     setServerError: vi.fn(),
     setBotState: vi.fn(),
+    setMiningActivities: vi.fn(),
   };
   const state = {
     isReady: true,
     isSyncing: false,
     currentFrameId: 14,
+    lastProcessedBlockNumber: earningsFile(14).lastBlockNumber,
     finalizedFrameId: 14,
     lastFinalizedProcessedBlockNumber: 1_400,
     oldestFrameIdToSync: 12,
+    bitcoinBlockNumbers: { localNode: 100, mainNode: 100, localNodeBlockTime: 1_787_000_000 },
+    argonBlockNumbers: { localNode: 1_499, mainNode: 1_499 },
     botLastActiveBlockNumber: 1_400,
     currentAuctionMicronotsPerSeat: 20n,
     winningBids: [
@@ -120,6 +126,17 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     await syncer['syncCurrentBids'](state);
     botEmitter.emit('updated-current-bids', 14);
     await vi.waitFor(() => expect(seats.pendingBids.microgonsBidTotal).toBe(42n));
+
+    const bidRevision = seats.financialRevision;
+    await syncer['syncCurrentBids']({ ...state, botLastActiveBlockNumber: 1_402 });
+    botEmitter.emit('updated-current-bids', 14);
+    await vi.waitFor(() => expect(seats.currentFrameBids[0]?.confirmedAtBlockNumber).toBe(1_402));
+    expect(seats.financialRevision).toBe(bidRevision);
+
+    await syncer['syncCurrentBids']({ ...state, currentAuctionMicronotsPerSeat: 21n });
+    botEmitter.emit('updated-current-bids', 14);
+    await vi.waitFor(() => expect(seats.pendingBids.micronotsStakedTotal).toBe(21n));
+    expect(seats.financialRevision).toBeGreaterThan(bidRevision);
 
     // Fail after a frame and its cohort have been written, before its rollup commits.
     await db.execute(`CREATE TRIGGER fail_rollup BEFORE INSERT ON CohortFrames
@@ -199,10 +216,20 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
 
     // A state update with unchanged earnings must not rediscover or fetch the full history.
     const processedIdsRead = vi.spyOn(db.framesTable, 'fetchProcessedFrameIdsSince');
+    const capturedFrameRead = vi.spyOn(miningFrames, 'getForBlock');
     fetch.mockClear();
     await restarted['syncThePast'](state);
+    await vi.waitFor(() => expect(restarted['isSyncingThePast']).toBe(false));
     expect(processedIdsRead).not.toHaveBeenCalled();
+    expect(capturedFrameRead).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+
+    // Ordinary polling must not republish unchanged imported history as a new financial revision.
+    const importedRevision = seats.financialRevision;
+    await restarted['runSync']({ ...state, currentAuctionMicronotsPerSeat: 21n, botLastActiveBlockNumber: 1_403 });
+    await vi.waitFor(() => expect(seats.currentFrameBids[0]?.confirmedAtBlockNumber).toBe(1_403));
+    expect(seats.financialRevision).toBe(importedRevision);
+    expect(capturedFrameRead).not.toHaveBeenCalled();
 
     // New earnings refresh only the current frame; a restart above rediscovered the durable gap.
     const cohortReads = vi.spyOn(db.cohortsTable, 'fetchFinancialPositions');
@@ -217,7 +244,25 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     expect(cohortReads).toHaveBeenCalledWith(14 - NetworkConfig.framesPerCohort);
     expect(cohortReads).not.toHaveBeenCalledWith(0);
     expect(fetch.mock.calls.filter(([route]) => route === '/earnings').map(([, id]) => id)).toEqual([14]);
+
+    // The live auction can advance before capture has published those earnings files.
+    fetch.mockClear();
+    await restarted['syncThePast']({ ...updatedState, currentFrameId: 16, earningsLastModifiedAt: new Date(3_000) });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith('/earnings', 14));
+    await vi.waitFor(() => expect(restarted['isSyncingThePast']).toBe(false));
+    expect(fetch.mock.calls.filter(([route]) => route === '/earnings').map(([, id]) => id)).toEqual([14]);
+    expect(seats.global.microgonsMinedTotal).toBe(395n);
     expect(processedIdsRead).not.toHaveBeenCalled();
+
+    // Capture can rewind before the first activation while the live auction remains ahead.
+    const nextFrameBeforeRewind = restarted['historicalRecovery']!.nextFrameId;
+    fetch.mockClear();
+    await restarted['syncThePast']({ ...updatedState, lastProcessedBlockNumber: earningsFile(11).lastBlockNumber });
+    await vi.waitFor(() => expect(restarted['isSyncingThePast']).toBe(false));
+    expect(restarted['historicalRecovery']!.nextFrameId).toBe(nextFrameBeforeRewind);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(seats.global.microgonsMinedTotal).toBe(395n);
+
     processedIdsRead.mockRestore();
     cohortReads.mockRestore();
 
@@ -264,6 +309,30 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     expect(seats.global.microgonsMinedTotal).toBe(395n);
     bidRead.mockRestore();
     errorLog.mockRestore();
+    await seats['miningStateRefreshPromise'];
+
+    // Recent finalized imports include the cohort maturing at the opening without rereading all history.
+    const recentCohorts = vi.spyOn(db.cohortsTable, 'fetchFinancialPositions');
+    const recentFrames = vi.spyOn(db.cohortFramesTable, 'fetchFinancialHistory');
+    const recentPrices = vi.spyOn(db.framesTable, 'fetchFinancialArgonotPrices');
+    await restarted['runSync']({
+      ...state,
+      currentFrameId: 23,
+      lastProcessedBlockNumber: earningsFile(22).lastBlockNumber,
+      lastFinalizedProcessedBlockNumber: 2_200,
+      earningsLastModifiedAt: new Date(4_000),
+    });
+    await vi.waitFor(() => {
+      expect(seats.miningCohorts.find(cohort => cohort.id === 12)?.closingArgonotPrice).toBe(2_000_000n);
+    });
+    // The cohort earns through frame 21; its term has ended before frame 22.
+    expect(seats.miningCohorts.find(cohort => cohort.id === 12)?.microgonsMinedTotal).toBe(1_655n);
+    expect(recentCohorts).toHaveBeenCalledWith(4);
+    expect(recentFrames).toHaveBeenCalledWith(4);
+    expect(recentPrices).toHaveBeenCalledWith(4);
+    expect(recentCohorts).not.toHaveBeenCalledWith(0);
+    expect(recentFrames).not.toHaveBeenCalledWith(0);
+    expect(recentPrices).not.toHaveBeenCalledWith(0);
 
     restarted.dispose();
   } finally {
@@ -282,6 +351,7 @@ it.each([0, 12])('retries failed history discovery starting at frame %s', async 
     onEvent: vi.fn(),
     setStatus: vi.fn(),
     setBotState: vi.fn(),
+    setMiningActivities: vi.fn(),
     setServerSyncProgress: vi.fn(),
     setDbSyncProgress: vi.fn(),
     setDbHistoryError: vi.fn(),
@@ -295,6 +365,7 @@ it.each([0, 12])('retries failed history discovery starting at frame %s', async 
     { minimumMicronotsMinedDuringTickRange: async () => 1_000n } as unknown as Mining,
     {
       waitForFrameId: async () => undefined,
+      getForBlock: async (block: number) => Math.floor(block / 100),
       getTickStart: () => 17_280,
       blockWatch: { getBlockTime: async () => new Date() },
     } as unknown as MiningFrames,
@@ -305,6 +376,7 @@ it.each([0, 12])('retries failed history discovery starting at frame %s', async 
     isSyncing: false,
     oldestFrameIdToSync: oldestFrameId,
     currentFrameId,
+    lastProcessedBlockNumber: earningsFile(currentFrameId).lastBlockNumber,
     finalizedFrameId: currentFrameId + 1,
     lastFinalizedProcessedBlockNumber: (currentFrameId + 1) * 100,
     winningBids: [],
@@ -356,6 +428,7 @@ it('retries an older incomplete frame without showing routine frame rollover as 
     setDbHistoryError: vi.fn(),
     setServerError: vi.fn(),
     setBotState: vi.fn(),
+    setMiningActivities: vi.fn(),
   };
   const syncer = new BotSyncer(
     config,
@@ -363,7 +436,11 @@ it('retries an older incomplete frame without showing routine frame rollover as 
     {} as Installer,
     {} as ServerApiClient,
     { minimumMicronotsMinedDuringTickRange: async () => 1_000n } as unknown as Mining,
-    { waitForFrameId: async () => undefined, getTickStart: (id: number) => id * 1_440 } as unknown as MiningFrames,
+    {
+      waitForFrameId: async () => undefined,
+      getForBlock: async (block: number) => Math.floor(block / 100),
+      getTickStart: (id: number) => id * 1_440,
+    } as unknown as MiningFrames,
     botFns,
   );
   let frame13Remaining = 1;
@@ -381,6 +458,7 @@ it('retries an older incomplete frame without showing routine frame rollover as 
     isSyncing: false,
     oldestFrameIdToSync: 12,
     currentFrameId: 14,
+    lastProcessedBlockNumber: earningsFile(14).lastBlockNumber,
     finalizedFrameId: 14,
     lastFinalizedProcessedBlockNumber: 1_400,
     earningsLastModifiedAt: new Date(1_000),
@@ -397,6 +475,7 @@ it('retries an older incomplete frame without showing routine frame rollover as 
     const nextState = {
       ...state,
       currentFrameId: 15,
+      lastProcessedBlockNumber: earningsFile(15).lastBlockNumber,
       finalizedFrameId: 15,
       lastFinalizedProcessedBlockNumber: 1_500,
       earningsLastModifiedAt: new Date(2_000),
@@ -428,6 +507,7 @@ it('repairs prematurely completed imports and replaces provisional fork earnings
   const mining = { minimumMicronotsMinedDuringTickRange: async () => 1_000n } as unknown as Mining;
   const miningFrames = {
     waitForFrameId: async () => undefined,
+    getForBlock: async (block: number) => Math.floor(block / 100),
     getTickStart: (id: number) => id * 1_440,
   } as unknown as MiningFrames;
   const botFns: IBotFns = {
@@ -438,11 +518,13 @@ it('repairs prematurely completed imports and replaces provisional fork earnings
     setDbHistoryError: vi.fn(),
     setServerError: vi.fn(),
     setBotState: vi.fn(),
+    setMiningActivities: vi.fn(),
   };
   const state = {
     isReady: true,
     isSyncing: false,
     currentFrameId: 14,
+    lastProcessedBlockNumber: earningsFile(14).lastBlockNumber,
     finalizedFrameId: 13,
     lastFinalizedProcessedBlockNumber: 1_299,
     oldestFrameIdToSync: 12,
@@ -457,6 +539,7 @@ it('repairs prematurely completed imports and replaces provisional fork earnings
       if (id === 13 && forkReplaced) {
         earnings.earningsByBlock[1_300].blockHash = 'canonical-block';
         earnings.earningsByBlock[1_300].microgonsMined = 70n;
+        earnings.microgonToArgonot = [5_000_000n];
       }
       if (id === 13 && shorterTip) {
         earnings.lastBlockNumber = 1_301;
@@ -479,6 +562,23 @@ it('repairs prematurely completed imports and replaces provisional fork earnings
   vi.spyOn(syncer, 'getClient').mockResolvedValue(client);
   Object.assign(syncer, { botState: state });
   try {
+    await db.framesTable.insertOrUpdate({
+      ...earningsFile(3),
+      id: 3,
+      firstTick: 4_320,
+      rewardTicksRemaining: 0,
+      progress: 100,
+    });
+    await db.cohortsTable.insertOrUpdate({
+      id: 3,
+      transactionFeesTotal: 1n,
+      micronotsStakedPerSeat: 20n,
+      microgonsBidPerSeat: 10n,
+      seatCountWon: 1,
+      microgonsToBeMinedPerSeat: 100n,
+      micronotsToBeMinedPerSeat: 10n,
+      argonotPriceAtBid: 2_000_000n,
+    });
     await syncer['syncThePast'](state);
     await vi.waitFor(() => expect(syncer['isSyncingThePast']).toBe(false));
     expect(await db.framesTable.fetchProcessedFrameIdsSince(12, 3)).toEqual([12]);
@@ -490,6 +590,9 @@ it('repairs prematurely completed imports and replaces provisional fork earnings
     expect(await db.select('SELECT progress, isProcessed FROM Frames WHERE id = 13')).toEqual([
       { progress: 100, isProcessed: 0 },
     ]);
+    expect(
+      (await db.cohortsTable.fetchFinancialPositions(3)).find(cohort => cohort.id === 3)?.closingArgonotPrice,
+    ).toBe(0n);
     // The replacement chain can end before the saved provisional frame tip.
     shorterTip = true;
     await syncer.syncDbFrame(13, { ...state, lastProcessedBlockNumber: 1_301 });
@@ -525,6 +628,9 @@ it('repairs prematurely completed imports and replaces provisional fork earnings
     ).toEqual([{ microgonsMinedTotal: 70 }]);
     expect((await db.cohortsTable.fetchFinancialPositions(13))[0]).toMatchObject({ seatCountWon: 2 });
     expect(db.cohortFramesTable.state.cache.get('13:12')?.microgonsMinedTotal).toBe(70n);
+    expect(
+      (await db.cohortsTable.fetchFinancialPositions(3)).find(cohort => cohort.id === 3)?.closingArgonotPrice,
+    ).toBe(5_000_000n);
 
     syncer.dispose();
     const restarted = new BotSyncer(config, db, {} as Installer, {} as ServerApiClient, mining, miningFrames, botFns);
@@ -535,6 +641,9 @@ it('repairs prematurely completed imports and replaces provisional fork earnings
     await vi.waitFor(() => expect(restarted['isSyncingThePast']).toBe(false));
     expect(fetch.mock.calls.filter(([route]) => route === '/earnings').map(([, id]) => id)).toEqual([14]);
     expect(restarted['calculateDbSyncProgress'](finalizedState)).toBe(100);
+    expect(
+      (await db.cohortsTable.fetchFinancialPositions(3)).find(cohort => cohort.id === 3)?.closingArgonotPrice,
+    ).toBe(5_000_000n);
     restarted.dispose();
   } finally {
     syncer.dispose();

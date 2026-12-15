@@ -1,11 +1,14 @@
 <template>
   <ul>
     <li
-      class="via-argon-100/20 relative flex flex-row gap-x-2 border-t border-slate-400/50 from-transparent to-transparent py-2 hover:bg-linear-to-r"
+      class="via-argon-100/20 relative flex flex-row gap-x-2 border-y border-slate-400/50 from-transparent to-transparent py-2 hover:bg-linear-to-r"
       :class="[props.indentLeft ? 'pl-10' : '', props.indentRight ? 'pr-10' : '']"
     >
       <ArgonIcon class="h-6 w-6" />
-      <div class="grow">{{ microgonToArgonNm(props.microgons).format('0,0.[00]') }} ARGN</div>
+      <div class="flex grow items-center gap-1">
+        <span>{{ microgonToArgonNm(props.microgons).format('0,0.[00]') }} ARGN</span>
+        <slot name="argonAction" />
+      </div>
       <div>{{ currency.symbol }}{{ microgonToMoneyNm(props.microgons).format('0,0.00') }}</div>
       <slot name="argonMenu" />
       <CrosschainMoveButton
@@ -19,12 +22,16 @@
         @openTransferOverlay="openTransferOverlay(MoveToken.ARGN, moveMicrogons)"
       />
     </li>
+    <slot name="argonDetails" />
     <li
-      class="via-argon-100/20 relative flex flex-row gap-x-2 border-y border-slate-400/50 from-transparent to-transparent py-2 hover:bg-linear-to-r"
+      class="via-argon-100/20 relative flex flex-row gap-x-2 border-b border-slate-400/50 from-transparent to-transparent py-2 hover:bg-linear-to-r"
       :class="[props.indentLeft ? 'pl-10' : '', props.indentRight ? 'pr-10' : '']"
     >
       <ArgonotIcon class="h-6 w-6" />
-      <div class="grow">{{ micronotToArgonotNm(props.micronots).format('0,0.[00]') }} ARGNOT</div>
+      <div class="flex grow items-center gap-1">
+        <span>{{ micronotToArgonotNm(props.micronots).format('0,0.[00]') }} ARGNOT</span>
+        <slot name="argonotAction" />
+      </div>
       <div>{{ currency.symbol }}{{ micronotToMoneyNm(props.micronots).format('0,0.00') }}</div>
       <slot name="argonotMenu" />
       <CrosschainMoveButton
@@ -38,6 +45,7 @@
         @openTransferOverlay="openTransferOverlay(MoveToken.ARGNOT, moveMicronots)"
       />
     </li>
+    <slot name="argonotDetails" />
     <li
       v-if="props.showBitcoin"
       class="via-argon-100/20 relative flex flex-row gap-x-2 border-b border-slate-400/50 from-transparent to-transparent py-2 hover:bg-linear-to-r"
@@ -52,11 +60,6 @@
       <slot name="bitcoinMenu" />
     </li>
     <slot name="bitcoinDetails" />
-    <li v-if="props.microgonsToMint" class="relative flex flex-row gap-x-2 border-b border-slate-400/50 py-2">
-      <ArgonIcon class="h-6 w-6" />
-      <div class="grow">{{ microgonToArgonNm(props.microgonsToMint).format('0,0.[00]') }} ARGN waiting to mint</div>
-      <div>{{ currency.symbol }}{{ microgonToMoneyNm(props.microgonsToMint).format('0,0.00') }}</div>
-    </li>
   </ul>
 </template>
 <script setup lang="ts">
@@ -76,7 +79,6 @@ const { microgonToMoneyNm, microgonToArgonNm, micronotToMoneyNm, micronotToArgon
 
 const props = withDefaults(
   defineProps<{
-    microgonsToMint?: bigint;
     microgons?: bigint;
     micronots?: bigint;
     satoshis?: bigint;
@@ -91,7 +93,6 @@ const props = withDefaults(
     showBitcoin?: boolean;
   }>(),
   {
-    microgonsToMint: () => 0n,
     microgons: () => 0n,
     micronots: () => 0n,
     satoshis: () => 0n,

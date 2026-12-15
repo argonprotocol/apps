@@ -1,8 +1,9 @@
-import { BitcoinLock, emptyCollectAmounts } from '@argonprotocol/apps-core';
+import { BitcoinLock, emptyCollectAmounts, type AccountCommitmentReady } from '@argonprotocol/apps-core';
 import { useEarnings } from '../../../src-vue/stores/earnings.ts';
 import { useFinancials } from '../../../src-vue/stores/financials.ts';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
+import { within } from 'storybook/test';
 import * as Vue from 'vue';
 import type { IBitcoinCooperativeReleaseRequest } from '@argonprotocol/apps-core';
 import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
@@ -15,6 +16,7 @@ import { setupAppScenario } from '../../scenarios/setupAppScenario.ts';
 import { createExternalBitcoinLock } from '../../scenarios/setupBitcoinOverlayScenario.ts';
 import { setupCollectScenario } from '../../scenarios/setupCollectScenario.ts';
 import { createScenarioVault } from '../../scenarios/createScenarioVault.ts';
+import AppScreen from '../../components/AppScreen.vue';
 
 const meta = {
   title: 'Vaulting/Collect Bitcoin requests',
@@ -202,10 +204,81 @@ export const AllEarningCategories: Story = {
     const financials = useFinancials();
     const snapshot = financials.accountSnapshot!;
     snapshot.accounts[0].earnings!.available = available;
+    snapshot.accounts[0].earnings!.collectionEstimateBasis.settledGross = available;
     snapshot.accounts[0].earnings!.collected = emptyCollectAmounts();
     snapshot.collections = [];
     for (const group of financials.financialPositionAggregate.groups) group.returnCheckpoints = [];
   },
+};
+
+const reducedCommitmentSnapshot: AccountCommitmentReady = {
+  status: 'ready',
+  account: '5SyntheticCollectAccount',
+  defaultAccount: '5SyntheticCollectAccount',
+  frameId: 50,
+  hasEnrolled: true,
+  currentTerms: { noticeFrames: 30, exitCirculation: 10_000_000_000n * 1_000_000n },
+  rewardShareParts: 488_000,
+  baseRewardShareParts: 10_000,
+  circulationAtFrameStart: 2_000_000_000n * 1_000_000n,
+  programExitCirculation: 1_000_000_000_000n * 1_000_000n,
+  maxNoticeFrames: 365,
+  netExternalInvestmentInMicrogons: 1_000_000_000n,
+  reservedWithdrawableValueInMicrogons: 0n,
+  notices: [],
+  held: { Argon: { total: 0n, eligible: 0n }, Argonot: { total: 0n, eligible: 0n } },
+};
+
+export const ReducedCommitment: Story = {
+  beforeEach: async () => {
+    setupAppScenario({ selectedTab: TopTab.Vaulting });
+    await setupCollectScenario();
+    const earnings = useFinancials().accountSnapshot!.accounts[0].earnings!;
+    earnings.collectionEstimateBasis.settledGross = {
+      ...emptyCollectAmounts(),
+      bondEarnings: 9_000_000n,
+      stakeEarnings: 6_000_000n,
+      bitcoinEarnings: 12_000_000n,
+      miningEarnings: 30_000_000n,
+      vaultEarnings: 33_000_000n,
+      miningMicronots: 32_000_000n,
+    };
+    earnings.available = earnings.collectionEstimateBasis.settledGross;
+  },
+  render: () => ({
+    components: { AppScreen, CollectOverlay },
+    setup() {
+      const account = useEarnings().accounts[0]?.address ?? reducedCommitmentSnapshot.account;
+      return { snapshot: { ...reducedCommitmentSnapshot, account, defaultAccount: account } };
+    },
+    template:
+      '<AppScreen scenarioLabel="Fixed reduced-share Collect preview" /><CollectOverlay :commitmentSnapshot="snapshot" />',
+  }),
+  play: async () => {
+    const dialog = await within(document.body).findByRole('dialog');
+    dialog.setAttribute('inert', '');
+  },
+};
+
+export const SelectedCommitment: Story = {
+  ...ReducedCommitment,
+  render: () => ({
+    components: { AppScreen, CollectOverlay },
+    setup() {
+      const account = useEarnings().accounts[0]?.address ?? reducedCommitmentSnapshot.account;
+      return {
+        snapshot: { ...reducedCommitmentSnapshot, account, defaultAccount: account },
+        selection: {
+          account,
+          terms: { noticeFrames: 365, exitCirculation: reducedCommitmentSnapshot.programExitCirculation },
+          withdrawableArgons: 20_000_000n,
+          withdrawableArgonots: 0n,
+        },
+      };
+    },
+    template:
+      '<AppScreen scenarioLabel="Fixed commitment selected for Collect" /><CollectOverlay :commitmentSnapshot="snapshot" :commitmentSelection="selection" />',
+  }),
 };
 
 export const CollectionReady: Story = {

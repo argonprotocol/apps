@@ -92,6 +92,7 @@ type IBasicEmitter = {
   openCrosschainHistoryOverlay: void;
 
   openVaultCollect: void;
+  openAccountCommitment: void;
   openMintingAuthorityRequestOverlay: void;
   openGatewayRelayOverlay: void;
   openFlexibleAssetsOverlay:

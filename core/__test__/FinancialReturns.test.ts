@@ -120,6 +120,40 @@ describe('FinancialReturns', () => {
     expect(result.apy).toBeCloseTo((1.1 ** (365 / 30) - 1) * 100 * (30 / 33));
   });
 
+  it.each([false, true])('recalculates mutable daily observations when their array is frozen: %s', freezeArray => {
+    const day = { startingCapital: 1_000_000n, endingCapital: 1_001_000n };
+    const dailyReturns = freezeArray ? Object.freeze([day]) : [day];
+    const input = {
+      startingDate: 0,
+      endingDate: 86_400_000,
+      startingCapital: 1_000_000n,
+      endingCapital: 1_001_000n,
+      dailyReturns,
+    };
+    expect(calculatePerformanceReturn([input]).apy).toBeCloseTo((1.001 ** 365 - 1) * 100, 8);
+
+    day.endingCapital = 1_002_000n;
+    expect(calculatePerformanceReturn([input]).apy).toBeCloseTo((1.002 ** 365 - 1) * 100, 8);
+  });
+
+  it('reuses frozen daily observations while retaining each calculation’s period and capital weight', () => {
+    const dailyReturns = Object.freeze([Object.freeze({ startingCapital: 1_000n, endingCapital: 1_001n })]);
+    const input = {
+      startingDate: 0,
+      endingDate: 86_400_000,
+      startingCapital: 1_000n,
+      endingCapital: 1_001n,
+      dailyReturns,
+      dailyReturnPeriodDays: 1,
+    };
+    expect(calculatePerformanceReturn([input]).apy).toBeCloseTo((1.001 ** 365 - 1) * 100, 8);
+
+    const slower = { ...input, endingDate: 2 * 86_400_000, dailyReturnPeriodDays: 2 };
+    expect(calculatePerformanceReturn([slower]).apy).toBeCloseTo((1.001 ** (365 / 2) - 1) * 100, 8);
+    const idle = { ...slower, startingCapital: 2_000n, endingCapital: 2_000n, dailyReturns: [] };
+    expect(calculatePerformanceReturn([slower, idle]).apy).toBeCloseTo(((1.001 ** (365 / 2) - 1) * 100) / 3, 8);
+  });
+
   it('keeps earned returns and APR when daily payout history cannot support APY', () => {
     const result = calculatePerformanceReturn(
       [{ startingDate: 0, startingCapital: 1_000n, endingCapital: 1_100n, dailyReturns: null }],

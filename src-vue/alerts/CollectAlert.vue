@@ -39,19 +39,20 @@
             <span v-if="hours && minutes">&nbsp;</span>
             <span v-if="minutes">{{ minutes }} minute{{ minutes === 1 ? '' : 's' }}</span>
           </template>
-          <span v-else-if="seconds">{{ seconds }} second{{ seconds === 1 ? '' : 's' }}</span>
+          <span v-else>{{ seconds }} second{{ seconds === 1 ? '' : 's' }}</span>
         </CountdownClock>)
       </span>
       <!-- prettier-ignore -->
       <span v-if="!isProcessing && !notice.hasFailedPostProcessing && notice.signaturePenalty > 0n && notice.nextCosignDueDate > 0" class="text-white/80">
         ({{ currency.symbol }}{{ microgonToMoneyNm(notice.signaturePenalty).format('0,0.00') }} at risk in
-        <CountdownClock :time="cosignDueDate" v-slot="{ hours, minutes, days }">
+        <CountdownClock :time="cosignDueDate" v-slot="{ hours, minutes, days, seconds }">
           <span v-if="days > 0">{{ days }} day{{ days === 1 ? '' : 's' }}</span>
-          <template v-else>
+          <template v-else-if="hours || minutes">
             <span v-if="hours">{{ hours }} hour{{ hours === 1 ? '' : 's' }}</span>
             <span v-if="hours && minutes">&nbsp;</span>
             <span v-if="minutes">{{ minutes }} minute{{ minutes === 1 ? '' : 's' }}</span>
           </template>
+          <span v-else>{{ seconds }} second{{ seconds === 1 ? '' : 's' }}</span>
         </CountdownClock>)
       </span>
     </div>
@@ -106,20 +107,21 @@
               <span v-if="hours && minutes">&nbsp;</span>
               <span v-if="minutes">{{ minutes }} minute{{ minutes === 1 ? '' : 's' }}</span>
             </template>
-            <span v-else-if="seconds">{{ seconds }} second{{ seconds === 1 ? '' : 's' }}</span>
+            <span v-else>{{ seconds }} second{{ seconds === 1 ? '' : 's' }}</span>
           </CountdownClock>
         </div>
         <div v-if="notice.signatureCount > 0">
           {{ notice.signatureCount }} Bitcoin transaction{{ notice.signatureCount === 1 ? '' : 's' }} to sign.
           <template v-if="notice.signaturePenalty > 0n && notice.nextCosignDueDate > 0">
             {{ currency.symbol }}{{ microgonToMoneyNm(notice.signaturePenalty).format('0,0.00') }} at risk in
-            <CountdownClock :time="cosignDueDate" v-slot="{ hours, minutes, days }">
+            <CountdownClock :time="cosignDueDate" v-slot="{ hours, minutes, days, seconds }">
               <span v-if="days > 0">{{ days }} day{{ days === 1 ? '' : 's' }}</span>
-              <template v-else>
+              <template v-else-if="hours || minutes">
                 <span v-if="hours">{{ hours }} hour{{ hours === 1 ? '' : 's' }}</span>
                 <span v-if="hours && minutes">&nbsp;</span>
                 <span v-if="minutes">{{ minutes }} minute{{ minutes === 1 ? '' : 's' }}</span>
               </template>
+              <span v-else>{{ seconds }} second{{ seconds === 1 ? '' : 's' }}</span>
             </CountdownClock>
           </template>
         </div>

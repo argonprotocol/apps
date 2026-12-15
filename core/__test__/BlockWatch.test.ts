@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BlockWatch, type IBlockHeaderInfo } from '../src/BlockWatch.ts';
+import { BlockWatch, type IBlockHeaderInfo, type RuntimeSystemEventRecord } from '../src/BlockWatch.ts';
 import { MainchainClients } from '../src/MainchainClients.ts';
 import { runtimeClient } from '@argonprotocol/runtime-client';
+import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { createDeferred } from '../src/Deferred.ts';
 
 const getMainchainClient = vi.hoisted(() => vi.fn());
 
@@ -208,6 +210,45 @@ describe('BlockWatch archive recovery', () => {
     expect(prunedClient.at).toHaveBeenCalledWith('0xblock');
     expect(archiveClient.at).toHaveBeenCalledWith('0xblock');
     expect(result).toBe(blockApi);
+  });
+
+  it('replaces a decorated pruned snapshot when its event storage has been discarded', async () => {
+    vi.spyOn(BlockWatch, 'readHeader').mockImplementation(readMockHeader);
+
+    const specVersion = getOfflineRegistry().createType('u32', 163);
+    const events: RuntimeSystemEventRecord[] = [
+      {
+        event: { section: 'balances', method: 'Issued', data: { amount: 12n } },
+        phase: { type: 'Initialization' },
+        topics: [],
+      },
+    ];
+    const prunedApi = {
+      runtimeVersion: { specVersion },
+      query: { system: { events: vi.fn().mockRejectedValue(new Error('4003: State already discarded for 0xblock')) } },
+    };
+    const archiveApi = {
+      runtimeVersion: { specVersion },
+      query: {
+        system: {
+          events: vi.fn().mockRejectedValueOnce(new Error('Archive temporarily unavailable')).mockResolvedValue(events),
+        },
+      },
+    };
+    const prunedClient = { at: vi.fn().mockResolvedValue(prunedApi) };
+    const archiveClient = { at: vi.fn().mockResolvedValue(archiveApi) };
+    const blockWatch = new BlockWatch(createClients(prunedClient, archiveClient) as any);
+    blockWatch.latestHeaders = [createHeaderInfo(100, '0xfinalized', '0xfinalized-parent')];
+    getInternalBlockWatch(blockWatch).activeSource = 'pruned';
+    const block = createHeaderInfo(110, '0xblock', '0xparent');
+    expect(await blockWatch.getApi(block)).toBe(prunedApi);
+
+    await expect(blockWatch.getEventsWithSpec(block)).rejects.toThrow('Archive temporarily unavailable');
+    const recovered = await blockWatch.getEventsWithSpec(block);
+    expect(recovered).toEqual({ events, specVersion: 163, api: archiveApi });
+    expect(await blockWatch.getApi(block)).toBe(archiveApi);
+    expect(await blockWatch.getEventsWithSpec(block)).toBe(recovered);
+    expect(archiveApi.query.system.events).toHaveBeenCalledTimes(2);
   });
 
   it('does not query archive block state before archive has finalized the requested height', async () => {
@@ -995,26 +1036,43 @@ describe('BlockWatch archive recovery', () => {
     }
   });
 
-  it('drops cached block APIs when subscriptions stop', async () => {
-    const firstBlockApi = { query: { system: { events: vi.fn() } } };
-    const secondBlockApi = { query: { system: { events: vi.fn() } } };
-    const firstPrunedClient = { at: vi.fn().mockResolvedValue(firstBlockApi) };
-    const secondPrunedClient = { at: vi.fn().mockResolvedValue(secondBlockApi) };
-    const clients = createClients(firstPrunedClient, {}) as any;
-    const blockWatch = new BlockWatch(clients);
-    blockWatch.latestHeaders = [createHeaderInfo(100, '0xfinalized', '0xfinalized-parent')];
-    getInternalBlockWatch(blockWatch).activeSource = 'pruned';
+  it.each(['success', 'failure'] as const)(
+    'drops stopped block APIs when an event read finishes with %s',
+    async outcome => {
+      const events = createDeferred<RuntimeSystemEventRecord[]>();
+      const firstBlockApi = {
+        runtimeVersion: { specVersion: getOfflineRegistry().createType('u32', 163) },
+        query: { system: { events: vi.fn(() => events.promise) } },
+      };
+      const secondBlockApi = { query: { system: { events: vi.fn() } } };
+      const firstPrunedClient = { at: vi.fn().mockResolvedValue(firstBlockApi) };
+      const secondPrunedClient = { at: vi.fn().mockResolvedValue(secondBlockApi) };
+      const clients = createClients(firstPrunedClient, {}) as any;
+      const blockWatch = new BlockWatch(clients);
+      blockWatch.latestHeaders = [createHeaderInfo(100, '0xfinalized', '0xfinalized-parent')];
+      getInternalBlockWatch(blockWatch).activeSource = 'pruned';
 
-    const block = createHeaderInfo(110, '0xblock', '0xparent');
-    expect(await blockWatch.getApi(block)).toBe(firstBlockApi);
+      const block = createHeaderInfo(110, '0xblock', '0xparent');
+      expect(await blockWatch.getApi(block)).toBe(firstBlockApi);
+      const oldRead = blockWatch.getEventsWithSpec(block).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(firstBlockApi.query.system.events).toHaveBeenCalled());
 
-    clients.prunedClientPromise = Promise.resolve(secondPrunedClient);
-    blockWatch.stop();
+      clients.prunedClientPromise = Promise.resolve(secondPrunedClient);
+      blockWatch.stop();
 
-    expect(await blockWatch.getApi(block)).toBe(secondBlockApi);
-    expect(firstPrunedClient.at).toHaveBeenCalledOnce();
-    expect(secondPrunedClient.at).toHaveBeenCalledOnce();
-  });
+      expect(await blockWatch.getApi(block)).toBe(secondBlockApi);
+      if (outcome === 'success') {
+        events.resolve([]);
+        expect(await oldRead).toMatchObject({ events: [], api: firstBlockApi });
+      } else {
+        const error = new Error('The stopped event request failed');
+        events.reject(error);
+        expect(await oldRead).toBe(error);
+      }
+      expect(await blockWatch.getApi(block)).toBe(secondBlockApi);
+      expect(secondPrunedClient.at).toHaveBeenCalledOnce();
+    },
+  );
 
   it('retries a failed restart until subscriptions recover', async () => {
     vi.useFakeTimers();

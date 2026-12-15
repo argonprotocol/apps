@@ -50,6 +50,9 @@ import type { GlobalCouncil } from '../lib/GlobalCouncil.ts';
 import type { MintingAuthorities } from '../lib/MintingAuthorities.ts';
 import type { TransactionTracker } from '../lib/TransactionTracker.ts';
 import * as mainchain from '../stores/mainchain.ts';
+import type { LinkFeeWallets } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
+
+const feeWalletLink = { load: async () => undefined, ensure: async () => undefined } as unknown as LinkFeeWallets;
 
 const bitcoinServers: Server[] = [];
 const databases: Db[] = [];
@@ -107,6 +110,7 @@ describe('cooperative release approval with simulated chain observations', () =>
       () => {
         throw new Error('Flexible-asset reads are not used by this fixture.');
       },
+      feeWalletLink,
       () => fixture.server,
     );
     vault.data.createdVault = { vaultId: 7 } as NonNullable<typeof vault.data.createdVault>;
@@ -331,6 +335,8 @@ describe('cooperative release approval with simulated chain observations', () =>
       const walletKeys = {
         canSign: true,
         defaultArgonAddress: fixture.account.address,
+        getVaultDelegateSigner: async () => new TxSigner(fixture.account),
+        getMiningBidProxySigner: async () => new TxSigner(fixture.account),
         getBitcoinSigner: async (path: string) =>
           new BitcoinSigner(path === 'vault' ? fixture.vaultKey : fixture.ownerKey, BitcoinNetwork.Regtest),
       } as unknown as WalletKeys;
@@ -468,6 +474,7 @@ describe('cooperative release approval with simulated chain observations', () =>
           () => {
             throw new Error('Flexible-asset reads are not used by this fixture.');
           },
+          feeWalletLink,
         );
         vault.data.createdVault = { vaultId: 7 } as NonNullable<typeof vault.data.createdVault>;
         vault.data.metadata = { id: 7, hdPath: 'vault' } as NonNullable<typeof vault.data.metadata>;
@@ -520,6 +527,7 @@ describe('cooperative release approval with simulated chain observations', () =>
         const tracker = {
           submitAndWatch,
           load: async () => undefined,
+          findLatestTxInfo: () => undefined,
           pendingBlockTxInfosAtLoad: [],
           data: { txInfos: [], txInfosByType: {} },
         } as unknown as TransactionTracker;
@@ -552,6 +560,7 @@ describe('cooperative release approval with simulated chain observations', () =>
           () => {
             throw new Error('Flexible-asset reads are not used by this fixture.');
           },
+          feeWalletLink,
           () => fixture.server,
         );
         await operatorDb.vaultsTable.insert({ id: 7, hdPath: 'vault', createdAtBlockHeight: 1, isClosed: false });

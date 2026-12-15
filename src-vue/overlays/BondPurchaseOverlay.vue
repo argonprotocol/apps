@@ -207,7 +207,7 @@
           </div>
           <WalletFundingCallout v-else-if="neededMicrogons" @open-wallet="openWallet">
             <AlertIcon class="h-4 text-yellow-700 mr-2" />
-            Your wallet needs {{ availableMicrogons ? '' : 'another' }} {{ microgonToArgonNm(neededMicrogons).format('0,0.[00]') }} ARGN to purchase these
+            Your wallet needs {{ availableMicrogons ? '' : 'another' }} <FormattedMoney :decimals="6" trimDecimals symbol="" :microgons="neededMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN to purchase these
             bonds.
           </WalletFundingCallout>
 
@@ -231,7 +231,7 @@
               <div class="w-1/3">
                 <header class="font-bold opacity-40">PROJECTED EARNINGS</header>
                 <div class="text-3xl text-argon-600 font-bold py-1">
-                  <template v-if="projectedEarnings !== undefined">+{{ currency.symbol }}{{ microgonToMoneyNm(projectedEarnings).formatIfElse('< 100', '0,0.00', '0,0') }}</template>
+                  <template v-if="projectedEarnings !== undefined">+<FormattedMoney :microgons="projectedEarnings" /></template>
                   <template v-else>&mdash;</template>
                 </div>
                 <div class="font-light opacity-80">Modeled Over One Year<sup>&dagger;</sup></div>
@@ -275,6 +275,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import Returns from '../components/Returns.vue';
 import BigNumber from 'bignumber.js';
@@ -328,7 +330,7 @@ const vaults = getVaults();
 const financials = useFinancials();
 const certificationController = useCertificationController();
 
-const { microgonToArgonNm, microgonToMoneyNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const isOpen = Vue.ref(false);
 const isLoading = Vue.ref(false);

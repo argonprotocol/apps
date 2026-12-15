@@ -134,13 +134,23 @@ export class FinancialPositionBook {
           const previousReturn = previousReturns.get(position.id);
           if (previousReturn?.position.kind !== position.kind) continue;
 
-          const current = calculatePositionReturn([position], nextSnapshot);
+          let current: IFinancialReturnSummary | undefined;
+          let currentIsAvailable: boolean;
+          if (position.kind === 'bond' || nextSnapshot.returnCheckpoints?.length) {
+            current = calculatePositionReturn([position], nextSnapshot);
+            currentIsAvailable = current.availability === 'available';
+          } else {
+            currentIsAvailable = selectReturnInputs([position], nextSnapshot).eligibleInvestments.size === 1;
+          }
+
+          if (currentIsAvailable) {
+            if (position.kind !== 'bond' || position.lifecycle === 'completed') continue;
+            if (current?.apy !== undefined || !previousReturn.position.dailyReturns) continue;
+          }
+
           const prior = calculatePositionReturn([previousReturn.position], previous);
           if (prior.availability !== 'available') continue;
-          if (current.availability === 'available') {
-            if (position.kind !== 'bond' || position.lifecycle === 'completed') continue;
-            if (current.apy !== undefined || !previousReturn.position.dailyReturns) continue;
-
+          if (currentIsAvailable) {
             retainedReturns.push({
               position: {
                 ...position,
@@ -341,8 +351,12 @@ export function reduceFinancialPositions(snapshots: readonly IFinancialGroupSnap
       group.returnSummary.investmentPositionCount > 0 &&
       group.returnSummary.apy === undefined,
   );
+  const hasUnavailableReturnGroup = groups.some(group => {
+    if (group.group === 'liquid' || group.group === 'ethereum' || group.group === 'base') return false;
+    return group.state !== 'ready';
+  });
   const accountReturnAvailability =
-    (readiness === 'partial' || hasStaleReturn || hasIncompleteCollectionReturn) &&
+    (hasUnavailableReturnGroup || hasStaleReturn || hasIncompleteCollectionReturn) &&
     accountReturn.availability === 'available'
       ? 'partial'
       : accountReturn.availability;
@@ -388,6 +402,97 @@ export function calculatePositionReturn(
   positions: readonly IFinancialPosition[],
   group?: FinancialReturnContext,
 ): IFinancialReturnSummary {
+  const {
+    investments,
+    eligibleInvestments,
+    verifiedDailyInvestments,
+    paidIncome,
+    hasUnknownIncome,
+    settledPrincipalValue,
+  } = selectReturnInputs(positions, group);
+  const retainedIds = new Set(group?.retainedReturns?.map(retained => retained.position.id));
+
+  let isStale = investments.some(position => retainedIds.has(position.id)) || verifiedDailyInvestments.size > 0;
+  const returnOptions = { dayMillis: NetworkConfig.rewardTicksPerFrame * NetworkConfig.tickMillis };
+  const performance = calculatePerformanceReturn([...eligibleInvestments.values()], returnOptions);
+  let apy = performance.apy;
+  if (verifiedDailyInvestments.size) {
+    apy = calculatePerformanceReturn(
+      [...eligibleInvestments.values(), ...verifiedDailyInvestments.values()],
+      returnOptions,
+    ).apy;
+  }
+  let recognizedPerformance: ReturnType<typeof calculateRecognizedPerformance>;
+  const canUseCurrentPerformance =
+    group?.returnCheckpoints?.length === 0 &&
+    verifiedDailyInvestments.size === 0 &&
+    [...eligibleInvestments.values()].every(input => input.termDays !== null && input.dailyReturns !== null);
+  if (group?.returnCheckpoints !== undefined && !canUseCurrentPerformance) {
+    let snapshots = group.returnCheckpoints;
+    if (investments.length > 0 && investments.every(position => position.kind === 'bond')) {
+      const categories = new Set<CollectCategory>(
+        investments.map(position => (position.nativeAsset === 'ARGN' ? 'bondEarnings' : 'stakeEarnings')),
+      );
+      snapshots = snapshots.filter(snapshot => snapshot.categories.some(category => categories.has(category)));
+    }
+    const positionIds = new Set(investments.map(position => position.id));
+    const includesWholeGroup = group.positions.every(
+      position => !isReturnPosition(position) || positionIds.has(position.id),
+    );
+    const uncollectedInvestments: IPerformanceReturnInput[] = [];
+    for (const position of investments) {
+      if (hasReturnRecognition(position, snapshots)) continue;
+
+      const input = eligibleInvestments.get(position.id) ?? verifiedDailyInvestments.get(position.id);
+      if (input) uncollectedInvestments.push(input);
+    }
+    recognizedPerformance = calculateRecognizedPerformance(
+      snapshots,
+      includesWholeGroup ? undefined : positionIds,
+      uncollectedInvestments,
+    );
+    apy = recognizedPerformance?.apy;
+    isStale ||= recognizedPerformance?.isStale ?? false;
+  }
+  if (eligibleInvestments.size === 0) {
+    let availability: IFinancialReturnSummary['availability'] = 'unavailable';
+    if (apy !== undefined) {
+      availability = investments.length === 0 && !recognizedPerformance?.isPartial ? 'available' : 'partial';
+    } else if (investments.length === 0) {
+      availability = 'not-applicable';
+    }
+    return {
+      availability,
+      ...(isStale ? { isStale: true } : {}),
+      ...(apy !== undefined ? { apy } : {}),
+      investedCost: 0n,
+      paidIncome: hasUnknownIncome ? undefined : paidIncome,
+      settledPrincipalValue,
+      eligiblePositionCount: 0,
+      investmentPositionCount: investments.length,
+    };
+  }
+
+  const availability =
+    eligibleInvestments.size === investments.length && !recognizedPerformance?.isPartial ? 'available' : 'partial';
+
+  return {
+    availability,
+    ...(isStale ? { isStale: true } : {}),
+    investedCost: performance.eligibleCapitalInvested,
+    paidIncome: hasUnknownIncome ? undefined : paidIncome,
+    settledPrincipalValue,
+    returnAmount: performance.totalProfits,
+    basisPoints: performance.basisPoints,
+    percent: performance.percent,
+    apr: performance.apr,
+    apy,
+    eligiblePositionCount: eligibleInvestments.size,
+    investmentPositionCount: investments.length,
+  };
+}
+
+function selectReturnInputs(positions: readonly IFinancialPosition[], group?: FinancialReturnContext) {
   const investments = selectReturnPositions(positions, group);
 
   const eligibleInvestments = new Map<string, IPerformanceReturnInput>();
@@ -395,7 +500,6 @@ export function calculatePositionReturn(
   let paidIncome = 0n;
   let hasUnknownIncome = false;
   let settledPrincipalValue = 0n;
-  const retainedIds = new Set(group?.retainedReturns?.map(retained => retained.position.id));
 
   for (const position of investments) {
     const positionIncome = position.paidIncome;
@@ -474,77 +578,13 @@ export function calculatePositionReturn(
     });
   }
 
-  let isStale = investments.some(position => retainedIds.has(position.id)) || verifiedDailyInvestments.size > 0;
-  const returnOptions = { dayMillis: NetworkConfig.rewardTicksPerFrame * NetworkConfig.tickMillis };
-  const performance = calculatePerformanceReturn([...eligibleInvestments.values()], returnOptions);
-  let apy = performance.apy;
-  if (verifiedDailyInvestments.size) {
-    apy = calculatePerformanceReturn(
-      [...eligibleInvestments.values(), ...verifiedDailyInvestments.values()],
-      returnOptions,
-    ).apy;
-  }
-  let recognizedPerformance: ReturnType<typeof calculateRecognizedPerformance>;
-  if (group?.returnCheckpoints !== undefined) {
-    let snapshots = group.returnCheckpoints;
-    if (investments.length > 0 && investments.every(position => position.kind === 'bond')) {
-      const categories = new Set<CollectCategory>(
-        investments.map(position => (position.nativeAsset === 'ARGN' ? 'bondEarnings' : 'stakeEarnings')),
-      );
-      snapshots = snapshots.filter(snapshot => snapshot.categories.some(category => categories.has(category)));
-    }
-    const positionIds = new Set(investments.map(position => position.id));
-    const includesWholeGroup = group.positions.filter(isReturnPosition).every(position => positionIds.has(position.id));
-    const uncollectedInvestments: IPerformanceReturnInput[] = [];
-    for (const position of investments) {
-      if (hasReturnRecognition(position, snapshots)) continue;
-
-      const input = eligibleInvestments.get(position.id) ?? verifiedDailyInvestments.get(position.id);
-      if (input) uncollectedInvestments.push(input);
-    }
-    recognizedPerformance = calculateRecognizedPerformance(
-      snapshots,
-      includesWholeGroup ? undefined : positionIds,
-      uncollectedInvestments,
-    );
-    apy = recognizedPerformance?.apy;
-    isStale ||= recognizedPerformance?.isStale ?? false;
-  }
-  if (eligibleInvestments.size === 0) {
-    let availability: IFinancialReturnSummary['availability'] = 'unavailable';
-    if (apy !== undefined) {
-      availability = investments.length === 0 && !recognizedPerformance?.isPartial ? 'available' : 'partial';
-    } else if (investments.length === 0) {
-      availability = 'not-applicable';
-    }
-    return {
-      availability,
-      ...(isStale ? { isStale: true } : {}),
-      ...(apy !== undefined ? { apy } : {}),
-      investedCost: 0n,
-      paidIncome: hasUnknownIncome ? undefined : paidIncome,
-      settledPrincipalValue,
-      eligiblePositionCount: 0,
-      investmentPositionCount: investments.length,
-    };
-  }
-
-  const availability =
-    eligibleInvestments.size === investments.length && !recognizedPerformance?.isPartial ? 'available' : 'partial';
-
   return {
-    availability,
-    ...(isStale ? { isStale: true } : {}),
-    investedCost: performance.eligibleCapitalInvested,
-    paidIncome: hasUnknownIncome ? undefined : paidIncome,
+    investments,
+    eligibleInvestments,
+    verifiedDailyInvestments,
+    paidIncome,
+    hasUnknownIncome,
     settledPrincipalValue,
-    returnAmount: performance.totalProfits,
-    basisPoints: performance.basisPoints,
-    percent: performance.percent,
-    apr: performance.apr,
-    apy,
-    eligiblePositionCount: eligibleInvestments.size,
-    investmentPositionCount: investments.length,
   };
 }
 

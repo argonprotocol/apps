@@ -73,7 +73,9 @@
                     (displacement unavailable)
                   </template>
                   <template v-else>
-                    ({{ numeral(breakdown.flexibleBondDisplacementPercent).format('0,0.[0]') }}% displaced)
+                    (
+                    <FormattedPercent :value="breakdown.flexibleBondDisplacementPercent" />
+                    displaced)
                   </template>
                 </span>
                 <span v-else>Active</span>
@@ -87,7 +89,9 @@
                   (displacement unavailable)
                 </template>
                 <template v-else>
-                  ({{ numeral(breakdown.flexibleBitcoinDisplacementPercent).format('0,0.[00]') }}% displaced)
+                  (
+                  <FormattedPercent :value="breakdown.flexibleBitcoinDisplacementPercent" />
+                  displaced)
                 </template>
               </span>
               <span v-else>Secured</span>
@@ -95,7 +99,13 @@
           </td>
           <td class="border-b border-slate-200 py-2 pr-5 pl-2 text-right font-mono">
             <template v-if="asset.kind === 'argonot'">
-              {{ micronotToArgonotNm(asset.micronots).format('0,0.[000000]') }} ARGNOT
+              <FormattedMoney
+                :micronots="asset.micronots"
+                :fixedCurrency="UnitOfMeasurement.ARGNOT"
+                :decimals="6"
+                :trimDecimals="true"
+              />
+              ARGNOT
             </template>
             <template v-else-if="asset.kind === 'bond'">
               {{ numeral(asset.bondLot.activeBonds).format('0,0') }} bonds
@@ -124,11 +134,14 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from './FormattedMoney.vue';
+import FormattedPercent from './FormattedPercent.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { ref } from 'vue';
 import { useElementBounding } from '@vueuse/core';
 import ContactAddress from './ContactAddress.vue';
 import CopyToClipboard from './CopyToClipboard.vue';
-import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
+import numeral from '../lib/numeral.ts';
 import { getCurrency } from '../stores/currency.ts';
 import { getAddressBook } from '../stores/addressBook.ts';
 import { useVaultingAssetBreakdown, type IVaultStabilizationAsset } from '../stores/vaultingAssetBreakdown.ts';
@@ -144,5 +157,4 @@ const { top: headerTop } = useElementBounding(headerRef);
 const currency = getCurrency();
 const addressBook = getAddressBook();
 const breakdown = useVaultingAssetBreakdown();
-const { micronotToArgonotNm } = createNumeralHelpers(currency);
 </script>

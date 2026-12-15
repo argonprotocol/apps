@@ -100,9 +100,9 @@
               </h2>
               <p>
                 Your account needs a minimum of
-                {{ microgonToArgonNm(funding.requiredMicrogons).format('0,0.[0]') }} ARGN
+                <FormattedMoney symbol="" :microgons="funding.requiredMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
                 <template v-if="funding.requiredMicronots > 0n">
-                  and {{ micronotToArgonotNm(funding.requiredMicronots).format('0,0.[0]') }} ARGNOT
+                  and <FormattedMoney :micronots="funding.requiredMicronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" /> ARGNOT
                 </template>
                 to operate your vault. A secure wallet is already attached to your account. All you need to do is move
                 some tokens.
@@ -139,14 +139,15 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import { NetworkConfig } from '@argonprotocol/apps-core';
 import basicEmitter from '../../emitters/basicEmitter.ts';
 import { getConfig } from '../../stores/config.ts';
 import { useWallets } from '../../stores/wallets.ts';
-import { getCurrency } from '../../stores/currency.ts';
+
 import Checkbox from '../../components/Checkbox.vue';
-import { createNumeralHelpers } from '../../lib/numeral.ts';
 import { ArrowLeftIcon } from '@heroicons/vue/24/outline';
 import { useCertificationController, OperationalStepId } from '../../stores/certificationController.ts';
 import { TopTab, VaultingSetupStatus } from '../../interfaces/IConfig.ts';
@@ -158,9 +159,8 @@ import { MyVault } from '../../lib/MyVault.ts';
 const config = getConfig();
 const basics = useBasics();
 const wallets = useWallets();
-const currency = getCurrency();
 const controller = useCertificationController();
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+
 const funding = Vue.computed(() => MyVault.getFundingState(config, wallets.defaultArgonWallet));
 const walletIsFullyFunded = Vue.computed(() => wallets.isLoaded && funding.value.isFullyFunded);
 const canLaunch = Vue.computed(

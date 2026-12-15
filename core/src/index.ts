@@ -11,6 +11,8 @@ export * from './FinancialReturns.js';
 export * from './FixedU128.js';
 export * from './BitcoinLockReturns.js';
 export * from './FinancialPositions.js';
+export * from './AccountCommitments.js';
+export * from './AccountSecurity.js';
 export * from './MainchainClients.js';
 export { getMainchainClient } from './MainchainRpcProvider.js';
 export * from './FrameIterator.js';

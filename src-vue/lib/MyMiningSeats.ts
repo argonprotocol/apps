@@ -12,6 +12,7 @@ import {
   type Mining,
   MiningFrames,
   NetworkConfig,
+  JsonExt,
 } from '@argonprotocol/apps-core';
 import { IDashboardFrameStats, IDashboardGlobalStats } from '../interfaces/IMiningSeatStats';
 import { Db } from './Db';
@@ -61,7 +62,7 @@ export class MyMiningSeats {
 
   public allWinningBids: (IWinningBid & { micronotsStakedPerSeat: bigint })[];
   public currentFrameBids: IFrameBidRecord[];
-  public miningCohorts: IMiningCohortFinancialRecord[];
+  public miningCohorts: readonly IMiningCohortFinancialRecord[];
   public financialCohortFrames: readonly IMiningCohortFrameFinancialRecord[];
   public financialProcessedFrames: Readonly<Record<number, boolean>>;
   public financialArgonotPrices: ReadonlyMap<number, bigint>;
@@ -92,7 +93,7 @@ export class MyMiningSeats {
   private miningStateRefreshPromise?: Promise<void>;
   private miningHistoryRetryCount = 0;
   private miningCohortsById = new Map<number, IMiningCohortFinancialRecord>();
-  private pendingHistoryRefresh = false;
+  private pendingHistoryFromFrameId?: number;
 
   public db!: Db;
 
@@ -270,8 +271,9 @@ export class MyMiningSeats {
         botEmitter.on('updated-mining-state', frameId => this.queueMiningStateRefresh(frameId));
         botEmitter.on('updated-current-bids', frameId => this.queueMiningStateRefresh(frameId, false));
 
-        botEmitter.on('updated-cohort-history', () => {
-          this.pendingHistoryRefresh = true;
+        botEmitter.on('updated-cohort-history', firstChangedFrameId => {
+          const fromFrameId = Math.max(0, firstChangedFrameId - NetworkConfig.framesPerCohort);
+          this.pendingHistoryFromFrameId = Math.min(this.pendingHistoryFromFrameId ?? fromFrameId, fromFrameId);
           this.queueMiningStateRefresh(this.latestFrameId);
         });
 
@@ -319,7 +321,6 @@ export class MyMiningSeats {
     await this.isLoadedDeferred.promise;
 
     if (this.dashboardHasUpdates) {
-      this.dashboardHasUpdates = false;
       await this.updateDashboard();
     }
   }
@@ -353,7 +354,6 @@ export class MyMiningSeats {
     this.financialRevision += 1;
     await this.updateDashboard();
 
-    this.dashboardHasUpdates = false;
     this.activityHasUpdates = false;
   }
 
@@ -518,7 +518,7 @@ export class MyMiningSeats {
     this.miningStateRefreshPromise = refreshPromise;
     void refreshPromise
       .catch(error => {
-        this.pendingHistoryRefresh = true;
+        this.pendingHistoryFromFrameId = 0;
         console.error('[MyMiningSeats] Unable to refresh current mining state', error);
       })
       .finally(() => {
@@ -534,17 +534,22 @@ export class MyMiningSeats {
       this.pendingMiningStateFrameId = undefined;
       if (this.serverStateRefreshPromise) await this.serverStateRefreshPromise;
 
-      const refreshHistory = this.pendingHistoryRefresh;
-      const refreshSeats = this.pendingSeatRefresh || refreshHistory;
-      this.pendingHistoryRefresh = false;
+      const historyFromFrameId = this.pendingHistoryFromFrameId;
+      const refreshSeats = this.pendingSeatRefresh || historyFromFrameId !== undefined;
+      this.pendingHistoryFromFrameId = undefined;
       this.pendingSeatRefresh = false;
-      const fromFrameId = refreshHistory ? 0 : Math.max(0, frameId - NetworkConfig.framesPerCohort);
+
+      let fromFrameId = Math.max(0, frameId - NetworkConfig.framesPerCohort);
+      if (historyFromFrameId !== undefined) fromFrameId = Math.min(fromFrameId, historyFromFrameId);
       const [miningHistory, frameBids] = await Promise.all([
         refreshSeats ? this.readMiningFinancialHistory(fromFrameId) : undefined,
         this.db.frameBidsTable.fetchForFrameId(frameId),
       ]);
       if ((this.pendingMiningStateFrameId ?? frameId) > frameId || frameId < this.latestFrameId) {
-        this.pendingHistoryRefresh ||= refreshHistory;
+        if (miningHistory) {
+          this.pendingHistoryFromFrameId = Math.min(this.pendingHistoryFromFrameId ?? fromFrameId, fromFrameId);
+        }
+        this.pendingMiningStateFrameId = Math.max(this.pendingMiningStateFrameId ?? frameId, this.latestFrameId);
         this.pendingSeatRefresh ||= refreshSeats;
         continue;
       }
@@ -555,30 +560,37 @@ export class MyMiningSeats {
         }
       }
 
-      if (frameId > this.latestFrameId) {
+      const frameChanged = frameId > this.latestFrameId;
+      if (frameChanged) {
         const isOnLatestFrame = this.selectedFrameId === this.latestFrameId;
         this.latestFrameId = frameId;
         if (isOnLatestFrame) this.selectFrameId(frameId, { skipDashboardUpdate: true });
       }
 
-      this.publishMiningBids(frameBids);
-      this.financialRevision += 1;
-      if (!refreshSeats) continue;
+      const bidsChanged = this.publishMiningBids(frameBids);
+      if (miningHistory || frameChanged || bidsChanged) this.financialRevision += 1;
+      if (!refreshSeats && !this.dashboardHasUpdates) continue;
 
       if (this.isSubscribedToDashboard) {
-        await this.updateDashboard();
-        this.dashboardHasUpdates = false;
+        await this.updateDashboard(this.dashboardHasUpdates ? 0 : fromFrameId);
       } else {
         this.dashboardHasUpdates = true;
       }
     }
   }
 
-  private async updateDashboard(): Promise<void> {
-    const [globalStats, frames] = await Promise.all([
+  private async updateDashboard(fromFrameId = 0): Promise<void> {
+    const revision = this.financialRevision;
+    const previousFrames = this.frames;
+    this.dashboardHasUpdates = true;
+
+    const [globalStats, { frames, activeFrames }] = await Promise.all([
       this.db.cohortsTable.fetchGlobalStats(),
-      this.fetchFramesFromDb(),
+      this.fetchFramesFromDb(fromFrameId),
     ]);
+    if (revision !== this.financialRevision) return;
+    if (previousFrames !== this.frames) return;
+
     this.global = {
       ...globalStats,
       microgonValueOfRewards: Currency.microgonValueOfMiningRewards({
@@ -589,14 +601,16 @@ export class MyMiningSeats {
       }),
     };
     this.frames = frames;
+    this.activeFrames = activeFrames;
+    this.dashboardHasUpdates = false;
   }
 
   private async readMiningFinancialHistory(fromFrameId: number) {
     const processedFrames = { ...this.db.framesTable.state.processedFrames };
     const [cohorts, cohortFrames, argonotPrices] = await Promise.all([
       this.db.cohortsTable.fetchFinancialPositions(fromFrameId),
-      this.db.cohortFramesTable.fetchFinancialHistory(),
-      this.db.framesTable.fetchFinancialArgonotPrices(),
+      this.db.cohortFramesTable.fetchFinancialHistory(fromFrameId),
+      this.db.framesTable.fetchFinancialArgonotPrices(fromFrameId),
     ]);
     return { cohorts, cohortFrames, processedFrames, argonotPrices };
   }
@@ -628,7 +642,17 @@ export class MyMiningSeats {
     for (const cohortId of nextCohortsById.keys()) {
       if (cohortId >= fromFrameId) nextCohortsById.delete(cohortId);
     }
-    for (const cohort of cohorts) nextCohortsById.set(cohort.id, cohort);
+    for (const cohort of cohorts) nextCohortsById.set(cohort.id, Object.freeze(cohort));
+
+    const nextCohortFrames = [
+      ...this.financialCohortFrames.filter(frame => frame.cohortId < fromFrameId),
+      ...cohortFrames,
+    ];
+    const nextArgonotPrices = new Map([...this.financialArgonotPrices].filter(([frameId]) => frameId < fromFrameId));
+    for (const frame of argonotPrices) {
+      const price = frame.microgonToArgonot.at(-1);
+      if (price !== undefined && price > 0n) nextArgonotPrices.set(frame.id, price);
+    }
 
     const frameTotals = new Map<
       number,
@@ -643,7 +667,7 @@ export class MyMiningSeats {
       'micronotsMinedTotal',
       'microgonFeesCollectedTotal',
     ] as const;
-    for (const frame of cohortFrames) {
+    for (const frame of nextCohortFrames) {
       const totals = frameTotals.get(frame.cohortId) ?? {
         microgonsMinedTotal: 0n,
         microgonsMintedTotal: 0n,
@@ -664,14 +688,9 @@ export class MyMiningSeats {
     this.miningCohorts = [...nextCohortsById.values()]
       .filter(cohort => cohort.id <= latestFrameId)
       .sort((a, b) => a.id - b.id);
-    this.financialCohortFrames = cohortFrames;
+    this.financialCohortFrames = nextCohortFrames;
     this.financialProcessedFrames = processedFrames;
-    this.financialArgonotPrices = new Map(
-      argonotPrices.flatMap(frame => {
-        const price = frame.microgonToArgonot.at(-1);
-        return price !== undefined && price > 0n ? [[frame.id, price] as const] : [];
-      }),
-    );
+    this.financialArgonotPrices = nextArgonotPrices;
     this.activeSeats = this.calculateActiveMiningSeats(this.miningCohorts, latestFrameId);
     this.miningHistoryRetryCount = 0;
     return true;
@@ -696,9 +715,8 @@ export class MyMiningSeats {
     this.publishMiningBids(frameBids);
   }
 
-  private publishMiningBids(frameBids: IFrameBidRecord[]): void {
-    this.currentFrameBids = frameBids;
-    this.allWinningBids = frameBids.map(x => {
+  private publishMiningBids(frameBids: IFrameBidRecord[]): boolean {
+    const winningBids = frameBids.map(x => {
       return {
         address: x.address,
         subAccountIndex: x.subAccountIndex,
@@ -709,13 +727,18 @@ export class MyMiningSeats {
       };
     });
 
-    const myWinningBids = this.allWinningBids.filter(bid => typeof bid.subAccountIndex === 'number');
+    this.currentFrameBids = frameBids;
+    if (JsonExt.stringify(this.allWinningBids) === JsonExt.stringify(winningBids)) return false;
+
+    this.allWinningBids = winningBids;
+    const myWinningBids = winningBids.filter(bid => typeof bid.subAccountIndex === 'number');
     this.pendingBids.bidCount = myWinningBids.length;
     this.pendingBids.microgonsBidTotal = myWinningBids.reduce((acc, bid) => acc + (bid.microgonsPerSeat || 0n), 0n);
     this.pendingBids.micronotsStakedTotal = myWinningBids.reduce(
       (acc, bid) => acc + (bid.micronotsStakedPerSeat ?? 0n),
       0n,
     );
+    return true;
   }
 
   private calculateActiveMiningSeats(
@@ -808,18 +831,40 @@ export class MyMiningSeats {
     };
   }
 
-  private async fetchFramesFromDb(): Promise<IDashboardFrameStats[]> {
-    const history = await this.db.framesTable.fetchHistory();
+  private async fetchFramesFromDb(fromFrameId: number) {
+    let prefix = this.frames.filter(frame => frame.id < fromFrameId);
+    const anchor = prefix.at(-1);
+    const priorArgonotPrice =
+      prefix.findLast(frame => (frame.microgonToArgonot.at(-1) ?? 0n) > 0n)?.microgonToArgonot.at(-1) ?? 0n;
+    if (!anchor || anchor.earningsToDateMicrogons === null) prefix = [];
+    else if (!this.db.framesTable.state.processedFrames[anchor.id]) prefix = [];
+    else if (priorArgonotPrice === 0n) prefix = [];
+
+    const retained = prefix.at(-1);
+    const history = await this.db.framesTable.fetchHistory(retained ? retained.id + 1 : 0);
     await this.miningFrames.load();
+
+    prefix = prefix.map(frame => {
+      if (!this.db.framesTable.state.processedFrames[frame.id]) return { ...frame };
+
+      const miningFrame = this.miningFrames.framesById[frame.id];
+      return {
+        ...frame,
+        firstTick: miningFrame?.frameStartTick ?? frame.firstTick,
+        date: dayjs.utc(miningFrame?.dateStart ?? frame.firstTick * NetworkConfig.tickMillis).format('YYYY-MM-DD'),
+      };
+    });
 
     const firstWonFrameId = Math.min(
       ...this.miningCohorts.filter(cohort => cohort.seatCountWon > 0).map(cohort => cohort.id),
     );
     let earningsToDateMicrogons: bigint | null = firstWonFrameId < (history[0]?.id ?? Infinity) ? null : 0n;
-    let historicalArgonotPrice = 0n;
-    let previousFrameId: number | undefined;
-    const lastYear = history
-      .map(frame => {
+    if (retained) earningsToDateMicrogons = retained.earningsToDateMicrogons;
+    let historicalArgonotPrice = retained ? priorArgonotPrice : 0n;
+    let previousFrameId = retained?.id;
+    const lastYear = [
+      ...prefix,
+      ...history.map(frame => {
         const frameArgonotPrice = frame.microgonToArgonot.at(-1) || historicalArgonotPrice;
         if (frameArgonotPrice > 0n) historicalArgonotPrice = frameArgonotPrice;
         if (
@@ -858,8 +903,8 @@ export class MyMiningSeats {
             microgonValueOfRewards: 0n,
           },
         };
-      })
-      .slice(-365);
+      }),
+    ].slice(-365);
 
     while (lastYear.length && lastYear.length < 365) {
       const earliest = lastYear[0];
@@ -893,13 +938,13 @@ export class MyMiningSeats {
     for (const cohort of activeCohorts) {
       cohortsById[cohort.id] = cohort;
     }
-    this.activeFrames = 0;
+    let activeFrames = 0;
     let previousArgonotPrice = this.currency.microgonsPer.ARGNOT;
     for (const frame of lastYear) {
       const cohortAtFrame = cohortsById[frame.id];
       // count an active frame if we bid but didn't win any seats
       if (cohortAtFrame?.transactionFeesTotal > 0n || frame.seatCountActive > 0) {
-        this.activeFrames++;
+        activeFrames++;
       }
       frame.expected = {
         blocksMinedTotal: 0,
@@ -939,6 +984,6 @@ export class MyMiningSeats {
       if (frameArgonotPrice > 0n) previousArgonotPrice = frameArgonotPrice;
     }
 
-    return lastYear;
+    return { frames: lastYear, activeFrames };
   }
 }

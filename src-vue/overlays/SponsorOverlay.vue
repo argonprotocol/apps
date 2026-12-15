@@ -38,7 +38,7 @@
           <li v-if="estimatedLockGift" class="contents">
             <span class="py-3 text-gray-500">Gifts</span>
             <span class="py-3">
-              Up to {{ currency.symbol }}{{ microgonToMoneyNm(estimatedLockGift).format('0,0.00') }} in bitcoin locking fees
+              Up to <FormattedMoney :microgons="estimatedLockGift" /> in bitcoin locking fees
               <template v-if="couponExpiresAt">
                 <template v-if="couponTimeRemaining">(expires in {{ couponTimeRemaining }})</template>
                 <template v-else>(expired)</template>
@@ -57,13 +57,13 @@
   </OverlayBase>
 </template>
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
 import { BitcoinLock } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 
 import OverlayBase from './OverlayBase.vue';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import { getConfig } from '../stores/config.ts';
-import { createNumeralHelpers } from '../lib/numeral';
 import { getCurrency } from '../stores/currency.ts';
 import { getBitcoinLockCoupons } from '../stores/bitcoin.ts';
 import { getVaults } from '../stores/vaults.ts';
@@ -72,8 +72,6 @@ const config = getConfig();
 const currency = getCurrency();
 const bitcoinLockCoupons = getBitcoinLockCoupons();
 const vaults = getVaults();
-
-const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const isOpen = Vue.ref(false);
 const isLoaded = Vue.ref(false);

@@ -25,19 +25,17 @@
           aria-hidden="true"
         />
         <p v-if="vaultingBreakdown.bitcoinLiquidSpace.state === 'overflow'" class="grow">
-          OVERFILLED by {{ currency.symbol
-          }}{{ microgonToMoneyNm(vaultingBreakdown.bitcoinLiquidSpace.overflowMicrogons).format('0,0.[00]') }}. Maximize
-          your earnings by adding securitization.
+          OVERFILLED by
+          <FormattedMoney :microgons="vaultingBreakdown.bitcoinLiquidSpace.overflowMicrogons" />
+          . Maximize your earnings by adding securitization.
         </p>
         <p v-else-if="vaultingBreakdown.bitcoinLiquidSpace.state === 'underfilled'" class="grow">
-          {{ currency.symbol
-          }}{{ microgonToMoneyNm(vaultingBreakdown.bitcoinLiquidSpace.remainingMicrogons).format('0,0.[00]') }} in
-          unused Liquid space. Maximize your earnings by creating Bitcoin Liquids.
+          <FormattedMoney :microgons="vaultingBreakdown.bitcoinLiquidSpace.remainingMicrogons" />
+          in unused Liquid space. Maximize your earnings by creating Bitcoin Liquids.
         </p>
         <p v-else class="grow">
-          {{ currency.symbol
-          }}{{ microgonToMoneyNm(vaultingBreakdown.bitcoinLiquidSpace.remainingMicrogons).format('0,0.[00]') }} in
-          unused Liquid space remaining.
+          <FormattedMoney :microgons="vaultingBreakdown.bitcoinLiquidSpace.remainingMicrogons" />
+          in unused Liquid space remaining.
         </p>
         <button
           v-if="vaultingBreakdown.bitcoinLiquidSpace.state === 'overflow'"
@@ -128,16 +126,19 @@
                   <dt>Securitization Used:</dt>
                   <dd class="text-right font-medium">
                     <template v-if="bitcoinMapSecuritization[item.key] > 0n">
-                      ₳{{ microgonToArgonNm(bitcoinMapSecuritization[item.key]).format('0,0.[00]') }}
+                      <FormattedMoney
+                        :microgons="bitcoinMapSecuritization[item.key]"
+                        :fixedCurrency="UnitOfMeasurement.ARGN"
+                      />
                     </template>
                     <template v-else>Pending</template>
                   </dd>
                 </div>
               </dl>
               <p v-if="item.key === bitcoinMapOverflow.lock?.id" class="mt-2 max-w-xs text-yellow-800">
-                Bitcoin exceeds your vault's capacity by {{ currency.symbol
-                }}{{ microgonToMoneyNm(bitcoinMapOverflow.microgons).format('0,0', Math.ceil) }}. Add securitization to
-                cover it.
+                Bitcoin exceeds your vault's capacity by
+                <FormattedMoney :microgons="bitcoinMapOverflow.microgons" />
+                . Add securitization to cover it.
               </p>
             </div>
           </template>
@@ -169,9 +170,9 @@
                 {{ bitcoinMapOverflow.lock?.label }} · {{ bitcoinMapOverflow.lock?.displayValue }}
               </div>
               <template #content>
-                Bitcoin exceeds your vault’s capacity by {{ currency.symbol
-                }}{{ microgonToMoneyNm(bitcoinMapOverflow.microgons).format('0,0', Math.ceil) }}. Add securitization to
-                cover it.
+                Bitcoin exceeds your vault’s capacity by
+                <FormattedMoney :microgons="bitcoinMapOverflow.microgons" />
+                . Add securitization to cover it.
               </template>
             </Tooltip>
           </template>
@@ -191,7 +192,9 @@
               (displacement unavailable)
             </template>
             <template v-else>
-              ({{ numeral(vaultingBreakdown.flexibleBitcoinDisplacementPercent).format('0,0.[00]') }}% displaced)
+              (
+              <FormattedPercent :value="vaultingBreakdown.flexibleBitcoinDisplacementPercent" />
+              displaced)
             </template>
           </span>
           <span v-else-if="bitcoinMapItemsById[asset.id]?.status === 'pending'">Awaiting securitization</span>
@@ -204,6 +207,9 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import FormattedPercent from '../components/FormattedPercent.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import { bigIntMax, type IBitcoinLock } from '@argonprotocol/apps-core';
 import type { IBitcoinLockRecord } from '../lib/db/BitcoinLocksTable.ts';
@@ -236,7 +242,7 @@ const currency = getCurrency();
 const controller = useCertificationController();
 const vaultingBreakdown = useVaultingAssetBreakdown();
 
-const { microgonToMoneyNm, microgonToArgonNm, satToMoneyNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, satToMoneyNm } = createNumeralHelpers(currency);
 
 const localVaultLocks = Vue.computed(() => {
   const vaultId = myVault.createdVault?.vaultId;
@@ -371,7 +377,7 @@ function handleBitcoinTileClick(key: string) {
 }
 
 function formatMoney(value: bigint) {
-  return `${currency.symbol}${microgonToMoneyNm(value).format('0,0')}`;
+  return microgonToMoneyNm(value).formatCurrency(currency.symbol, 1_000);
 }
 
 function formatLockLabel(lock: Pick<IExternalBitcoinLock, 'satoshis'> | IBitcoinLockRecord): string {

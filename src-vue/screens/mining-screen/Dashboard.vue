@@ -53,7 +53,7 @@
         <TooltipRoot>
           <TooltipTrigger as="button" type="button" aria-label="View mining capital invested" box stat-box class="flex flex-col w-[20%] !py-4 group cursor-pointer" @click="showCapitalInvestedOverlay = true">
             <span v-if="miningCapital.depositedValue !== undefined" :class="miningCapital.isRefreshing || miningCapital.loadError ? 'opacity-75' : ''">
-              {{ currency.symbol }}{{ microgonToMoneyNm(miningCapital.depositedValue).formatIfElse('< 100', '0.00', '0,0') }}
+              <FormattedMoney :microgons="miningCapital.depositedValue" />
             </span>
             <span v-else>--</span>
             <label>Capital Invested</label>
@@ -66,8 +66,7 @@
         <TooltipRoot>
           <TooltipTrigger as="button" type="button" aria-label="View mining revenue history" box stat-box class="flex flex-col w-[20%] !py-4 group cursor-pointer" @click="showRevenueOverlay = true">
             <span v-if="visibleMiningMetrics" :class="isHistoricalMetricsPending ? 'opacity-75' : ''">
-              {{ currency.symbol
-              }}{{ microgonToMoneyNm(visibleMiningMetrics.financialGroup.returnSummary.returnAmount ?? 0n).formatIfElse('< 100', '0.00', '0,0') }}
+              <FormattedMoney :microgons="visibleMiningMetrics.financialGroup.returnSummary.returnAmount ?? 0n" />
             </span>
             <span v-else :class="isHistoricalMetricsPending ? 'opacity-75' : ''">--</span>
             <label>Capital Collected</label>
@@ -164,22 +163,12 @@
                 </span>
                 <span data-testid="MiningDashboard.botCapital" class="text-argon-600 flex flex-wrap items-center justify-center gap-x-2 font-mono text-lg font-bold">
                   <span>
-                    {{
-                      microgonToArgonNm(availableMiningCapital.microgons).format(
-                        showAvailableCapitalDecimals ? '0,0.00' : '0,0',
-                        Math.floor,
-                      )
-                    }}
+                    <FormattedMoney symbol="" :microgons="availableMiningCapital.microgons" :fixedCurrency="UnitOfMeasurement.ARGN" />
                     ARGN
                   </span>
                   <span>·</span>
                   <span>
-                    {{
-                      micronotToArgonotNm(availableMiningCapital.micronots).format(
-                        showAvailableCapitalDecimals ? '0,0.00' : '0,0',
-                        Math.floor,
-                      )
-                    }}
+                    <FormattedMoney :micronots="availableMiningCapital.micronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
                     ARGNOT
                   </span>
                 </span>
@@ -192,13 +181,13 @@
                     You need {{ numeral(miningGoalShortfall).format('0,0') }} more mining {{ miningGoalShortfall === 1 ? 'seat' : 'seats' }} to reach your <template v-if="config.miningGoals.type === 'MinPercent'">{{ config.miningGoals.percent }}% </template><template v-if="config.miningGoals.period === 'Day'">daily </template>goal.
                   </template>
                   <template v-if="hasUnderfundedBid && capitalFeedback === 'insufficient-argon-balance'">
-                    You need <template v-if="capitalShortfall && capitalShortfall.microgons > 0n">{{ microgonToArgonNm(capitalShortfall.microgons).format('0,0.[00]') }}</template> more ARGN to cover your current maximum bid.
+                    You need <template v-if="capitalShortfall && capitalShortfall.microgons > 0n"><FormattedMoney :decimals="6" trimDecimals  :microgons="capitalShortfall.microgons" :fixedCurrency="UnitOfMeasurement.ARGN" /></template> more ARGN to cover your current maximum bid.
                   </template>
                   <template v-else-if="capitalFeedback === 'insufficient-argon-balance'">
-                    You need <template v-if="capitalShortfall && capitalShortfall.microgons > 0n">{{ microgonToArgonNm(capitalShortfall.microgons).format('0,0.[00]') }}</template> more ARGN to fully fund mining bids and transaction fees.
+                    You need <template v-if="capitalShortfall && capitalShortfall.microgons > 0n"><FormattedMoney :decimals="6" trimDecimals  :microgons="capitalShortfall.microgons" :fixedCurrency="UnitOfMeasurement.ARGN" /></template> more ARGN to fully fund mining bids and transaction fees.
                   </template>
                   <template v-else>
-                    You need <template v-if="capitalShortfall && capitalShortfall.micronots > 0n">{{ micronotToArgonotNm(capitalShortfall.micronots).format('0,0.[00]') }}</template> more ARGNOT to stake for more mining seats.
+                    You need <template v-if="capitalShortfall && capitalShortfall.micronots > 0n"><FormattedMoney :decimals="6" trimDecimals :micronots="capitalShortfall.micronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" /></template> more ARGNOT to stake for more mining seats.
                   </template>
                 </template>
               </template>
@@ -244,7 +233,7 @@
           <button type="button" aria-label="View mining price history" @click="showPriceHistoryOverlay = true" class="col-span-3 flex min-w-0 cursor-pointer flex-col items-center justify-center gap-y-1 px-3 py-2 hover:bg-argon-20">
             <span class="text-base font-normal text-gray-500">Current Market Price</span>
             <span data-testid="MiningDashboard.lowestBid" class="text-argon-600 font-mono text-lg font-bold">
-              <template v-if="currentPrice !== null">{{ currency.symbol }}{{ microgonToMoneyNm(currentPrice).format('0,0.00') }}</template>
+              <template v-if="currentPrice !== null"><FormattedMoney :microgons="currentPrice" /></template>
               <template v-else>--</template>
             </span>
           </button>
@@ -276,9 +265,9 @@
                   </span>
                   <template v-if="bidFeedback === 'saving'">Updating Bot Settings</template>
                   <template v-else-if="bidFeedback === 'save-failed'">Bid Save Failed</template>
-                  <template v-else-if="bidFeedback === 'increasing-low-bid'">Increasing Low Bid<template v-if="pendingLowBidAmount !== undefined"> By {{ currency.symbol }}{{ microgonToMoneyNm(pendingLowBidAmount).format('0,0.00') }}</template></template>
-                  <template v-else-if="bidFeedback === 'higher-bid'">Increasing High Bid<template v-if="pendingHighBidChange !== undefined"> By {{ currency.symbol }}{{ microgonToMoneyNm(pendingHighBidChange).format('0,0.00') }}</template></template>
-                  <template v-else-if="bidFeedback === 'lower-bid'">Decreasing High Bid<template v-if="pendingHighBidChange !== undefined"> By {{ currency.symbol }}{{ microgonToMoneyNm(pendingHighBidChange).format('0,0.00') }}</template></template>
+                  <template v-else-if="bidFeedback === 'increasing-low-bid'">Increasing Low Bid<template v-if="pendingLowBidAmount !== undefined"> By <FormattedMoney :microgons="pendingLowBidAmount" /></template></template>
+                  <template v-else-if="bidFeedback === 'higher-bid'">Increasing High Bid<template v-if="pendingHighBidChange !== undefined"> By <FormattedMoney :microgons="pendingHighBidChange" /></template></template>
+                  <template v-else-if="bidFeedback === 'lower-bid'">Decreasing High Bid<template v-if="pendingHighBidChange !== undefined"> By <FormattedMoney :microgons="pendingHighBidChange" /></template></template>
                   <template v-else-if="bidFeedback === 'updating'">Submitting Bids</template>
                   <template v-else-if="bidFeedback === 'out-of-range'">Out of Range Bid</template>
                   <template v-else-if="bidFeedback === 'max-bid-too-low'">Maximum Bid Too Low</template>
@@ -288,7 +277,7 @@
                   <template v-if="bidFeedback === 'closed'">Auction Closed</template>
                   <template v-else-if="bidFeedback === 'loading'">Loading Data</template>
                   <template v-else-if="bidFeedback === 'reconnecting'">Reconnecting</template>
-                  <template v-else-if="displayedBidRange">{{ currency.symbol }}{{ microgonToMoneyNm(displayedBidRange.minimum).format('0,0.00') }} TO {{ currency.symbol }}{{ microgonToMoneyNm(displayedBidRange.maximum).format('0,0.00') }}</template>
+                  <template v-else-if="displayedBidRange"><FormattedMoney :microgons="displayedBidRange.minimum" /> TO <FormattedMoney :microgons="displayedBidRange.maximum" /></template>
                   <template v-else-if="myWinningBidCount === 0">NO BIDS</template>
                   <template v-else>--</template>
                 </span>
@@ -321,8 +310,8 @@
                 <template v-else-if="bidFeedback === 'increasing-low-bid'">Applying your custom low bid. Your current bid range remains visible.</template>
                 <template v-else-if="bidFeedback === 'higher-bid' || bidFeedback === 'lower-bid' || bidFeedback === 'updating'">
                   The bot is submitting or finalizing bids.
-                  <template v-if="bot.miningActivities && serverBidActivity?.target !== undefined">Requested maximum: {{ currency.symbol }}{{ microgonToMoneyNm(serverBidActivity.target).format('0,0.00') }}.</template>
-                  <template v-else-if="!bot.miningActivities && liveBotState?.pendingBidIncreaseMaxMicrogonsPerSeat != null">Submitting maximum: {{ currency.symbol }}{{ microgonToMoneyNm(liveBotState.pendingBidIncreaseMaxMicrogonsPerSeat).format('0,0.00') }}.</template>
+                  <template v-if="bot.miningActivities && serverBidActivity?.target !== undefined">Requested maximum: <FormattedMoney :microgons="serverBidActivity.target" />.</template>
+                  <template v-else-if="!bot.miningActivities && liveBotState?.pendingBidIncreaseMaxMicrogonsPerSeat != null">Submitting maximum: <FormattedMoney :microgons="liveBotState.pendingBidIncreaseMaxMicrogonsPerSeat" />.</template>
                   <template v-else-if="!bot.miningActivities && liveBotState?.pendingBidIncreaseMaxMicrogonsPerSeat === null">Lowering the submitted maximum.</template>
                   If this is taking longer than expected, check your bot’s connection in the Server menu.
                 </template>
@@ -332,7 +321,7 @@
                   You need {{ numeral(miningGoalShortfall).format('0,0') }} more mining {{ miningGoalShortfall === 1 ? 'seat' : 'seats' }} to reach your <template v-if="config.miningGoals.type === 'MinPercent'">{{ config.miningGoals.percent }}% </template><template v-if="config.miningGoals.period === 'Day'">daily </template>goal.
                   Your maximum bid is too low to win more mining seats.
                   <template v-if="lowestWinningBidMaximum !== null">
-                    To raise your maximum bid above {{ currency.symbol }}{{ microgonToMoneyNm(lowestWinningBidMaximum).format('0,0.00') }}, adjust your minimum 10-day return or growth assumptions in Settings.
+                    To raise your maximum bid above <FormattedMoney :microgons="lowestWinningBidMaximum" />, adjust your minimum 10-day return or growth assumptions in Settings.
                   </template>
                   <template v-else>Adjust your minimum 10-day return or growth assumptions in Settings to raise your maximum bid.</template>
                 </template>
@@ -348,7 +337,7 @@
           <button type="button" aria-label="View estimated revenue per mining seat" @click="seatValueView = 'value'" class="col-span-3 flex min-w-0 cursor-pointer flex-col items-center justify-center gap-y-1 px-3 py-2 hover:bg-argon-20">
             <span class="text-base font-normal text-gray-500">Estimated Seat Value</span>
             <span data-testid="MiningDashboard.currentValue" class="text-argon-600 font-mono text-lg font-bold">
-              <template v-if="currentBiddingProjection">{{ currency.symbol }}{{ microgonToMoneyNm(currentBiddingProjection.rewardProjection.totalMicrogons).format('0,0.00') }}</template>
+              <template v-if="currentBiddingProjection"><FormattedMoney :microgons="currentBiddingProjection.rewardProjection.totalMicrogons" /></template>
               <template v-else>--</template>
             </span>
           </button>
@@ -404,6 +393,8 @@ dayjs.extend(utc);
 </script>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { watchDebounced } from '@vueuse/core';
 import { BigNumber } from 'bignumber.js';
 import {
@@ -418,7 +409,7 @@ import {
 import { getMyMiningSeats } from '../../stores/myMiningSeats.ts';
 import { getCurrency } from '../../stores/currency.ts';
 import numeral, { createNumeralHelpers } from '../../lib/numeral.ts';
-import { MICROGONS_PER_ARGON, MICRONOTS_PER_ARGONOT } from '../../lib/Currency.ts';
+
 import { TICK_MILLIS } from '../../lib/Env.ts';
 import basicEmitter from '../../emitters/basicEmitter.ts';
 import RecentBlocks from './components/RecentBlocks.vue';
@@ -468,7 +459,7 @@ const floatingZIndex = useFloatingZIndex();
 const biddingCalculator = getBiddingCalculator();
 const basics = useBasics();
 
-const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const showCapitalInvestedOverlay = Vue.ref(false);
 const showRevenueOverlay = Vue.ref(false);
@@ -972,11 +963,6 @@ const availableMiningCapital = Vue.computed(() => {
   }
   return { microgons: wallet.availableMicrogons, micronots: wallet.availableMicronots };
 });
-const showAvailableCapitalDecimals = Vue.computed(
-  () =>
-    availableMiningCapital.value.microgons < BigInt(1_000 * MICROGONS_PER_ARGON) &&
-    availableMiningCapital.value.micronots < BigInt(1_000 * MICRONOTS_PER_ARGONOT),
-);
 const auctionSeatProjection = Vue.computed(() => {
   const state = activeBiddingState.value;
   const auction = state?.auctionSnapshot;
@@ -1099,7 +1085,7 @@ Vue.watchEffect(() => {
 
 function formatBidAmount(microgons: bigint | null): string {
   if (microgons === null) return '---';
-  return `${currency.symbol}${microgonToMoneyNm(microgons).formatIfElse('<100', '0,0.00', '0,0')}`;
+  return microgonToMoneyNm(microgons).formatCurrency(currency.symbol, 1_000);
 }
 
 const miningFinancialGroup = Vue.computed(() => {

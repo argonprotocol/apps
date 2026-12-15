@@ -68,6 +68,7 @@ numeralOriginal.fn.formatCurrency = function (symbol, hideDecimalsAt = Infinity)
 numeralOriginal.fn.formatPercent = function (decimalPlaces = 1, flexibleDecimals = false) {
   const minimum = 10 ** -decimalPlaces;
   if (this._value > 0 && this._value < minimum) return `<${minimum.toFixed(decimalPlaces)}%`;
+  if (this._value < 0 && this._value > -minimum) return `>-${minimum.toFixed(decimalPlaces)}%`;
 
   let format = '0,0';
   if (decimalPlaces > 0) {

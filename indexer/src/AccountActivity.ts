@@ -312,7 +312,7 @@ function classifyEventKind(
           return AccountActivityKind.MiningSeat;
       }
     }
-    if (historicalEvent.method === 'Collected') {
+    if (historicalEvent.method === 'Collected' || historicalEvent.method === 'RewardsWithheld') {
       const amounts = historicalEvent.data.amounts;
       let mask = AccountActivityKind.AccountBalance | AccountActivityKind.Transfer;
       if (amounts.bondEarnings > 0n || amounts.stakeEarnings > 0n) mask |= AccountActivityKind.BondPosition;

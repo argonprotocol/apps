@@ -51,6 +51,24 @@ describe('AccountActivityDecoder', () => {
       ]),
     );
     expect(result.accounts.some(entry => entry.address === relayer)).toBe(false);
+
+    const withheld = new AccountActivityDecoder().decode({
+      eventGroups: [
+        {
+          sourceAccount: relayer,
+          extrinsicIndex: 1,
+          extrinsicEvents: [
+            {
+              section: 'treasuryPositions',
+              method: 'RewardsWithheld',
+              data: createHistoricalEventData(163, 'treasuryPositions', 'RewardsWithheld', { account, amounts }),
+            },
+          ],
+        },
+      ],
+      specVersion: 163,
+    });
+    expect(withheld.accounts).toEqual([{ address: account, mask }]);
   });
   it.each([161, 162])('collects and indexes a secured transfer with runtime %s fee events', spec => {
     const from = encodeAddress(new Uint8Array(32).fill(41));

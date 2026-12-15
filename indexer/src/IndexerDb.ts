@@ -295,7 +295,7 @@ export class IndexerDb {
       firstAffectedSpec = 158;
     } else if (sync.definitionVersion === 4 || sync.definitionVersion === 5) {
       firstAffectedSpec = 161;
-    } else if (sync.definitionVersion === 6) {
+    } else if (sync.definitionVersion === 6 || sync.definitionVersion === 7) {
       firstAffectedSpec = 163;
     } else {
       return;
@@ -304,7 +304,8 @@ export class IndexerDb {
     // Definition 4 adds bond flexibility history in spec 158. Definition 5
     // adds stabilizer purchases and rewards, and definition 6 adds pool activity,
     // both introduced in spec 161. Definition 7 propagates Bitcoin renewal
-    // ownership from spec 163. Replay only the
+    // ownership from spec 163. Definition 8 includes withheld reward settlements.
+    // Replay only the
     // interval whose account classification could have been incomplete.
     const firstAffectedBlock = this.database
       .prepare(`SELECT MIN(blockNumber) AS blockNumber FROM Blocks WHERE specVersion >= ?`)

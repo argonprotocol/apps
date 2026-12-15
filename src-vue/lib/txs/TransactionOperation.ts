@@ -14,6 +14,7 @@ export interface TransactionOperationBuild<Metadata> {
   era?: ISubmittableOptions['era'];
   unavailableBalance?: bigint;
   includeExistentialDeposit?: boolean;
+  followOnFrom?: TransactionInfo;
 }
 
 export type PreparedTransactionOperation<Metadata, Build extends TransactionOperationBuild<Metadata>> = Build & {
@@ -132,7 +133,8 @@ export abstract class TransactionOperation<Input, Metadata, Build extends Transa
   ): TransactionInfo<Metadata>[] {
     return this.transactionTracker.data.txInfos.filter(candidate => {
       if (candidate.tx.extrinsicType !== this.extrinsicType) return false;
-      if (candidate.tx.isFinalized && candidate.isPostProcessed && !candidate.hasFailedPostProcessing) return false;
+      const isFinalized = candidate.tx.isFinalized || candidate.txResult.isFinalized;
+      if (isFinalized && candidate.isPostProcessed && !candidate.hasFailedPostProcessing) return false;
       return matches(candidate as TransactionInfo<Metadata>);
     }) as TransactionInfo<Metadata>[];
   }
@@ -175,6 +177,7 @@ export abstract class TransactionOperation<Input, Metadata, Build extends Transa
         tip: prepared.tip,
         era: prepared.era,
         useLatestNonce: true,
+        followOnFrom: prepared.followOnFrom,
       });
       followOnTx?.resolve(txInfo);
     } catch (error) {
@@ -280,6 +283,7 @@ export abstract class TransactionOperation<Input, Metadata, Build extends Transa
     if (!this.matches(input, txInfo)) return false;
     if (getTransactionFailureMessage(txInfo)) return true;
     if (txInfo.hasFailedPostProcessing) return true;
-    return !txInfo.tx.isFinalized || !txInfo.isPostProcessed;
+    if (txInfo.tx.isFinalized || txInfo.txResult.isFinalized) return !txInfo.isPostProcessed;
+    return true;
   }
 }

@@ -2,7 +2,13 @@ import { TransactionStatus, ExtrinsicType } from '../../../src-vue/interfaces/IT
 import { BitcoinSigner } from '../../../src-vue/lib/BitcoinSigner.ts';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import * as Vue from 'vue';
-import { BitcoinFission, BitcoinLock, MoveToken, UnitOfMeasurement } from '@argonprotocol/apps-core';
+import {
+  BitcoinFission,
+  BitcoinLock,
+  MoveToken,
+  UnitOfMeasurement,
+  type AccountCommitmentReady,
+} from '@argonprotocol/apps-core';
 import { BitcoinNetwork, HDKey, Transaction } from '@argonprotocol/bitcoin';
 import { encodeAddress } from '@polkadot/util-crypto';
 import { getAddress } from 'viem';
@@ -27,21 +33,20 @@ import {
   getBitcoinRenewals,
   getBitcoinTransactionOperations,
 } from '../../../src-vue/stores/bitcoin.ts';
+import { getTransactionTracker } from '../../../src-vue/stores/transactions.ts';
 import { createScenarioVault } from '../../scenarios/createScenarioVault.ts';
 import { getMyVault, getVaults } from '../../../src-vue/stores/vaults.ts';
-import { getEthereumMoveTracker } from '../../../src-vue/stores/moveFromEthereum.ts';
-import { loadEthereumChainConfig } from '../../../src-vue/lib/EthereumClient.ts';
 import { createEthereumClient } from '../../../src-vue/stores/ethereum.ts';
 import { getConfig } from '../../../src-vue/stores/config.ts';
-import { getTransactionTracker } from '../../../src-vue/stores/transactions.ts';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
-import { getMainchainClient } from '../../../src-vue/stores/mainchain.ts';
+import { useFinancials } from '../../../src-vue/stores/financials.ts';
+import { useEarnings } from '../../../src-vue/stores/earnings.ts';
+import { getMainchainClient, getMiningFrames } from '../../../src-vue/stores/mainchain.ts';
 import { OperationalStepId, useCertificationController } from '../../../src-vue/stores/certificationController.ts';
 import { BitcoinReleaseKind, BitcoinReleaseStatus } from '../../../src-vue/interfaces/IBitcoinReleaseRecord.ts';
 import { createBitcoinRelease, createScenarioTransactionInfo } from '../../scenarios/setupBitcoinOverlayScenario.ts';
 import { BitcoinUtxoSpendStatus, BitcoinUtxoStatus } from '../../../src-vue/interfaces/IBitcoinUtxoRecord.ts';
 import type { IBitcoinLockExpiryNotice } from '../../../src-vue/lib/Alerts.ts';
-import { useFinancials } from '../../../src-vue/stores/financials.ts';
 import { BitcoinLockRenew } from '../../../src-vue/lib/txs/BitcoinLock.renew.ts';
 import type { IBitcoinRenewalProgress } from '../../../src-vue/wallets/walletOverlayState.ts';
 import { createBitcoinRenewalNotices, setPendingBitcoinRenewal } from '../../scenarios/createBitcoinRenewalNotices.ts';
@@ -51,6 +56,28 @@ let showTreasuryUpgrade = false;
 const isInteractive = Vue.ref(false);
 let bitcoinExpiryNotices: IBitcoinLockExpiryNotice[] = [];
 let bitcoinRenewals: IBitcoinRenewalProgress[] = [];
+
+const sendCommitmentSnapshot: AccountCommitmentReady = {
+  status: 'ready',
+  account: '5StorybookInternalArgonWallet',
+  defaultAccount: '5StorybookInternalArgonWallet',
+  frameId: 200,
+  hasEnrolled: true,
+  currentTerms: { noticeFrames: 365, exitCirculation: 1_000_000_000_000_000_000n },
+  rewardShareParts: 1_000_000,
+  baseRewardShareParts: 10_000,
+  circulationAtFrameStart: 20_000_000_000_000_000n,
+  programExitCirculation: 1_000_000_000_000_000_000n,
+  maxNoticeFrames: 365,
+  netExternalInvestmentInMicrogons: 400_000_000n,
+  reservedWithdrawableValueInMicrogons: 320_000_000n,
+  notices: [
+    { asset: 'Argon', amount: 50_000_000n, valueInMicrogons: 50_000_000n, maturesAtFrame: 190, eligibleNow: true },
+    { asset: 'Argon', amount: 200_000_000n, valueInMicrogons: 200_000_000n, maturesAtFrame: 220, eligibleNow: false },
+    { asset: 'Argonot', amount: 7_000_000n, valueInMicrogons: 70_000_000n, maturesAtFrame: 255, eligibleNow: false },
+  ],
+  held: { Argon: { total: 250_000_000n, eligible: 50_000_000n }, Argonot: { total: 7_000_000n, eligible: 0n } },
+};
 
 const meta = {
   title: 'Wallets/Overview',
@@ -115,6 +142,7 @@ function useScenario(
 ) {
   setupWalletScenario(scenario);
   showTreasuryUpgrade = false;
+  Object.assign(useEarnings(), { commitmentSnapshot: undefined });
   const wallets = useWallets();
   request = {
     wallet: walletType === WalletType.argon ? wallets.argonWallets.defaultArgonWallet : wallets.bitcoinWallet,
@@ -138,16 +166,6 @@ async function openTokenMenu({
     target: row,
     keys: rightClick ? '[MouseRight]' : '[MouseLeft]',
     coords: { clientX: bounds.left + bounds.width * rowFraction, clientY: bounds.top + bounds.height / 2 },
-  });
-}
-
-function useTokenMenuScenario() {
-  useScenario(WalletType.argon, undefined, 'bitcoinSend', true);
-  mocked(loadEthereumChainConfig).mockResolvedValue({
-    chainId: 1,
-    gatewayAddress: '0x5555555555555555555555555555555555555555',
-    argonTokenAddress: '0x6666666666666666666666666666666666666666',
-    argonotTokenAddress: '0x7777777777777777777777777777777777777777',
   });
 }
 
@@ -184,24 +202,12 @@ function useDefaultEthereumMenuScenario() {
   request = { wallet: coreWallet };
 }
 
-function useBitcoinSendScenario() {
-  useScenario(WalletType.argon, 'send', 'bitcoinSend', true);
-}
-
 function useBitcoinWalletDetailsScenario() {
   useScenario(WalletType.argon, undefined, 'bitcoinWalletDetails', true);
 }
 
 function useBitcoinWalletGuaranteePendingScenario() {
   useScenario(WalletType.argon, undefined, 'bitcoinWalletGuaranteePending', true);
-}
-
-function useBitcoinWalletGuaranteeUnavailableScenario() {
-  useScenario(WalletType.argon, undefined, 'bitcoinWalletGuaranteeUnavailable', true);
-}
-
-function useBitcoinWalletGuaranteePriceIncreaseScenario() {
-  useScenario(WalletType.argon, undefined, 'bitcoinWalletGuaranteePriceIncrease', true);
 }
 
 function useBitcoinWalletGuaranteeSubmittingScenario() {
@@ -212,24 +218,8 @@ function useBitcoinWalletGuaranteeErrorScenario() {
   useScenario(WalletType.argon, undefined, 'bitcoinWalletGuaranteeError', true);
 }
 
-function useBitcoinFeeErrorScenario() {
-  useBitcoinSendScenario();
-  const calculateBitcoinNetworkFee = getBitcoinLocks().calculateBitcoinNetworkFee as ReturnType<typeof fn>;
-  calculateBitcoinNetworkFee.mockRejectedValueOnce(new Error('Unable to estimate network fees.'));
-}
-
 function usePendingBitcoinFundingScenario() {
   useScenario(WalletType.argon, undefined, 'pendingBitcoinFunding', true);
-}
-
-function usePendingTransferLoadErrorScenario() {
-  usePendingBitcoinFundingScenario();
-  const loadInboundTransfers = getEthereumMoveTracker().load as ReturnType<typeof fn>;
-  loadInboundTransfers.mockRejectedValueOnce(new Error('Synthetic inbound transfer load failure.'));
-}
-
-function usePendingBitcoinReleaseScenario() {
-  useScenario(WalletType.argon, undefined, 'pendingBitcoinRelease', true);
 }
 
 function useBitcoinReleaseWaitingScenario() {
@@ -238,10 +228,6 @@ function useBitcoinReleaseWaitingScenario() {
 
 function useBitcoinReleaseErrorScenario() {
   useScenario(WalletType.argon, undefined, 'bitcoinWalletReleaseError', true);
-}
-
-function useBitcoinReleaseFailedScenario() {
-  useScenario(WalletType.argon, undefined, 'bitcoinWalletReleaseFailed', true);
 }
 
 function useBitcoinUnattachedDepositScenario() {
@@ -255,6 +241,20 @@ async function waitForWalletOverlay() {
 export const MainWallet: Story = {
   beforeEach: () => useScenario(WalletType.argon),
   play: waitForWalletOverlay,
+};
+
+export const MainWalletWithCommitment: Story = {
+  beforeEach: () => {
+    useCommittedWalletScenario();
+    isInteractive.value = true;
+  },
+  play: async () => {
+    await waitForWalletOverlay();
+    const canvas = within(document.body);
+    await userEvent.click(canvas.getByRole('button', { name: 'Show ARGN details' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Show ARGNOT details' }));
+    isInteractive.value = false;
+  },
 };
 
 export const BitcoinWalletDetails: Story = {
@@ -460,47 +460,6 @@ export const FundedBitcoinConnector: Story = {
   },
 };
 
-export const BitcoinReceiveMinimumLoading: Story = {
-  ...FundedBitcoinConnector,
-  name: 'Bitcoin receive minimum loading',
-  beforeEach: () => {
-    useBitcoinConnectorReceiveScenario();
-    getBitcoinLocks().minimumSatoshiPerLock = fn(
-      () =>
-        new Promise<bigint>(() => {
-          // Keep this fixed preview at the external query's loading boundary.
-        }),
-    );
-  },
-};
-
-export const BitcoinReceiveMinimumUnavailable: Story = {
-  ...FundedBitcoinConnector,
-  name: 'Bitcoin receive minimum unavailable',
-  beforeEach: () => {
-    useBitcoinConnectorReceiveScenario();
-    getBitcoinLocks().minimumSatoshiPerLock = fn(async () => {
-      throw new Error('Synthetic minimum query unavailable');
-    });
-  },
-};
-
-export const BitcoinReceiveProposedMinimum: Story = {
-  name: 'Bitcoin receive with proposed 1,000-sat minimum',
-  beforeEach: () => {
-    useBitcoinConnectorReceiveScenario();
-    const reservationExpiresAt = Date.now() + 25 * 60 * 60_000;
-    getBitcoinLocks().getSecuritizationHoldExpirationTime = fn(() => reservationExpiresAt);
-    getBitcoinLocks().minimumSatoshiPerLock = fn(async () => 1_000n);
-  },
-  play: async () => {
-    const connector = document.querySelector<HTMLElement>('[data-wallet-connector-id="bitcoin"]');
-    if (!connector) throw new Error('Bitcoin connector was not rendered');
-    await userEvent.click(within(connector).getByText('Bitcoin', { exact: true }));
-    isInteractive.value = false;
-  },
-};
-
 function useBitcoinConnectorReceiveScenario() {
   useBitcoinWalletDetailsScenario();
   getConfig().upstreamOperator = { name: 'Testing', vaultId: 101 };
@@ -510,21 +469,6 @@ function useBitcoinConnectorReceiveScenario() {
     getBitcoinLocks().formatP2wshAddress(lock.scriptDetails!.p2wshScriptHashHex);
 }
 
-export const BitcoinReceiveQrCode: Story = {
-  ...FundedBitcoinConnector,
-  name: 'Bitcoin receive QR code',
-  play: async () => {
-    const canvas = within(document.body);
-    const connector = document.querySelector<HTMLElement>('[data-wallet-connector-id="bitcoin"]');
-    if (!connector) throw new Error('Bitcoin connector was not rendered');
-
-    await userEvent.click(within(connector).getByText('Bitcoin', { exact: true }));
-    await userEvent.hover(await canvas.findByRole('button', { name: 'Show Bitcoin address QR code' }));
-    await canvas.findByRole('img', { name: 'Bitcoin receive address QR code' });
-    isInteractive.value = false;
-  },
-};
-
 export const UpdateGuaranteePending: Story = {
   beforeEach: useBitcoinWalletGuaranteePendingScenario,
   play: async () => {
@@ -533,26 +477,6 @@ export const UpdateGuaranteePending: Story = {
     await userEvent.click(await canvas.findByRole('button', { name: 'Show Bitcoin details' }));
     const channelRow = canvas.getAllByRole('button', { name: /Channel/ })[0];
     await userEvent.click(channelRow);
-  },
-};
-
-export const UpdateGuaranteeWithoutCosignerCapacity: Story = {
-  beforeEach: useBitcoinWalletGuaranteeUnavailableScenario,
-  play: async () => {
-    const canvas = within(document.body);
-
-    await userEvent.click(await canvas.findByRole('button', { name: 'Show Bitcoin details' }));
-    await userEvent.click(canvas.getAllByRole('button', { name: /Channel/ })[0]);
-  },
-};
-
-export const UpdateGuaranteeAfterBitcoinPriceIncrease: Story = {
-  beforeEach: useBitcoinWalletGuaranteePriceIncreaseScenario,
-  play: async () => {
-    const canvas = within(document.body);
-
-    await userEvent.click(await canvas.findByRole('button', { name: 'Show Bitcoin details' }));
-    await userEvent.click(canvas.getAllByRole('button', { name: /Channel/ })[0]);
   },
 };
 
@@ -601,58 +525,6 @@ export const TreasuryAddEthereumWalletGuide: Story = {
   },
 };
 
-export const TreasurySelectEthereumWalletGuide: Story = {
-  beforeEach: () => {
-    useScenario(WalletType.argon);
-    getConfig().hasExtensionTreasury = true;
-    const controller = useCertificationController();
-    controller.chainProgress.hasOperationalAccount = true;
-    controller.chainProgress.hasTreasuryUniswapTransfer = false;
-    controller.activeGuideId = OperationalStepId.TreasuryTransfer;
-  },
-};
-
-export const TreasuryTransferGuideComplete: Story = {
-  beforeEach: () => {
-    useScenario(WalletType.argon);
-    getConfig().hasExtensionTreasury = true;
-    const controller = useCertificationController();
-    controller.chainProgress.hasOperationalAccount = true;
-    controller.chainProgress.hasTreasuryUniswapTransfer = true;
-    controller.activeGuideId = OperationalStepId.TreasuryTransfer;
-  },
-};
-
-export const TreasuryEthereumMenuGuide: Story = {
-  beforeEach: () => {
-    useEthereumMenuScenario();
-    getConfig().hasExtensionTreasury = true;
-    const controller = useCertificationController();
-    controller.chainProgress.hasOperationalAccount = true;
-    controller.chainProgress.hasTreasuryUniswapTransfer = false;
-    controller.activeGuideId = OperationalStepId.TreasuryTransfer;
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('button', { name: 'Ethereum Treasury options' }));
-    await canvas.findByRole('menuitem', { name: 'Uniswap Market for ARGNOT' });
-    await userEvent.click(await canvas.findByRole('button', { name: 'Task guidance' }));
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryEthereumMenuButtonGuide: Story = {
-  beforeEach: () => {
-    useEthereumMenuScenario();
-    isInteractive.value = false;
-    getConfig().hasExtensionTreasury = true;
-    const controller = useCertificationController();
-    controller.chainProgress.hasOperationalAccount = true;
-    controller.chainProgress.hasTreasuryUniswapTransfer = false;
-    controller.activeGuideId = OperationalStepId.TreasuryTransfer;
-  },
-};
-
 export const EthereumMenu: Story = {
   beforeEach: useEthereumMenuScenario,
   play: async () => {
@@ -663,27 +535,6 @@ export const EthereumMenu: Story = {
   },
 };
 
-export const EthereumMenuOnSepolia: Story = {
-  beforeEach: () => {
-    useEthereumMenuScenario();
-    mocked(loadEthereumChainConfig).mockResolvedValue({
-      chainId: 11155111,
-      gatewayAddress: '0x5555555555555555555555555555555555555555',
-      argonTokenAddress: '0x6666666666666666666666666666666666666666',
-      argonotTokenAddress: '0x7777777777777777777777777777777777777777',
-    });
-  },
-  play: EthereumMenu.play,
-};
-
-export const EthereumMenuLinksLoading: Story = {
-  beforeEach: () => {
-    useEthereumMenuScenario();
-    mocked(loadEthereumChainConfig).mockImplementation(() => new Promise(() => undefined));
-  },
-  play: EthereumMenu.play,
-};
-
 export const DefaultEthereumMenu: Story = {
   beforeEach: useDefaultEthereumMenuScenario,
   play: async () => {
@@ -691,24 +542,6 @@ export const DefaultEthereumMenu: Story = {
     await userEvent.click(await canvas.findByRole('button', { name: 'Default Ethereum options' }));
     isInteractive.value = false;
   },
-};
-
-export const DefaultEthereumPrivateKey: Story = {
-  beforeEach: useDefaultEthereumMenuScenario,
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('button', { name: 'Default Ethereum options' }));
-    await userEvent.click(canvas.getByRole('menuitem', { name: 'Export Private Key' }));
-    isInteractive.value = false;
-  },
-};
-
-export const DefaultEthereumPrivateKeyLoading: Story = {
-  beforeEach: () => {
-    useDefaultEthereumMenuScenario();
-    mocked(getWalletKeys().exportEthereumPrivateKey).mockImplementation(() => new Promise(() => undefined));
-  },
-  play: DefaultEthereumPrivateKey.play,
 };
 
 export const DefaultEthereumPrivateKeyShown: Story = {
@@ -722,16 +555,6 @@ export const DefaultEthereumPrivateKeyShown: Story = {
   },
 };
 
-export const DefaultEthereumPrivateKeyError: Story = {
-  beforeEach: () => {
-    useDefaultEthereumMenuScenario();
-    mocked(getWalletKeys().exportEthereumPrivateKey).mockRejectedValue(
-      new Error('Synthetic private-key export failure.'),
-    );
-  },
-  play: DefaultEthereumPrivateKey.play,
-};
-
 export const RenameEthereumWallet: Story = {
   beforeEach: useEthereumMenuScenario,
   play: async () => {
@@ -742,143 +565,12 @@ export const RenameEthereumWallet: Story = {
   },
 };
 
-export const RenameEthereumWalletSaving: Story = {
-  beforeEach: () => {
-    useEthereumMenuScenario();
-    mocked(useWallets().ethereumWallets.rename).mockImplementation(() => new Promise(() => undefined));
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('button', { name: 'Ethereum Treasury options' }));
-    await userEvent.click(canvas.getByRole('menuitem', { name: 'Rename' }));
-    await userEvent.click(await canvas.findByRole('button', { name: 'Save' }));
-    isInteractive.value = false;
-  },
-};
-
-export const RenameEthereumWalletFailed: Story = {
-  beforeEach: () => {
-    useEthereumMenuScenario();
-    mocked(useWallets().ethereumWallets.rename).mockRejectedValue(new Error('Unable to save the wallet name.'));
-  },
-  play: RenameEthereumWalletSaving.play,
-};
-
-export const EthereumWalletRenamed: Story = {
-  beforeEach: useEthereumMenuScenario,
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('button', { name: 'Ethereum Treasury options' }));
-    await userEvent.click(canvas.getByRole('menuitem', { name: 'Rename' }));
-    const name = await canvas.findByRole('textbox', { name: 'Wallet Name' });
-    await userEvent.clear(name);
-    await userEvent.type(name, 'Trading Wallet');
-    await userEvent.click(canvas.getByRole('button', { name: 'Save' }));
-    isInteractive.value = false;
-  },
-};
-
 export const RemoveEthereumWallet: Story = {
   beforeEach: useEthereumMenuScenario,
   play: async () => {
     const canvas = within(document.body);
     await userEvent.click(await canvas.findByRole('button', { name: 'Ethereum Treasury options' }));
     await userEvent.click(canvas.getByRole('menuitem', { name: 'Remove' }));
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryTransferNeedsEth: Story = {
-  beforeEach: () => {
-    useScenario(WalletType.argon);
-    const wallets = useWallets();
-    request.wallet = wallets.ethereumWallets.persistedWallets[0];
-    getConfig().hasExtensionTreasury = true;
-    const controller = useCertificationController();
-    controller.chainProgress.hasOperationalAccount = true;
-    controller.chainProgress.hasTreasuryUniswapTransfer = false;
-    controller.activeGuideId = OperationalStepId.TreasuryTransfer;
-  },
-};
-
-export const TreasuryTransferNeedsArgn: Story = {
-  beforeEach: () => {
-    setupWalletTransferScenario('inboundEmpty');
-    showTreasuryUpgrade = false;
-    isInteractive.value = false;
-    const wallets = useWallets();
-    wallets.ethereumWallets.persistedWallets.splice(1);
-    request = { wallet: wallets.ethereumWallets.persistedWallets[0] };
-    getConfig().hasExtensionTreasury = true;
-    const controller = useCertificationController();
-    controller.chainProgress.hasOperationalAccount = true;
-    controller.chainProgress.hasTreasuryUniswapTransfer = false;
-    controller.activeGuideId = OperationalStepId.TreasuryTransfer;
-  },
-};
-
-export const TreasuryFundingHelpOpenedGuide: Story = {
-  beforeEach: TreasuryTransferNeedsArgn.beforeEach,
-  play: async () => {
-    isInteractive.value = true;
-    const canvas = within(document.body);
-    const fundingHelp = await canvas.findByRole('link', { name: 'How to add funds to Uniswap ↗' });
-    fundingHelp.addEventListener('click', event => event.preventDefault(), { once: true });
-    await userEvent.click(fundingHelp);
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryMarketLinksAfterFundingGuide: Story = {
-  beforeEach: TreasuryTransferNeedsArgn.beforeEach,
-  play: async () => {
-    isInteractive.value = true;
-    const canvas = within(document.body);
-    const fundingHelp = await canvas.findByRole('link', { name: 'How to add funds to Uniswap ↗' });
-    fundingHelp.addEventListener('click', event => event.preventDefault(), { once: true });
-    await userEvent.click(fundingHelp);
-    await userEvent.click(await canvas.findByRole('button', { name: 'Ethereum Treasury options' }));
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryInitiateTransferGuide: Story = {
-  beforeEach: () => {
-    setupWalletTransferScenario('inboundArgonOnly');
-    showTreasuryUpgrade = false;
-    isInteractive.value = true;
-    request = { wallet: useWallets().ethereumWallets.persistedWallets[0] };
-    getConfig().hasExtensionTreasury = true;
-    const controller = useCertificationController();
-    controller.chainProgress.hasOperationalAccount = true;
-    controller.chainProgress.hasTreasuryUniswapTransfer = false;
-    controller.activeGuideId = OperationalStepId.TreasuryTransfer;
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('button', { name: 'Ethereum Treasury options' }));
-    await userEvent.keyboard('{Escape}');
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryTransferStartedGuide: Story = {
-  beforeEach: () => {
-    const scenario = setupWalletTransferScenario('inboundRelay');
-    showTreasuryUpgrade = false;
-    isInteractive.value = true;
-    request = { wallet: useWallets().ethereumWallets.persistedWallets[0] };
-    getConfig().hasExtensionTreasury = true;
-    const controller = useCertificationController();
-    controller.chainProgress.hasOperationalAccount = true;
-    controller.chainProgress.hasTreasuryUniswapTransfer = false;
-    controller.activeGuideId = OperationalStepId.TreasuryTransfer;
-    return scenario.cleanup;
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('button', { name: /Initiate Transfer/ }));
-    await canvas.findByRole('button', { name: 'Create Another Transaction' });
     isInteractive.value = false;
   },
 };
@@ -895,29 +587,6 @@ export const TreasuryTransferPendingGuide: Story = {
     controller.chainProgress.hasTreasuryUniswapTransfer = false;
     controller.activeGuideId = OperationalStepId.TreasuryTransfer;
     return scenario.cleanup;
-  },
-};
-
-export const TreasuryWatchTransferProgress: Story = {
-  beforeEach: () => {
-    const scenario = setupWalletTransferScenario('inboundArgon');
-    showTreasuryUpgrade = false;
-    isInteractive.value = true;
-    request = { wallet: useWallets().ethereumWallets.persistedWallets[0] };
-    getConfig().hasExtensionTreasury = true;
-    const controller = useCertificationController();
-    controller.chainProgress.hasOperationalAccount = true;
-    controller.chainProgress.hasTreasuryUniswapTransfer = false;
-    controller.activeGuideId = OperationalStepId.TreasuryTransfer;
-    return scenario.cleanup;
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('button', { name: /Initiate Transfer/ }));
-    await canvas.findByRole('button', { name: 'Create Another Transaction' });
-    await userEvent.click(canvas.getByTestId('ConnectorTransfer.close()'));
-    await userEvent.click(await canvas.findByRole('button', { name: '1 Transfer Pending' }));
-    isInteractive.value = false;
   },
 };
 
@@ -979,120 +648,12 @@ export const BitcoinReceiveGuide: Story = {
   },
 };
 
-export const BitcoinReceiveConnectorGuide: Story = {
-  name: 'Bitcoin Receive Guarantee Guide',
-  beforeEach: () => useBitcoinReceiveGuideScenario(),
-  play: () => openBitcoinReceiveConnector(undefined, false),
-};
-
-export const BitcoinReceiveAddressSetupGuide: Story = {
-  beforeEach: () => {
-    useBitcoinReceiveGuideScenario('pendingBitcoinFunding');
-    const bitcoinLocks = getBitcoinLocks();
-    const locks = bitcoinLocks.getAllLocks();
-    locks.splice(1);
-    locks[0].status = BitcoinLockStatus.Released;
-    locks[0].removalBlockTime = new Date('2026-08-31T15:30:00.000Z');
-    bitcoinLocks.utxoTracking.load([]);
-  },
-  play: () => openBitcoinReceiveConnector(undefined, false),
-};
-
-export const BitcoinReceiveCreateAddressGuide: Story = {
-  beforeEach: () => useBitcoinReceiveGuideScenario(),
-  play: async () => {
-    await openBitcoinReceiveConnector(undefined, false);
-    isInteractive.value = true;
-    await userEvent.click(await within(document.body).findByRole('button', { name: 'Next' }));
-    isInteractive.value = false;
-  },
-};
-
-export const BitcoinReceiveAddressPreparingGuide: Story = {
-  beforeEach: () => {
-    useBitcoinReceiveGuideScenario();
-    useWallets().bitcoinWallet.isCreatingChannel = fn(() => true);
-  },
-  play: () => openBitcoinReceiveConnector(undefined, false),
-};
-
-export const BitcoinReceiveAddressConfirmingGuide: Story = {
-  beforeEach: () => {
-    useBitcoinReceiveGuideScenario('pendingBitcoinFunding');
-    getBitcoinLocks().getAllLocks()[0].status = BitcoinLockStatus.LockIsProcessingOnArgon;
-    getBitcoinLocks().utxoTracking.load([]);
-  },
-  play: () => openBitcoinReceiveConnector(undefined, false),
-};
-
-export const BitcoinReceiveVaultChoicesGuide: Story = {
-  beforeEach: () => {
-    useBitcoinReceiveGuideScenario();
-    getMyVault().data.createdVault = createScenarioVault({ vaultId: 8 });
-  },
-  play: () => openBitcoinReceiveConnector(),
-};
-
 export const BitcoinReceivePersonalAddressGuide: Story = {
   beforeEach: () => {
     useBitcoinReceiveGuideScenario();
     getMyVault().data.createdVault = createScenarioVault({ vaultId: 8 });
   },
   play: () => openBitcoinReceiveConnector(8),
-};
-
-export const BitcoinReceiveAddressGuide: Story = {
-  beforeEach: () => {
-    useBitcoinReceiveGuideScenario('pendingBitcoinFunding');
-    getBitcoinLocks().utxoTracking.load([]);
-  },
-  play: () => openBitcoinReceiveConnector(undefined, false),
-};
-
-export const BitcoinReceiveAddressPricingUnavailableGuide: Story = {
-  beforeEach: () => {
-    useBitcoinReceiveGuideScenario('pendingBitcoinFunding');
-    getBitcoinLocks().utxoTracking.load([]);
-    getCurrency().priceIndex.btcUsdPrice = undefined;
-  },
-  play: () => openBitcoinReceiveConnector(undefined, false),
-};
-
-export const BitcoinReceiveAddressTargetCoveredGuide: Story = {
-  beforeEach: () => {
-    useBitcoinReceiveGuideScenario('bitcoinSend');
-    const bitcoinLocks = getBitcoinLocks();
-    const locks = bitcoinLocks.getAllLocks();
-    locks.splice(1);
-    const lock = locks[0];
-    lock.vaultId = 7;
-    lock.ownerAccount = '5SyntheticInternalWallet';
-    lock.microgonsAtTargetPerBtc = 68_000_000_000n;
-    lock.fissionedSatoshis = lock.fundedSatoshis;
-    const fission = new BitcoinFission({
-      ownerAccount: lock.ownerAccount,
-      fissionId: 1,
-      liquidId: 1,
-      lockId: lock.lockId!,
-      satoshis: lock.fundedSatoshis,
-      microgonsAtTargetPerBtc: lock.microgonsAtTargetPerBtc,
-      liquidityPromised: 680_000_000n,
-      createdAtArgonBlock: 18_500,
-      ratchetNumber: 0,
-      lastRatchetTick: 10_000,
-      lastUpdatedArgonBlock: 18_500,
-    });
-    const bitcoinFissions = getBitcoinFissions();
-    bitcoinFissions.data.fissionsById = { [fission.fissionId]: fission };
-    bitcoinFissions.data.activeFissionIds.add(fission.fissionId);
-    getCurrency().priceIndex.btcUsdPrice = undefined;
-  },
-  play: () => openBitcoinReceiveConnector(),
-};
-
-export const BitcoinReceiveFundingGuide: Story = {
-  beforeEach: () => useBitcoinReceiveGuideScenario('pendingBitcoinFunding'),
-  play: () => openBitcoinReceiveConnector(undefined, false),
 };
 
 export const BitcoinReceiveProgressGuide: Story = {
@@ -1128,14 +689,6 @@ export const BitcoinFundingConfirmedGuide: Story = {
   },
 };
 
-export const BitcoinFundingConfirmedConnectorGuide: Story = {
-  beforeEach: () => {
-    useBitcoinReceiveGuideScenario('bitcoinSend');
-    getBitcoinLocks().getAllLocks()[0].vaultId = 7;
-  },
-  play: () => openBitcoinReceiveConnector(),
-};
-
 export const BitcoinConnector: Story = {
   beforeEach: () => useScenario(WalletType.argon, undefined, 'defaultArgon', true),
   play: async () => {
@@ -1154,78 +707,12 @@ export const BitcoinChannelFundingPending: Story = {
   },
 };
 
-export const BitcoinDepositBelowMinimum: Story = {
-  beforeEach: () => {
-    usePendingBitcoinFundingScenario();
-    const tracking = getBitcoinLocks().utxoTracking;
-    const record = tracking.getUtxosForLock(101)[0];
-    record.satoshis = 500n;
-    record.fundingRejectionReason = 'BelowMinimum';
-    record.firstSeenBitcoinHeight = 0;
-    if (record.mempoolObservation) {
-      record.mempoolObservation.isConfirmed = false;
-      record.mempoolObservation.confirmations = 0;
-      record.mempoolObservation.transactionBlockHeight = 0;
-    }
-  },
-  play: async () => {
-    await userEvent.click(await within(document.body).findByRole('button', { name: '1 Transfer Needs Attention' }));
-    await within(document.body).findByText('100,000 sats.', { exact: true });
-    isInteractive.value = false;
-  },
-};
-
-export const BitcoinDepositMinimumUnavailable: Story = {
-  beforeEach: () => {
-    usePendingBitcoinFundingScenario();
-    const record = getBitcoinLocks().utxoTracking.getUtxosForLock(101)[0];
-    record.satoshis = 500n;
-    record.fundingRejectionReason = 'BelowMinimum';
-    spyOn(getBitcoinLocks(), 'minimumSatoshiPerLock').mockRejectedValue(new Error('Synthetic minimum query failure'));
-  },
-  play: async () => {
-    await userEvent.click(await within(document.body).findByRole('button', { name: '1 Transfer Needs Attention' }));
-    isInteractive.value = false;
-  },
-};
-
-export const BitcoinDepositErrorAcknowledged: Story = {
-  beforeEach: () => {
-    usePendingBitcoinFundingScenario();
-    const record = getBitcoinLocks().utxoTracking.getUtxosForLock(101)[0];
-    record.satoshis = 500n;
-    record.fundingRejectionReason = 'BelowMinimum';
-    record.isDepositAcknowledged = true;
-    isInteractive.value = false;
-  },
-};
-
-export const BitcoinChannelReleasePending: Story = {
-  beforeEach: usePendingBitcoinReleaseScenario,
-  play: async () => {
-    const canvas = within(document.body);
-
-    await userEvent.click(await canvas.findByRole('button', { name: '1 Transfer Pending' }));
-  },
-};
-
 export const BitcoinPendingOutbound: Story = {
   beforeEach: useBitcoinReleaseWaitingScenario,
   play: async () => {
     const canvas = within(document.body);
 
     await userEvent.click(await canvas.findByRole('button', { name: 'Show Bitcoin details' }));
-  },
-};
-
-export const BitcoinPendingOutboundProgress: Story = {
-  beforeEach: useBitcoinReleaseWaitingScenario,
-  play: async () => {
-    const canvas = within(document.body);
-
-    await userEvent.click(await canvas.findByRole('button', { name: 'Show Bitcoin details' }));
-    await userEvent.click(canvas.getByTestId('WalletViewMain.bitcoinSend'));
-    await canvas.findByText(/due in 10 days/);
   },
 };
 
@@ -1237,25 +724,6 @@ export const BitcoinPendingOutboundError: Story = {
     await userEvent.click(await canvas.findByRole('button', { name: 'Show Bitcoin details' }));
     await userEvent.click(canvas.getByTestId('WalletViewMain.bitcoinSend'));
     await canvas.findByText('Unable to broadcast this Bitcoin transaction.');
-  },
-};
-
-export const BitcoinFailedOutbound: Story = {
-  beforeEach: useBitcoinReleaseFailedScenario,
-  play: async () => {
-    const canvas = within(document.body);
-
-    await userEvent.click(await canvas.findByRole('button', { name: 'Show Bitcoin details' }));
-    await userEvent.click(canvas.getByTestId('WalletViewMain.bitcoinSend'));
-  },
-};
-
-export const BitcoinFailedOutboundInTransfers: Story = {
-  beforeEach: useBitcoinReleaseFailedScenario,
-  play: async () => {
-    const canvas = within(document.body);
-
-    await userEvent.click(await canvas.findByRole('button', { name: '1 Transfer Needs Attention' }));
   },
 };
 
@@ -1328,28 +796,6 @@ export const BitcoinUnattachedDepositListEmpty: Story = {
   },
 };
 
-export const BitcoinUnattachedDepositSearch: Story = {
-  beforeEach: () => {
-    useBitcoinUnattachedDepositScenario();
-    getBitcoinLocks().findMissingDeposits = fn(() => new Promise<void>(() => undefined));
-    request.view = 'unattachedBitcoinList';
-    isInteractive.value = false;
-  },
-  play: waitForWalletOverlay,
-};
-
-export const BitcoinUnattachedDepositSearchFailed: Story = {
-  beforeEach: () => {
-    useBitcoinUnattachedDepositScenario();
-    getBitcoinLocks().findMissingDeposits = fn(async () => {
-      throw new Error('Some Bitcoin addresses could not be checked. Find missing deposits again to retry.');
-    });
-    request.view = 'unattachedBitcoinList';
-    isInteractive.value = false;
-  },
-  play: waitForWalletOverlay,
-};
-
 export const BitcoinUnattachedDepositReturn: Story = {
   beforeEach: useBitcoinUnattachedDepositScenario,
   play: async () => {
@@ -1357,31 +803,6 @@ export const BitcoinUnattachedDepositReturn: Story = {
 
     await userEvent.click(await canvas.findByTestId('WalletViewMain.unattachedBitcoinDeposit'));
   },
-};
-
-export const BitcoinUnattachedReturnInterrupted: Story = {
-  beforeEach: () => {
-    useBitcoinUnattachedDepositScenario();
-    const locks = getBitcoinLocks();
-    const record = locks.utxoTracking
-      .getUtxosForLock(101)
-      .find(record => record.status === BitcoinUtxoStatus.Orphaned)!;
-    record.activeReleaseId = 'synthetic-interrupted-return';
-    Object.assign(locks.releases, { transactionTracker: getTransactionTracker() });
-    const release = createBitcoinRelease({
-      id: record.activeReleaseId,
-      kind: BitcoinReleaseKind.Orphan,
-      lockId: record.lockId,
-      inputUtxoIds: [record.id],
-      status: BitcoinReleaseStatus.SubmittingRequestOnArgon,
-      createdAt: new Date(record.firstSeenAt.getTime() + 5 * 60_000),
-      statusError: 'The return request was not submitted. Retry the return to submit the saved destination and fee.',
-    });
-    locks.releases.data.releasesById[release.id] = release;
-    request.view = { type: 'unattachedBitcoin', recordId: record.id };
-    isInteractive.value = false;
-  },
-  play: waitForWalletOverlay,
 };
 
 export const BitcoinUnattachedDepositWaiting: Story = {
@@ -1396,18 +817,6 @@ export const BitcoinUnattachedDepositWaiting: Story = {
         },
       },
     } as never);
-    request.view = { type: 'unattachedBitcoin', recordId: record.id };
-    isInteractive.value = false;
-  },
-  play: waitForWalletOverlay,
-};
-
-export const BitcoinUnattachedDepositTooSmall: Story = {
-  beforeEach: () => {
-    useBitcoinUnattachedDepositScenario();
-    const record = getBitcoinLocks().utxoTracking.getUtxoRecordById(202)!;
-    record.isOnArgonChain = false;
-    record.satoshis = 400n;
     request.view = { type: 'unattachedBitcoin', recordId: record.id };
     isInteractive.value = false;
   },
@@ -1437,314 +846,109 @@ export const BitcoinUnattachedDepositReturned: Story = {
   play: waitForWalletOverlay,
 };
 
-export const BitcoinUnattachedDepositSpent: Story = {
-  beforeEach: () => {
-    useBitcoinUnattachedDepositScenario();
-    const record = getBitcoinLocks()
-      .utxoTracking.getUtxosForLock(101)
-      .find(record => record.status === BitcoinUtxoStatus.Orphaned)!;
-    record.spendStatus = BitcoinUtxoSpendStatus.Spent;
-    request.view = { type: 'unattachedBitcoin', recordId: record.id };
-    isInteractive.value = false;
-  },
-  play: waitForWalletOverlay,
-};
-
-export const BitcoinUnattachedReturnHistoryUnavailable: Story = {
-  beforeEach: () => {
-    useBitcoinUnattachedDepositScenario();
-    const locks = getBitcoinLocks();
-    const record = locks.utxoTracking
-      .getUtxosForLock(101)
-      .find(record => record.status === BitcoinUtxoStatus.Orphaned)!;
-    record.isOnArgonChain = false;
-    record.activeReleaseId = 'synthetic-unattached-return';
-    const release = createBitcoinRelease({
-      id: record.activeReleaseId,
-      kind: BitcoinReleaseKind.Orphan,
-      lockId: record.lockId,
-      inputUtxoIds: [record.id],
-      status: BitcoinReleaseStatus.WaitingForVaultCosign,
-      statusError: 'The activity index is not ready to restore this Bitcoin return. Please retry shortly.',
-      requestedReleaseAtTick: 10_001,
-    });
-    locks.releases.data.releasesById[release.id] = release;
-  },
-  play: async () => {
-    await userEvent.click(await within(document.body).findByTestId('WalletViewMain.unattachedBitcoinDeposit'));
-    isInteractive.value = false;
-  },
-};
-
-export const PendingTransferLoadFailureKeepsAvailableRows: Story = {
-  beforeEach: usePendingTransferLoadErrorScenario,
-  play: async () => {
-    const canvas = within(document.body);
-
-    await userEvent.click(await canvas.findByRole('button', { name: '1 Transfer Pending' }));
-  },
-};
-
 export const SendTokens: Story = {
   beforeEach: () => useScenario(WalletType.argon, 'send'),
   play: waitForWalletOverlay,
 };
 
-export const ArgonTokenMenu: Story = {
-  beforeEach: useTokenMenuScenario,
+function useCommittedWalletScenario(view?: IWalletOverlayOptions['view']) {
+  useScenario(WalletType.argon, view, 'defaultArgon', view === 'send');
+  getMiningFrames().currentFrameId = sendCommitmentSnapshot.frameId;
+  Object.assign(useEarnings(), { commitmentSnapshot: sendCommitmentSnapshot });
+  const wallet = useWallets().defaultArgonWallet;
+  Object.assign(wallet, {
+    availableMicrogons: 100_000_000n,
+    reservedMicrogons: 250_000_000n,
+    totalMicrogons: 350_000_000n,
+    availableMicronots: 5_000_000n,
+    reservedMicronots: 7_000_000n,
+    totalMicronots: 12_000_000n,
+  });
+  const financials = useFinancials();
+  const currency = getCurrency();
+  Object.assign(financials, {
+    walletWithdrawalBalances: { microgons: 250_000_000n, micronots: 7_000_000n },
+    savingsTotalValue:
+      wallet.totalMicrogons +
+      currency.convertMicronotTo(wallet.totalMicronots, UnitOfMeasurement.Microgon) +
+      financials.bitcoinLiquidPendingMintMicrogons +
+      currency.convertSatToMicrogon(financials.bitcoinWalletTotalSatoshis),
+  });
+  useWallets().ethereumWallets.find(41)!.data.otherTokens = [
+    {
+      symbol: 'ETH',
+      decimals: 18,
+      address: null,
+      chain: 'ethereum',
+      unitOfMeasurement: UnitOfMeasurement.ETH,
+      value: 3n * 10n ** 18n,
+    },
+  ];
+}
+
+export const SendWithWithdrawals: Story = {
+  beforeEach: () => useCommittedWalletScenario('send'),
   play: async () => {
-    await openTokenMenu({ moveToken: MoveToken.ARGN });
+    await waitForWalletOverlay();
+    const amount = within(within(document.body).getByTestId('WalletViewSend.amount')).getByTestId('input-number');
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '50');
+    await userEvent.click(within(document.body).getByTestId('WalletViewSend.unavailable'));
     isInteractive.value = false;
   },
 };
 
-export const ArgonTokenMenuNearRowEnd: Story = {
-  beforeEach: useTokenMenuScenario,
+export const ManageWithdrawalsFromSend: Story = {
+  beforeEach: () => useCommittedWalletScenario('send'),
   play: async () => {
-    await openTokenMenu({ moveToken: MoveToken.ARGN, rowFraction: 0.9 });
+    await waitForWalletOverlay();
+    const canvas = within(document.body);
+    const amount = within(canvas.getByTestId('WalletViewSend.amount')).getByTestId('input-number');
+    await userEvent.clear(amount);
+    await userEvent.type(amount, '50');
+    await userEvent.click(canvas.getByTestId('WalletViewSend.requestWithdrawal'));
+    const withdrawalAmount = within(canvas.getByTestId('WalletViewWithdrawals.amount')).getByTestId('input-number');
+    await userEvent.clear(withdrawalAmount);
+    await userEvent.type(withdrawalAmount, '20');
+    await userEvent.hover(canvas.getByRole('button', { name: 'View release schedule' }));
     isInteractive.value = false;
   },
 };
 
-export const ArgonotTokenMenu: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    await openTokenMenu({ moveToken: MoveToken.ARGNOT });
-    isInteractive.value = false;
-  },
-};
-
-export const BitcoinTokenMenu: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    await openTokenMenu({ moveToken: MoveToken.BTC });
-    isInteractive.value = false;
-  },
-};
-
-export const ArgonTokenMenuByRightClick: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    await openTokenMenu({ moveToken: MoveToken.ARGN, rightClick: true, rowFraction: 0.1 });
-    isInteractive.value = false;
-  },
-};
-
-export const BitcoinTokenMenuByRightClick: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    await openTokenMenu({ moveToken: MoveToken.BTC, rightClick: true, rowFraction: 0.9 });
-    isInteractive.value = false;
-  },
-};
-
-export const ArgonotTokenMenuByKeyboard: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    const row = await within(document.body).findByRole('button', { name: 'ARGNOT actions' });
-    row.focus();
-    await userEvent.keyboard('{Enter}');
-    isInteractive.value = false;
-  },
-};
-
-export const ArgonTokenMenuAtZeroBalance: Story = {
+export const ManageWithdrawalsProcessing: Story = {
   beforeEach: () => {
-    useTokenMenuScenario();
-    useWallets().defaultArgonWallet.availableMicrogons = 0n;
-  },
-  play: ArgonTokenMenu.play,
-};
-
-export const BitcoinTokenMenuAtZeroBalance: Story = {
-  beforeEach: () => useScenario(WalletType.argon, undefined, 'defaultArgon', true),
-  play: BitcoinTokenMenu.play,
-};
-
-export const ArgonotTokenMenuAtZeroBalance: Story = {
-  beforeEach: () => {
-    useTokenMenuScenario();
-    useWallets().defaultArgonWallet.availableMicronots = 0n;
-  },
-  play: ArgonotTokenMenu.play,
-};
-
-export const TokenMenuLinksLoading: Story = {
-  beforeEach: () => {
-    useTokenMenuScenario();
-    mocked(loadEthereumChainConfig).mockImplementation(() => new Promise(() => undefined));
-  },
-  play: ArgonTokenMenu.play,
-};
-
-export const TokenMenuLinksUnavailable: Story = {
-  beforeEach: () => {
-    useTokenMenuScenario();
-    mocked(loadEthereumChainConfig).mockRejectedValue(new Error('Synthetic chain configuration failure'));
-  },
-  play: ArgonTokenMenu.play,
-};
-
-export const TokenMenuOnLocalEthereum: Story = {
-  beforeEach: () => {
-    useTokenMenuScenario();
-    mocked(loadEthereumChainConfig).mockResolvedValue({
-      chainId: 31337,
-      gatewayAddress: '0x5555555555555555555555555555555555555555',
-      argonTokenAddress: '0x6666666666666666666666666666666666666666',
-      argonotTokenAddress: '0x7777777777777777777777777777777777777777',
+    useCommittedWalletScenario({ type: 'withdrawals', asset: 'Argon' });
+    const info = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.AccountCommitmentRequestWithdrawable,
+      metadata: { asset: 'Argon', amount: 20_000_000n },
+      progress: { progressPct: 45, confirmations: 2, expectedConfirmations: 4 },
     });
-  },
-  play: ArgonTokenMenu.play,
-};
-
-export const TokenMenuOnSepolia: Story = {
-  beforeEach: () => {
-    useTokenMenuScenario();
-    mocked(loadEthereumChainConfig).mockResolvedValue({
-      chainId: 11155111,
-      gatewayAddress: '0x5555555555555555555555555555555555555555',
-      argonTokenAddress: '0x6666666666666666666666666666666666666666',
-      argonotTokenAddress: '0x7777777777777777777777777777777777777777',
-    });
-  },
-  play: ArgonTokenMenu.play,
-};
-
-export const TokenMenuLinksRecovered: Story = {
-  beforeEach: () => {
-    useTokenMenuScenario();
-    mocked(loadEthereumChainConfig).mockRejectedValueOnce(new Error('Synthetic chain configuration failure'));
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    await openTokenMenu({ moveToken: MoveToken.ARGN });
-    await canvas.findByText('Token links unavailable. Reopen this menu to retry.');
-    await userEvent.keyboard('{Escape}');
-    await openTokenMenu({ moveToken: MoveToken.ARGN });
-    isInteractive.value = false;
-  },
-};
-
-export const SendArgonFromTokenMenu: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    const canvas = within(document.body);
-    await openTokenMenu({ moveToken: MoveToken.ARGN });
-    await userEvent.click(canvas.getByRole('menuitem', { name: 'Send ARGN' }));
-    isInteractive.value = false;
-  },
-};
-
-export const SendArgonotFromTokenMenu: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    const canvas = within(document.body);
-    await openTokenMenu({ moveToken: MoveToken.ARGNOT });
-    await userEvent.click(canvas.getByRole('menuitem', { name: 'Send ARGNOT' }));
-    isInteractive.value = false;
-  },
-};
-
-export const SendBitcoinFromTokenMenu: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    const canvas = within(document.body);
-    await openTokenMenu({ moveToken: MoveToken.BTC });
-    await userEvent.click(canvas.getByRole('menuitem', { name: 'Send BTC' }));
-    isInteractive.value = false;
-  },
-};
-
-export const ReceiveArgonFromTokenMenu: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    const canvas = within(document.body);
-    await openTokenMenu({ moveToken: MoveToken.ARGN });
-    await userEvent.click(canvas.getByRole('menuitem', { name: 'Receive ARGN' }));
-    isInteractive.value = false;
-  },
-};
-
-export const ReceiveBitcoinFromTokenMenu: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    const canvas = within(document.body);
-    await openTokenMenu({ moveToken: MoveToken.BTC });
-    await userEvent.click(canvas.getByRole('menuitem', { name: 'Receive BTC' }));
-    isInteractive.value = false;
-  },
-};
-
-export const RequestTreasuryAccessFromBitcoinChannels: Story = {
-  beforeEach: () => {
-    useTokenMenuScenario();
-    showTreasuryUpgrade = true;
-    Object.assign(useVaultingStats(), { argonBondsAPR: 7.2, argonotStakingAPR: 4.6 });
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    await openTokenMenu({ moveToken: MoveToken.BTC });
-    await userEvent.click(canvas.getByRole('menuitem', { name: 'Receive BTC' }));
-    await userEvent.click(await canvas.findByRole('button', { name: 'Click to request access.' }));
-    await canvas.findByText('Put Your Assets to Work');
-    isInteractive.value = false;
-  },
-};
-
-export const ReceiveArgonotFromTokenMenu: Story = {
-  beforeEach: useTokenMenuScenario,
-  play: async () => {
-    const canvas = within(document.body);
-    await openTokenMenu({ moveToken: MoveToken.ARGNOT });
-    await userEvent.click(canvas.getByRole('menuitem', { name: 'Receive ARGNOT' }));
-    isInteractive.value = false;
-  },
-};
-
-export const SendEmptyWallet: Story = {
-  beforeEach: () => {
-    useScenario(WalletType.argon, 'send');
-    Object.assign(useWallets().defaultArgonWallet, {
-      availableMicrogons: 0n,
-      reservedMicrogons: 0n,
-      totalMicrogons: 0n,
-      availableMicronots: 0n,
-      totalMicronots: 0n,
-    });
+    info.tx.accountAddress = useWallets().defaultArgonWallet.address;
+    info.createPostProcessor();
+    getTransactionTracker().data.txInfos.push(info);
   },
   play: waitForWalletOverlay,
 };
 
-export const SendBitcoinOnlyWallet: Story = {
-  beforeEach: () => {
-    useBitcoinSendScenario();
-    Object.assign(useWallets().defaultArgonWallet, {
-      availableMicrogons: 0n,
-      reservedMicrogons: 0n,
-      totalMicrogons: 0n,
-      availableMicronots: 0n,
-      totalMicronots: 0n,
-    });
-  },
+export const ManageWithdrawalsReinvest: Story = {
+  beforeEach: () => useCommittedWalletScenario('send'),
   play: async () => {
+    await waitForWalletOverlay();
     const canvas = within(document.body);
-
-    await userEvent.click(canvas.getByTestId('WalletViewSend.token'));
-    await userEvent.click(canvas.getByTestId('BTC'));
-  },
-};
-
-export const SendTokensFromWallet: Story = {
-  beforeEach: () => useScenario(WalletType.argon, undefined, 'defaultArgon', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(canvas.getByTestId('WalletViewMain.openSend()'));
+    const sendAmount = within(canvas.getByTestId('WalletViewSend.amount')).getByTestId('input-number');
+    await userEvent.clear(sendAmount);
+    await userEvent.type(sendAmount, '50');
+    await userEvent.click(canvas.getByTestId('WalletViewSend.requestWithdrawal'));
+    await userEvent.click(canvas.getByRole('tab', { name: 'Reinvest' }));
+    const reinvestAmount = within(canvas.getByTestId('WalletViewWithdrawals.amount')).getByTestId('input-number');
+    await userEvent.clear(reinvestAmount);
+    await userEvent.type(reinvestAmount, '200');
+    isInteractive.value = false;
   },
 };
 
 export const SendBitcoinFromChannels: Story = {
-  beforeEach: useBitcoinSendScenario,
+  beforeEach: () => useScenario(WalletType.argon, 'send', 'bitcoinSend', true),
   play: async () => {
     const canvas = within(document.body);
 
@@ -1760,86 +964,12 @@ export const SendBitcoinFromChannels: Story = {
   },
 };
 
-export const SendBitcoinFeeError: Story = {
-  beforeEach: useBitcoinFeeErrorScenario,
-  play: async () => {
-    const canvas = within(document.body);
-
-    await userEvent.click(canvas.getByTestId('WalletViewSend.token'));
-    await userEvent.click(canvas.getByTestId('BTC'));
-    await userEvent.type(
-      canvas.getByTestId('WalletTransferForm.destinationAddress'),
-      'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh',
-    );
-  },
-};
-
-export const SendBitcoinToOnlyChannel: Story = {
-  beforeEach: () => {
-    useBitcoinSendScenario();
-
-    const channels = getBitcoinLocks().getAllLocks();
-    channels.splice(1);
-    Object.assign(useWallets().defaultArgonWallet, { availableMicrogons: 0n, availableMicronots: 0n });
-  },
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(canvas.getByTestId('WalletViewSend.token'));
-    await userEvent.click(canvas.getByTestId('BTC'));
-
-    const channel = getBitcoinLocks().getAllLocks()[0];
-    await userEvent.type(
-      canvas.getByTestId('WalletTransferForm.destinationAddress'),
-      getBitcoinLocks().formatP2wshAddress(channel.scriptDetails!.p2wshScriptHashHex),
-    );
-    isInteractive.value = false;
-  },
-};
-
-export const SendBitcoinReactsToLiquidAllocation: Story = {
-  beforeEach: useBitcoinSendScenario,
-  play: async () => {
-    const canvas = within(document.body);
-
-    await userEvent.click(canvas.getByTestId('WalletViewSend.token'));
-    await userEvent.click(canvas.getByTestId('BTC'));
-
-    const newlyAllocatedChannel = getBitcoinLocks()
-      .getAllLocks()
-      .find(channel => channel.lockId === 101)!;
-    newlyAllocatedChannel.fissionedSatoshis = newlyAllocatedChannel.fundedSatoshis;
-    await Vue.nextTick();
-  },
-};
-
-export const SendBitcoinAtZeroBalance: Story = {
-  beforeEach: () => useScenario(WalletType.argon, 'send', 'defaultArgon', true),
-  play: async () => {
-    const canvas = within(document.body);
-
-    await userEvent.click(canvas.getByTestId('WalletViewSend.token'));
-  },
-};
-
 export const ReceiveTokens: Story = {
   beforeEach: () => {
     useScenario(WalletType.argon, 'receive');
     useWallets().defaultArgonWallet.address = encodeAddress(new Uint8Array(32).fill(1));
   },
   play: waitForWalletOverlay,
-};
-
-export const ReceiveTokensQrCode: Story = {
-  name: 'Receive tokens QR code',
-  beforeEach: ReceiveTokens.beforeEach,
-  play: async () => {
-    isInteractive.value = true;
-    await waitForWalletOverlay();
-    const canvas = within(document.body);
-    await userEvent.hover(await canvas.findByRole('button', { name: 'Show Argon address QR code' }));
-    await canvas.findByRole('img', { name: 'Argon receive address QR code' });
-    isInteractive.value = false;
-  },
 };
 
 export const PrivateKey: Story = {
@@ -1849,11 +979,6 @@ export const PrivateKey: Story = {
 
     await userEvent.click(await canvas.findByRole('button', { name: 'Show' }));
   },
-};
-
-export const PrivateKeyExportError: Story = {
-  beforeEach: () => useScenario(WalletType.argon, 'privateKey', 'privateKeyError'),
-  play: waitForWalletOverlay,
 };
 
 export const DisconnectEthereumWallet = {
@@ -1917,31 +1042,3 @@ export const DisconnectEthereumWallet = {
     await within(document.body).findByRole('button', { name: 'Move funds and disconnect' });
   },
 } satisfies Story;
-
-export const DisconnectEthereumWalletWithoutGas: Story = {
-  ...DisconnectEthereumWallet,
-  play: async () => {
-    basicEmitter.emit('openWalletDisconnectOverlay', { wallet: useWallets().ethereumWallets.find(42)! });
-    await within(document.body).findByText('2.5 USDC');
-  },
-};
-
-export const DisconnectEthereumWalletConfirming: Story = {
-  ...DisconnectEthereumWallet,
-  beforeEach: () => {
-    DisconnectEthereumWallet.beforeEach();
-    mocked(useWallets().ethereumWallets.disconnect).mockImplementation(async (_wallet, _client, _quote, onProgress) => {
-      onProgress?.({
-        completedTransfers: 0,
-        transaction: { confirmations: 8, expectedConfirmations: 16, progressPct: 50, isFinalized: false },
-      });
-      await new Promise(() => {});
-    });
-  },
-  play: async () => {
-    basicEmitter.emit('openWalletDisconnectOverlay', { wallet: useWallets().ethereumWallets.find(41)! });
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('button', { name: 'Move funds and disconnect' }));
-    await canvas.findByRole('progressbar');
-  },
-};

@@ -23,16 +23,25 @@
         />
         <p v-if="vaultingBreakdown.treasuryBondSpace.state === 'overflow'" class="grow">
           OVERFILLED by
-          {{ microgonToArgonNm(vaultingBreakdown.treasuryBondSpace.overflowMicrogons).format('0,0') }} Bonds. Maximize
-          your earnings by adding securitization.
+          <FormattedMoney
+            :microgons="vaultingBreakdown.treasuryBondSpace.overflowMicrogons"
+            :fixedCurrency="UnitOfMeasurement.ARGN"
+          />
+          Bonds. Maximize your earnings by adding securitization.
         </p>
         <p v-else-if="vaultingBreakdown.treasuryBondSpace.state === 'underfilled'" class="grow">
-          {{ microgonToArgonNm(vaultingBreakdown.treasuryBondSpace.remainingMicrogons).format('0,0') }} Bonds in unused
-          bond space. Maximize your earnings by adding bonds.
+          <FormattedMoney
+            :microgons="vaultingBreakdown.treasuryBondSpace.remainingMicrogons"
+            :fixedCurrency="UnitOfMeasurement.ARGN"
+          />
+          Bonds in unused bond space. Maximize your earnings by adding bonds.
         </p>
         <p v-else class="grow">
-          {{ microgonToArgonNm(vaultingBreakdown.treasuryBondSpace.remainingMicrogons).format('0,0') }} Bonds in unused
-          bond space remaining.
+          <FormattedMoney
+            :microgons="vaultingBreakdown.treasuryBondSpace.remainingMicrogons"
+            :fixedCurrency="UnitOfMeasurement.ARGN"
+          />
+          Bonds in unused bond space remaining.
         </p>
         <button
           v-if="vaultingBreakdown.treasuryBondSpace.state === 'overflow'"
@@ -121,12 +130,11 @@
                 <div class="flex justify-between gap-4">
                   <dt>Displaced:</dt>
                   <dd class="text-right font-medium">
-                    {{ currency.symbol
-                    }}{{
-                      microgonToMoneyNm(
-                        bondLotsByMapId[item.key].lot.bondMicrogons - bondLotsByMapId[item.key].capacityMicrogons,
-                      ).format('0,0.[00]')
-                    }}
+                    <FormattedMoney
+                      :microgons="
+                        bondLotsByMapId[item.key].lot.bondMicrogons - bondLotsByMapId[item.key].capacityMicrogons
+                      "
+                    />
                   </dd>
                 </div>
               </dl>
@@ -146,6 +154,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -182,7 +192,7 @@ const miningFrames = getMiningFrames();
 const controller = useCertificationController();
 const vaultingBreakdown = useVaultingAssetBreakdown();
 
-const { microgonToMoneyNm, microgonToArgonNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const vaultBondState = Vue.computed(() => {
   const vaultId = myVault.vaultId;
@@ -248,6 +258,6 @@ function handleBondTileClick(key: string) {
 }
 
 function formatMoney(value: bigint) {
-  return `${currency.symbol}${microgonToMoneyNm(value).format('0,0')}`;
+  return microgonToMoneyNm(value).formatCurrency(currency.symbol, 1_000);
 }
 </script>

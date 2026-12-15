@@ -85,6 +85,7 @@ export type IAnnualizedReturnInput = {
 const BASIS_POINTS_PER_100_PERCENT = 10_000n;
 const DAYS_PER_YEAR = 365;
 const MAX_RETURN_RATIO = 100_000_000;
+const compoundedReturnByDays = new WeakMap<readonly IAggregateReturnInput[], number>();
 
 export function calculatePerformanceReturn(
   investments: readonly IPerformanceReturnInput[],
@@ -143,15 +144,7 @@ export function calculatePerformanceReturn(
 
     let compoundedReturn = periodReturn;
     if (investment.dailyReturns) {
-      let compoundedCapital = 1;
-      for (const day of investment.dailyReturns) {
-        if (day.startingCapital <= 0n) continue;
-        const dailyReturn = BigNumber(day.endingCapital - day.startingCapital)
-          .dividedBy(day.startingCapital)
-          .toNumber();
-        compoundedCapital *= 1 + dailyReturn;
-      }
-      compoundedReturn = compoundedCapital - 1;
+      compoundedReturn = compoundDailyReturns(investment.dailyReturns);
     }
     weightedApy = weightedApy.plus(
       BigNumber(capitalMs).times(
@@ -263,6 +256,23 @@ export function annualizeCompoundedReturn(periodReturn: number, periodDays: numb
   if (periodReturn < 0) return periodReturn * 100;
 
   return (Math.pow(1 + periodReturn, DAYS_PER_YEAR / periodDays) - 1) * 100;
+}
+
+function compoundDailyReturns(days: readonly IAggregateReturnInput[]): number {
+  const cached = compoundedReturnByDays.get(days);
+  if (cached !== undefined) return cached;
+
+  let compoundedCapital = 1;
+  for (const day of days) {
+    if (day.startingCapital <= 0n) continue;
+    const dailyReturn = BigNumber(day.endingCapital - day.startingCapital)
+      .dividedBy(day.startingCapital)
+      .toNumber();
+    compoundedCapital *= 1 + dailyReturn;
+  }
+  const compoundedReturn = compoundedCapital - 1;
+  if (Object.isFrozen(days) && days.every(Object.isFrozen)) compoundedReturnByDays.set(days, compoundedReturn);
+  return compoundedReturn;
 }
 
 function toDateMs(value: Date | number | string): bigint {

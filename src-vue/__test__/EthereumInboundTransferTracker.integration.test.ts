@@ -1491,6 +1491,7 @@ describe('EthereumInboundTransferTracker integration', { tags: ['no-argon-networ
         readContract: async ({ functionName }: { functionName: string }) => {
           if (functionName === 'nonces') return 0n;
           if (functionName === 'name') return 'Argon';
+          if (functionName === 'balanceOf') return 5n * 10n ** 18n;
           throw new Error(`Unexpected Ethereum read: ${functionName}`);
         },
         getTransactionCount: async () => 0,
@@ -1637,6 +1638,7 @@ describe('EthereumInboundTransferTracker integration', { tags: ['no-argon-networ
         readContract: async ({ functionName }: { functionName: string }) => {
           if (functionName === 'nonces') return firstMined ? 1n : 0n;
           if (functionName === 'name') return 'Argon';
+          if (functionName === 'balanceOf') return (firstMined ? 9n : 10n) * 10n ** 18n;
           throw new Error(`Unexpected Ethereum read: ${functionName}`);
         },
         getTransactionCount: async ({ blockTag }: { blockTag: string }) => {

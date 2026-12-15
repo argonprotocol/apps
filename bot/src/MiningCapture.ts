@@ -183,7 +183,7 @@ export class MiningCapture {
       events,
       microgonExchangeRateTo?.ARGNOT,
     );
-    let sampledExchangeRate = false;
+    let sampledExchangeRateFrameId: number | undefined;
     await this.storage.earningsFile(earningsFrameId).mutate(async x => {
       const replayingStoredBlock = x.lastBlockNumber >= blockNumber;
       x.frameFirstTick = this.miningFrames.getTickStart(earningsFrameId);
@@ -202,7 +202,7 @@ export class MiningCapture {
         x.microgonToUsd.push(microgonExchangeRateTo.USD);
         x.microgonToBtc.push(microgonExchangeRateTo.BTC);
         x.microgonToArgonot.push(microgonExchangeRateTo.ARGNOT);
-        sampledExchangeRate = true;
+        sampledExchangeRateFrameId = earningsFrameId;
       }
 
       const cohortEarnings = Object.entries(cohortEarningsAtFrameId);
@@ -234,11 +234,6 @@ export class MiningCapture {
         delete x.earningsByBlock[blockNumber];
       }
     });
-    if (sampledExchangeRate) {
-      this.lastExchangeRateDate = new Date();
-      this.lastExchangeRateFrameId = earningsFrameId;
-    }
-
     if (isFrameChange) {
       // Rewards for this transition went to the prior frame; initialize the new file for later blocks.
       await this.storage.earningsFile(currentFrameId).mutate(x => {
@@ -246,7 +241,19 @@ export class MiningCapture {
         x.frameFirstTick = this.miningFrames.getTickStart(currentFrameId);
         x.firstBlockNumber ||= blockNumber;
         x.lastBlockNumber = blockNumber;
+
+        if (microgonExchangeRateTo && x.microgonToArgonot.length === 0) {
+          x.microgonToUsd.push(microgonExchangeRateTo.USD);
+          x.microgonToBtc.push(microgonExchangeRateTo.BTC);
+          x.microgonToArgonot.push(microgonExchangeRateTo.ARGNOT);
+          sampledExchangeRateFrameId = currentFrameId;
+        }
       });
+    }
+
+    if (sampledExchangeRateFrameId !== undefined) {
+      this.lastExchangeRateDate = new Date();
+      this.lastExchangeRateFrameId = sampledExchangeRateFrameId;
     }
 
     return { hasMiningBids, hasMiningSeats };

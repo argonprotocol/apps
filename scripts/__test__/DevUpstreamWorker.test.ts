@@ -42,6 +42,8 @@ describe('dev upstream worker lifecycle', () => {
       ARGON_DEV_GATEWAY_CERT_TARGETS: Path.join(devUpstreamDir, 'gateway-certs'),
       ARGON_DEV_GATEWAY_SKIP_TRUST: '1',
     };
+    delete env.SSL_CERT_FILE;
+    delete env.SSL_CERT_DIR;
     await ensureDevGatewayCerts({ env });
 
     const gateway = createServer(
@@ -80,6 +82,8 @@ describe('dev upstream worker lifecycle', () => {
       workerPath,
     });
     expect(JSON.parse(Fs.readFileSync(resultPath, 'utf8'))).toEqual({ bitcoinCooperativeReleaseMailboxVersion: 1 });
+    expect(env.SSL_CERT_FILE).toBeUndefined();
+    expect(env.SSL_CERT_DIR).toBeUndefined();
   }, 60_000);
 
   it('releases the process owner when its app instance directory is removed', async () => {

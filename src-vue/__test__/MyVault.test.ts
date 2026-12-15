@@ -1,6 +1,8 @@
 import BitcoinMempool from '../lib/BitcoinMempool.ts';
 import { VaultsTable } from '../lib/db/VaultsTable.ts';
 import { EarningsCollect } from '../lib/EarningsCollect.ts';
+import { AccountCommitmentCollect } from '../lib/txs/AccountCommitment.collect.ts';
+import { SetAccountCommitment } from '../lib/txs/AccountCommitment.set.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
 import { Db } from '../lib/Db.ts';
 import { createTestDb } from './helpers/db.ts';
@@ -59,6 +61,9 @@ import { signatureVerify, sha256AsU8a } from '@polkadot/util-crypto';
 import { VaultCollect } from '../lib/txs/Earnings.collect.ts';
 import type { IVaultCollectMetadata } from '../lib/VaultCollectBuilder.ts';
 import { BitcoinOrphanRelease } from '../lib/txs/BitcoinOrphan.release.ts';
+import type { LinkFeeWallets } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
+
+const feeWalletLink = { load: async () => undefined, ensure: async () => undefined } as unknown as LinkFeeWallets;
 
 it.each(['success', 'endpoint rejected'] as const)(
   'publishes bootstrap during vault creation using the unlocked session (%s)',
@@ -220,13 +225,19 @@ it('publishes coherent upstream amounts, retains valid data on failure, and reje
       },
     }) as unknown as AppsCore.ArgonCurrentQueryClient;
   }
-  blockWatch.getLatestFinalizedSnapshot.mockResolvedValue({ api: snapshot({ blockNumber: 10, fail: true }) });
+  blockWatch.getLatestFinalizedSnapshot.mockResolvedValue({
+    block: { blockNumber: 10, blockHash: '0x10' },
+    api: snapshot({ blockNumber: 10, fail: true }),
+  });
   expect(visibleTarget.value).toBeUndefined();
   expect(visibleRequired.value).toBeUndefined();
   await expect(myVault.refreshUpstreamContribution()).rejects.toThrow('synthetic upstream RPC unavailable');
   expect(visibleRequired.value).toBeUndefined();
 
-  blockWatch.getLatestFinalizedSnapshot.mockResolvedValue({ api: snapshot({ blockNumber: 10 }) });
+  blockWatch.getLatestFinalizedSnapshot.mockResolvedValue({
+    block: { blockNumber: 10, blockHash: '0x10' },
+    api: snapshot({ blockNumber: 10 }),
+  });
   await myVault.refreshUpstreamContribution();
   expect(visibleTarget.value).toBe(10_000_000_000n);
   expect(visibleRequired.value).toBe(10_000_000_000n);
@@ -1052,14 +1063,18 @@ describe('MyVault cosign recovery', () => {
     const collectedBlock = { blockNumber: 15, blockHash: '0x15', blockTime: Date.UTC(2026, 6, 1) };
     const collectedEvents = [
       {
-        event: { section: 'vaults', method: 'VaultCollected', data: { vaultId: 7, revenue: 84n } },
+        event: {
+          section: 'vaults',
+          method: 'VaultCollected',
+          data: { vaultId: 7, collectedRevenueMicrogons: 84n, grossRevenueMicrogons: 100n },
+        },
         phase: { type: 'ApplyExtrinsic', value: 1 },
         topics: [],
       },
     ];
     getBlockEventsWithSpec.mockImplementation(async (header?: { blockNumber: number }) => ({
       api: finalizedApi,
-      specVersion: 159,
+      specVersion: 163,
       events: header?.blockNumber === 15 ? collectedEvents : [],
     }));
     frameRevenues.mockResolvedValue([{ frameId: 1, uncollectedRevenue: 0n }]);
@@ -1149,7 +1164,10 @@ describe('MyVault cosign recovery', () => {
         },
       },
     }) as unknown as AppsCore.ArgonCurrentQueryClient;
-    blockWatch.getLatestFinalizedSnapshot.mockResolvedValue({ api: collateralClient });
+    blockWatch.getLatestFinalizedSnapshot.mockResolvedValue({
+      block: { blockNumber: 10, blockHash: '0x10' },
+      api: collateralClient,
+    });
     await expect(myVault.refreshExternalLocks(collateralClient)).rejects.toThrow('collateral snapshot unavailable');
     expect(myVault.data.bitcoinCollateralByLockId).toEqual({});
     collateralUnavailable = false;
@@ -1796,6 +1814,7 @@ describe('MyVault cosign recovery', () => {
     }) as TransactionInfo<any>;
     const { myVault, collect, submitAndWatch } = createVault({ submitAndWatch: vi.fn() });
     myVault.data.pendingCollectTxInfo = txInfo;
+    txInfo.createPostProcessor();
     const getFinalizedClient = vi.spyOn(mainchainStore, 'getFinalizedClient').mockResolvedValue({} as any);
 
     const result = await collect.collectVault({ moveTo: 'VaultingHold' as any });
@@ -1819,6 +1838,7 @@ describe('MyVault cosign recovery', () => {
     }) as TransactionInfo<any>;
     const { myVault, collect, mintingAuthorities, submitAndWatch } = createVault();
     myVault.data.pendingCollectTxInfo = collectTxInfo;
+    collectTxInfo.createPostProcessor();
 
     const result = await collect.collectVault({ moveTo: 'VaultingHold' as any });
 
@@ -2106,6 +2126,7 @@ describe('MyVault cosign recovery', () => {
         },
       },
       query: {
+        system: { account: async () => ({ data: { free: targetVaultDelegateBalance } }) },
         ticks: { genesisTicker: async () => ({ tickDurationMillis: 1_000 }) },
         vaults: {
           vaultsById: async () => getOfflineRegistry().createType<ArgonPrimitivesVault>('ArgonPrimitivesVault'),
@@ -2154,6 +2175,7 @@ describe('MyVault cosign recovery', () => {
         },
         findLatestTxAttempt: vi.fn().mockResolvedValue(undefined),
         submitAndWatch,
+        createIntentForFollowOnTx: (parent: TransactionInfo) => parent.registerDeferredFollowOnTx(),
       } as any,
       {
         load: vi.fn(async () => undefined),
@@ -2182,12 +2204,10 @@ describe('MyVault cosign recovery', () => {
       () => {
         throw new Error('Flexible-asset reads are not used by this fixture.');
       },
+      feeWalletLink,
     );
     vi.spyOn(myVault as any, 'refreshExternalLocks').mockResolvedValue(undefined);
-    vi.spyOn(myVault as any, 'buildVaultDelegateSetupTxs').mockResolvedValue({
-      needsSetup: true,
-      txs: [{ kind: 'setup' }],
-    });
+    vi.spyOn(myVault as any, 'buildVaultDelegateSetupTxs').mockResolvedValue([{ kind: 'setup' }]);
 
     myVault.data.createdVault = myVault.vaults.vaultsById[7];
     await myVault.setupVaultInviteProfile({ operatorName: 'OperatorOne', currentOperatorName: '' });
@@ -2201,6 +2221,7 @@ describe('MyVault cosign recovery', () => {
   });
 
   it('resumes pending operator profile setup after restart without submitting it again', async () => {
+    const mainchain = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({} as any);
     const pending = createTxInfo({
       extrinsicType: ExtrinsicType.VaultSetBitcoinLockDelegate,
       status: TransactionStatus.Submitted,
@@ -2223,6 +2244,7 @@ describe('MyVault cosign recovery', () => {
 
     expect(result).toBe(pending);
     expect(submitAndWatch).not.toHaveBeenCalled();
+    mainchain.mockRestore();
   });
 
   it('does not resubmit a finalized operator profile already reflected in profile state', async () => {
@@ -2243,11 +2265,10 @@ describe('MyVault cosign recovery', () => {
       delegateAccountId: delegateAddress,
     });
     myVault.data.createdVault = createdVault;
-    vi.spyOn(myVault as any, 'buildVaultDelegateSetupTxs').mockResolvedValue({
-      needsSetup: false,
-      txs: [],
-    });
-    const getMainchainClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({} as any);
+    vi.spyOn(myVault as any, 'buildVaultDelegateSetupTxs').mockResolvedValue([]);
+    const getMainchainClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({
+      query: { system: { account: async () => ({ data: { free: targetVaultDelegateBalance } }) } },
+    } as any);
 
     const result = await myVault.setupVaultInviteProfile({
       operatorName: 'OperatorOne',
@@ -2267,6 +2288,7 @@ describe('MyVault cosign recovery', () => {
     const setName = vi.fn(name => ({ kind: 'set-operational-name', name }));
     const batchAll = vi.fn(txs => ({ kind: 'batch', txs }));
     const client = {
+      query: { system: { account: async () => ({ data: { free: targetVaultDelegateBalance } }) } },
       tx: {
         operationalAccounts: { setName },
         utility: { batchAll },
@@ -2283,10 +2305,7 @@ describe('MyVault cosign recovery', () => {
       operatorAccountId: signer.address,
       delegateAccountId: null,
     });
-    vi.spyOn(myVault as any, 'buildVaultDelegateSetupTxs').mockResolvedValue({
-      needsSetup: true,
-      txs: [{ kind: 'delegate' }],
-    });
+    vi.spyOn(myVault as any, 'buildVaultDelegateSetupTxs').mockResolvedValue([{ kind: 'delegate' }]);
 
     const result = await myVault.setupVaultInviteProfile({
       operatorName: 'OperatorOne',
@@ -2299,6 +2318,7 @@ describe('MyVault cosign recovery', () => {
       { kind: 'set-operational-name', name: 'OperatorOne' },
     ]);
     expect(submitAndWatch).toHaveBeenCalledWith({
+      client,
       tx: { kind: 'batch', txs: expect.any(Array) },
       txSigner: expect.objectContaining({ address: signer.address }),
       useLatestNonce: true,
@@ -2322,7 +2342,10 @@ describe('MyVault cosign recovery', () => {
     const setDelegateAccount = vi.fn(address => ({ kind: 'set-delegate', address }));
     const batchAll = vi.fn(txs => ({ kind: 'batch', txs }));
     const { myVault, submitAndWatch } = createVault({
-      submitAndWatch: vi.fn().mockResolvedValue(submittedTxInfo),
+      submitAndWatch: vi
+        .fn()
+        .mockResolvedValueOnce(submittedTxInfo)
+        .mockResolvedValueOnce(createTxInfo({ id: 2, extrinsicType: ExtrinsicType.VaultTopUpBitcoinLockDelegate })),
     });
     const delegateAddress = await myVault.walletKeys.getVaultDelegateSigner().then(x => x.address);
     const client = {
@@ -2353,10 +2376,13 @@ describe('MyVault cosign recovery', () => {
 
     expect(transferKeepAlive).toHaveBeenCalledWith(delegateAddress, targetVaultDelegateBalance);
     expect(setDelegateAccount).toHaveBeenCalledWith(delegateAddress);
-    expect(batchAll).toHaveBeenCalledWith([
-      { kind: 'fund-delegate', address: delegateAddress, amount: targetVaultDelegateBalance },
-      { kind: 'set-delegate', address: delegateAddress },
-    ]);
+    expect(batchAll).not.toHaveBeenCalled();
+    expect(submitAndWatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        extrinsicType: ExtrinsicType.VaultTopUpBitcoinLockDelegate,
+        followOnFrom: submittedTxInfo,
+      }),
+    );
     expect(submitAndWatch).toHaveBeenCalledWith(
       expect.objectContaining({
         txSigner: expect.objectContaining({ address: myVault.walletKeys.vaultingAddress }),
@@ -2382,7 +2408,7 @@ describe('MyVault cosign recovery', () => {
     const client = {
       query: {
         system: {
-          account: vi.fn(async () => ({ data: { free: 0n } })),
+          account: vi.fn(async address => ({ data: { free: address === delegateAddress ? 0n : 100_000_000n } })),
         },
       },
       tx: {
@@ -2427,6 +2453,7 @@ describe('MyVault cosign recovery', () => {
     const transferKeepAlive = vi.fn((address, amount) => ({ kind: 'fund-delegate', address, amount }));
     const { myVault, submitAndWatch } = createVault({ txInfos: [pendingTopUp] });
     const delegateAddress = await myVault.walletKeys.getVaultDelegateSigner().then(x => x.address);
+    pendingTopUp.tx.accountAddress = myVault.walletKeys.vaultingAddress;
     pendingTopUp.tx.metadataJson = { vaultId: 7, delegateAddress };
     const client = {
       query: {
@@ -2450,7 +2477,7 @@ describe('MyVault cosign recovery', () => {
 
     const result = await myVault.ensureVaultDelegateReady();
 
-    expect(transferKeepAlive).toHaveBeenCalledWith(delegateAddress, targetVaultDelegateBalance);
+    expect(transferKeepAlive).not.toHaveBeenCalled();
     expect(submitAndWatch).not.toHaveBeenCalled();
     expect(result).toBe(pendingTopUp);
 
@@ -2540,13 +2567,12 @@ describe('MyVault cosign recovery', () => {
   });
 
   it('does not submit an empty member invite setup batch', async () => {
-    const getMainchainClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({} as any);
+    const getMainchainClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({
+      query: { system: { account: async () => ({ data: { free: targetVaultDelegateBalance } }) } },
+    } as any);
     const { myVault, submitAndWatch } = createVault();
     myVault.data.createdVault = { vaultId: 7 } as Vault;
-    vi.spyOn(myVault as any, 'buildVaultDelegateSetupTxs').mockResolvedValue({
-      needsSetup: false,
-      txs: [],
-    });
+    vi.spyOn(myVault as any, 'buildVaultDelegateSetupTxs').mockResolvedValue([]);
 
     const result = await myVault.prepareMemberInvite({
       operatorName: 'OperatorOne',
@@ -2634,6 +2660,8 @@ describe('MyVault cosign recovery', () => {
       load: vi.fn(async () => undefined),
       currentFrameId: 40,
       getForTick: () => 0,
+      getForBlock: async () => 2,
+      getFrameDate: (frameId: number) => new Date(frameId * 60_000),
       frameIds: [2],
       framesById: { 2: { firstBlockHash: '0x01' } },
       getFrameStart: async () => ({
@@ -2644,6 +2672,8 @@ describe('MyVault cosign recovery', () => {
         bestBlockHeader: { blockNumber: 1, blockHash: '0x01' },
         finalizedBlockHeader: { blockNumber: 1, blockHash: '0x01' },
         getApi: async () => client,
+        getFinalizedApi: async () => client,
+        getLatestFinalizedSnapshot: async () => ({ block: { blockNumber: 1, blockHash: '0x01' }, api: client }),
         getHeader: async () => ({ blockHash: '0x01' }),
         events: AppsCore.createTypedEventEmitter(),
       },
@@ -2691,6 +2721,7 @@ describe('MyVault cosign recovery', () => {
       () => {
         throw new Error('Flexible-asset reads are not used by this fixture.');
       },
+      feeWalletLink,
     );
 
     vi.spyOn(myVault as any, 'refreshExternalLocks').mockResolvedValue(undefined);
@@ -2728,7 +2759,7 @@ describe('MyVault cosign recovery', () => {
 
     expect(isResolved).toBe(true);
     if (ownsVault) {
-      expect(vaults.stats?.vaultsById[7]).toBeUndefined();
+      expect(vaults.stats?.vaultsById[7]?.changesByFrame).toEqual([]);
       historyUnavailable = false;
       frames.blockWatch.events.emit('finalized', [
         { frameId: 40, blockNumber: 2, blockHash: '0x02' } as AppsCore.IBlockHeaderInfo,
@@ -2994,13 +3025,361 @@ describe('MyVault cosign recovery', () => {
   });
 });
 
+it('retains Collect preparation and its error while the signer is still pending', async () => {
+  const db = await createTestDb();
+  const keys = createMockWalletKeys();
+  const { myVault, blockWatch } = createVault({ db, walletKeys: keys });
+  const tracker = new AppsCoreTracker(Promise.resolve(db), blockWatch as unknown as AppsCore.BlockWatch);
+  const wallets = new WalletsForArgon({
+    walletKeys: keys,
+    dbPromise: Promise.resolve(db),
+    blockWatch: blockWatch as unknown as AppsCore.BlockWatch,
+    currency: {} as AppsCore.Currency,
+  });
+  const operation = new AccountCommitmentCollect(
+    myVault,
+    wallets,
+    new SetAccountCommitment(keys, tracker, wallets),
+    tracker,
+  );
+  const collect = new EarningsCollect(myVault, tracker, wallets, () => undefined, operation);
+  const signer = AppsCore.createDeferred<AppsCore.TxSigner>();
+  try {
+    const pending = collect.collectWithCommitment(
+      {
+        txSigner: signer.promise,
+        terms: { noticeFrames: 365, exitCirculation: 1_000_000_000_000_000_000n },
+        withdrawableArgons: 0n,
+        withdrawableArgonots: 0n,
+      },
+      () => [],
+    );
+    expect(collect.data.submission).toBeDefined();
+    expect(collect.data.error).toBe('');
+
+    signer.reject(new Error('Signing was cancelled'));
+    await expect(pending).rejects.toThrow('Signing was cancelled');
+    expect(collect.data.submission).toBeUndefined();
+    expect(collect.data.error).toBe('Signing was cancelled');
+    expect(await db.transactionsTable.fetchAll()).toEqual([]);
+  } finally {
+    await tracker.shutdown();
+    await db.close();
+  }
+});
+
+it('prepares commitment before vault approvals, Bitcoin cosign, revenue, and linked earnings in one batch', async () => {
+  const db = await createTestDb();
+  const keys = createMockWalletKeys();
+  const { myVault, blockWatch, globalCouncil } = createVault({ db, walletKeys: keys });
+  const registry = getOfflineRegistry();
+  const commitmentTx = { kind: 'commitment' } as unknown as SubmittableExtrinsic;
+  const councilTx = { kind: 'council approval', approval: 1 } as unknown as SubmittableExtrinsic;
+  const cosignTx = { kind: 'Bitcoin cosign' } as unknown as SubmittableExtrinsic;
+  const client = {
+    registry,
+    query: {
+      operationalAccounts: {
+        operationalAccounts: { multi: async () => [null, null] },
+        operationalAccountBySubAccount: {
+          multi: async () => [keys.operationalAddress, keys.operationalAddress],
+        },
+      },
+      vaults: {
+        pendingCosignsByVault: { keys: async () => [] },
+        revenuePerFrameByVault: async () => [{ uncollectedRevenue: 40n }],
+      },
+    },
+    tx: {
+      treasuryPositions: {
+        collect: () => ({ kind: 'vault revenue' }),
+        collectFor: () => ({ kind: 'linked earnings' }),
+      },
+      utility: {
+        batchAll: (calls: Array<{ kind: string; approval?: number }>) => ({
+          calls,
+          method: { toHex: () => `0x${Buffer.from(JSON.stringify(calls)).toString('hex')}` },
+        }),
+      },
+    },
+  } as unknown as AppsCore.ArgonClient;
+  const finalizedClient = vi.spyOn(mainchainStore, 'getFinalizedClient').mockResolvedValue(client);
+  const affordability = vi
+    .spyOn(AppsCore.TxSubmitter.prototype, 'canAfford')
+    .mockResolvedValue({ availableBalance: 1_000_000n, canAfford: true, txFee: 2n });
+  const pendingCosigns = vi.spyOn(Vault, 'getPendingCosigns').mockResolvedValue({
+    lockIds: [],
+    orphanCounts: new Map([[keys.miningBotAddress, 1]]),
+  });
+  const orphanCosigns = vi.spyOn(myVault, 'buildPendingOrphanCosignTxs').mockResolvedValue([
+    {
+      tx: cosignTx,
+      metadata: {
+        lockId: 11,
+        ownerAccount: keys.miningBotAddress,
+        txid: 'synthetic-tx',
+        vout: 0,
+        vaultSignatureHex: '0x11',
+      },
+    },
+  ]);
+  try {
+    myVault.data.metadata = await db.vaultsTable.insert({
+      id: 7,
+      hdPath: 'vault',
+      createdAtBlockHeight: 1,
+      isClosed: false,
+    });
+    myVault.data.createdVault = createTestVault({
+      vaultId: 7,
+      operatorAccountId: keys.defaultArgonAddress,
+      delegateAccountId: null,
+    });
+    globalCouncil.refresh.mockResolvedValue([{ approvalHash: 'synthetic-approval' }]);
+    globalCouncil.buildApprovePendingGatewayUpdateTxs.mockResolvedValue([councilTx]);
+
+    const signer = await keys.getDefaultArgonSigner();
+    const terms = { noticeFrames: 180, exitCirculation: 100_000_000_000n * 1_000_000n };
+    const snapshot: AppsCore.AccountCommitmentReady = {
+      status: 'ready',
+      account: signer.address,
+      defaultAccount: signer.address,
+      frameId: 50,
+      hasEnrolled: false,
+      currentTerms: null,
+      rewardShareParts: 10_000,
+      baseRewardShareParts: 10_000,
+      circulationAtFrameStart: 2_000_000_000n * 1_000_000n,
+      programExitCirculation: 1_000_000_000_000n * 1_000_000n,
+      maxNoticeFrames: 365,
+      netExternalInvestmentInMicrogons: 0n,
+      reservedWithdrawableValueInMicrogons: 0n,
+      notices: [],
+      held: { Argon: { total: 0n, eligible: 0n }, Argonot: { total: 0n, eligible: 0n } },
+    };
+    const wallets = new WalletsForArgon({
+      walletKeys: keys,
+      dbPromise: Promise.resolve(db),
+      blockWatch: blockWatch as unknown as AppsCore.BlockWatch,
+      currency: {} as AppsCore.Currency,
+    });
+    const setCommitment = new SetAccountCommitment(keys, {} as TransactionTracker, wallets);
+    vi.spyOn(setCommitment, 'prepare').mockResolvedValue({
+      tx: commitmentTx,
+      snapshot,
+      preview: AppsCore.previewAccountCommitmentChange(snapshot, terms),
+    } as unknown as Awaited<ReturnType<SetAccountCommitment['prepare']>>);
+    const combined = new AccountCommitmentCollect(myVault, wallets, setCommitment, {} as TransactionTracker);
+    const input = {
+      client,
+      txSigner: signer,
+      terms,
+      withdrawableArgons: 20n,
+      withdrawableArgonots: 0n,
+      accounts: [keys.defaultArgonAddress, keys.miningBotAddress],
+    };
+    const prepared = await combined.prepare(input);
+
+    const calls = (prepared.tx as unknown as { calls: Array<{ kind: string }> }).calls;
+    expect(calls.map(call => call.kind)).toEqual([
+      'commitment',
+      'council approval',
+      'Bitcoin cosign',
+      'vault revenue',
+      'linked earnings',
+    ]);
+    expect(prepared.metadata.vault?.actionType).toBe('collectRevenue');
+    expect(prepared.txFeePlusTip).toBe(2n);
+    expect(affordability).toHaveBeenCalledWith({
+      tip: undefined,
+      unavailableBalance: 20n,
+      includeExistentialDeposit: undefined,
+    });
+    globalCouncil.buildApprovePendingGatewayUpdateTxs.mockResolvedValue([
+      { kind: 'council approval', approval: 2 } as unknown as SubmittableExtrinsic,
+    ]);
+    await expect(combined.submit(input, prepared)).rejects.toThrow('Review the updated preview');
+  } finally {
+    affordability.mockRestore();
+    finalizedClient.mockRestore();
+    pendingCosigns.mockRestore();
+    orphanCosigns.mockRestore();
+    await db.close();
+  }
+});
+
+it('restores a finalized commitment Collect after receipts publish but vault completion fails', async () => {
+  const db = await createTestDb();
+  const keys = createMockWalletKeys();
+  const blockHash = `0x${'11'.repeat(32)}`;
+  const blockEvents: AppsCore.RuntimeSystemEventRecord[] = [];
+  const getClient = vi
+    .spyOn(mainchainStore, 'getMainchainClient')
+    .mockResolvedValue({ registry: getOfflineRegistry() } as unknown as AppsCore.ArgonClient);
+  const getFinalized = vi.spyOn(mainchainStore, 'getFinalizedClient').mockResolvedValue({
+    query: { vaults: { revenuePerFrameByVault: async () => [] } },
+  } as unknown as AppsCore.ArgonCurrentQueryClient);
+  const initial = createVault({ db, walletKeys: keys, blockEvents, headerByHeight: { 100: blockHash } });
+  Object.assign(initial.blockWatch, { start: async () => undefined });
+  const tracker = new AppsCoreTracker(Promise.resolve(db), initial.blockWatch as unknown as AppsCore.BlockWatch);
+  const scenario = createVault({
+    db,
+    walletKeys: keys,
+    transactionTracker: tracker,
+    blockEvents,
+    headerByHeight: { 100: blockHash },
+  });
+  const wallets = new WalletsForArgon({
+    walletKeys: keys,
+    dbPromise: Promise.resolve(db),
+    blockWatch: scenario.blockWatch as unknown as AppsCore.BlockWatch,
+    currency: {} as AppsCore.Currency,
+  });
+  let restartedTracker: AppsCoreTracker | undefined;
+  try {
+    const metadata = await db.vaultsTable.insert({
+      id: 7,
+      hdPath: 'vault',
+      createdAtBlockHeight: 1,
+      isClosed: false,
+    });
+    const createdVault = createTestVault({
+      vaultId: 7,
+      operatorAccountId: keys.defaultArgonAddress,
+      delegateAccountId: null,
+    });
+    scenario.myVault.data.metadata = metadata;
+    scenario.myVault.data.createdVault = createdVault;
+    const amounts = { ...AppsCore.emptyCollectAmounts(), vaultEarnings: 40n };
+    const linkedAmounts = { ...AppsCore.emptyCollectAmounts(), miningEarnings: 5n };
+    const vaultEvent: AppsCore.RuntimeEvent = {
+      section: 'vaults',
+      method: 'VaultCollected',
+      data: { vaultId: 7, collectedRevenueMicrogons: 40n, grossRevenueMicrogons: 50n },
+    };
+    const payment: AppsCore.RuntimeEvent = {
+      section: 'treasuryPositions',
+      method: 'Collected',
+      data: { account: keys.defaultArgonAddress, recipient: keys.defaultArgonAddress, amounts },
+    };
+    const linkedPayment: AppsCore.RuntimeEvent = {
+      section: 'treasuryPositions',
+      method: 'Collected',
+      data: { account: keys.miningBotAddress, recipient: keys.defaultArgonAddress, amounts: linkedAmounts },
+    };
+    for (const event of [vaultEvent, payment, linkedPayment]) {
+      blockEvents.push({
+        event,
+        phase: { type: 'ApplyExtrinsic' as const, value: 0 },
+        topics: [],
+      });
+    }
+    const tx = await db.transactionsTable.insert({
+      extrinsicHash: `0x${'33'.repeat(32)}`,
+      extrinsicMethodJson: {},
+      metadataJson: {
+        terms: { noticeFrames: 180, exitCirculation: 100_000_000_000n * 1_000_000n },
+        withdrawableArgons: 0n,
+        withdrawableArgonots: 0n,
+        accounts: [keys.defaultArgonAddress, keys.miningBotAddress],
+        vault: {
+          vaultId: 7,
+          actionType: 'collectRevenue',
+          expectedCollectRevenue: 50n,
+          cosignedReleases: [],
+          moveTo: AppsCore.MoveTo.DefaultArgon,
+        },
+      },
+      extrinsicType: ExtrinsicType.AccountCommitmentCollect,
+      accountAddress: keys.defaultArgonAddress,
+      submittedAtBlockHeight: 99,
+      submittedAtTime: new Date('2026-01-11T00:00:00Z'),
+      txNonce: 0,
+    });
+    await db.transactionsTable.recordInBlock(tx, {
+      blockNumber: 100,
+      blockHash,
+      blockTime: new Date('2026-01-11T00:01:00Z'),
+      tip: 0n,
+      feePlusTip: 1n,
+      extrinsicIndex: 0,
+      transactionEvents: [vaultEvent, payment, linkedPayment],
+    });
+    await db.transactionsTable.markFinalized(tx);
+    await db.execute(
+      "CREATE TRIGGER fail_completion BEFORE INSERT ON VaultCollectCompletions BEGIN SELECT RAISE(ABORT, 'vault completion failed'); END",
+    );
+
+    const operation = new AccountCommitmentCollect(
+      scenario.myVault,
+      wallets,
+      new SetAccountCommitment(keys, tracker, wallets),
+      tracker,
+    );
+    await operation.load();
+    const info = tracker.data.txInfos.find(candidate => candidate.tx.id === tx.id)!;
+    await expect(info.waitForPostProcessing).rejects.toThrow('vault completion failed');
+    expect((await wallets.readCollectionHistory()).map(receipt => [receipt.account, receipt.amounts])).toEqual([
+      [keys.defaultArgonAddress, amounts],
+      [keys.miningBotAddress, linkedAmounts],
+    ]);
+    expect(await db.vaultsTable.getCompletedCollectTransactions()).toEqual(new Set());
+
+    await db.execute('DROP TRIGGER fail_completion');
+    await tracker.shutdown();
+    restartedTracker = new AppsCoreTracker(Promise.resolve(db), initial.blockWatch as unknown as AppsCore.BlockWatch);
+    const restarted = createVault({
+      db,
+      walletKeys: keys,
+      transactionTracker: restartedTracker,
+      blockEvents,
+      headerByHeight: { 100: blockHash },
+    });
+    restarted.myVault.data.metadata = (await db.vaultsTable.get())!;
+    restarted.myVault.data.createdVault = createdVault;
+    const restartedWallets = new WalletsForArgon({
+      walletKeys: keys,
+      dbPromise: Promise.resolve(db),
+      blockWatch: restarted.blockWatch as unknown as AppsCore.BlockWatch,
+      currency: {} as AppsCore.Currency,
+    });
+    await new AccountCommitmentCollect(
+      restarted.myVault,
+      restartedWallets,
+      new SetAccountCommitment(keys, restartedTracker, restartedWallets),
+      restartedTracker,
+    ).load();
+    const restored = restartedTracker.data.txInfos.find(candidate => candidate.tx.id === tx.id)!;
+    await restored.waitForPostProcessing;
+    expect(restored.hasFailedPostProcessing).toBe(false);
+    expect(restarted.myVault.data.pendingCollectTxInfo).toBeNull();
+    expect(await db.vaultsTable.getCompletedCollectTransactions()).toEqual(new Set([tx.id]));
+    expect((await restartedWallets.readCollectionHistory()).map(receipt => [receipt.account, receipt.amounts])).toEqual(
+      [
+        [keys.defaultArgonAddress, amounts],
+        [keys.miningBotAddress, linkedAmounts],
+      ],
+    );
+    expect(await db.vaultRevenueEventsTable.fetchAll()).toMatchObject([{ amount: 40n, source: 'vaultCollect' }]);
+    expect((await db.vaultsTable.get())?.operationalFeeMicrogons).toBe(1n);
+    expect(await db.transactionsTable.fetchAll()).toHaveLength(1);
+  } finally {
+    await tracker.shutdown();
+    await restartedTracker?.shutdown();
+    await db.close();
+    getClient.mockRestore();
+    getFinalized.mockRestore();
+  }
+});
+
 it.each([
-  { eventVersion: 'historical', paidRevenue: 40n, grossRevenue: 40n },
-  { eventVersion: 'historical', paidRevenue: 0n, grossRevenue: 0n },
-  { eventVersion: 'current', paidRevenue: 20n, grossRevenue: 40n },
+  { paidRevenue: 40n, grossRevenue: 50n, eventVersion: 163 },
+  { paidRevenue: 0n, grossRevenue: 10n, eventVersion: 163 },
+  { paidRevenue: 0n, grossRevenue: 0n, eventVersion: 163 },
+  { paidRevenue: 40n, grossRevenue: 40n, eventVersion: 162 },
 ])(
-  'resumes composite collection paying $paidRevenue vault revenue from $eventVersion events without duplicate payments or lost fees',
-  async ({ eventVersion, paidRevenue, grossRevenue }) => {
+  'resumes composite collection paying $paidRevenue of $grossRevenue vault revenue from spec $eventVersion',
+  async ({ paidRevenue, grossRevenue, eventVersion }) => {
     const db = await createTestDb();
     const keys = createMockWalletKeys();
     const block = {
@@ -3123,30 +3502,40 @@ it.each([
         new WalletForArgon('miningBot', keys.miningBotAddress, Promise.resolve(db)),
         new WalletForArgon('operational', keys.operationalAddress, Promise.resolve(db)),
       ];
-      const accounts: IArgonAccountBalance[] = wallets.map(wallet => ({
-        wallet,
-        address: wallet.address,
-        availableMicrogons: 1_000n,
-        reservedMicrogons: 0n,
-        availableMicronots: 0n,
-        reservedMicronots: 0n,
-        microgonHolds: [],
-        micronotHolds: [],
-        earnings: {
-          account: wallet.address,
-          available: {
-            ...AppsCore.emptyCollectAmounts(),
-            miningEarnings: 10n,
-            vaultEarnings: wallet.type === 'argon' ? 40n : 0n,
+      const accounts: IArgonAccountBalance[] = wallets.map(wallet => {
+        const available = {
+          ...AppsCore.emptyCollectAmounts(),
+          miningEarnings: 10n,
+          vaultEarnings: wallet.type === 'argon' ? 40n : 0n,
+        };
+        return {
+          wallet,
+          address: wallet.address,
+          availableMicrogons: 1_000n,
+          reservedMicrogons: 0n,
+          availableMicronots: 0n,
+          reservedMicronots: 0n,
+          microgonHolds: [],
+          micronotHolds: [],
+          earnings: {
+            account: wallet.address,
+            available,
+            collectionEstimateBasis: {
+              settledGross: available,
+              withheldToDate: AppsCore.emptyCollectAmounts(),
+              pendingBidCostRecovery: AppsCore.emptyCollectAmounts(),
+              partialReasons: wallet.type === 'argon' ? ['vault-collection'] : [],
+            },
+            collected: AppsCore.emptyCollectAmounts(),
+            hasPoolPositions: false,
+            canSettlePoolEarnings: false,
+            earningsStartFrame: 1,
+            hasMoreIndexedEarnings: false,
           },
-          collected: AppsCore.emptyCollectAmounts(),
-          hasPoolPositions: false,
-          canSettlePoolEarnings: false,
-          earningsStartFrame: 1,
-          hasMoreIndexedEarnings: false,
-        },
-      }));
+        };
+      });
       accounts[2].earnings!.available = AppsCore.emptyCollectAmounts();
+      accounts[2].earnings!.collectionEstimateBasis.settledGross = AppsCore.emptyCollectAmounts();
       await expect(collect.collect(accounts)).rejects.toThrow('Complete operational registration');
       expect((await db.transactionsTable.fetchAll()).map(tx => tx.extrinsicType)).toEqual([ExtrinsicType.VaultCollect]);
       registeredSources = true;
@@ -3166,6 +3555,7 @@ it.each([
 
       // Newly payable sources need their own transaction while the earlier source remains pending.
       accounts[2].earnings!.available = { ...AppsCore.emptyCollectAmounts(), miningEarnings: 10n };
+      accounts[2].earnings!.collectionEstimateBasis.settledGross = accounts[2].earnings!.available;
       const withOperational = await collect.collect(accounts);
       const operationalAttempt = withOperational.find(info => !first.includes(info))!;
       expect(operationalAttempt.tx.metadataJson).toEqual({ accounts: [keys.operationalAddress] });
@@ -3200,11 +3590,19 @@ it.each([
       };
       const paidEvents: AppsCore.RuntimeEvent[] = [payment];
       if (grossRevenue > 0n) {
-        const data =
-          eventVersion === 'historical'
-            ? { vaultId: 7, revenue: paidRevenue }
-            : { vaultId: 7, collectedRevenueMicrogons: paidRevenue, grossRevenueMicrogons: grossRevenue };
-        paidEvents.unshift({ section: 'vaults', method: 'VaultCollected', data });
+        if (eventVersion === 163) {
+          paidEvents.unshift({
+            section: 'vaults',
+            method: 'VaultCollected',
+            data: { vaultId: 7, collectedRevenueMicrogons: paidRevenue, grossRevenueMicrogons: grossRevenue },
+          });
+        } else {
+          paidEvents.unshift({
+            section: 'vaults',
+            method: 'VaultCollected',
+            data: { vaultId: 7, revenue: paidRevenue },
+          });
+        }
       }
       collectionEvents.push(
         ...paidEvents.map(event => ({ event, phase: { type: 'ApplyExtrinsic' as const, value: 0 }, topics: [] })),
@@ -3235,6 +3633,7 @@ it.each([
       await db.execute('DROP TRIGGER fail_collection');
       vaultRevenue = 0n;
       accounts[0].earnings!.available = AppsCore.emptyCollectAmounts();
+      accounts[0].earnings!.collectionEstimateBasis.settledGross = AppsCore.emptyCollectAmounts();
       await db.execute(
         "CREATE TRIGGER fail_completion BEFORE INSERT ON VaultCollectCompletions BEGIN SELECT RAISE(ABORT, 'vault completion failed'); END",
       );
@@ -4251,7 +4650,13 @@ function createVault(args?: {
     getEvents: getBlockEvents,
     getEventsWithSpec: getBlockEventsWithSpec,
     getFinalizedApi: vi.fn(async () => args?.finalizedApi ?? {}),
-    getLatestFinalizedSnapshot: vi.fn(async () => ({ api: args?.finalizedApi ?? {} })),
+    getLatestFinalizedSnapshot: vi.fn(async () => ({
+      block: {
+        blockNumber: args?.finalizedHeight ?? 100,
+        blockHash: args?.headerByHeight?.[args?.finalizedHeight ?? 100] ?? '0x64',
+      },
+      api: args?.finalizedApi ?? runtimeClient({ registry: getOfflineRegistry(), query: {} }),
+    })),
     getApi: vi.fn(async () => args?.finalizedApi ?? {}),
     getHeader: vi.fn(async (blockHeight: number) => {
       return {
@@ -4364,6 +4769,7 @@ function createVault(args?: {
         };
       }),
       getTxAttemptState,
+      createIntentForFollowOnTx: (parent: TransactionInfo) => parent.registerDeferredFollowOnTx(),
     } as unknown as TransactionTracker);
   const onFrameId = vi.fn((_callback: (frameId: number) => void) => ({ unsubscribe: vi.fn() }));
   const miningFrames = {
@@ -4469,6 +4875,7 @@ function createVault(args?: {
       if (!args?.flexibleBonds) throw new Error('Flexible-asset reads are not used by this fixture.');
       return args.flexibleBonds;
     },
+    feeWalletLink,
   );
 
   return {
@@ -4574,7 +4981,14 @@ function createTxInfo(overrides: Partial<ITransactionRecord>): TransactionInfo {
     updatedAt: overrides.updatedAt ?? submittedAtTime,
   } satisfies ITransactionRecord;
 
-  return {
-    tx,
-  } as TransactionInfo;
+  const txResult = new AppsCore.TxResult({
+    signedHash: tx.extrinsicHash,
+    method: tx.extrinsicMethodJson,
+    nonce: tx.txNonce ?? 0,
+    accountAddress: tx.accountAddress,
+    submittedTime: tx.submittedAtTime,
+    submittedAtBlockNumber: tx.submittedAtBlockHeight,
+  });
+  txResult.isFinalized = tx.isFinalized;
+  return new TransactionInfo({ tx, txResult });
 }

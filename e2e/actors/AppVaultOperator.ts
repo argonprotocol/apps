@@ -69,6 +69,7 @@ import { Db } from '../../src-vue/lib/Db.ts';
 import type { WalletKeys } from '../../src-vue/lib/WalletKeys.ts';
 import { ServerAuthClient } from '../../src-vue/lib/ServerAuthClient.ts';
 import type { ServerApiClient } from '../../src-vue/lib/ServerApiClient.ts';
+import { LinkFeeWallets } from '../../src-vue/lib/txs/AccountSecurity.linkFeeWallets.ts';
 
 type IEthereumMintingAuthorityWalletSetup = {
   councilSigner: string;
@@ -223,6 +224,7 @@ export class AppVaultOperator {
       globalCouncil,
       mintingAuthorities,
       () => (flexibleAssetBonds ??= new ArgonBonds(dbPromise, config, currency, miningFrames, walletKeys)),
+      new LinkFeeWallets(walletKeys, transactionTracker),
       () => serverApiClient,
     );
     const bitcoinLockResecuritize = new BitcoinLockResecuritize(

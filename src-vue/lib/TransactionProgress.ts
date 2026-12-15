@@ -14,7 +14,7 @@ export function getActiveTransactionInfos(txInfos: TransactionInfo[]) {
 
 export function trackTransactionProgress(args: {
   txInfos: TransactionInfo[];
-  isSubmitting: Vue.Ref<boolean>;
+  isSubmitting?: Vue.Ref<boolean>;
   progressPct: Vue.Ref<number>;
   progressLabel: Vue.Ref<string>;
   activeTransactionCount?: Vue.Ref<number>;
@@ -39,7 +39,7 @@ export function trackTransactionProgress(args: {
 
   function finishWithError(transactionError: Error): void {
     error.value = transactionError.message;
-    isSubmitting.value = false;
+    if (isSubmitting) isSubmitting.value = false;
     if (activeTransactionCount) activeTransactionCount.value = 0;
     onError?.(transactionError);
   }
@@ -57,7 +57,7 @@ export function trackTransactionProgress(args: {
     );
 
     error.value = '';
-    isSubmitting.value = true;
+    if (isSubmitting) isSubmitting.value = true;
     if (activeTransactionCount) activeTransactionCount.value = txInfos.length;
     onCleanup(() => {
       isCurrent = false;
@@ -98,7 +98,7 @@ export function trackTransactionProgress(args: {
           }
 
           progressPct.value = 100;
-          isSubmitting.value = false;
+          if (isSubmitting) isSubmitting.value = false;
           if (activeTransactionCount) activeTransactionCount.value = 0;
           onComplete?.();
         },
@@ -112,9 +112,9 @@ export function trackTransactionProgress(args: {
   }
 
   if (activeTransactionCount) activeTransactionCount.value = 0;
-  if (!isSubmitting.value) return;
+  if (isSubmitting && !isSubmitting.value) return;
 
-  isSubmitting.value = false;
+  if (isSubmitting) isSubmitting.value = false;
   progressPct.value = 0;
   progressLabel.value = '';
   onIdle?.();

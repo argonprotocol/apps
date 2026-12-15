@@ -10,8 +10,8 @@
         <span class="text-argon-600 font-mono text-2xl font-bold">{{ formattedBtc }} BTC</span>
         <span v-if="isOwnLock && isReleased" class="text-sm text-slate-500">
           <span>
-            {{ currency.symbol
-            }}{{ microgonToMoneyNm(localLock!.securitizationCoverageMicrogons ?? 0n).format('0,0.[00]') }} guaranteed
+            <FormattedMoney :microgons="localLock!.securitizationCoverageMicrogons ?? 0n" />
+            guaranteed
           </span>
           ·
           <Tooltip :asChild="true" content="The Argons returned to unlock and release this bitcoin.">
@@ -26,9 +26,10 @@
           ·
           <span class="font-medium text-slate-700">
             <template v-if="settledPerformance">
-              {{ currency.symbol }}{{ microgonToMoneyNm(settledPerformance.profit).format('0,0.[00]') }} profit ({{
-                numeral(settledPerformance.percent).format('0,0.[00]')
-              }}%)
+              <FormattedMoney :microgons="settledPerformance.profit" />
+              profit (
+              <FormattedPercent :value="settledPerformance.percent" />
+              )
             </template>
             <template v-else-if="isReturnLoading">return loading...</template>
             <template v-else>return unavailable</template>
@@ -37,13 +38,14 @@
         <span v-else class="text-sm text-slate-500">
           <Tooltip :asChild="true" content="The current market value of this bitcoin based on the latest oracle price.">
             <span class="cursor-help">
-              {{ currency.symbol }}{{ satToMoneyNm(fundingSatoshis).format('0,0.[00]') }} current market
+              <FormattedMoney :satoshis="fundingSatoshis" />
+              current market
             </span>
           </Tooltip>
           <template v-if="!('uuid' in lock)">
             ·
             <span>
-              {{ currency.symbol }}{{ microgonToMoneyNm(lock.securitizationCoverageMicrogons).format('0,0.[00]') }}
+              <FormattedMoney :microgons="lock.securitizationCoverageMicrogons" />
               guaranteed
             </span>
           </template>
@@ -69,7 +71,7 @@
         <div v-if="localSummary?.pendingLiquidity" class="w-32 shrink-0 text-center">
           <div class="text-xs font-semibold tracking-wide text-slate-400 uppercase">Pending</div>
           <div class="mt-0.5 font-medium text-slate-700">
-            {{ currency.symbol }}{{ microgonToMoneyNm(localSummary.pendingLiquidity).format('0,0.[00]') }}
+            <FormattedMoney :microgons="localSummary.pendingLiquidity" />
           </div>
         </div>
         <div
@@ -80,7 +82,7 @@
             <div class="cursor-help">
               <div class="text-xs font-semibold tracking-wide text-slate-400 uppercase">Vault fees</div>
               <div class="mt-0.5 font-medium text-slate-700">
-                {{ currency.symbol }}{{ microgonToMoneyNm(vaultFees).format('0,0.[00]') }}
+                <FormattedMoney :microgons="vaultFees" />
               </div>
             </div>
           </Tooltip>
@@ -93,11 +95,7 @@
             <div class="cursor-help">
               <div class="text-xs font-semibold tracking-wide text-slate-400 uppercase">BTC unlock fee</div>
               <div class="mt-0.5 font-medium text-slate-700">
-                {{
-                  bitcoinUnlockCost === undefined
-                    ? 'Unavailable'
-                    : `${currency.symbol}${microgonToMoneyNm(bitcoinUnlockCost).format('0,0.[00]')}`
-                }}
+                <FormattedMoney :microgons="bitcoinUnlockCost" />
               </div>
             </div>
           </Tooltip>
@@ -110,11 +108,7 @@
             <div class="cursor-help">
               <div class="text-xs font-semibold tracking-wide text-slate-400 uppercase">Argon transaction fees</div>
               <div class="mt-0.5 font-medium text-slate-700">
-                {{
-                  argonTransactionCost === undefined
-                    ? 'Unavailable'
-                    : `${currency.symbol}${microgonToMoneyNm(argonTransactionCost).format('0,0.[00]')}`
-                }}
+                <FormattedMoney :microgons="argonTransactionCost" />
               </div>
             </div>
           </Tooltip>
@@ -128,8 +122,7 @@
               <span class="cursor-help">
                 Cosigner guarantee
                 <span class="font-semibold">
-                  {{ currency.symbol
-                  }}{{ microgonToMoneyNm(localLock.securitizationCoverageMicrogons).format('0,0.[00]') }}
+                  <FormattedMoney :microgons="localLock.securitizationCoverageMicrogons" />
                 </span>
               </span>
             </Tooltip>
@@ -139,7 +132,7 @@
               <span class="cursor-help">
                 Vault fees
                 <span class="font-semibold">
-                  {{ currency.symbol }}{{ microgonToMoneyNm(vaultFees).format('0,0.[00]') }}
+                  <FormattedMoney :microgons="vaultFees" />
                 </span>
               </span>
             </Tooltip>
@@ -149,7 +142,7 @@
               <span class="cursor-help">
                 Argon transaction fees
                 <span class="font-semibold">
-                  {{ currency.symbol }}{{ microgonToMoneyNm(transactionFees).format('0,0.[000000]') }}
+                  <FormattedMoney :microgons="transactionFees" :decimals="6" :trimDecimals="true" />
                 </span>
               </span>
             </Tooltip>
@@ -215,6 +208,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import FormattedPercent from '../../components/FormattedPercent.vue';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -242,7 +237,7 @@ const bitcoinLocks = getBitcoinLocks();
 const config = getConfig();
 const miningFrames = getMiningFrames();
 const financials = useFinancials();
-const { microgonToMoneyNm, satToMoneyNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const props = defineProps<{
   lock: IBitcoinLockRecord | IExternalBitcoinLock;

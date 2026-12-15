@@ -3,12 +3,7 @@
     <section class="mt-5 flex flex-row items-end gap-x-2 px-9 text-center">
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 inline-flex text-5xl font-bold">
-          <span>{{ currency.symbol }}</span>
-          <FormattedMoney
-            :isLoaded="isSummaryReady"
-            :value="bondsSummary?.currentValue ?? 0n"
-            :hideDecimalsAt="1_000"
-          />
+          <FormattedMoney dimDecimals :isLoaded="isSummaryReady" :microgons="bondsSummary?.currentValue ?? 0n" />
         </div>
         <div>Current Bond Value</div>
       </div>
@@ -16,11 +11,10 @@
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 inline-flex text-5xl font-bold">
           <FormattedMoney
+            dimDecimals
             v-if="!isSummaryReady || bondsSummary?.returnSummary.paidIncome !== undefined"
             :isLoaded="isSummaryReady"
-            :value="bondsSummary?.returnSummary.paidIncome ?? 0n"
-            :symbol="currency.symbol"
-            :hideDecimalsAt="1_000"
+            :microgons="bondsSummary?.returnSummary.paidIncome ?? 0n"
           />
           <span v-else>{{ currency.symbol }}&mdash;</span>
         </div>
@@ -29,12 +23,7 @@
       <div class="h-full w-px bg-slate-400/30" />
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 text-5xl font-bold">
-          <Returns
-            :returns="bondsSummary?.returnSummary"
-            :showLabel="false"
-            :hideDecimalsAt="1_000"
-            decimalFormat="0,0.00"
-          />
+          <Returns :returns="bondsSummary?.returnSummary" :showLabel="false" />
         </div>
         <div>
           {{ config.returnMetric }}
@@ -141,7 +130,6 @@
 import * as Vue from 'vue';
 import Returns from '../../components/Returns.vue';
 import { ChevronDownIcon } from '@heroicons/vue/24/outline';
-import { createNumeralHelpers } from '../../lib/numeral.ts';
 import { getCurrency } from '../../stores/currency.ts';
 import { getMyVault, getVaults } from '../../stores/vaults.ts';
 import { getWalletKeys, useWallets } from '../../stores/wallets.ts';
@@ -168,8 +156,6 @@ const walletKeys = getWalletKeys();
 const wallets = useWallets();
 const config = getConfig();
 const argonBonds = getArgonBonds();
-
-const { microgonToArgonNm } = createNumeralHelpers(currency);
 
 const isLoaded = Vue.computed(() => argonBonds.data.isLoaded);
 const showBondsOverlay = Vue.ref(false);

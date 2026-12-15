@@ -4,10 +4,12 @@ import {
   ethereumGatewayV0Abi,
   supportsVersionedEthereumCouncils,
   setFetchImplementation,
+  createDeferred,
   type FetchImplementation,
+  type ArgonClient,
 } from '@argonprotocol/apps-core';
 import { EvmContracts } from '@argonprotocol/mainchain';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   decodeFunctionData,
   ContractFunctionRevertedError,
@@ -15,6 +17,7 @@ import {
   custom,
   encodeAbiParameters,
   encodeEventTopics,
+  encodeFunctionResult,
   getAddress,
   keccak256,
   parseTransaction,
@@ -32,6 +35,12 @@ import {
 } from '../lib/EthereumClient.ts';
 import { createMockWalletKeys } from './helpers/wallet.ts';
 import { WalletForEthereum } from '../lib/WalletForEthereum.ts';
+import * as ethereumExports from '../lib/EthereumClient.ts';
+import * as mainchainStore from '../stores/mainchain.ts';
+import { TypeRegistry } from '@polkadot/types';
+import { createTestDb } from './helpers/db.ts';
+import { FinancialCacheTypes } from '../lib/db/FinancialCacheTable.ts';
+import { computed, reactive } from 'vue';
 
 const runtimeFetchMock = vi.fn();
 
@@ -223,6 +232,172 @@ describe('EthereumClient', () => {
       }),
     ).rejects.toThrow('Missing or invalid parameters. Double check you have provided the correct parameters.');
   });
+
+  it.each([
+    {
+      moveToken: MoveToken.ARGN,
+      remaining: 99_990_000n,
+      message: 'Your Ethereum wallet has 99.99 ARGN. Choose a smaller amount and retry.',
+    },
+    {
+      moveToken: MoveToken.ARGNOT,
+      remaining: 99_990_000n,
+      message: 'Your Ethereum wallet has 99.99 ARGNOT. Choose a smaller amount and retry.',
+    },
+    {
+      moveToken: MoveToken.ARGN,
+      remaining: 0n,
+      message: 'Your Ethereum wallet has 0 ARGN. Add ARGN to reach the 0.01 ARGN minimum transfer.',
+    },
+  ] as const)(
+    'refreshes a stale $moveToken balance with $remaining native units left before signing',
+    async ({ moveToken, remaining, message }) => {
+      const keys = createMockWalletKeys(undefined, { canSign: true });
+      const config = {
+        chainId: 1,
+        gatewayAddress: repeatHex('11', 20),
+        argonTokenAddress: repeatHex('22', 20),
+        argonotTokenAddress: repeatHex('33', 20),
+      };
+      const selectedToken = moveToken === MoveToken.ARGN ? config.argonTokenAddress : config.argonotTokenAddress;
+      const scale = EvmContracts.MINTING_GATEWAY_RUNTIME_TO_ERC20_SCALE;
+      let actualBalance = 100_000_000n * scale;
+      const staleBalance = createDeferred<Hex>(false);
+      let staleBalanceRequested = false;
+      const requests: string[] = [];
+      let submittedAmount: bigint | undefined;
+      const publicClient = createPublicClient({
+        transport: custom({
+          request: async ({ method, params }) => {
+            requests.push(method);
+            if (method === 'eth_getBlockByNumber')
+              return { number: '0x1', timestamp: '0x3e8', baseFeePerGas: '0x1', transactions: [] };
+            if (method === 'eth_getBalance') return toHex(10n ** 18n);
+            if (method === 'eth_getTransactionCount') return '0x0';
+            if (method === 'eth_maxPriorityFeePerGas') return '0x1';
+            if (method === 'eth_gasPrice') return '0x2';
+            if (method === 'eth_call') {
+              const [call] = params as [{ to: string; data: Hex }];
+              const decoded = decodeFunctionData({ abi: EvmContracts.argonTokenAbi, data: call.data });
+              if (decoded.functionName === 'name')
+                return encodeFunctionResult({ abi: EvmContracts.argonTokenAbi, functionName: 'name', result: 'Argon' });
+              if (decoded.functionName === 'nonces')
+                return encodeFunctionResult({ abi: EvmContracts.argonTokenAbi, functionName: 'nonces', result: 0n });
+              if (decoded.functionName === 'balanceOf') {
+                if (call.to.toLowerCase() === selectedToken.toLowerCase() && !staleBalanceRequested) {
+                  staleBalanceRequested = true;
+                  return staleBalance.promise;
+                }
+                return encodeFunctionResult({
+                  abi: EvmContracts.argonTokenAbi,
+                  functionName: 'balanceOf',
+                  result: call.to.toLowerCase() === selectedToken.toLowerCase() ? actualBalance : 0n,
+                });
+              }
+            }
+            if (method === 'eth_estimateGas') {
+              const [call] = params as [{ data: Hex }];
+              const decoded = decodeFunctionData({ abi: EvmContracts.mintingGatewayAbi, data: call.data });
+              if (decoded.functionName !== 'startTransferToArgon') throw new Error('Unexpected gateway call');
+              if (decoded.args[1] * scale > actualBalance)
+                throw Object.assign(new Error('Execution reverted for an unknown reason.'), { code: 3 });
+              return toHex(100_000n);
+            }
+            if (method === 'eth_sendRawTransaction') {
+              const [serialized] = params as [Hex];
+              const decoded = decodeFunctionData({
+                abi: EvmContracts.mintingGatewayAbi,
+                data: parseTransaction(serialized).data!,
+              });
+              if (decoded.functionName !== 'startTransferToArgon') throw new Error('Unexpected signed gateway call');
+              submittedAmount = decoded.args[1];
+              return keccak256(serialized);
+            }
+            throw new Error(`Unexpected Ethereum RPC ${method}`);
+          },
+        }),
+      });
+      const registry = new TypeRegistry();
+      vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({
+        createType: registry.createType.bind(registry),
+      } as ArgonClient);
+      vi.spyOn(ethereumExports, 'loadEthereumChainConfig').mockResolvedValue(config);
+      vi.spyOn(ethereumExports, 'createEthereumPublicClient').mockReturnValue(publicClient);
+      const signPermit = vi.spyOn(keys, 'signEthereumPermit');
+      const client = new EthereumClient(keys, 'https://ethereum.test');
+      Object.assign(client, {
+        loadChainConfig: async () => config,
+        createExecutionClient: async () => ({ chain: { id: config.chainId }, publicClient }),
+      });
+      const db = await createTestDb();
+      const wallet = new WalletForEthereum(
+        keys.coreEthereumAddress,
+        Promise.resolve(db.financialCacheTable),
+        undefined,
+        true,
+      );
+      wallet.data = reactive(wallet.data);
+      wallet.data.availableMicrogons = 100_000_000n;
+      wallet.data.availableMicronots = 100_000_000n;
+      const available = computed(() =>
+        moveToken === MoveToken.ARGN ? wallet.data.availableMicrogons : wallet.data.availableMicronots,
+      );
+      expect(available.value).toBe(100_000_000n);
+      onTestFinished(async () => {
+        staleBalance.resolve(
+          encodeFunctionResult({
+            abi: EvmContracts.argonTokenAbi,
+            functionName: 'balanceOf',
+            result: 100_000_000n * scale,
+          }),
+        );
+        await backgroundLoad;
+        wallet.dispose();
+        await db.close();
+        vi.restoreAllMocks();
+      });
+      const backgroundLoad = wallet.load({ force: false, startRefresh: false });
+      await vi.waitFor(() => expect(staleBalanceRequested).toBe(true));
+      actualBalance = remaining * scale;
+
+      await expect(
+        client.startTransferToArgon({
+          moveToken,
+          amountBaseUnits: 100_000_000n * scale,
+          destinationAddress: keys.defaultArgonAddress,
+          ethereumWallet: wallet,
+        }),
+      ).rejects.toThrow(message);
+      expect(available.value).toBe(remaining);
+      expect(signPermit).not.toHaveBeenCalled();
+      expect(requests).not.toContain('eth_sendRawTransaction');
+
+      staleBalance.resolve(
+        encodeFunctionResult({
+          abi: EvmContracts.argonTokenAbi,
+          functionName: 'balanceOf',
+          result: 100_000_000n * scale,
+        }),
+      );
+      await backgroundLoad;
+      expect(available.value).toBe(remaining);
+      const cached = await db.financialCacheTable.get(
+        FinancialCacheTypes.ExternalWalletBalance,
+        `ethereum:${wallet.address.toLowerCase()}`,
+      );
+      expect(moveToken === MoveToken.ARGN ? cached?.availableMicrogons : cached?.availableMicronots).toBe(remaining);
+
+      if (remaining === 0n) return;
+
+      await client.startTransferToArgon({
+        moveToken,
+        amountBaseUnits: available.value * scale,
+        destinationAddress: keys.defaultArgonAddress,
+        ethereumWallet: wallet,
+      });
+      expect(submittedAmount).toBe(remaining);
+    },
+  );
 
   it.each([MoveToken.ARGN, MoveToken.ARGNOT] as const)(
     'rejects an inbound %s transfer below 0.01 before signing',
