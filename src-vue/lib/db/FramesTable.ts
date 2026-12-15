@@ -189,15 +189,18 @@ export class FramesTable extends BaseTable {
     return convertFromSqliteFields(records, this.fieldTypes);
   }
 
-  public async fetchFinancialArgonotPrices(): Promise<Pick<IFrameRecord, 'id' | 'microgonToArgonot'>[]> {
+  public async fetchFinancialArgonotPrices(fromFrameId = 0): Promise<Pick<IFrameRecord, 'id' | 'microgonToArgonot'>[]> {
     const records = await this.db.select<Pick<IFrameRecord, 'id' | 'microgonToArgonot'>[]>(
-      'SELECT id, microgonToArgonot FROM Frames WHERE isProcessed = 1 ORDER BY id',
+      'SELECT id, microgonToArgonot FROM Frames WHERE isProcessed = 1 AND id >= ? ORDER BY id',
+      [fromFrameId],
     );
     return convertFromSqliteFields(records, this.fieldTypes);
   }
 
-  public async fetchHistory(): Promise<IFrameRecord[]> {
-    const records = await this.db.select<IFrameRecord[]>('SELECT * FROM Frames ORDER BY id ASC');
+  public async fetchHistory(fromFrameId = 0): Promise<IFrameRecord[]> {
+    const records = await this.db.select<IFrameRecord[]>('SELECT * FROM Frames WHERE id >= ? ORDER BY id ASC', [
+      fromFrameId,
+    ]);
     return convertFromSqliteFields(records, this.fieldTypes);
   }
 

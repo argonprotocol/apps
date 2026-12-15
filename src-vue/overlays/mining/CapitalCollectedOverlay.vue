@@ -75,32 +75,50 @@
             <template v-if="frame.isProcessed">
               <!-- prettier-ignore -->
               <td class="border-b border-slate-200 px-2 py-2 text-right font-mono">
-                {{ currency.recordsByKey.ARGN.symbol }}{{ microgonToArgonNm(frame.seatCostTotalFramed).format('0,0.00') }}
+                <FormattedMoney :microgons="frame.seatCostTotalFramed" :fixedCurrency="UnitOfMeasurement.ARGN" />
               </td>
               <Tooltip as-child>
                 <!-- prettier-ignore -->
                 <td tabindex="0" class="cursor-help border-b border-slate-200 px-2 py-2 text-right font-mono">
-                  {{ currency.recordsByKey.ARGN.symbol }}{{ microgonToArgonNm(frame.microgonValueOfRewards).format('0,0.00') }}
+                  <FormattedMoney :microgons="frame.microgonValueOfRewards" :fixedCurrency="UnitOfMeasurement.ARGN" />
                 </td>
                 <template #content>
                   <dl class="grid grid-cols-2 gap-x-6 gap-y-1 whitespace-nowrap">
                     <dt>ARGN</dt>
                     <dd class="text-right font-mono">
-                      {{
-                        microgonToArgonNm(frame.microgonsMinedTotal + frame.microgonsMintedTotal).format('0,0.[000000]')
-                      }}
+                      <FormattedMoney
+                        :microgons="frame.microgonsMinedTotal + frame.microgonsMintedTotal"
+                        :fixedCurrency="UnitOfMeasurement.ARGN"
+                        :decimals="6"
+                        :trimDecimals="true"
+                      />
                     </dd>
                     <dt>ARGN Mined</dt>
                     <dd class="text-right font-mono">
-                      {{ microgonToArgonNm(frame.microgonsMinedTotal).format('0,0.[000000]') }}
+                      <FormattedMoney
+                        :microgons="frame.microgonsMinedTotal"
+                        :fixedCurrency="UnitOfMeasurement.ARGN"
+                        :decimals="6"
+                        :trimDecimals="true"
+                      />
                     </dd>
                     <dt>ARGN Minted</dt>
                     <dd class="text-right font-mono">
-                      {{ microgonToArgonNm(frame.microgonsMintedTotal).format('0,0.[000000]') }}
+                      <FormattedMoney
+                        :microgons="frame.microgonsMintedTotal"
+                        :fixedCurrency="UnitOfMeasurement.ARGN"
+                        :decimals="6"
+                        :trimDecimals="true"
+                      />
                     </dd>
                     <dt>ARGNOT</dt>
                     <dd class="text-right font-mono">
-                      {{ micronotToArgonotNm(frame.micronotsMinedTotal).format('0,0.[000000]') }}
+                      <FormattedMoney
+                        :micronots="frame.micronotsMinedTotal"
+                        :fixedCurrency="UnitOfMeasurement.ARGNOT"
+                        :decimals="6"
+                        :trimDecimals="true"
+                      />
                     </dd>
                   </dl>
                 </template>
@@ -149,6 +167,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import OverlayBase from '../OverlayBase.vue';
@@ -159,7 +179,7 @@ import type { IDashboardFrameStats } from '../../interfaces/IMiningSeatStats.ts'
 import type { ICohortRecord } from '../../interfaces/db/ICohortRecord.ts';
 import { calculateMiningFrameReturns } from '../../lib/financials/MyMiningSeats.ts';
 import basicEmitter from '../../emitters/basicEmitter.ts';
-import numeral, { createNumeralHelpers } from '../../lib/numeral.ts';
+import numeral from '../../lib/numeral.ts';
 import { getCurrency } from '../../stores/currency.ts';
 import { TICK_MILLIS } from '../../lib/Env.ts';
 
@@ -175,7 +195,6 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>();
 
 const currency = getCurrency();
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 
 const completedFrames = Vue.computed(() =>
   props.frames

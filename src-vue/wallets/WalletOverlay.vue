@@ -78,6 +78,8 @@
                   :bitcoinExpiryNotices="bitcoinExpiryNotices"
                   :bitcoinRenewals="bitcoinRenewals"
                   :bitcoinRenewalLockUuid="openWallet.centerView.bitcoinRenewalLockUuid"
+                  :commitmentSnapshot="commitmentSnapshot"
+                  :withdrawalNotices="withdrawalNotices ?? undefined"
                   :isDragging="draggable.isDragging"
                   :showGuidance="openWallet.showGuidance"
                   :guidanceContext="openWallet.guidanceContext"
@@ -96,16 +98,37 @@
                   @close="closeOverlay"
                 />
                 <WalletViewSend
-                  v-else-if="openWallet.centerView.type === 'send'"
-                  :moveToken="openWallet.centerView.moveToken"
+                  v-else-if="
+                    openWallet.centerView.type === 'send' ||
+                    (openWallet.centerView.type === 'withdrawals' && openWallet.centerView.returnTo === 'send')
+                  "
+                  v-show="openWallet.centerView.type === 'send'"
+                  :commitmentSnapshot="commitmentSnapshot"
+                  :isCommitmentLoading="
+                    earnings.isCommitmentPending ||
+                    (!commitmentSnapshot && (earnings.isCommitmentLoading || isLoadingWithdrawalNotices))
+                  "
+                  :commitmentError="earnings.commitmentError || withdrawalNoticesError"
+                  :moveToken="openWallet.centerView.type === 'send' ? openWallet.centerView.moveToken : undefined"
                   :isDragging="draggable.isDragging"
                   :showBack="openWallet.showBack"
                   :activeConnector="openWallet.activeConnector"
-                  :showGuidance="openWallet.showGuidance"
-                  :guidanceContext="openWallet.guidanceContext"
                   @dragStart="draggable.onMouseDown($event)"
                   @goto="showView"
                   @close="closeOverlay"
+                  @refreshCommitment="refreshWalletCommitment"
+                />
+                <WalletViewWithdrawals
+                  v-if="openWallet.centerView.type === 'withdrawals'"
+                  :isDragging="draggable.isDragging"
+                  :initialAsset="openWallet.centerView.asset"
+                  :notices="withdrawalNotices"
+                  :noticesError="withdrawalNoticesError"
+                  :transactions="activeWithdrawalTransactions"
+                  @dragStart="draggable.onMouseDown($event)"
+                  @back="showView(openWallet.centerView.returnTo ?? 'main')"
+                  @close="closeOverlay"
+                  @refresh="refreshWalletCommitment"
                 />
                 <WalletViewReceive
                   v-else-if="openWallet.centerView.type === 'receive'"
@@ -149,7 +172,7 @@
                   />
                 </template>
                 <WalletViewAddConnector
-                  v-else
+                  v-else-if="openWallet.centerView.type === 'addEthereum'"
                   :initialStep="openWallet.centerView.initialStep"
                   :isDragging="draggable.isDragging"
                   @dragStart="draggable.onMouseDown($event)"
@@ -308,8 +331,9 @@
 
 <script setup lang="ts">
 import * as Vue from 'vue';
-import { MoveToken } from '@argonprotocol/apps-core';
+import { MoveToken, type AccountWithdrawalNotice } from '@argonprotocol/apps-core';
 import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui';
+import { twMerge } from 'tailwind-merge';
 import BgOverlay from '../components/BgOverlay.vue';
 import ArrowCalloutButton from '../components/ArrowCalloutButton.vue';
 import { useCertificationController } from '../stores/certificationController.ts';
@@ -327,7 +351,11 @@ import { useBasics } from '../stores/basics.ts';
 import { getBitcoinLocks } from '../stores/bitcoin.ts';
 import { getEthereumMoveTracker } from '../stores/moveFromEthereum.ts';
 import { getEthereumOutboundTransferTracker } from '../stores/moveToEthereum.ts';
-import { useWallets } from '../stores/wallets.ts';
+import { getWalletsForArgon, useWallets } from '../stores/wallets.ts';
+import { useEarnings } from '../stores/earnings.ts';
+import { getTransactionTracker } from '../stores/transactions.ts';
+import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
+import type { TransactionInfo } from '../lib/TransactionInfo.ts';
 import WalletBottomBar from './components/WalletBottomBar.vue';
 import Connector from './components/Connector.vue';
 import ConnectorTransferActivity from './components/ConnectorTransferActivity.vue';
@@ -338,6 +366,7 @@ import WalletViewBitcoinRenewal from './components/WalletViewBitcoinRenewal.vue'
 import WalletViewPrivateKey from './components/WalletViewPrivateKey.vue';
 import WalletViewReceive from './components/WalletViewReceive.vue';
 import WalletViewSend from './components/WalletViewSend.vue';
+import WalletViewWithdrawals from './components/WalletViewWithdrawals.vue';
 import WalletViewUnattachedBitcoin from './components/WalletViewUnattachedBitcoin.vue';
 import WalletViewUnattachedBitcoinList from './components/WalletViewUnattachedBitcoinList.vue';
 import {
@@ -350,7 +379,6 @@ import {
   type IWalletView,
   type IBitcoinRenewalProgress,
 } from './walletOverlayState.ts';
-import { twMerge } from 'tailwind-merge';
 import type { IBitcoinLockExpiryNotice } from '../lib/Alerts.ts';
 
 defineProps<{
@@ -370,7 +398,55 @@ const basics = useBasics();
 const controller = useCertificationController();
 const bitcoinLocks = getBitcoinLocks();
 const walletStore = useWallets();
+const walletsForArgon = getWalletsForArgon();
+const earnings = useEarnings();
+const transactionTracker = getTransactionTracker();
 const openWallet = Vue.ref<IOpenWallet>();
+const commitmentSnapshot = Vue.computed(() => {
+  if (earnings.commitmentSnapshot?.status === 'ready') return earnings.commitmentSnapshot;
+});
+const withdrawalNotices = Vue.shallowRef<AccountWithdrawalNotice[] | null>();
+const isLoadingWithdrawalNotices = Vue.ref(false);
+const withdrawalNoticesError = Vue.ref('');
+const observedWithdrawalTransactions = new WeakSet<Promise<void>>();
+const withdrawalTransactionRevision = Vue.ref(0);
+let withdrawalNoticesRead = 0;
+let withdrawalNoticesAccount = '';
+
+const activeWithdrawalTransactions = Vue.computed(() => {
+  void withdrawalTransactionRevision.value;
+  return transactionTracker.data.txInfos.filter(info => {
+    if (info.tx.accountAddress !== walletStore.defaultArgonWallet.address) return false;
+    if (
+      info.tx.extrinsicType !== ExtrinsicType.AccountCommitmentRequestWithdrawable &&
+      info.tx.extrinsicType !== ExtrinsicType.AccountCommitmentCommitWithdrawable
+    ) {
+      return false;
+    }
+    return !info.isPostProcessed;
+  });
+});
+
+Vue.watch(
+  activeWithdrawalTransactions,
+  transactions => {
+    for (const info of transactions) {
+      const postProcessing = info.waitForPostProcessing;
+      if (observedWithdrawalTransactions.has(postProcessing)) continue;
+      observedWithdrawalTransactions.add(postProcessing);
+      void postProcessing.then(
+        () => {
+          withdrawalTransactionRevision.value++;
+          return refreshWalletCommitment();
+        },
+        () => {
+          withdrawalTransactionRevision.value++;
+        },
+      );
+    }
+  },
+  { immediate: true },
+);
 const unattachedBitcoinView = Vue.computed(() => {
   const centerView = openWallet.value?.centerView;
   if (centerView?.type !== 'unattachedBitcoin') return;
@@ -462,6 +538,44 @@ function updateActiveConnector(wallet: IWalletConnector | undefined) {
   openWallet.value.activeConnector = wallet;
 }
 
+async function refreshWalletCommitment(): Promise<void> {
+  await earnings.refreshCommitment();
+  await refreshWithdrawalNotices();
+}
+
+async function refreshWithdrawalNotices(): Promise<void> {
+  const read = ++withdrawalNoticesRead;
+  const account = walletStore.defaultArgonWallet.address;
+  if (account !== withdrawalNoticesAccount) {
+    withdrawalNotices.value = undefined;
+    withdrawalNoticesAccount = account;
+  }
+  isLoadingWithdrawalNotices.value = false;
+  withdrawalNoticesError.value = '';
+
+  if (read !== withdrawalNoticesRead || account !== walletStore.defaultArgonWallet.address) return;
+  if (earnings.commitmentSnapshot?.status === 'ready') {
+    withdrawalNotices.value = undefined;
+    return;
+  }
+
+  isLoadingWithdrawalNotices.value = true;
+  try {
+    const notices = await walletsForArgon.readAccountWithdrawalNotices();
+    if (read === withdrawalNoticesRead && account === walletStore.defaultArgonWallet.address) {
+      withdrawalNotices.value = notices;
+    }
+  } catch (error) {
+    if (read === withdrawalNoticesRead && account === walletStore.defaultArgonWallet.address) {
+      withdrawalNoticesError.value = error instanceof Error ? error.message : String(error);
+    }
+  } finally {
+    if (read === withdrawalNoticesRead && account === walletStore.defaultArgonWallet.address) {
+      isLoadingWithdrawalNotices.value = false;
+    }
+  }
+}
+
 const openWalletOverlay = async (options: IWalletOverlayOptions) => {
   if (!walletStore.isLoaded) {
     try {
@@ -478,6 +592,7 @@ const openWalletOverlay = async (options: IWalletOverlayOptions) => {
   const activeConnector = options.wallet.type === WalletType.argon ? undefined : options.wallet;
 
   if (activeConnector?.type === WalletType.ethereum) await refreshEthereumWalletIfNeeded(activeConnector);
+  void refreshWalletCommitment();
 
   if (openWallet.value) {
     Object.assign(openWallet.value, getInitialWalletOverlayState(activeConnector, options.view));
@@ -637,6 +752,14 @@ function resetOverlayPresentation() {
   dialogDismissRequested = false;
 }
 
+let lastFinalizedFrameId: number | undefined;
+const unsubscribeFinalized = walletsForArgon.events.on('sync:finalized', header => {
+  if (header.frameId === undefined || header.frameId === lastFinalizedFrameId) return;
+  lastFinalizedFrameId = header.frameId;
+  const view = openWallet.value?.centerView.type;
+  if (view === 'main' || view === 'send' || view === 'withdrawals') void refreshWithdrawalNotices();
+});
+
 basicEmitter.on('openWalletOverlay', openWalletOverlay);
 basicEmitter.on('openBitcoinLockRenewalNotice', openBitcoinLockRenewalNotice);
 basicEmitter.on('openBitcoinLockRenewal', openBitcoinLockRenewal);
@@ -650,6 +773,7 @@ Vue.onUnmounted(() => {
   basicEmitter.off('openWalletOverlayAddConnector', openAddWalletPanel);
   basicEmitter.off('ethereumWalletDisconnected', ethereumWalletDisconnected);
   window.removeEventListener('focus', refreshEthereumBalancesOnFocus);
+  unsubscribeFinalized();
   closeOverlay();
 });
 </script>

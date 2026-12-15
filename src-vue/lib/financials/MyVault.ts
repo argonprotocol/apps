@@ -25,7 +25,13 @@ import type { MyVault } from '../MyVault.ts';
 import type { ArgonBonds } from '../ArgonBonds.ts';
 import { getVaultBondEarnings } from '../BondEarnings.ts';
 import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
-import { collectionCutoffs, collectionFrame, isBeforeCollection, recentReturnCheckpoints } from './collections.ts';
+import {
+  allocateCollectedFrameIncome,
+  collectionCutoffs,
+  collectionFrame,
+  isBeforeCollection,
+  recentReturnCheckpoints,
+} from './collections.ts';
 
 type VaultFinancialPositionArgs = {
   account: IArgonAccountBalance;
@@ -448,14 +454,30 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
         throughFrame = Math.min(throughFrame, closingFrame);
       }
 
+      const vaultStats = this.vault.vaults.stats?.vaultsById[created.vaultId] ?? this.vault.data.stats;
+      if (!vaultStats) return snapshot;
+
+      const earned = VaultFinancials.getFrameEarnings(created.vaultId, vaultStats.changesByFrame, this.bonds.data);
+      const incomeByFrame = new Map<number, bigint>();
+      for (const [earnedFrame, earnings] of earned) {
+        if (earnedFrame > throughFrame) continue;
+        if (earnings.income === undefined) return snapshot;
+        incomeByFrame.set(earnedFrame, earnings.income - (expiredIncome.get(earnedFrame) ?? 0n));
+      }
+      const collectedIncome = allocateCollectedFrameIncome({
+        incomeByFrame,
+        settlements: cutoffs.slice(0, cutoffs.indexOf(collection) + 1),
+        category: 'vaultEarnings',
+        frames: this.vault.vaults.miningFrames.frames,
+      });
+      if (!collectedIncome) return snapshot;
+
       const daily = this.getVaultDailyReturns(created.vaultId, this.vault.createdVault ?? undefined, capital, {
         throughFrame,
         expiredIncome,
+        collectedIncome,
       });
       if (!daily) return snapshot;
-
-      const vaultStats = this.vault.vaults.stats?.vaultsById[created.vaultId] ?? this.vault.data.stats;
-      if (!vaultStats) return snapshot;
 
       const openingFrame = this.vault.vaults.miningFrames.getForTick(vaultStats.openedTick);
       if (openingFrame === undefined) return snapshot;
@@ -489,7 +511,11 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
     vaultId: number,
     liveVault: Vault | undefined,
     capitalHistory: readonly IVaultCapitalHistoryRecord[],
-    cutoff?: { throughFrame: number; expiredIncome: ReadonlyMap<number, bigint> },
+    cutoff?: {
+      throughFrame: number;
+      expiredIncome: ReadonlyMap<number, bigint>;
+      collectedIncome: ReadonlyMap<number, bigint>;
+    },
   ): { returns: IAggregateReturnInput[]; periodDays?: number } | null {
     if (capitalHistory.some(record => record.eventType === 'capitalLost')) return null;
 
@@ -530,7 +556,7 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
         verifiedThroughFrame = frame.frameId - 1;
         break;
       }
-      const paidIncome = income - (cutoff?.expiredIncome.get(frame.frameId) ?? 0n);
+      const paidIncome = cutoff?.collectedIncome.get(frame.frameId) ?? income;
       returns.push({ startingCapital: frame.securitization, endingCapital: frame.securitization + paidIncome });
     }
     if (verifiedThroughFrame <= openedFrame) return null;

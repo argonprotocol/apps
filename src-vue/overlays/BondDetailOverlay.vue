@@ -44,7 +44,10 @@
             <span>&middot;</span>
             <span data-testid="Bond.details.flexibleDisplacement">
               <template v-if="flexibleBondDisplacementPercent === undefined">Displacement unavailable</template>
-              <template v-else>{{ numeral(flexibleBondDisplacementPercent).format('0,0.[0]') }}% displaced</template>
+              <template v-else>
+                <FormattedPercent :value="flexibleBondDisplacementPercent" />
+                displaced
+              </template>
             </span>
             <Tooltip
               :asChild="true"
@@ -67,7 +70,7 @@
             <header class="text-sm font-bold opacity-40">COST BASIS</header>
             <div data-testid="Bond.details.costBasis" class="py-1 text-2xl font-bold text-slate-600">
               <template v-if="costBasis !== undefined">
-                {{ currency.symbol }}{{ microgonToMoneyNm(costBasis).format('0,0.00') }}
+                <FormattedMoney :microgons="costBasis" />
               </template>
               <template v-else>&mdash;</template>
             </div>
@@ -78,7 +81,7 @@
             <header class="text-sm font-bold opacity-40">LIFETIME DISTRIBUTIONS</header>
             <div data-testid="Bond.details.distributions" class="py-1 text-2xl font-bold text-slate-600">
               <template v-if="lifetimeEarnings !== undefined">
-                {{ microgonToMoneyNm(lifetimeEarnings).formatCurrency(currency.symbol) }}
+                <FormattedMoney :microgons="lifetimeEarnings" />
               </template>
               <template v-else>&mdash;</template>
             </div>
@@ -112,10 +115,14 @@
           Returning
           <span class="font-semibold">
             <template v-if="programType === 'Argonot'">
-              {{ micronotToArgonotNm(displayedLot.returningBondMicrogons).format('0,0.00') }} ARGNOT
+              <FormattedMoney
+                :micronots="displayedLot.returningBondMicrogons"
+                :fixedCurrency="UnitOfMeasurement.ARGNOT"
+              />
+              ARGNOT
             </template>
             <template v-else>
-              {{ currency.symbol }}{{ microgonToMoneyNm(displayedLot.returningBondMicrogons).format('0,0.00') }}
+              <FormattedMoney :microgons="displayedLot.returningBondMicrogons" />
             </template>
           </span>
           on {{ releaseAtLabel }}
@@ -171,14 +178,13 @@
               <td class="py-2">{{ dayjs(miningFrames.getFrameDate(record.frameId + 1)).format('M/D/YYYY') }}</td>
               <td v-if="showDisplacedBonds" class="py-2 text-right">
                 <template v-if="record.displacedMicrogons != null">
-                  {{ microgonToArgonNm(record.displacedMicrogons).format('0,0.[0]') }}
+                  <FormattedMoney :microgons="record.displacedMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
                 </template>
                 <template v-else>&mdash;</template>
               </td>
               <td class="py-2 text-right">
                 <template v-if="record.earningsMicrogons != null">
-                  {{ currency.symbol
-                  }}{{ microgonToMoneyNm(record.earningsMicrogons).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00') }}
+                  <FormattedMoney :microgons="record.earningsMicrogons" />
                 </template>
                 <template v-else>Unavailable</template>
               </td>
@@ -187,14 +193,7 @@
               </td>
               <td class="py-2 text-right">
                 <template v-if="record.cumulativeEarningsMicrogons !== undefined">
-                  {{ currency.symbol
-                  }}{{
-                    microgonToMoneyNm(record.cumulativeEarningsMicrogons).formatIfElse(
-                      '< 0.01',
-                      '0,0.00[0000]',
-                      '0,0.00',
-                    )
-                  }}
+                  <FormattedMoney :microgons="record.cumulativeEarningsMicrogons" />
                 </template>
                 <template v-else>&mdash;</template>
               </td>
@@ -247,15 +246,18 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import FormattedPercent from '../components/FormattedPercent.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc.js';
 import { InformationCircleIcon } from '@heroicons/vue/24/outline';
-import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
+import numeral from '../lib/numeral.ts';
 import OverlayBase from './OverlayBase.vue';
 import Tooltip from '../components/Tooltip.vue';
 import ProgressBar from '../components/ProgressBar.vue';
-import { getCurrency } from '../stores/currency.ts';
+
 import { getMiningFrames } from '../stores/mainchain.ts';
 import { getMyVault, getVaults } from '../stores/vaults.ts';
 import { BondLot, calculateAnnualPercentageYield, getPercent, MICRONOTS_PER_ARGONOT } from '@argonprotocol/apps-core';
@@ -273,7 +275,6 @@ import { useFinancialHistory } from '../stores/financialHistory.ts';
 
 dayjs.extend(utc);
 
-const currency = getCurrency();
 const config = getConfig();
 const miningFrames = getMiningFrames();
 const myVault = getMyVault();
@@ -284,8 +285,6 @@ const argonBonds = getArgonBonds();
 const controller = useCertificationController();
 const financialHistory = useFinancialHistory();
 const financials = useFinancials();
-
-const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 
 const props = withDefaults(
   defineProps<{

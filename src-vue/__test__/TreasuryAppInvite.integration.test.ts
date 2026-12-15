@@ -108,7 +108,7 @@ describe.skipIf(skipE2E).sequential('Treasury app invite flow integration', { ti
       const delegateKeypair = await operatorHarness.walletKeys.getVaultDelegateSigner();
 
       const delegateSetupTx = await operatorHarness.myVault.ensureVaultDelegateReady();
-      await delegateSetupTx?.txResult.waitForFinalizedBlock;
+      await delegateSetupTx?.waitForCompletion;
 
       await waitFor(45e3, 'bitcoin lock delegate ready', async () => {
         const client = await operatorHarness.clients.get(false);

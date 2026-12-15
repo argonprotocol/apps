@@ -30,6 +30,7 @@ import type { MoveCapital } from './MoveCapital.ts';
 export type IBotEmitter = {
   'updated-mining-state': number;
   'updated-current-bids': number;
+  /** Earliest earnings frame changed by a committed import. */
   'updated-cohort-history': number;
   'updated-server-state': void;
   'status-changed': BotStatus;
@@ -116,6 +117,7 @@ export class Bot {
           botEmitter.emit('status-changed', x);
         },
         setBotState: x => this.updateState(x),
+        setMiningActivities: activities => this.applyMiningActivities(activities),
         setServerSyncProgress: x => (this.syncProgress = x * 0.9),
         setDbSyncProgress: x => {
           this.historicalDbProgress = x;

@@ -30,28 +30,25 @@
         @click.stop="emit('overflowClick')"
       >
         <ChevronDoubleUpIcon class="size-3" aria-hidden="true" />
-        {{ microgonToMoneyNm(overflow).formatCurrency(currency.symbol, 1_000) }}
+        <FormattedMoney :microgons="overflow" />
         <span class="sr-only">over capacity</span>
       </div>
       <template #content>
-        This asset is {{ microgonToMoneyNm(overflow).formatCurrency(currency.symbol, 1_000) }} above your vault's
-        current target. The bar is capped at 100%, so the label shows the amount above that target.
+        This asset is
+        <FormattedMoney :microgons="overflow" />
+        above your vault's current target. The bar is capped at 100%, so the label shows the amount above that target.
       </template>
     </Tooltip>
   </div>
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
 import { computed } from 'vue';
 import BigNumber from 'bignumber.js';
 import { ChevronDoubleUpIcon } from '@heroicons/vue/24/outline';
 import { injectTooltipRootContext } from 'reka-ui';
 import Tooltip from '../../components/Tooltip.vue';
-import { createNumeralHelpers } from '../../lib/numeral.ts';
-import { getCurrency } from '../../stores/currency.ts';
-
-const currency = getCurrency();
-const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const parentTooltip = injectTooltipRootContext(null);
 

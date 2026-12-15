@@ -52,8 +52,10 @@ export class MiningFrames {
   private readonly ownsBlockWatch: boolean;
   private readonly unsubscribes: (() => void)[] = [];
   private readonly updateQueue = new SingleFileQueue();
-  private pendingFrameRefresh?: { throughFrameId: number };
+  private pendingFrameRefresh?: { throughFrameId: number; attemptedAtBlockHash?: string };
   private lastBestBlock?: IBlockHeaderInfo;
+  private pendingBestBlocks?: { headers: IBlockHeaderInfo[]; throughFrameId?: number };
+  private bestBlocksRefresh?: Promise<void>;
 
   constructor(
     private readonly clients: MainchainClients,
@@ -191,8 +193,8 @@ export class MiningFrames {
         throw error;
       }
 
-      const refresh = this.updateQueue.add(() => this.checkForFrameChange([...this.blockWatch.latestHeaders], frameId));
-      await raceWithTimeout(refresh.promise, 120e3, () => {
+      const refresh = this.onBestBlocks([...this.blockWatch.latestHeaders], frameId);
+      await raceWithTimeout(refresh, 120e3, () => {
         throw error;
       });
 
@@ -216,35 +218,56 @@ export class MiningFrames {
   }
 
   private async onBestBlocks(headers: IBlockHeaderInfo[], throughFrameId?: number): Promise<void> {
-    const result = this.updateQueue.add(async () => {
-      const first = headers[0];
-      const latest = headers.at(-1);
-      const previous = this.lastBestBlock;
-      if (previous && first && !headers.some(header => header.blockHash === previous.blockHash)) {
-        const extendsPrevious =
-          first.blockNumber === previous.blockNumber + 1 && first.parentHash === previous.blockHash;
-        if (!extendsPrevious) throughFrameId ??= this.blockWatch.finalizedBlockHeader?.frameId ?? 0;
-      }
-      this.lastBestBlock = latest;
-      await this.checkForFrameChange(headers, throughFrameId);
+    const first = headers[0];
+    const latest = headers.at(-1);
+    if (!latest) return;
 
-      if (latest) {
-        if (this.currentTick < latest.tick) {
-          this.currentTick = latest.tick;
-          this.events.emit('on-tick', this.currentTick);
-        }
-        if (latest.frameRewardTicksRemaining !== undefined) {
-          this.currentFrameRewardTicksRemaining = latest.frameRewardTicksRemaining;
-        } else {
-          const client = await this.clientAt(latest);
-          this.currentFrameRewardTicksRemaining =
-            (await client.query.miningSlot.frameRewardTicksRemaining()) ?? this.currentFrameRewardTicksRemaining;
+    const previous = this.lastBestBlock;
+    if (previous && first && !headers.some(header => header.blockHash === previous.blockHash)) {
+      const extendsPrevious = first.blockNumber === previous.blockNumber + 1 && first.parentHash === previous.blockHash;
+      if (!extendsPrevious) throughFrameId ??= this.blockWatch.finalizedBlockHeader?.frameId ?? 0;
+    }
+    this.lastBestBlock = latest;
+
+    if (latest.frameRewardTicksRemaining !== undefined) {
+      this.currentFrameRewardTicksRemaining = latest.frameRewardTicksRemaining;
+    }
+    if (this.currentTick < latest.tick) {
+      this.currentTick = latest.tick;
+      this.events.emit('on-tick', this.currentTick);
+    }
+
+    const pendingThroughFrame = this.pendingBestBlocks?.throughFrameId;
+    if (pendingThroughFrame !== undefined) {
+      throughFrameId = Math.min(throughFrameId ?? pendingThroughFrame, pendingThroughFrame);
+    }
+    this.pendingBestBlocks = { headers, throughFrameId };
+    if (this.bestBlocksRefresh) return this.bestBlocksRefresh;
+
+    const result = this.updateQueue.add(async () => {
+      while (this.pendingBestBlocks) {
+        const pending = this.pendingBestBlocks;
+        this.pendingBestBlocks = undefined;
+        await this.checkForFrameChange(pending.headers, pending.throughFrameId);
+
+        const header = pending.headers.at(-1)!;
+        if (header.frameRewardTicksRemaining === undefined && this.lastBestBlock?.blockHash === header.blockHash) {
+          const client = await this.clientAt(header);
+          const remaining = await client.query.miningSlot.frameRewardTicksRemaining();
+          if (this.lastBestBlock?.blockHash === header.blockHash && remaining !== null) {
+            this.currentFrameRewardTicksRemaining = remaining;
+          }
         }
       }
     });
-    await result.promise.catch(err => {
-      console.error('Error processing mining frames update queue', err);
-    });
+    this.bestBlocksRefresh = result.promise
+      .catch(err => console.error('Error processing mining frames update queue', err))
+      .finally(() => {
+        this.bestBlocksRefresh = undefined;
+        const pending = this.pendingBestBlocks;
+        if (pending) void this.onBestBlocks(pending.headers, pending.throughFrameId);
+      });
+    return this.bestBlocksRefresh;
   }
 
   public async stop(): Promise<void> {
@@ -252,6 +275,7 @@ export class MiningFrames {
       unsubscribe();
     }
     this.unsubscribes.length = 0;
+    this.pendingBestBlocks = undefined;
     await this.updateQueue.stop();
     if (this.ownsBlockWatch) {
       this.blockWatch.destroy();
@@ -273,10 +297,25 @@ export class MiningFrames {
     if (this.framesById[frameId]) return;
 
     if (frameId <= this.currentFrameId) {
-      if (!this.pendingFrameRefresh || frameId < this.pendingFrameRefresh.throughFrameId) {
+      const missingMessage = `Frame ID ${frameId} is not present in frame history; retry when frame history is available.`;
+      const pending = this.pendingFrameRefresh;
+      const refreshCoversFrame = pending !== undefined && pending.throughFrameId <= frameId;
+      let refresh: Promise<void> | undefined;
+      if (refreshCoversFrame && this.bestBlocksRefresh) {
+        refresh = this.bestBlocksRefresh;
+      } else if (
+        !refreshCoversFrame ||
+        pending.attemptedAtBlockHash !== this.blockWatch.latestHeaders.at(-1)?.blockHash
+      ) {
         this.pendingFrameRefresh = { throughFrameId: frameId };
+        refresh = this.onBestBlocks([...this.blockWatch.latestHeaders], frameId);
       }
-      throw new Error(`Frame ID ${frameId} is not present in frame history; retry when frame history is available.`);
+      if (refresh) {
+        await raceWithTimeout(refresh, 120e3, () => undefined);
+      }
+      if (this.framesById[frameId]) return;
+
+      throw new Error(missingMessage);
     }
 
     return new Promise(resolve => {
@@ -339,17 +378,22 @@ export class MiningFrames {
   }
 
   public async getForBlock(oldestMiningBlock: number): Promise<number> {
-    let frameId = 0;
-    for (let i = 0; i <= this.currentFrameId; i++) {
-      const frame = this.framesById[i];
-      if (!frame.firstBlockNumber) continue;
-      if (frame.firstBlockNumber <= oldestMiningBlock) {
-        frameId = i;
-      } else {
-        break;
-      }
+    const frames = this.frames.filter(frame => frame.firstBlockNumber !== null);
+    const frame = frames.findLast(frame => frame.firstBlockNumber! <= oldestMiningBlock);
+    if (!frame) return 0;
+
+    const next = frames.find(next => next.frameId > frame.frameId);
+    if (next && next.frameId > frame.frameId + 1 && oldestMiningBlock < next.firstBlockNumber!) {
+      const header = await this.blockWatch.getHeader(oldestMiningBlock);
+      if (header.frameId !== undefined) return header.frameId;
+
+      const timedFrame = this.frames.findLast(frame => frame.frameStartTick <= header.tick);
+      const nextTimedFrame = timedFrame && this.framesById[timedFrame.frameId + 1];
+      if (timedFrame && nextTimedFrame && header.tick < nextTimedFrame.frameStartTick) return timedFrame.frameId;
+
+      throw new Error(`Frame timing is unavailable for block ${oldestMiningBlock}`);
     }
-    return frameId;
+    return frame.frameId;
   }
 
   public static getTickDate(tick: number): Date {
@@ -504,7 +548,7 @@ export class MiningFrames {
     let refreshThroughFrameId = throughFrameId ?? this.currentFrameId;
     if (this.pendingFrameRefresh)
       refreshThroughFrameId = Math.min(refreshThroughFrameId, this.pendingFrameRefresh.throughFrameId);
-    const refresh = { throughFrameId: refreshThroughFrameId };
+    const refresh = { throughFrameId: refreshThroughFrameId, attemptedAtBlockHash: latestHeader.blockHash };
     this.pendingFrameRefresh = refresh;
 
     try {
@@ -563,6 +607,12 @@ export class MiningFrames {
           }
         }
       } while (queue.length > 0);
+
+      const genesisFrame = this.framesById[0];
+      if (refresh.throughFrameId === 0 && genesisFrame?.firstBlockNumber === 0) {
+        const client = await this.clients.prunedClientOrArchivePromise;
+        reachedRequiredFrame = genesisFrame.firstBlockHash === client.genesisHash.toHex();
+      }
 
       if (hasChanges) {
         await this.safeSaveUpdates();

@@ -14,9 +14,11 @@
       </p>
       <template v-if="transaction">
         <p class="mb-3 text-center font-mono">
-          {{
-            microgonToArgonNm(transaction.tx.metadataJson.securitizationMicrogons ?? currentTarget).format('0,0.[0]')
-          }}
+          <FormattedMoney
+            symbol=""
+            :microgons="transaction.tx.metadataJson.securitizationMicrogons ?? currentTarget"
+            :fixedCurrency="UnitOfMeasurement.ARGN"
+          />
           ARGN target
         </p>
         <VaultCapitalProgress
@@ -88,8 +90,14 @@
             />
           </SliderRoot>
           <div class="mt-1 flex justify-between text-sm text-slate-500">
-            <span>{{ microgonToArgonNm(minimumTarget).format('0,0.[0]') }} ARGN</span>
-            <span>{{ microgonToArgonNm(maximumTarget).format('0,0.[0]') }} max</span>
+            <span>
+              <FormattedMoney symbol="" :microgons="minimumTarget" :fixedCurrency="UnitOfMeasurement.ARGN" />
+              ARGN
+            </span>
+            <span>
+              <FormattedMoney :microgons="maximumTarget" :fixedCurrency="UnitOfMeasurement.ARGN" />
+              max
+            </span>
           </div>
           <div
             v-if="vaultingBreakdown.bitcoinFundingShortfallMicrogons > 0n"
@@ -97,9 +105,7 @@
           >
             <p>
               Add
-              {{
-                microgonToMoneyNm(vaultingBreakdown.bitcoinFundingShortfallMicrogons).formatCurrency(currency.symbol)
-              }}
+              <FormattedMoney :microgons="vaultingBreakdown.bitcoinFundingShortfallMicrogons" />
               to fully back your Bitcoin for rewards.
             </p>
             <button
@@ -125,7 +131,15 @@
             data-testid="VaultingArgonCapitalOverlay.setupArgonots"
           />
           <p class="mt-3 text-sm text-slate-500">
-            Setup fee reserve: {{ microgonToArgonNm(setupFunding.feeBudgetMicrogons).format('0,0.[00]') }} ARGN
+            Setup fee reserve:
+            <FormattedMoney
+              :decimals="6"
+              trimDecimals
+              symbol=""
+              :microgons="setupFunding.feeBudgetMicrogons"
+              :fixedCurrency="UnitOfMeasurement.ARGN"
+            />
+            ARGN
           </p>
         </fieldset>
         <WalletFundingCallout
@@ -138,11 +152,24 @@
           <span>
             Add
             <template v-if="walletShortfall > 0n">
-              {{ microgonToArgonNm(walletShortfall).format('0,0.[00]') }} ARGN
+              <FormattedMoney
+                :decimals="6"
+                trimDecimals
+                symbol=""
+                :microgons="walletShortfall"
+                :fixedCurrency="UnitOfMeasurement.ARGN"
+              />
+              ARGN
             </template>
             <template v-if="isSetup && argonotShortfall > 0n">
               <span v-if="walletShortfall > 0n">and</span>
-              {{ micronotToArgonotNm(argonotShortfall).format('0,0.[00]') }} ARGNOT
+              <FormattedMoney
+                :decimals="6"
+                trimDecimals
+                :micronots="argonotShortfall"
+                :fixedCurrency="UnitOfMeasurement.ARGNOT"
+              />
+              ARGNOT
             </template>
             <template v-if="isSetup">to your wallet to fund your vault setup.</template>
             <template v-else>to your wallet for this change and its transaction fees.</template>
@@ -160,9 +187,15 @@
           </button>
         </p>
         <div v-if="vault" class="mt-4 border-t border-slate-200 pt-3 text-sm">
-          <p v-if="added > 0n">Adding {{ microgonToArgonNm(added).format('0,0.[0]') }} ARGN</p>
+          <p v-if="added > 0n">
+            Adding
+            <FormattedMoney symbol="" :microgons="added" :fixedCurrency="UnitOfMeasurement.ARGN" />
+            ARGN
+          </p>
           <p v-else-if="withdrawn > 0n">
-            Requesting withdrawal of {{ microgonToArgonNm(withdrawn).format('0,0.[0]') }} ARGN
+            Requesting withdrawal of
+            <FormattedMoney symbol="" :microgons="withdrawn" :fixedCurrency="UnitOfMeasurement.ARGN" />
+            ARGN
           </p>
           <div class="mt-2 flex justify-between text-slate-500">
             <span>Bitcoin capacity after change</span>
@@ -178,10 +211,23 @@
           <div class="mt-2 flex justify-between text-slate-500">
             <span>Transaction fee</span>
             <span v-if="isCheckingFee">Estimating…</span>
-            <span v-else>{{ microgonToArgonNm(txFee).format('0,0.[000000]') }} ARGN</span>
+            <span v-else>
+              <FormattedMoney
+                symbol=""
+                :microgons="txFee"
+                :fixedCurrency="UnitOfMeasurement.ARGN"
+                :decimals="6"
+                :trimDecimals="true"
+              />
+              ARGN
+            </span>
           </div>
           <template v-if="withdrawn > 0n">
-            <p class="mt-3">Returned immediately: {{ microgonToArgonNm(immediateReturn).format('0,0.[0]') }} ARGN</p>
+            <p class="mt-3">
+              Returned immediately:
+              <FormattedMoney symbol="" :microgons="immediateReturn" :fixedCurrency="UnitOfMeasurement.ARGN" />
+              ARGN
+            </p>
             <p
               v-if="
                 vault.operationalMinimumReleaseTick != null &&
@@ -208,7 +254,9 @@
             aria-label="Argon exit schedule after change"
           />
           <p v-if="withdrawalCancellation > 0n" class="mt-3 text-slate-500">
-            Cancels {{ microgonToArgonNm(withdrawalCancellation).format('0,0.[0]') }} ARGN of pending withdrawals.
+            Cancels
+            <FormattedMoney symbol="" :microgons="withdrawalCancellation" :fixedCurrency="UnitOfMeasurement.ARGN" />
+            ARGN of pending withdrawals.
           </p>
         </div>
       </template>
@@ -239,6 +287,7 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import { bigIntMax, bigIntMin, UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui';
@@ -247,7 +296,7 @@ import VaultCapitalProgress from './VaultCapitalProgress.vue';
 import VaultExitSchedule from './VaultExitSchedule.vue';
 import InputToken from '../components/InputToken.vue';
 import WalletFundingCallout from '../components/WalletFundingCallout.vue';
-import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
+import numeral from '../lib/numeral.ts';
 import { getBitcoinLocks } from '../stores/bitcoin.ts';
 import { getCurrency } from '../stores/currency.ts';
 import { getMiningFrames } from '../stores/mainchain.ts';
@@ -290,7 +339,7 @@ const {
 } = useVaultCapitalChange('ARGN');
 
 const currency = getCurrency();
-const { microgonToArgonNm, micronotToArgonotNm, microgonToMoneyNm } = createNumeralHelpers(currency);
+
 const bitcoinLocks = getBitcoinLocks();
 const vaultingBreakdown = useVaultingAssetBreakdown();
 

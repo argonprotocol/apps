@@ -3,12 +3,12 @@
     <div v-if="!isProcessing" class="space-y-4">
       <div class="px-5 pt-2 pb-1">
         <div class="text-base leading-6 text-slate-700">
-          Your completed Argon Operational Certification has earned you {{ currency.symbol
-          }}{{ microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).format('0,0.[00]') }}
+          Your completed Argon Operational Certification has earned you
+          <FormattedMoney :microgons="controller.rewardConfig.operationalActivationReward" />
           ready to claim.
           <template v-if="hasTreasuryReserveShortfall && claimableNow !== undefined">
-            The Argon Treasury currently has {{ currency.symbol
-            }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }}
+            The Argon Treasury currently has
+            <FormattedMoney :microgons="claimableNow" />
             available. More funds will be available after the next Mining Auction completes
             <template v-if="nextReserveRefreshAt">
               <CountdownClock :time="nextReserveRefreshAt" v-slot="{ days, hours, minutes, seconds, isFinished }">
@@ -32,8 +32,9 @@
           v-if="hasRewardAccountFeeShortfall"
           class="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs leading-5 text-amber-800"
         >
-          Your Internal App Wallet needs ~₳{{ microgonToArgonNm(rewardFeeEstimate ?? 0n).format('0,0.[00]') }} available
-          to submit the activation. Add funds before activating.
+          Your Internal App Wallet needs ~
+          <FormattedMoney :microgons="rewardFeeEstimate ?? 0n" :fixedCurrency="UnitOfMeasurement.ARGN" />
+          available to submit the activation. Add funds before activating.
         </div>
       </div>
 
@@ -64,7 +65,8 @@
         >
           <template v-if="claimableNow === undefined">Activate and Claim Reward</template>
           <template v-else>
-            Activate and Claim {{ currency.symbol }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }}
+            Activate and Claim
+            <FormattedMoney :microgons="claimableNow" />
           </template>
         </button>
       </div>
@@ -83,7 +85,7 @@
         Wallet.
       </p>
 
-      <div class="text-argon-700 mt-8 text-center text-4xl font-bold">{{ numeral(progressPct).format('0.00') }}%</div>
+      <div class="text-argon-700 mt-8 text-center text-4xl font-bold"><FormattedPercent :value="progressPct" /></div>
 
       <ProgressBar :progress="progressPct" :showLabel="false" class="mt-4 h-4" />
 
@@ -112,20 +114,22 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import FormattedPercent from '../../components/FormattedPercent.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import dayjs, { type Dayjs } from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { MICROGONS_PER_ARGON } from '@argonprotocol/apps-core';
 import CountdownClock from '../../components/CountdownClock.vue';
 import ProgressBar from '../../components/ProgressBar.vue';
-import numeral, { createNumeralHelpers } from '../../lib/numeral.ts';
 import {
   buildOperationalActivationRewardClaimTx,
   getOperationalRewardsClaimAvailability,
 } from '../../lib/OperationalAccount.ts';
 import { ExtrinsicType } from '../../lib/db/TransactionsTable.ts';
 import { getSpendableDefaultArgonMicrogons } from '../../lib/WalletForArgon.ts';
-import { getCurrency } from '../../stores/currency.ts';
+
 import { getMainchainClient, getMiningFrames } from '../../stores/mainchain.ts';
 import { useCertificationController } from '../../stores/certificationController.ts';
 import { getTransactionTracker } from '../../stores/transactions.ts';
@@ -143,12 +147,9 @@ const emit = defineEmits<{
 }>();
 
 const controller = useCertificationController();
-const currency = getCurrency();
 const wallets = useWallets();
 const walletKeys = getWalletKeys();
 const transactionTracker = getTransactionTracker();
-
-const { microgonToArgonNm, microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const treasuryReserves = Vue.ref<bigint>();
 const claimableNow = Vue.ref<bigint>();

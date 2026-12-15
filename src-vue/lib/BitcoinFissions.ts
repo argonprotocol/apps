@@ -286,11 +286,18 @@ export class BitcoinFissions {
             }),
         );
         try {
-          if (collections.some(receipt => receipt.amounts.bitcoinEarnings > 0n && !receipt.bitcoinEarningsByLiquid)) {
+          if (
+            collections.some(
+              receipt =>
+                (receipt.amounts.bitcoinEarnings > 0n || (receipt.withheld?.bitcoinEarnings ?? 0n) > 0n) &&
+                !receipt.bitcoinEarningsByLiquid,
+            )
+          ) {
             await miningFrames.isLoadedPromise;
           }
           for (const [index, receipt] of collections.entries()) {
-            if (receipt.amounts.bitcoinEarnings <= 0n || receipt.bitcoinEarningsByLiquid) continue;
+            const gross = receipt.amounts.bitcoinEarnings + (receipt.withheld?.bitcoinEarnings ?? 0n);
+            if (gross === 0n || receipt.bitcoinEarningsByLiquid) continue;
             const breakdown = await readBitcoinEarningsBreakdown({
               receipt,
               collections,

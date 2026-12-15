@@ -6,6 +6,7 @@ import {
   type IBotState,
   type IBotStateStarting,
   type IFrameEarningsRollup,
+  type IMiningActivities,
   type Mining,
   MiningFrames,
   NetworkConfig,
@@ -33,6 +34,7 @@ export type IBotFns = {
   setDbHistoryError: (x: string | null) => void;
   setServerError: (x: string | null) => void;
   setBotState: (state: IBotState) => void;
+  setMiningActivities: (activities: IMiningActivities) => void;
 };
 
 export class BotSyncer {
@@ -122,6 +124,7 @@ export class BotSyncer {
         this.nextBotWsClientAttemptAt = 0;
 
         client.events.on('/state', state => {
+          this.publishMiningActivities(state);
           this.pendingState = state;
           this.lastStateRefreshAt = Date.now();
           void this.drainSyncQueue();
@@ -147,6 +150,7 @@ export class BotSyncer {
   public async refresh(): Promise<void> {
     const client = await this.getClient();
     const state = await client.fetch('/state');
+    this.publishMiningActivities(state);
     await this.runSync(state);
   }
 
@@ -161,6 +165,16 @@ export class BotSyncer {
     this.bidsFileCacheByActivationFrameId = {};
   }
 
+  private publishMiningActivities(state: IBotState | IBotStateStarting): void {
+    if (!state.miningActivities) return;
+
+    try {
+      this.botFns.setMiningActivities(state.miningActivities);
+    } catch {
+      // Normal state synchronization reports unsupported activity versions through the bot's error state.
+    }
+  }
+
   private async loopToStayConnected(): Promise<void> {
     try {
       if (this.isRunnable) {
@@ -170,7 +184,9 @@ export class BotSyncer {
 
           if (!this.pendingState && (!this.lastStateRefreshAt || now - this.lastStateRefreshAt > maxStateAge)) {
             const client = await this.getClient();
-            this.pendingState = await client.fetch('/state');
+            const state = await client.fetch('/state');
+            this.publishMiningActivities(state);
+            this.pendingState = state;
             this.lastStateRefreshAt = Date.now();
           }
 
@@ -239,10 +255,7 @@ export class BotSyncer {
       await this.syncCurrentBids(botState);
 
       this.botFns.setBotState(botState);
-      this.botFns.onEvent(
-        botState.isSyncing || this.isSyncingThePast ? 'updated-current-bids' : 'updated-mining-state',
-        botState.currentFrameId,
-      );
+      this.botFns.onEvent('updated-current-bids', botState.currentFrameId);
       this.botFns.setStatus(BotStatus.Ready);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -308,16 +321,34 @@ export class BotSyncer {
 
   private async syncThePast(botState = this.botState): Promise<void> {
     if (this.isSyncingThePast || this.isDisposed) return;
-    const { oldestFrameIdToSync, currentFrameId } = botState;
+
+    const { oldestFrameIdToSync } = botState;
     if (oldestFrameIdToSync === 0 && !NetworkConfig.canFrameBeZero()) return;
-    const version = `${currentFrameId}:${String(botState.earningsLastModifiedAt)}:${botState.lastFinalizedProcessedBlockNumber}`;
+
+    const version = [
+      botState.currentFrameId,
+      botState.lastProcessedBlockNumber,
+      botState.earningsLastModifiedAt,
+      botState.lastFinalizedProcessedBlockNumber,
+      this.miningFrames.currentFrameId,
+    ].join(':');
     if (this.historicalRecovery?.oldestFrameId === oldestFrameIdToSync) {
       if (this.historicalRecovery.lastCompletedVersion === version) return;
     }
+
     this.isSyncingThePast = true;
     let firstUpdatedFrameId: number | undefined;
+    let historyFrameId: number | undefined;
     const syncPromise = (async () => {
       try {
+        const capturedFrameId = await this.miningFrames.getForBlock(botState.lastProcessedBlockNumber);
+        const finalizedFrameId = await this.miningFrames.getForBlock(botState.lastFinalizedProcessedBlockNumber);
+        const currentFrameId = Math.min(botState.currentFrameId, capturedFrameId);
+        if (currentFrameId < oldestFrameIdToSync) return;
+
+        historyFrameId = currentFrameId;
+
+        const capturedState = { ...botState, currentFrameId, finalizedFrameId };
         const framesToSync = currentFrameId - oldestFrameIdToSync + 1;
         if (!this.historicalRecovery || this.historicalRecovery.oldestFrameId !== oldestFrameIdToSync) {
           const [processedFrameIds, existingCohortIds] = await Promise.all([
@@ -337,6 +368,7 @@ export class BotSyncer {
             progressFrameId: currentFrameId,
           };
         }
+
         const recovery = this.historicalRecovery;
         for (let frameId = recovery.progressFrameId; frameId < currentFrameId; frameId++) {
           if (recovery.processedFrames.has(frameId) && this.db.cohortsTable.state.storedCohorts[frameId]) {
@@ -344,7 +376,8 @@ export class BotSyncer {
           }
         }
         recovery.progressFrameId = currentFrameId;
-        let progress = this.calculateDbSyncProgress(botState);
+
+        let progress = this.calculateDbSyncProgress(capturedState);
         this.botFns.setDbSyncProgress(progress);
         let firstIncompleteFrameId: number | undefined;
         for (let frameId = recovery.nextFrameId; frameId <= currentFrameId; frameId++) {
@@ -360,10 +393,10 @@ export class BotSyncer {
             recovery.processedFrames.has(frameId) &&
             this.db.cohortsTable.state.storedCohorts[frameId];
           try {
-            await this.syncDbFrame(frameId, botState);
+            await this.syncDbFrame(frameId, capturedState);
             firstUpdatedFrameId ??= frameId;
           } catch (error) {
-            if (!(error instanceof MiningHistoryNotReadyError) || frameId < botState.finalizedFrameId - 1) {
+            if (!(error instanceof MiningHistoryNotReadyError) || frameId < finalizedFrameId - 1) {
               throw error;
             }
             // Recent files may still be publishing. Retry on the next update without a history warning.
@@ -371,6 +404,7 @@ export class BotSyncer {
             this.botFns.setDbHistoryError(null);
             return;
           }
+
           this.botFns.setDbHistoryError(null);
           if (this.db.framesTable.state.processedFrames[frameId]) recovery.processedFrames.add(frameId);
           else recovery.processedFrames.delete(frameId);
@@ -382,21 +416,23 @@ export class BotSyncer {
           if (wasComplete && !isComplete) recovery.completedFrameCount -= 1;
           if (frameId < currentFrameId && !isComplete) firstIncompleteFrameId ??= frameId;
           recovery.nextFrameId = firstIncompleteFrameId ?? frameId + 1;
-          progress = this.calculateDbSyncProgress(botState);
+          progress = this.calculateDbSyncProgress(capturedState);
           this.botFns.setDbSyncProgress(progress);
         }
+
         recovery.nextFrameId = firstIncompleteFrameId ?? currentFrameId;
         recovery.lastCompletedVersion = version;
         this.botFns.setDbHistoryError(null);
       } finally {
         this.isSyncingThePast = false;
         // Publish committed imports once, including a partial batch before an error.
-        // A current-frame update only refreshes live positions; older frames require a history refresh.
-        if (!this.isDisposed && firstUpdatedFrameId !== undefined) {
-          this.botFns.onEvent(
-            firstUpdatedFrameId < currentFrameId ? 'updated-cohort-history' : 'updated-mining-state',
-            currentFrameId,
-          );
+        // Historical imports identify their earliest changed frame so consumers retain unaffected history.
+        if (!this.isDisposed && firstUpdatedFrameId !== undefined && historyFrameId !== undefined) {
+          if (firstUpdatedFrameId < historyFrameId) {
+            this.botFns.onEvent('updated-cohort-history', firstUpdatedFrameId);
+          } else {
+            this.botFns.onEvent('updated-mining-state', historyFrameId);
+          }
         }
       }
     })();
@@ -521,10 +557,12 @@ export class BotSyncer {
         isProcessed:
           frameProgress === 100 && earningsFile.lastBlockNumber <= botState.lastFinalizedProcessedBlockNumber,
       });
-      await db.cohortsTable.setArgonotPriceAtCompletion(
-        frameId - NetworkConfig.framesPerCohort,
-        earningsFile.microgonToArgonot[0] ?? 0n,
-      );
+      if (earningsFile.firstBlockNumber <= botState.lastFinalizedProcessedBlockNumber) {
+        await db.cohortsTable.setArgonotPriceAtCompletion(
+          frameId - NetworkConfig.framesPerCohort,
+          earningsFile.microgonToArgonot[0] ?? 0n,
+        );
+      }
     });
   }
 

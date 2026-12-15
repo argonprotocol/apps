@@ -159,7 +159,44 @@
 
     <CollectOverlay
       v-if="showCollectOverlay"
+      :commitmentSnapshot="earnings.commitmentSnapshot?.status === 'ready' || earnings.commitmentSnapshot?.status === 'not-activated' ? earnings.commitmentSnapshot : undefined"
+      :commitmentSelection="collectCommitment"
+      :commitmentSubmission="commitmentSubmission"
+      :isCommitmentLoading="earnings.isCommitmentLoading"
+      :commitmentError="collectCommitmentError"
+      @reviewCommitment="openCommitmentEditor"
       @close="showCollectOverlay = false" />
+
+    <AccountCommitmentOverlay
+      v-if="showCommitmentEditor && earnings.commitmentSnapshot?.status === 'ready' && !isCommitmentReleased"
+      :snapshot="earnings.commitmentSnapshot"
+      :freeBalance="wallets.defaultArgonWallet"
+      :initialSelection="editorSelection"
+      :fromCollect="commitmentEntry === 'collect'"
+      :submission="commitmentSubmission"
+      :submissionError="commitmentSubmissionError"
+      @continueToCollect="useCommitmentForCollect"
+      @submit="submitCommitment"
+      @close="closeCommitmentEditor" />
+
+    <OverlayBase
+      v-else-if="showCommitmentEditor"
+      :isOpen="true"
+      :showCloseIcon="true"
+      title="Your Network Commitment"
+      class="w-11/12 max-w-5xl text-slate-700"
+      @close="closeCommitmentEditor">
+      <div class="px-6 py-4 text-base">
+        <p v-if="isCommitmentReleased">The commitment program has ended. All earnings are paid in full and withdrawal restrictions have ended.</p>
+        <p v-else-if="earnings.commitmentError" role="alert">
+          {{ earnings.commitmentError }}
+          <button type="button" class="text-argon-700 cursor-pointer font-semibold" @click="earnings.refreshCommitment()">Retry</button>
+        </p>
+        <p v-else-if="earnings.isCommitmentLoading">Loading your commitment...</p>
+        <p v-else-if="earnings.commitmentSnapshot?.status === 'history-incomplete'">Your investment history is still being imported. Commitment settings will be available when it finishes.</p>
+        <p v-else>Commitments have not been enabled on this network yet.</p>
+      </div>
+    </OverlayBase>
 
     <BitcoinUnlockingOverlay
       v-if="showBitcoinUnlockingOverlay && selectedUnlockLock"
@@ -250,6 +287,8 @@ import { TopTab } from '../interfaces/IConfig.ts';
 import AlertIcon from '../assets/alert.svg?component';
 import BitcoinIcon from '../assets/wallets/bitcoin.svg?component';
 import CollectOverlay from '../overlays/CollectOverlay.vue';
+import AccountCommitmentOverlay from '../overlays/AccountCommitmentOverlay.vue';
+import OverlayBase from '../overlays/OverlayBase.vue';
 import BitcoinUnlockingOverlay from '../overlays/BitcoinUnlockingOverlay.vue';
 import AlertBarRow from '../alerts/AlertBarRow.vue';
 import AlertDetailRow from '../alerts/AlertDetailRow.vue';
@@ -262,8 +301,15 @@ import {
   sumBitcoinAlertAmount,
 } from '../lib/Alerts.ts';
 import { useFloatingZIndex } from '../overlays/helpers/OverlayZIndex.ts';
-import { useWallets } from '../stores/wallets.ts';
-import { useEarnings } from '../stores/earnings.ts';
+import { getWalletsForArgon, useWallets } from '../stores/wallets.ts';
+import { getCollect, useEarnings } from '../stores/earnings.ts';
+import type { TransactionInfo } from '../lib/TransactionInfo.ts';
+import { getTransactionFailureMessage } from '../lib/TransactionInfo.ts';
+import type { CommitmentTerms } from '@argonprotocol/apps-core';
+import { getSetAccountCommitment, getLinkFeeWallets } from '../stores/transactionOperations.ts';
+import { getTransactionTracker } from '../stores/transactions.ts';
+import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
+import type { SetAccountCommitmentMetadata } from '../lib/txs/AccountCommitment.set.ts';
 
 const config = getConfig();
 const wallets = useWallets();
@@ -272,11 +318,17 @@ const installer = getInstaller();
 const dbPromise = getDbPromise();
 const clients = getMainchainClients();
 const myVault = getMyVault();
+const transactionTracker = getTransactionTracker();
 const bitcoinLocks = getBitcoinLocks();
 const currency = getCurrency();
 const argonBonds = getArgonBonds();
 const controller = useCertificationController();
 const earnings = useEarnings();
+const isCommitmentReleased = Vue.computed(() => {
+  const snapshot = earnings.commitmentSnapshot;
+  if (snapshot?.status !== 'ready') return false;
+  return (snapshot.circulationAtFrameStart ?? 0n) >= snapshot.programExitCirculation;
+});
 const { microgonToMoneyNm } = createNumeralHelpers(currency);
 const floatingZIndex = useFloatingZIndex();
 
@@ -284,6 +336,36 @@ const isRestarting = Vue.ref(false);
 const isApiClientDegraded = Vue.ref(!clients.hasConnectedClient());
 const isExpanded = Vue.ref(false);
 const showCollectOverlay = Vue.ref(false);
+const showCommitmentEditor = Vue.ref(false);
+const commitmentEntry = Vue.ref<'collect' | 'menu'>('collect');
+const commitmentSubmission = Vue.computed(() => getWalletsForArgon().data.commitmentSubmission);
+const commitmentSubmissionError = Vue.ref('');
+const menuCommitment = Vue.ref<SetAccountCommitmentMetadata>();
+const selectedCommitment = Vue.ref<{
+  account: string;
+  terms: CommitmentTerms;
+  withdrawableArgons: bigint;
+  withdrawableArgonots: bigint;
+}>();
+const collectCommitment = Vue.computed(() => {
+  if (selectedCommitment.value?.account === wallets.defaultArgonWallet.address) return selectedCommitment.value;
+});
+const editorSelection = Vue.computed(() => {
+  if (commitmentEntry.value === 'collect') return collectCommitment.value;
+  if (menuCommitment.value?.terms) return { ...menuCommitment.value, terms: menuCommitment.value.terms };
+});
+Vue.watch(
+  () => wallets.defaultArgonWallet.address,
+  () => {
+    selectedCommitment.value = undefined;
+  },
+);
+const collectCommitmentError = Vue.computed(() => {
+  if (earnings.commitmentError) return earnings.commitmentError;
+  if (earnings.commitmentSnapshot?.status === 'history-incomplete')
+    return 'Investment history import is still running. Commitment terms are unavailable.';
+  return '';
+});
 const showBitcoinUnlockingOverlay = Vue.ref(false);
 const selectedUnlockLock = Vue.ref<IBitcoinLockRecord | undefined>(undefined);
 let unsubscribeArgonBondVault: VoidFunction | undefined;
@@ -357,6 +439,7 @@ async function restartBot() {
 
 function closeSharedOverlays() {
   showCollectOverlay.value = false;
+  showCommitmentEditor.value = false;
   showBitcoinUnlockingOverlay.value = false;
   selectedUnlockLock.value = undefined;
 }
@@ -365,7 +448,119 @@ function openVaultCollect() {
   isExpanded.value = false;
   closeSharedOverlays();
   showCollectOverlay.value = true;
+  void earnings.refreshCommitment();
 }
+
+function openCommitmentEditor(): void {
+  if (earnings.commitmentSnapshot?.status !== 'ready') return;
+
+  commitmentEntry.value = 'collect';
+  showCollectOverlay.value = false;
+  showCommitmentEditor.value = true;
+}
+
+function openAccountCommitment(): void {
+  if (getCollect().data.submission) {
+    openVaultCollect();
+    return;
+  }
+
+  const latest = transactionTracker.findLatestTxInfo<SetAccountCommitmentMetadata>(info => {
+    if (info.tx.accountAddress !== wallets.defaultArgonWallet.address) return false;
+    return (
+      info.tx.extrinsicType === ExtrinsicType.AccountCommitmentSet ||
+      info.tx.extrinsicType === ExtrinsicType.AccountCommitmentCollect
+    );
+  });
+
+  if (
+    latest?.tx.extrinsicType === ExtrinsicType.AccountCommitmentCollect &&
+    (!latest.tx.isFinalized ||
+      latest.hasPendingPostProcessing ||
+      latest.hasFailedPostProcessing ||
+      getTransactionFailureMessage(latest))
+  ) {
+    openVaultCollect();
+    return;
+  }
+
+  if (!commitmentSubmission.value && !commitmentSubmissionError.value) {
+    menuCommitment.value = undefined;
+    if (
+      latest?.tx.extrinsicType === ExtrinsicType.AccountCommitmentSet &&
+      (!latest.tx.isFinalized || latest.hasFailedPostProcessing || getTransactionFailureMessage(latest))
+    ) {
+      menuCommitment.value = latest.tx.metadataJson;
+    }
+  }
+
+  closeSharedOverlays();
+  commitmentEntry.value = 'menu';
+  showCommitmentEditor.value = true;
+  void earnings.refreshCommitment();
+}
+
+function submitCommitment(selection: NonNullable<typeof editorSelection.value>): void {
+  if (commitmentSubmission.value) return;
+
+  menuCommitment.value = selection;
+  commitmentSubmissionError.value = '';
+
+  void getWalletsForArgon()
+    .setCommitment(
+      { ...selection, txSigner: myVault.walletKeys.getDefaultArgonSigner() },
+      { linkFeeWallets: getLinkFeeWallets(), setAccountCommitment: getSetAccountCommitment() },
+    )
+    .then(() => {
+      menuCommitment.value = undefined;
+    })
+    .catch(error => {
+      commitmentSubmissionError.value = error instanceof Error ? error.message : String(error);
+    });
+}
+
+function closeCommitmentEditor(): void {
+  showCommitmentEditor.value = false;
+  if (commitmentEntry.value === 'collect') showCollectOverlay.value = true;
+}
+
+function useCommitmentForCollect(selection: {
+  terms: CommitmentTerms;
+  withdrawableArgons: bigint;
+  withdrawableArgonots: bigint;
+}): void {
+  selectedCommitment.value = { account: wallets.defaultArgonWallet.address, ...selection };
+  showCommitmentEditor.value = false;
+  showCollectOverlay.value = true;
+}
+
+const observedCommitments = new WeakSet<Promise<void>>();
+Vue.watch(
+  () =>
+    getTransactionTracker().data.txInfos.filter(
+      info =>
+        info.tx.accountAddress === wallets.defaultArgonWallet.address &&
+        (info.tx.extrinsicType === ExtrinsicType.AccountCommitmentSet ||
+          info.tx.extrinsicType === ExtrinsicType.AccountCommitmentCollect) &&
+        info.hasPendingPostProcessing,
+    ),
+  attempts => {
+    for (const info of attempts) {
+      const postProcessing = info.waitForPostProcessing;
+      if (observedCommitments.has(postProcessing)) continue;
+      observedCommitments.add(postProcessing);
+      const selection = selectedCommitment.value;
+      void postProcessing.then(
+        () => {
+          if (getTransactionFailureMessage(info)) return;
+          if (selectedCommitment.value === selection) selectedCommitment.value = undefined;
+        },
+        () => undefined,
+      );
+    }
+  },
+  { immediate: true },
+);
 
 function openBitcoinUnlock(lock: IBitcoinLockRecord) {
   isExpanded.value = false;
@@ -455,6 +650,7 @@ Vue.onMounted(() => {
   );
 
   basicEmitter.on('openVaultCollect', openVaultCollect);
+  basicEmitter.on('openAccountCommitment', openAccountCommitment);
   basicEmitter.on('openBitcoinUnlock', openBitcoinUnlock);
   basicEmitter.on('closeAllOverlays', closeSharedOverlays);
 });
@@ -464,6 +660,7 @@ Vue.onUnmounted(() => {
   if (operationalInviteRefreshInterval) clearInterval(operationalInviteRefreshInterval);
 
   basicEmitter.off('openVaultCollect', openVaultCollect);
+  basicEmitter.off('openAccountCommitment', openAccountCommitment);
   basicEmitter.off('openBitcoinUnlock', openBitcoinUnlock);
   basicEmitter.off('closeAllOverlays', closeSharedOverlays);
 });

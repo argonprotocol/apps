@@ -2,6 +2,8 @@ import {
   BondLot,
   calculatePrincipalPositionValue,
   Currency,
+  TreasuryBonds,
+  type CollectAmounts,
   type IAggregateReturnInput,
 } from '@argonprotocol/apps-core';
 import {
@@ -10,7 +12,7 @@ import {
   type IFinancialPositionSource,
   type IFinancialCollectionReturn,
 } from '../../interfaces/IFinancialPosition.ts';
-import { getBondEarnings } from '../BondEarnings.ts';
+import { getBondEarnings, isNewUnparticipatedBond } from '../BondEarnings.ts';
 import type { IBondEarningsRecord } from '../db/BondEarningsTable.ts';
 import type { IBondLotHistoryRecord } from '../db/BondLotHistoryTable.ts';
 import type { ArgonBonds } from '../ArgonBonds.ts';
@@ -22,6 +24,7 @@ import { collectionCutoffs, collectionFrame, isBeforeCollection, recentReturnChe
 type ArgonBondFinancialPositionArgs = {
   account: IArgonAccountBalance;
   liveArgonotRateMicrogons?: bigint;
+  collections?: readonly IAccountCollectionRecord[];
 };
 
 type ArgonBondPositionData = {
@@ -31,6 +34,8 @@ type ArgonBondPositionData = {
   completedFrame?: number;
   liveArgonotRateMicrogons?: bigint;
   frameDates: ReadonlyMap<number, Date>;
+  collections?: readonly IAccountCollectionRecord[];
+  withheldToDate?: CollectAmounts;
 };
 
 export class ArgonBondsFinancials
@@ -74,14 +79,23 @@ export class ArgonBondsFinancials
 
     const completedFrame = this.bonds.lastFinalizedCompletedFrameId;
 
-    return this.createFinancialPositions({
+    const positions = this.createFinancialPositions({
       ...args,
       bondLots,
       historyRecords: this.bonds.data.bondHistory,
       dailyEarnings: this.bonds.data.dailyEarnings,
       completedFrame,
       frameDates,
+      withheldToDate: args.account.earnings?.collectionEstimateBasis.withheldToDate,
     });
+
+    if (this.bonds.data.historyError) {
+      for (const position of positions) {
+        if (position.lifecycle !== 'completed') position.returnIsComplete = false;
+      }
+    }
+
+    return positions;
   }
 
   public createFinancialPositions({
@@ -91,6 +105,8 @@ export class ArgonBondsFinancials
     completedFrame,
     liveArgonotRateMicrogons,
     frameDates,
+    collections = [],
+    withheldToDate,
   }: ArgonBondPositionData): IBondFinancialPosition[] {
     const positions: IBondFinancialPosition[] = [];
     const liveBondKeys = new Set(bondLots.map(bondLot => this.bondKey(bondLot.owner, bondLot.programType, bondLot.id)));
@@ -106,7 +122,15 @@ export class ArgonBondsFinancials
       if (bondLot.programType === 'Vault') {
         const key = this.bondKey(bondLot.owner, bondLot.programType, bondLot.id);
         positions.push(
-          this.createVaultBondPosition(bondLot, historyByLot.get(key), frameDates, dailyEarnings, completedFrame),
+          this.createVaultBondPosition({
+            value: bondLot,
+            history: historyByLot.get(key),
+            frameDates,
+            dailyEarnings,
+            completedFrame,
+            collections,
+            withheldToDate,
+          }),
         );
         continue;
       }
@@ -128,11 +152,13 @@ export class ArgonBondsFinancials
         dailyEarnings,
         investedCost: value.investedCost,
         completedFrame,
+        collections,
+        withheldToDate,
       });
       value.paidIncome = earnings.lifetimeEarnings ?? value.paidIncome;
       let returnIsComplete = history?.earningsComplete !== false;
       if (history && history.nativePrincipal !== nativePrincipal) returnIsComplete = false;
-      if (bondLot.earningsDestination === 'Collect' && !earnings.attributionIsComplete) returnIsComplete = false;
+      if (!earnings.attributionIsComplete) returnIsComplete = false;
       positions.push(
         createFinancialPosition(
           'bond',
@@ -161,7 +187,17 @@ export class ArgonBondsFinancials
 
       const isArgonot = record.programType === 'Argonot';
       if (!isArgonot) {
-        positions.push(this.createVaultBondPosition(record, record, frameDates, dailyEarnings, completedFrame));
+        positions.push(
+          this.createVaultBondPosition({
+            value: record,
+            history: record,
+            frameDates,
+            dailyEarnings,
+            completedFrame,
+            collections,
+            withheldToDate,
+          }),
+        );
         continue;
       }
       const value = calculatePrincipalPositionValue({
@@ -178,6 +214,8 @@ export class ArgonBondsFinancials
         dailyEarnings,
         investedCost: value.investedCost,
         completedFrame,
+        collections,
+        withheldToDate,
       });
       value.paidIncome = earnings.lifetimeEarnings ?? value.paidIncome;
       positions.push(
@@ -192,9 +230,7 @@ export class ArgonBondsFinancials
             history: record,
             nativeAsset: record.nativeAsset,
             nativePrincipal: record.nativePrincipal,
-            returnIsComplete:
-              record.earningsComplete !== false &&
-              (record.earningsDestination !== 'Collect' || earnings.attributionIsComplete),
+            returnIsComplete: record.earningsComplete !== false && earnings.attributionIsComplete,
             dailyReturns,
             dailyReturnPeriodDays,
             entryArgonotRateMicrogons: record.entryArgonotRateMicrogons,
@@ -271,8 +307,14 @@ export class ArgonBondsFinancials
     const fundedIncome = funded.reduce((sum, record) => sum + record.earningsMicrogons!, 0n);
     const collectedIncome = collections
       .filter(receipt => receipt.account === account && isBeforeCollection(receipt, collection))
-      .reduce((sum, receipt) => sum + receipt.amounts[category], 0n);
+      .reduce((sum, receipt) => sum + receipt.amounts[category] + (receipt.withheld?.[category] ?? 0n), 0n);
     if (fundedIncome !== collectedIncome) return;
+
+    const settlements = collectionCutoffs(collections, account, [category]).filter(receipt =>
+      isBeforeCollection(receipt, collection),
+    );
+    const netIndexedEarnings = this.allocateCollectionIncome(funded, settlements, category);
+    if (!netIndexedEarnings) return;
 
     const missingLotHistory = bondLots.some(
       lot =>
@@ -295,11 +337,45 @@ export class ArgonBondsFinancials
       )
         continue;
 
-      const investment = this.createCollectedBondInvestment({ bond, collection, frame, records, vault });
+      const investment = this.createCollectedBondInvestment({
+        bond,
+        collection,
+        frame,
+        records,
+        netIndexedEarnings,
+        vault,
+      });
       if (!investment) return;
       investments.push(investment);
     }
     return investments;
+  }
+
+  private allocateCollectionIncome(
+    funded: readonly IBondEarningsRecord[],
+    settlements: readonly IAccountCollectionRecord[],
+    category: 'bondEarnings' | 'stakeEarnings',
+  ): Map<IBondEarningsRecord, bigint> | undefined {
+    const netIndexedEarnings = new Map<IBondEarningsRecord, bigint>();
+    for (const [index, settlement] of settlements.entries()) {
+      const withheld = settlement.withheld?.[category] ?? 0n;
+      if (withheld === 0n) continue;
+
+      const previous = settlements[index - 1];
+      const interval = funded.filter(record => {
+        if (record.payoutBlockNumber > settlement.blockNumber) return false;
+        return !previous || record.payoutBlockNumber > previous.blockNumber;
+      });
+      if (interval.some(record => record.earningsMicrogons == null)) return;
+      const gross = interval.reduce((sum, record) => sum + record.earningsMicrogons!, 0n);
+      // A bounded settlement cannot identify which lots received its reduction.
+      if (gross !== settlement.amounts[category] + withheld) return;
+
+      const weights = new Map(interval.map((record, recordIndex) => [recordIndex, record.earningsMicrogons!]));
+      const allocation = TreasuryBonds.allocateIndexedEarnings(settlement.amounts[category], weights);
+      for (const [recordIndex, income] of allocation) netIndexedEarnings.set(interval[recordIndex], income);
+    }
+    return netIndexedEarnings;
   }
 
   private createCollectedBondInvestment({
@@ -307,12 +383,14 @@ export class ArgonBondsFinancials
     collection,
     frame,
     records,
+    netIndexedEarnings,
     vault,
   }: {
     bond: IBondLotHistoryRecord;
     collection: IAccountCollectionRecord;
     frame: number;
     records: readonly IBondEarningsRecord[];
+    netIndexedEarnings: ReadonlyMap<IBondEarningsRecord, bigint>;
     vault: Awaited<ReturnType<MyVault['loadPublishedFinancialHistory']>>;
   }): NonNullable<IFinancialCollectionReturn['investments']>[number] | undefined {
     const released =
@@ -337,7 +415,7 @@ export class ArgonBondsFinancials
 
     const dailyReturns: IAggregateReturnInput[] = [];
     for (const record of daily) {
-      let income = record.earningsMicrogons!;
+      let income = netIndexedEarnings.get(record) ?? record.earningsMicrogons!;
       if (record.earningsDestination === 'Vault') {
         if (bond.vaultId !== vault.capital[0]?.vaultId) return;
         if (!vault.revenueCoverage) return;
@@ -366,13 +444,21 @@ export class ArgonBondsFinancials
     };
   }
 
-  private createVaultBondPosition(
-    value: BondLot | IBondLotHistoryRecord,
-    history: IBondLotHistoryRecord | undefined,
-    frameDates: ReadonlyMap<number, Date>,
-    dailyEarnings: readonly IBondEarningsRecord[],
-    completedFrame?: number,
-  ): IBondFinancialPosition {
+  private createVaultBondPosition({
+    value,
+    history,
+    frameDates,
+    dailyEarnings = [],
+    completedFrame,
+    collections = [],
+    withheldToDate,
+  }: Pick<
+    ArgonBondPositionData,
+    'frameDates' | 'dailyEarnings' | 'completedFrame' | 'collections' | 'withheldToDate'
+  > & {
+    value: BondLot | IBondLotHistoryRecord;
+    history?: IBondLotHistoryRecord;
+  }): IBondFinancialPosition {
     const bondLot = value instanceof BondLot ? value : undefined;
     const lotId = bondLot?.id ?? history!.bondLotId;
     const nativePrincipal = bondLot?.principalMicrogons ?? history!.nativePrincipal;
@@ -386,6 +472,8 @@ export class ArgonBondsFinancials
       dailyEarnings,
       investedCost: nativePrincipal,
       completedFrame,
+      collections,
+      withheldToDate,
     });
 
     const historyIsComplete = history?.flexibilityHistoryComplete === true && history.earningsComplete !== false;
@@ -432,12 +520,16 @@ export class ArgonBondsFinancials
     dailyEarnings,
     investedCost,
     completedFrame,
+    collections,
+    withheldToDate,
   }: {
     bond: BondLot | IBondLotHistoryRecord;
     history?: IBondLotHistoryRecord;
     dailyEarnings: readonly IBondEarningsRecord[];
     investedCost?: bigint;
     completedFrame?: number;
+    collections: readonly IAccountCollectionRecord[];
+    withheldToDate?: CollectAmounts;
   }) {
     const accountId = bond instanceof BondLot ? bond.owner : bond.accountId;
     const bondLotId = bond instanceof BondLot ? bond.id : bond.bondLotId;
@@ -445,7 +537,50 @@ export class ArgonBondsFinancials
     const records = dailyEarnings.filter(
       record => this.bondKey(record.accountId, record.programType, record.bondLotId) === lotKey,
     );
-    const earnings = getBondEarnings(bond instanceof BondLot ? bond : undefined, history, records, completedFrame);
+    const liveLot = bond instanceof BondLot ? bond : undefined;
+    const isNewUnparticipated = isNewUnparticipatedBond(liveLot, history, records, completedFrame);
+    const hasPublishedEarnings =
+      history?.earningsHistoryThroughFrame !== undefined &&
+      history.cumulativeEarningsMicrogons !== undefined &&
+      history.participatedFrames !== undefined;
+
+    // Live counters can advance before the next finalized daily publication.
+    let earningsLot = liveLot;
+    let earningsThroughFrame = completedFrame;
+    if (hasPublishedEarnings && !isNewUnparticipated) {
+      earningsLot = undefined;
+      earningsThroughFrame = history.earningsHistoryThroughFrame;
+    }
+    const earnings = getBondEarnings(earningsLot, history, records, earningsThroughFrame);
+    if (hasPublishedEarnings && !earnings.isComplete) earnings.attributionIsComplete = false;
+
+    const category = bond.programType === 'Vault' ? 'bondEarnings' : 'stakeEarnings';
+    const settlements = collectionCutoffs(collections, accountId, [category]);
+    const funded = dailyEarnings.filter(
+      record =>
+        record.accountId === accountId &&
+        record.programType === bond.programType &&
+        record.earningsDestination === 'Collect',
+    );
+    const hasIndexedIncome = records.some(record => record.earningsDestination === 'Collect');
+    let netIndexedEarnings: Map<IBondEarningsRecord, bigint> | undefined = new Map();
+    if (hasIndexedIncome) netIndexedEarnings = this.allocateCollectionIncome(funded, settlements, category);
+    const recordedWithholding = settlements.reduce(
+      (sum, settlement) => sum + (settlement.withheld?.[category] ?? 0n),
+      0n,
+    );
+    const withholdingIsComplete =
+      !hasIndexedIncome || !withheldToDate || recordedWithholding === withheldToDate[category];
+    if (!netIndexedEarnings || !withholdingIsComplete) {
+      earnings.lifetimeEarnings = undefined;
+      earnings.attributionIsComplete = false;
+      earnings.isComplete = false;
+    } else if (earnings.lifetimeEarnings !== undefined) {
+      for (const record of records) {
+        const net = netIndexedEarnings.get(record);
+        if (net !== undefined) earnings.lifetimeEarnings -= record.earningsMicrogons! - net;
+      }
+    }
 
     let dailyReturns: IAggregateReturnInput[] | null = null;
     // Current lot earnings can advance before their finalized daily history is published.
@@ -459,6 +594,7 @@ export class ArgonBondsFinancials
     }
     let hasVerifiedHistory = history !== undefined && verifiedThroughFrame !== undefined;
     if (history?.earningsComplete === false) hasVerifiedHistory = false;
+    if (!netIndexedEarnings || !withholdingIsComplete) hasVerifiedHistory = false;
     if (history?.programType === 'Vault' && !history.flexibilityHistoryComplete) hasVerifiedHistory = false;
     if (
       bond instanceof BondLot &&
@@ -473,7 +609,7 @@ export class ArgonBondsFinancials
     if (investedCost !== undefined && (hasVerifiedHistory || isBeforeFirstFinalizedPayout)) {
       dailyReturns = finalizedRecords.map(record => ({
         startingCapital: investedCost,
-        endingCapital: investedCost + record.earningsMicrogons!,
+        endingCapital: investedCost + (netIndexedEarnings?.get(record) ?? record.earningsMicrogons!),
       }));
     }
     let dailyReturnPeriodDays: number | undefined;

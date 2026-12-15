@@ -1,5 +1,6 @@
 import { AccountSecurityBatch } from '../lib/AccountSecurity.ts';
 import { MoveToken, NetworkConfig } from '@argonprotocol/apps-core';
+import { getOfflineRegistry } from '@argonprotocol/mainchain';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -128,6 +129,88 @@ describe('EthereumOutboundTransferTracker decisions', () => {
     expect(maximumArgonotQuote.amountToTransfer).toBe(205088561439n);
   });
 
+  it.each([
+    { specVersion: 163, moveToken: MoveToken.ARGN },
+    { specVersion: 163, moveToken: MoveToken.ARGNOT },
+    { specVersion: 164, moveToken: MoveToken.ARGN },
+    { specVersion: 164, moveToken: MoveToken.ARGNOT },
+  ] as const)(
+    'quotes the $moveToken principal entitlement on runtime $specVersion',
+    async ({ specVersion, moveToken }) => {
+      getMainchainClientMock.mockResolvedValue(createMainchainClient(specVersion));
+      const walletKeys = createMockWalletKeys();
+      const tracker = new EthereumOutboundTransferTracker(
+        Promise.resolve(await createTestDb()),
+        { data: { txInfos: [] } } as any,
+        { start: vi.fn(async () => {}) } as any,
+        walletKeys,
+        () => new AccountSecurityBatch(async () => {}),
+        new EthereumClient(walletKeys, 'https://ethereum.test'),
+      );
+
+      const eligibleCommitmentAmount = 50_000_000n;
+      const quote = await tracker.quoteTransferOut({
+        amount: eligibleCommitmentAmount,
+        availableAmount: 100_000_000n,
+        eligibleCommitmentAmount,
+        heldAmount: eligibleCommitmentAmount,
+        moveToken,
+        sourceWalletType: WalletType.argon,
+        ethereumWallet: new WalletForEthereum('0x0000000000000000000000000000000000000001'),
+      });
+
+      if (specVersion === 164) {
+        expect(quote.amountToTransfer).toBe(eligibleCommitmentAmount);
+      } else {
+        expect(quote.amountToTransfer + quote.mintingAuthorityTip).toBe(eligibleCommitmentAmount);
+        const nextAmount = quote.amountToTransfer + 1n;
+        expect(nextAmount + (nextAmount * 10n) / 10_000n).toBeGreaterThan(eligibleCommitmentAmount);
+      }
+    },
+  );
+
+  it.each([MoveToken.ARGN, MoveToken.ARGNOT] as const)(
+    'keeps unused %s withdrawal holds out of the service fee budget',
+    async moveToken => {
+      getMainchainClientMock.mockResolvedValue(createMainchainClient(164));
+      const walletKeys = createMockWalletKeys();
+      const tracker = new EthereumOutboundTransferTracker(
+        Promise.resolve(await createTestDb()),
+        { data: { txInfos: [] } } as any,
+        { start: vi.fn(async () => {}) } as any,
+        walletKeys,
+        () => new AccountSecurityBatch(async () => {}),
+        new EthereumClient(walletKeys, 'https://ethereum.test'),
+      );
+
+      const heldAmount = 200_000_000n;
+      const amount = 100_000_000n;
+      const networkFee = moveToken === MoveToken.ARGN ? 2_070n : 0n;
+      for (const eligibleCommitmentAmount of [heldAmount, undefined]) {
+        const input = {
+          amount,
+          availableAmount: heldAmount + networkFee + 10_000n,
+          heldAmount,
+          eligibleCommitmentAmount,
+          moveToken,
+          sourceWalletType: WalletType.argon,
+          ethereumWallet: new WalletForEthereum('0x0000000000000000000000000000000000000001'),
+        } as const;
+        await expect(tracker.quoteTransferOut(input)).rejects.toThrow(
+          `Keep some ${moveToken} usable in app to cover transfer fees and the minimum balance.`,
+        );
+
+        const withServiceFee = await tracker.quoteTransferOut({
+          ...input,
+          availableAmount: input.availableAmount + 100_000n,
+        });
+        expect(withServiceFee.amountToTransfer).toBe(amount);
+        expect(withServiceFee.mintingAuthorityTip).toBe(100_000n);
+        expect(withServiceFee.amountToSpend).toBe(amount + 100_000n + networkFee);
+      }
+    },
+  );
+
   it('rejects an outbound amount that would dip below the minimum balance', async () => {
     getMainchainClientMock.mockResolvedValue(createMainchainClient());
     const walletKeys = createMockWalletKeys();
@@ -153,10 +236,11 @@ describe('EthereumOutboundTransferTracker decisions', () => {
   });
 });
 
-function createMainchainClient() {
+function createMainchainClient(specVersion = 164) {
   const now = BigInt(Date.now());
 
   return {
+    runtimeVersion: { specVersion: getOfflineRegistry().createType('u32', specVersion) },
     rpc: { author: { pendingExtrinsics: vi.fn(async () => []) } },
     tx: {
       crosschainTransfer: {

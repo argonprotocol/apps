@@ -43,7 +43,7 @@
           <TooltipRoot>
             <TooltipTrigger as="button" type="button" aria-label="View Argon securitization history" box stat-box class="flex flex-col w-[20%] !py-4 group cursor-pointer" @click="showCapitalInvestedOverlay = true">
               <span>
-                {{ currency.symbol}}{{ microgonToMoneyNm(vaultingBreakdown.securityMicrogons).formatIfElse('< 1_000', '0,0.00', '0,0') }}
+                <FormattedMoney :microgons="vaultingBreakdown.securityMicrogons" />
               </span>
               <label>Capital Invested</label>
             </TooltipTrigger>
@@ -54,7 +54,7 @@
           </TooltipRoot>
           <TooltipRoot>
             <TooltipTrigger as="button" type="button" aria-label="View earnings by frame" box stat-box class="flex flex-col w-[20%] !py-4 group cursor-pointer" @click="showEarningsOverlay = true">
-              <span v-if="revenueMicrogons !== undefined">{{ microgonToMoneyNm(revenueMicrogons).formatCurrency(currency.symbol, 1_000) }}</span>
+              <span v-if="revenueMicrogons !== undefined"><FormattedMoney :microgons="revenueMicrogons" /></span>
               <span v-else>--</span>
               <label>Capital Collected</label>
             </TooltipTrigger>
@@ -100,10 +100,10 @@
             <div class="relative flex min-h-0 flex-col gap-y-2">
               <StabilizationAssetAlert v-if="vaultingBreakdown.upstreamContribution && vaultingBreakdown.upstreamContribution.requiredMicrogons > 0n && vaultingBreakdown.upstreamContribution.contributedMicrogons < vaultingBreakdown.upstreamContribution.requiredMicrogons" assetName="Upstream" :earningsIncreasePercent="vaultingBreakdown.revenuePotential?.earningsIncreasePercent.upstream">
                 <template #earningsEstimate="{ percent }">
-                  Estimated <strong>{{ numeral(percent).formatPercent() }}</strong> increase in vault earnings from full upstream participation, at current network totals.
+                  Estimated <strong><FormattedPercent :value="percent" /></strong> increase in vault earnings from full upstream participation, at current network totals.
                 </template>
-                <p>Your upstream assets contribute {{ microgonToMoneyNm(vaultingBreakdown.upstreamContribution.contributedMicrogons).formatCurrency(currency.symbol, 1_000) }} of the {{ microgonToMoneyNm(vaultingBreakdown.upstreamContribution.requiredMicrogons).formatCurrency(currency.symbol, 1_000) }} target.</p>
-                <p class="mt-2">Your contribution is {{ microgonToMoneyNm(vaultingBreakdown.upstreamContribution.requiredMicrogons - vaultingBreakdown.upstreamContribution.contributedMicrogons).formatCurrency(currency.symbol, 1_000) }} below target. Add bonds or Bitcoin Liquids in your upstream operator's vault. Each asset has its own contribution limit, and available capacity may limit additions.</p>
+                <p>Your upstream assets contribute <FormattedMoney :microgons="vaultingBreakdown.upstreamContribution.contributedMicrogons" /> of the <FormattedMoney :microgons="vaultingBreakdown.upstreamContribution.requiredMicrogons" /> target.</p>
+                <p class="mt-2">Your contribution is <FormattedMoney :microgons="vaultingBreakdown.upstreamContribution.requiredMicrogons - vaultingBreakdown.upstreamContribution.contributedMicrogons" /> below target. Add bonds or Bitcoin Liquids in your upstream operator's vault. Each asset has its own contribution limit, and available capacity may limit additions.</p>
                 <div class="mt-3 flex flex-wrap gap-2">
                   <button type="button" class="asset-alert-action" @click="basicEmitter.emit('openBondPurchaseOverlay')">Buy Argon Bonds</button>
                   <button type="button" class="asset-alert-action" @click="createBitcoinLiquid">Create Bitcoin Liquid</button>
@@ -111,7 +111,7 @@
               </StabilizationAssetAlert>
               <button type="button" aria-label="View Upstream" class="flex min-h-0 grow cursor-pointer flex-col gap-y-2 text-center group" @click="basicEmitter.emit('openVaultingAssetsOverlay', { section: 'upstream' })">
                 <StabilizationAssetChart :valueMicrogons="vaultingBreakdown.upstreamContribution?.contributedMicrogons" :capacityMicrogons="vaultingBreakdown.upstreamContribution?.targetMicrogons" @overflowClick="manageVaultCapital">
-                  <template v-if="vaultingBreakdown.upstreamContribution">{{ microgonToMoneyNm(vaultingBreakdown.upstreamContribution.contributedMicrogons).formatCurrency(currency.symbol, 1_000) }}</template>
+                  <template v-if="vaultingBreakdown.upstreamContribution"><FormattedMoney :microgons="vaultingBreakdown.upstreamContribution.contributedMicrogons" /></template>
                   <template v-else>&mdash;</template>
                   <template #icon><UpstreamIcon class="size-full" /></template>
                   <template v-if="controller.hasLoadedInitialOperationalProgress && !controller.chainProgress.hasUpstreamAccount" #empty>
@@ -124,13 +124,13 @@
             <div class="relative flex min-h-0 flex-col">
               <StabilizationAssetTooltip v-if="vaultingBreakdown.argonotStakeMicrogons !== undefined && vaultingBreakdown.argonotFundingPotential && vaultingBreakdown.argonotFundingPotential.additionalMicronots > 0n" assetName="Argonots" @click="basicEmitter.emit('openVaultingArgonotCapitalOverlay')">
                 <p v-if="vaultingBreakdown.argonotFundingPotential.earningsIncreasePercent !== undefined">
-                  Adding {{ micronotToMoneyNm(vaultingBreakdown.argonotFundingPotential.additionalMicronots).formatCurrency(currency.symbol, 1_000) }} in Argonots will increase your vault returns by an estimated <strong>{{ numeral(vaultingBreakdown.argonotFundingPotential.earningsIncreasePercent).formatPercent(1, true) }}.</strong>
+                  Adding <FormattedMoney :micronots="vaultingBreakdown.argonotFundingPotential.additionalMicronots" /> in Argonots will increase your vault returns by an estimated <strong><FormattedPercent :value="vaultingBreakdown.argonotFundingPotential.earningsIncreasePercent" />.</strong>
                 </p>
                 <p v-else>Estimated earnings increase unavailable.</p>
               </StabilizationAssetTooltip>
               <button type="button" aria-label="View Argonots" class="flex min-h-0 grow cursor-pointer flex-col gap-y-2 text-center group" @click="basicEmitter.emit('openVaultingAssetsOverlay', { section: 'argonots' })">
                 <StabilizationAssetChart :valueMicrogons="vaultingBreakdown.argonotStakeMicrogons" :capacityMicrogons="vaultingBreakdown.argonotFundingPotential ? currency.convertMicronotTo(vaultingBreakdown.argonotFundingPotential.totalMicronots, UnitOfMeasurement.Microgon) : undefined" @overflowClick="basicEmitter.emit('openVaultingArgonotCapitalOverlay')">
-                  <template v-if="vaultingBreakdown.argonotStakeMicrogons !== undefined">{{ microgonToMoneyNm(vaultingBreakdown.argonotStakeMicrogons).formatCurrency(currency.symbol, 1_000) }}</template>
+                  <template v-if="vaultingBreakdown.argonotStakeMicrogons !== undefined"><FormattedMoney :microgons="vaultingBreakdown.argonotStakeMicrogons" /></template>
                   <template v-else>&mdash;</template>
                   <template #icon><StakeIcon class="size-full" /></template>
                 </StabilizationAssetChart>
@@ -140,13 +140,13 @@
             <div class="relative flex min-h-0 flex-col">
               <StabilizationAssetTooltip v-if="vaultingBreakdown.treasuryBondSpace?.state === 'underfilled'" assetName="Argon Bonds" @click="basicEmitter.emit('openBondPurchaseOverlay')">
                 <p v-if="vaultingBreakdown.revenuePotential?.earningsIncreasePercent.bonds !== undefined">
-                  Adding {{ microgonToMoneyNm(vaultingBreakdown.treasuryBondSpace.remainingMicrogons).formatCurrency(currency.symbol, 1_000) }} in Argon Bonds will increase your vault returns by an estimated <strong>{{ numeral(vaultingBreakdown.revenuePotential.earningsIncreasePercent.bonds).formatPercent() }}.</strong>
+                  Adding <FormattedMoney :microgons="vaultingBreakdown.treasuryBondSpace.remainingMicrogons" /> in Argon Bonds will increase your vault returns by an estimated <strong><FormattedPercent :value="vaultingBreakdown.revenuePotential.earningsIncreasePercent.bonds" />.</strong>
                 </p>
                 <p v-else>Estimated earnings increase unavailable.</p>
               </StabilizationAssetTooltip>
               <button type="button" aria-label="View Argon Bonds" class="flex min-h-0 grow cursor-pointer flex-col gap-y-2 text-center group" @click="basicEmitter.emit('openVaultingAssetsOverlay', { section: 'bonds' })">
                 <StabilizationAssetChart :valueMicrogons="vaultingBreakdown.treasuryBondMicrogons" :capacityMicrogons="vaultingBreakdown.treasuryBondCapacityMicrogons" :overflowMicrogons="vaultingBreakdown.treasuryBondSpace?.overflowMicrogons" @overflowClick="manageVaultCapital">
-                  {{ microgonToMoneyNm(vaultingBreakdown.treasuryBondMicrogons).formatCurrency(currency.symbol, 1_000) }}
+                  <FormattedMoney :microgons="vaultingBreakdown.treasuryBondMicrogons" />
                   <template #icon><BondIcon class="size-full" /></template>
                 </StabilizationAssetChart>
                 <div>Argon Bonds</div>
@@ -155,13 +155,13 @@
             <div class="relative flex min-h-0 flex-col">
               <StabilizationAssetTooltip v-if="vaultingBreakdown.bitcoinLiquidSpace?.state === 'underfilled'" assetName="Bitcoin Liquids" @click="createBitcoinLiquid">
                 <p v-if="vaultingBreakdown.bitcoinFundingIncreasePercent !== undefined">
-                  Adding {{ microgonToMoneyNm(vaultingBreakdown.bitcoinLiquidSpace.remainingMicrogons).formatCurrency(currency.symbol, 1_000) }} of new Bitcoin could increase vault earnings by an estimated <strong>{{ numeral(vaultingBreakdown.bitcoinFundingIncreasePercent).formatPercent(1, true) }}.</strong> Converting Bitcoin already secured here into Liquids adds no Bitcoin rewards.
+                  Adding <FormattedMoney :microgons="vaultingBreakdown.bitcoinLiquidSpace.remainingMicrogons" /> of new Bitcoin could increase vault earnings by an estimated <strong><FormattedPercent :value="vaultingBreakdown.bitcoinFundingIncreasePercent" />.</strong> Converting Bitcoin already secured here into Liquids adds no Bitcoin rewards.
                 </p>
                 <p v-else>Estimated earnings increase unavailable.</p>
               </StabilizationAssetTooltip>
               <button type="button" aria-label="View Bitcoin Liquids" class="flex min-h-0 grow cursor-pointer flex-col gap-y-2 text-center group" @click="basicEmitter.emit('openVaultingAssetsOverlay', { section: 'bitcoin' })">
                 <StabilizationAssetChart :valueMicrogons="vaultingBreakdown.bitcoinLiquidMicrogons" :capacityMicrogons="vaultingBreakdown.securityMicrogons" :overflowMicrogons="vaultingBreakdown.bitcoinLiquidSpace?.overflowMicrogons" @overflowClick="manageVaultCapital">
-                  <template v-if="vaultingBreakdown.bitcoinLiquidMicrogons !== undefined">{{ microgonToMoneyNm(vaultingBreakdown.bitcoinLiquidMicrogons).formatCurrency(currency.symbol, 1_000) }}</template>
+                  <template v-if="vaultingBreakdown.bitcoinLiquidMicrogons !== undefined"><FormattedMoney :microgons="vaultingBreakdown.bitcoinLiquidMicrogons" /></template>
                   <template v-else>&mdash;</template>
                   <template #icon><BitcoinLiquidIcon class="size-full" /></template>
                 </StabilizationAssetChart>
@@ -176,17 +176,37 @@
             <span>
               Underlying Securitization
               <span class="font-normal">
-                ({{ microgonToMoneyNm(vaultingBreakdown.securityMicrogons).formatCurrency(currency.symbol, 0) }})
+                (<FormattedMoney :microgons="vaultingBreakdown.securityMicrogons" />)
               </span>
             </span>
-            <button
-              type="button"
-              aria-label="Adjust vault capital"
-              class="focus-visible:outline-argon-600 shrink-0 cursor-pointer hover:text-argon-600 focus-visible:outline-2"
-              @click="manageVaultCapital"
-            >
-              <PencilSquareIcon class="size-5" aria-hidden="true" />
-            </button>
+            <div class="flex shrink-0 items-center gap-x-2">
+              <Tooltip v-if="securitizationAlert" asChild>
+                <button
+                  type="button"
+                  data-testid="Dashboard.securitizationAlert"
+                  :aria-label="securitizationAlert === 'empty' ? 'No Bitcoin locked' : 'Less than 20% available'"
+                  class="focus-visible:outline-argon-600 rounded-sm bg-yellow-50 text-slate-950 focus-visible:outline-2"
+                  @click="manageVaultCapital"
+                >
+                  <AlertIcon class="size-6" aria-hidden="true" />
+                </button>
+                <template #content>
+                  <template v-if="securitizationAlert === 'empty'">No Bitcoin has been locked in your vault yet.</template>
+                  <template v-else>
+                    Less than 20% of your securitization is available for use. Manage capital to increase your vault’s
+                    capacity.
+                  </template>
+                </template>
+              </Tooltip>
+              <button
+                type="button"
+                aria-label="Adjust vault capital"
+                class="focus-visible:outline-argon-600 shrink-0 cursor-pointer hover:text-argon-600 focus-visible:outline-2"
+                @click="manageVaultCapital"
+              >
+                <PencilSquareIcon class="size-5" aria-hidden="true" />
+              </button>
+            </div>
           </header>
           <div role="figure" aria-label="Underlying vault securitization" class="securitization-figure relative flex min-h-0 grow flex-col">
             <button
@@ -243,13 +263,13 @@
                         :class="{ 'text-right': slice.labelX > 0, 'ml-2': slice.labelX < 0 }"
                       >
                         <span class="whitespace-nowrap">
-                          {{ numeral(slice.data.percent).format('0,0.[00]') }}%
+                          <FormattedPercent :value="slice.data.percent" />
                           <template v-if="slice.data.key === 'locked'">Used</template>
                           <template v-else-if="slice.data.key === 'awaiting'">Awaiting</template>
                           <template v-else>Unused</template>
                         </span>
                         <span class="block">
-                          ({{ microgonToMoneyNm(slice.data.microgons).formatCurrency(currency.symbol) }})
+                          (<FormattedMoney :microgons="slice.data.microgons" />)
                         </span>
                       </div>
                     </foreignObject>
@@ -269,24 +289,6 @@
               </template>
               <div v-else class="text-sm text-slate-500">Bitcoin value unavailable</div>
             </button>
-            <Tooltip v-if="securitizationAlert" asChild>
-              <button
-                type="button"
-                data-testid="Dashboard.securitizationAlert"
-                :aria-label="securitizationAlert === 'empty' ? 'No Bitcoin locked' : 'Less than 20% available'"
-                class="focus-visible:outline-argon-600 absolute top-3 right-3 rounded-sm bg-yellow-50 text-slate-950 focus-visible:outline-2"
-                @click="manageVaultCapital"
-              >
-                <AlertIcon class="size-6" aria-hidden="true" />
-              </button>
-              <template #content>
-                <template v-if="securitizationAlert === 'empty'">No Bitcoin has been locked in your vault yet.</template>
-                <template v-else>
-                  Less than 20% of your securitization is available for use. Manage capital to increase your vault’s
-                  capacity.
-                </template>
-              </template>
-            </Tooltip>
           </div>
           <div class="securitization-summary absolute top-14 right-4 bottom-2 -mt-4 flex min-h-0 w-2/5 flex-col overflow-y-auto text-right text-slate-500" :style="securitizationSummaryTop === undefined ? undefined : { top: `${securitizationSummaryTop}px` }">
             <p class="shrink-0 pb-2 text-base">
@@ -297,14 +299,14 @@
               <div class="px-5 py-5">
                 <dt class="mb-1">Sourced By You</dt>
                 <dd class="text-argon-600 font-bold">
-                  {{ microgonToMoneyNm(vaultingBreakdown.securityMicrogons).formatCurrency(currency.symbol, 1_000) }} @ 100% Payout
+                  <FormattedMoney :microgons="vaultingBreakdown.securityMicrogons" /> @ 100% Payout
                 </dd>
               </div>
               <Tooltip asChild followCursor content="Feature coming soon!">
                 <div tabindex="0" class="cursor-help px-5 py-5">
                   <dt class="mb-1 opacity-70">Sourced By Alliances</dt>
                   <dd class="text-argon-600 font-bold opacity-40">
-                    {{ microgonToMoneyNm(0n).formatCurrency(currency.symbol) }} @ 50% Payout
+                    <FormattedMoney :microgons="0n" /> @ 50% Payout
                   </dd>
                 </div>
               </Tooltip>
@@ -341,7 +343,8 @@ const chartItems = Vue.ref<IChartItem[]>([]);
 </script>
 
 <script setup lang="ts">
-import { createNumeralHelpers } from '../../lib/numeral.ts';
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import FormattedPercent from '../../components/FormattedPercent.vue';
 import { getCurrency } from '../../stores/currency.ts';
 import { UnitOfMeasurement } from '../../lib/Currency.ts';
 import numeral from '../../lib/numeral.ts';
@@ -480,8 +483,6 @@ const securitizationSummaryTop = Vue.computed(() => {
   const labelTop = Math.min(...securitizationSlices.value.map(slice => slice.labelY));
   return securitizationChartTop.value + securitizationChartSize.height / 2 + labelTop;
 });
-
-const { microgonToMoneyNm, micronotToMoneyNm } = createNumeralHelpers(currency);
 
 const chartStatsByFrame = Vue.shallowRef<Record<number, IVaultFrameStats>>({});
 const chartNetworkPoolsByFrame = Vue.shallowRef<NonNullable<IAllVaultStats['networkPoolsByFrame']>>({});

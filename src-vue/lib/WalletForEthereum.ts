@@ -65,7 +65,7 @@ export class WalletForEthereum extends WalletForChain<WalletType.ethereum> {
   private lastBalanceLoadAt = 0;
   private balanceRefreshIsStarted = false;
   private balanceRefreshIntervalId?: number;
-  private isLoadingBalances = false;
+  private balanceLoadPromise?: Promise<void>;
   private balanceRevision = 0;
   private readonly balanceLoadIntervalMs = 60_000;
 
@@ -190,24 +190,6 @@ export class WalletForEthereum extends WalletForChain<WalletType.ethereum> {
       );
     }
 
-    for (const token of wallet.otherTokens) {
-      if (token.value <= 0n) continue;
-
-      positions.push(
-        createFinancialPosition('ethereum-wallet-balance', {
-          id: `${wallet.address.toLowerCase()}:${token.chain}:${token.symbol}`,
-          label: `Ethereum ${token.symbol}`,
-          lifecycle: 'available',
-          currentValue:
-            currency.isLoaded && (token.unitOfMeasurement !== UnitOfMeasurement.ETH || currency.hasEthPrice)
-              ? currency.convertOtherToMicrogon(token)
-              : undefined,
-          wallet,
-          asset: `${token.chain}:${token.symbol}`,
-        }),
-      );
-    }
-
     return positions;
   }
 
@@ -231,38 +213,45 @@ export class WalletForEthereum extends WalletForChain<WalletType.ethereum> {
   }
 
   private async loadBalances(options: { force?: boolean } = {}) {
-    const now = Date.now();
-
-    if (this.isLoadingBalances || (!options.force && now - this.lastBalanceLoadAt < this.balanceLoadIntervalMs)) {
+    if (!options.force && this.balanceLoadPromise) {
+      await this.balanceLoadPromise;
       return;
     }
 
+    const now = Date.now();
+    if (!options.force && now - this.lastBalanceLoadAt < this.balanceLoadIntervalMs) return;
+
     this.lastBalanceLoadAt = now;
-    this.isLoadingBalances = true;
     this.data.fetchErrorMsg = '';
-    const balanceRevision = this.balanceRevision;
+    const balanceRevision = ++this.balanceRevision;
+    const loading = (async () => {
+      try {
+        const config = await loadEthereumChainConfig().catch(error => {
+          console.warn('Ethereum wallet chain configuration unavailable', error);
+          return undefined;
+        });
+        const tokens = await loadTokens(
+          createEthereumPublicClient(),
+          getAddress(this.address),
+          getEthereumWalletTokenDefinitions(config),
+        );
+        if (balanceRevision === this.balanceRevision) await this.setBalances(tokens, !!config);
+      } catch (error) {
+        if (balanceRevision !== this.balanceRevision) return;
+        console.error('Ethereum wallet balance load failed', {
+          address: this.address,
+          error,
+        });
+        this.observedTokens = [];
+        this.data.fetchErrorMsg = 'Unable to load Ethereum token balances.';
+      }
+    })();
+    this.balanceLoadPromise = loading;
 
     try {
-      const config = await loadEthereumChainConfig().catch(error => {
-        console.warn('Ethereum wallet chain configuration unavailable', error);
-        return undefined;
-      });
-      const tokens = await loadTokens(
-        createEthereumPublicClient(),
-        getAddress(this.address),
-        getEthereumWalletTokenDefinitions(config),
-      );
-      if (balanceRevision === this.balanceRevision) await this.setBalances(tokens, !!config);
-    } catch (error) {
-      if (balanceRevision !== this.balanceRevision) return;
-      console.error('Ethereum wallet balance load failed', {
-        address: this.address,
-        error,
-      });
-      this.observedTokens = [];
-      this.data.fetchErrorMsg = 'Unable to load Ethereum token balances.';
+      await loading;
     } finally {
-      this.isLoadingBalances = false;
+      if (this.balanceLoadPromise === loading) this.balanceLoadPromise = undefined;
     }
   }
 

@@ -36,6 +36,7 @@ import { MiningBidProxySetup } from '../lib/txs/MiningBidProxy.setup.ts';
 import { BalanceTransfer, type ITransactionMoveMetadata } from '../lib/txs/Balance.transfer.ts';
 import type { TransactionInfo } from '../lib/TransactionInfo.ts';
 import { getTransactionTracker } from './transactions.ts';
+import { getLinkFeeWallets } from './transactionOperations.ts';
 import { WalletHistoryRecovery } from '../lib/recovery/WalletHistory.ts';
 import { logStartupTiming } from '../lib/Utils.ts';
 
@@ -117,7 +118,13 @@ let miningSetup: MiningSetup | undefined;
 export function getMiningSetup() {
   if (!miningSetup) {
     const transactionTracker = getTransactionTracker();
-    miningSetup = new MiningSetup(getWalletKeys(), transactionTracker, getMiningBidProxySetup(), getConfig() as Config);
+    miningSetup = new MiningSetup(
+      getWalletKeys(),
+      transactionTracker,
+      getMiningBidProxySetup(),
+      getConfig() as Config,
+      getLinkFeeWallets(),
+    );
     void miningSetup.load().catch(error => {
       console.warn('[MiningSetup] Unable to restore mining setup', error);
     });
@@ -133,7 +140,12 @@ export function getWalletsForArgon() {
       dbPromise: getDbPromise(),
       blockWatch: getBlockWatch(),
       currency: getCurrency(),
+      getFeeWalletLink: getLinkFeeWallets,
+      getHistoryRecovery: getWalletHistoryRecovery,
+      runtimeEvents: getMainchainClients().events,
     });
+    walletsForArgon.data = Vue.shallowReactive(walletsForArgon.data);
+    void walletsForArgon.refreshCommitment();
   }
   return walletsForArgon;
 }

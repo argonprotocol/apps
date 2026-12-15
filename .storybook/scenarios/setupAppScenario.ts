@@ -83,11 +83,11 @@ import {
   getVaults,
 } from '../../src-vue/stores/vaults.ts';
 import {
-  getMiningBidProxySetup,
   getMiningSetup,
   getMoveCapital,
   getAccountSecurity,
   getWalletKeys,
+  getWalletsForArgon,
   exposeMasterMnemonic,
   useWallets,
 } from '../../src-vue/stores/wallets.ts';
@@ -208,10 +208,29 @@ export function setupAppScenario({
   miningBotDomainWallet.data = miningBotWallet;
   const argonWallets = Object.create(WalletsForArgon.prototype) as WalletsForArgon;
   Object.assign(argonWallets, {
+    data: Vue.shallowReactive({ commitmentSnapshots: new Map(), isCommitmentLoading: false, commitmentError: '' }),
+    refreshCommitment: fn(async () => undefined),
     defaultArgonWallet: Vue.markRaw(defaultArgonDomainWallet),
     miningBotWallet: Vue.markRaw(miningBotDomainWallet),
+    operationalWallet: Vue.markRaw(new WalletForArgon('operational', '', getDbPromise())),
     events: createTypedEventEmitter<IWalletEvents>(),
+    readAccountWithdrawalNotices: fn(async () => null),
+    readAccountCommitments: fn(
+      async (accounts: readonly string[]) =>
+        new Map(
+          accounts.map(account => [
+            account,
+            {
+              status: 'not-activated' as const,
+              defaultAccount: account,
+              rewardShareParts: 1_000_000 as const,
+            },
+          ]),
+        ),
+    ),
+    resolveAccountCommitmentDefaultAccount: fn(async (account: string) => account),
   });
+  mocked(getWalletsForArgon, { partial: true }).mockReturnValue(argonWallets);
   Object.defineProperty(argonWallets, 'dbPromise', { get: () => getDbPromise() });
   bitcoinLockCreate ??= Object.assign(Object.create(BitcoinLockCreate.prototype) as BitcoinLockCreate, {
     submit: fn(async () => {
@@ -421,12 +440,16 @@ export function setupAppScenario({
       hasEarnings: false,
       hasPoolPositions: false,
       canSettlePoolEarnings: false,
+      commitmentSnapshot: undefined,
+      isCommitmentLoading: false,
+      commitmentError: '',
+      refreshCommitment: fn(async () => undefined),
       earningsStartFrame: 1,
       hasMoreIndexedEarnings: false,
     }) as unknown as ReturnType<typeof useEarnings>,
   );
   mocked(getTransactionTracker, { partial: true }).mockReturnValue({
-    data: { txInfos: [], txInfosByType: {} },
+    data: Vue.reactive({ txInfos: [], txInfosByType: {} }),
     load: fn(async () => undefined),
     pendingBlockTxInfosAtLoad: [],
     findLatestTxInfo: fn(() => undefined) as ReturnType<typeof getTransactionTracker>['findLatestTxInfo'],
@@ -501,10 +524,6 @@ export function setupAppScenario({
     load: fn(async () => undefined),
     ensure: fn(async () => ({ kind: 'noSpendableFundsToSweep' as const })),
   });
-  mocked(getMiningBidProxySetup, { partial: true }).mockReturnValue({
-    load: fn(async () => undefined),
-    ensure: fn(async () => ({ kind: 'ready' as const })),
-  });
   mocked(getBot, { partial: true }).mockReturnValue(
     Vue.reactive({
       isReady: false,
@@ -564,6 +583,7 @@ export function setupAppScenario({
     Vue.reactive({
       savingsIsLoaded: false,
       savingsTotalValue: 0n,
+      walletWithdrawalBalances: { microgons: 0n, micronots: 0n },
       bitcoinLiquidPendingMintMicrogons: 0n,
       bitcoinWalletTotalSatoshis: 0n,
       liquidTotalSatoshis: 0n,

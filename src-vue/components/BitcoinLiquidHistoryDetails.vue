@@ -19,11 +19,16 @@
         <dt class="text-slate-500">ARGN applied</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
           <template v-if="entry.paydown.buy.liquidRepaymentEvent">
-            {{ argonSymbol
-            }}{{ microgonToArgonNm(entry.paydown.buy.liquidRepaymentEvent.microgonsBurned).format('0,0.00') }}
+            <FormattedMoney
+              :microgons="entry.paydown.buy.liquidRepaymentEvent.microgonsBurned"
+              :fixedCurrency="UnitOfMeasurement.ARGN"
+            />
           </template>
           <template v-else-if="entry.paydown.estimate">
-            {{ argonSymbol }}{{ microgonToArgonNm(entry.paydown.estimate.burnedMicrogons).format('0,0.00') }}
+            <FormattedMoney
+              :microgons="entry.paydown.estimate.burnedMicrogons"
+              :fixedCurrency="UnitOfMeasurement.ARGN"
+            />
           </template>
           <template v-else>Unavailable</template>
         </dd>
@@ -32,10 +37,13 @@
         <dt class="text-slate-500">ARGN to your wallet</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
           <template v-if="entry.paydown.buy.liquidRepaymentEvent && entry.paydown.buy.releasedPrincipal !== undefined">
-            {{ argonSymbol }}{{ microgonToArgonNm(entry.paydown.buy.releasedPrincipal).format('0,0.00') }}
+            <FormattedMoney :microgons="entry.paydown.buy.releasedPrincipal" :fixedCurrency="UnitOfMeasurement.ARGN" />
           </template>
           <template v-else-if="!entry.paydown.buy.liquidRepaymentEvent && entry.paydown.estimate">
-            {{ argonSymbol }}{{ microgonToArgonNm(entry.paydown.estimate.returnedMicrogons).format('0,0.00') }}
+            <FormattedMoney
+              :microgons="entry.paydown.estimate.returnedMicrogons"
+              :fixedCurrency="UnitOfMeasurement.ARGN"
+            />
           </template>
           <template v-else>Unavailable</template>
         </dd>
@@ -65,44 +73,48 @@
       <div :class="props.inline ? '' : 'contents'">
         <dt class="text-slate-500">Bitcoin price target</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
-          {{ argonSymbol }}{{ microgonToArgonNm(entry.microgonsAtTargetPerBtc).format('0,0.00') }}/BTC
+          <FormattedMoney :microgons="entry.microgonsAtTargetPerBtc" :fixedCurrency="UnitOfMeasurement.ARGN" />
+          /BTC
         </dd>
       </div>
       <div v-if="entry.liquidityUnlocked" :class="props.inline ? '' : 'contents'">
         <dt class="text-slate-500">Liquidity unlocked</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
-          {{ argonSymbol }}{{ microgonToArgonNm(entry.liquidityUnlocked).format('0,0.00') }}
+          <FormattedMoney :microgons="entry.liquidityUnlocked" :fixedCurrency="UnitOfMeasurement.ARGN" />
         </dd>
       </div>
       <div v-if="entry.liquidityPending" :class="props.inline ? '' : 'contents'">
         <dt class="text-slate-500">Still minting</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
-          {{ argonSymbol }}{{ microgonToArgonNm(entry.liquidityPending).format('0,0.00') }}
+          <FormattedMoney :microgons="entry.liquidityPending" :fixedCurrency="UnitOfMeasurement.ARGN" />
         </dd>
       </div>
       <div v-if="entry.mintPending > entry.liquidityPending" :class="props.inline ? '' : 'contents'">
         <dt class="text-slate-500">Replacement still minting</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
-          {{ argonSymbol }}{{ microgonToArgonNm(entry.mintPending - entry.liquidityPending).format('0,0.00') }}
+          <FormattedMoney
+            :microgons="entry.mintPending - entry.liquidityPending"
+            :fixedCurrency="UnitOfMeasurement.ARGN"
+          />
         </dd>
       </div>
       <div v-if="entry.pocketed" :class="props.inline ? '' : 'contents'">
         <dt class="text-slate-500">Pocketed</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
-          {{ argonSymbol }}{{ microgonToArgonNm(entry.pocketed).format('0,0.00') }}
+          <FormattedMoney :microgons="entry.pocketed" :fixedCurrency="UnitOfMeasurement.ARGN" />
         </dd>
       </div>
       <div v-if="entry.recycled" :class="props.inline ? '' : 'contents'">
         <dt class="text-slate-500">Recycled through minting</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
-          {{ argonSymbol }}{{ microgonToArgonNm(entry.recycled).format('0,0.00') }}
+          <FormattedMoney :microgons="entry.recycled" :fixedCurrency="UnitOfMeasurement.ARGN" />
         </dd>
       </div>
       <div :class="props.inline ? '' : 'contents'">
         <dt class="text-slate-500">Transaction fee</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
           <template v-if="entry.transactionFee !== undefined">
-            {{ currency.symbol }}{{ microgonToMoneyNm(entry.transactionFee).format('0,0.00[0000]') }}
+            <FormattedMoney :microgons="entry.transactionFee" :decimals="6" :trimDecimals="true" />
           </template>
           <template v-else>Unavailable</template>
         </dd>
@@ -111,7 +123,7 @@
         <dt class="text-slate-500">Securitization fee</dt>
         <dd :class="props.inline ? 'mt-0.5 font-semibold text-slate-700' : 'text-right'">
           <template v-if="entry.securityFee !== undefined">
-            {{ currency.symbol }}{{ microgonToMoneyNm(entry.securityFee).format('0,0.00') }}
+            <FormattedMoney :microgons="entry.securityFee" />
           </template>
           <template v-else>Unavailable</template>
         </dd>
@@ -121,6 +133,7 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from './FormattedMoney.vue';
 import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import dayjs from 'dayjs';
 
@@ -139,6 +152,5 @@ const props = withDefaults(
 );
 
 const currency = getCurrency();
-const { microgonToMoneyNm, microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
-const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
+const { satToBtcNm } = createNumeralHelpers(currency);
 </script>

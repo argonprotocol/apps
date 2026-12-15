@@ -22,13 +22,13 @@
         <tbody class="selectable-text">
         <tr>
           <td>ARGN</td>
-          <td>{{ microgonToArgonNm(requiredMicrogonsForGoal).format('0,0.[00000000]')}}</td>
-          <td>{{ microgonToArgonNm(previousMinimumMicrogonsNeeded).format('0,0.[00000000]') }}</td>
+          <td><FormattedMoney  :microgons="requiredMicrogonsForGoal" :fixedCurrency="UnitOfMeasurement.ARGN" :decimals="8" :trimDecimals="true" /></td>
+          <td><FormattedMoney  :microgons="previousMinimumMicrogonsNeeded" :fixedCurrency="UnitOfMeasurement.ARGN" :decimals="8" :trimDecimals="true" /></td>
         </tr>
         <tr>
           <td>ARGNOT</td>
-          <td>{{ micronotToArgonotNm(requiredMicronotsForGoal).format('0,0.[00000000]')}}</td>
-          <td>{{ micronotToArgonotNm(previousMinimumMicronotsNeeded).format('0,0.[00000000]') }}</td>
+          <td><FormattedMoney :micronots="requiredMicronotsForGoal" :fixedCurrency="UnitOfMeasurement.ARGNOT" :decimals="8" :trimDecimals="true" /></td>
+          <td><FormattedMoney :micronots="previousMinimumMicronotsNeeded" :fixedCurrency="UnitOfMeasurement.ARGNOT" :decimals="8" :trimDecimals="true" /></td>
         </tr>
         </tbody>
       </table>
@@ -47,11 +47,11 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import { getConfig } from '../stores/config.ts';
 import { getCurrency } from '../stores/currency.ts';
 import OverlayBase from './OverlayBase.vue';
-import { createNumeralHelpers } from '../lib/numeral.ts';
 import { getBiddingCalculator } from '../stores/mainchain.ts';
 import { UnitOfMeasurement } from '../lib/Currency.ts';
 
@@ -59,8 +59,6 @@ const isOpen = Vue.ref(false);
 const config = getConfig();
 const currency = getCurrency();
 const calculator = getBiddingCalculator();
-
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 
 const requiredMicrogonsForGoal = Vue.ref(0n);
 const requiredMicronotsForGoal = Vue.ref(0n);

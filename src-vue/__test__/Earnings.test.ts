@@ -1,10 +1,26 @@
 import { expect, it, vi } from 'vitest';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
-import { computed, reactive } from 'vue';
-import { emptyCollectAmounts } from '@argonprotocol/apps-core';
+import { computed, reactive, shallowReactive } from 'vue';
+import {
+  emptyCollectAmounts,
+  BlockWatch,
+  TransactionEvents,
+  type MainchainClients,
+  type ArgonClient,
+  type AccountCommitmentSnapshot,
+} from '@argonprotocol/apps-core';
 import type { IArgonAccountSnapshot } from '../lib/WalletsForArgon.ts';
+import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { TransactionTracker } from '../lib/TransactionTracker.ts';
+import { ExtrinsicType } from '../lib/db/TransactionsTable.ts';
+import { TransactionHistoryStatus, TransactionHistorySource } from '../lib/db/TransactionStatusHistoryTable.ts';
+import { createTestDb } from './helpers/db.ts';
+import { getTransactionTracker } from '../stores/transactions.ts';
+import { getMainchainClient } from '../stores/mainchain.ts';
 import { getCollectAlertNotice } from '../lib/Alerts.ts';
 import { useEarnings } from '../stores/earnings.ts';
+import { getWalletsForArgon } from '../stores/wallets.ts';
+import { projectCollectionPayout } from '../lib/financials/CollectionEarnings.ts';
 
 const sources = vi.hoisted(() => ({
   financials: { accountSnapshot: undefined as IArgonAccountSnapshot | undefined },
@@ -15,14 +31,27 @@ const sources = vi.hoisted(() => ({
 
 vi.mock('../stores/financials.ts', () => ({ useFinancials: () => sources.financials }));
 vi.mock('../stores/myMiningSeats.ts', () => ({ getMyMiningSeats: () => sources.miningSeats }));
-vi.mock('../stores/mainchain.ts', () => ({ getMiningFrames: () => sources.frames }));
+vi.mock('../stores/mainchain.ts', () => ({ getMiningFrames: () => sources.frames, getMainchainClient: vi.fn() }));
 vi.mock('../stores/currency.ts', () => ({ getCurrency: () => sources.currency }));
-vi.mock('../stores/transactions.ts', () => ({ getTransactionTracker: () => ({ data: { txInfos: [] } }) }));
+vi.mock('../stores/transactions.ts', () => ({ getTransactionTracker: vi.fn(() => ({ data: { txInfos: [] } })) }));
 vi.mock('../stores/vaults.ts', () => ({ getMyVault: () => undefined }));
-vi.mock('../stores/wallets.ts', () => ({ getWalletsForArgon: () => undefined }));
+vi.mock('../stores/wallets.ts', () => ({
+  getWalletsForArgon: vi.fn(() => ({
+    defaultArgonWallet: { address: 'primary' },
+    addresses: ['primary'],
+    ownedAddresses: ['primary'],
+    data: { commitmentSnapshots: new Map(), isCommitmentLoading: false, commitmentError: '' },
+    refreshCommitment: async () => undefined,
+  })),
+}));
 vi.mock('../stores/server.ts', () => ({ getServerApiClient: () => undefined }));
+vi.mock('../stores/transactionOperations.ts', () => ({
+  getAccountCommitmentCollect: () => undefined,
+  getLinkFeeWallets: () => undefined,
+}));
 vi.mock('../lib/EarningsCollect.ts', () => ({
   EarningsCollect: class {
+    public data = { error: '' };
     public async load() {}
   },
 }));
@@ -82,5 +111,171 @@ it('keeps the combined collection value at the previous frame price until the ne
     expect(earnings.hasEarnings).toBe(true);
   } finally {
     disposePinia(pinia);
+  }
+});
+
+it('makes the full payout available when Collect opens before wallet earnings finish loading', async () => {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  sources.financials = shallowReactive({ accountSnapshot: undefined as IArgonAccountSnapshot | undefined });
+  vi.mocked(getWalletsForArgon, { partial: true, deep: true }).mockReturnValue({
+    defaultArgonWallet: { address: 'primary' },
+    addresses: ['primary', 'mining'],
+    data: shallowReactive({
+      commitmentSnapshots: new Map(
+        ['primary', 'mining'].map(account => [
+          account,
+          {
+            status: 'not-activated',
+            defaultAccount: account,
+            rewardShareParts: 1_000_000,
+          } satisfies AccountCommitmentSnapshot,
+        ]),
+      ),
+      isCommitmentLoading: false,
+      commitmentError: '',
+    }),
+    refreshCommitment: async () => undefined,
+  });
+
+  try {
+    const earnings = useEarnings();
+    const payout = computed(() =>
+      projectCollectionPayout({
+        payments: earnings.accounts.map(account => ({
+          account: account.address,
+          amounts: account.earnings!.available,
+          blockTime: new Date('2026-01-01T00:00:00Z'),
+        })),
+        accountEarnings: earnings.accounts.map(account => account.earnings!),
+        commitments: earnings.commitmentSnapshots,
+      }),
+    );
+    await earnings.refreshCommitment();
+    expect(payout.value).toBeUndefined();
+
+    sources.financials.accountSnapshot = {
+      observation: { observedAt: new Date('2026-01-01T00:00:00Z'), blockNumber: 50 },
+      accounts: ['primary', 'mining'].map(address => ({
+        address,
+        wallet: getWalletsForArgon().defaultArgonWallet,
+        availableMicrogons: 0n,
+        availableMicronots: 0n,
+        reservedMicrogons: 0n,
+        reservedMicronots: 0n,
+        microgonHolds: [],
+        micronotHolds: [],
+        earnings: {
+          account: address,
+          available: { ...emptyCollectAmounts(), bondEarnings: 10n },
+          collected: emptyCollectAmounts(),
+          collectionEstimateBasis: {
+            settledGross: { ...emptyCollectAmounts(), bondEarnings: 10n },
+            withheldToDate: emptyCollectAmounts(),
+            pendingBidCostRecovery: emptyCollectAmounts(),
+            partialReasons: [],
+          },
+          earningsStartFrame: 1,
+          hasPoolPositions: false,
+          hasMoreIndexedEarnings: false,
+          canSettlePoolEarnings: false,
+        },
+      })),
+    };
+    expect(payout.value?.amounts.bondEarnings).toBe(20n);
+    expect(earnings.isCommitmentLoading).toBe(false);
+    expect(earnings.commitmentError).toBe('');
+  } finally {
+    disposePinia(pinia);
+    vi.mocked(getWalletsForArgon).mockReset();
+  }
+});
+
+it('keeps withdrawal readiness pending through an ambiguous commitment error until its finalized snapshot is published', async () => {
+  const db = await createTestDb();
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const block = {
+    blockNumber: 100,
+    blockHash: `0x${'11'.repeat(32)}`,
+    parentHash: `0x${'10'.repeat(32)}`,
+    blockTime: Date.parse('2026-01-01T00:00:00Z'),
+    tick: 100,
+    frameId: 10,
+    author: 'synthetic-miner',
+    isFinalized: true,
+  };
+  const included = { ...block, blockNumber: 101, blockHash: `0x${'22'.repeat(32)}` };
+  const watch = new BlockWatch({ events: { on: () => () => undefined } } as unknown as MainchainClients);
+  vi.spyOn(watch, 'start').mockResolvedValue(undefined);
+  watch.latestHeaders = [block];
+  vi.mocked(getMainchainClient).mockResolvedValue({ registry: getOfflineRegistry() } as unknown as ArgonClient);
+  const lookup = vi
+    .spyOn(TransactionEvents, 'findByExtrinsicHash')
+    .mockRejectedValue(new Error('Synthetic archive unavailable'));
+  const tracker = new TransactionTracker(Promise.resolve(db), watch);
+  tracker.data = reactive(tracker.data) as TransactionTracker['data'];
+  vi.mocked(getTransactionTracker).mockReturnValue(tracker);
+  const walletData = shallowReactive({
+    commitmentSnapshots: new Map<string, AccountCommitmentSnapshot>(),
+    commitmentObservation: { blockNumber: 100, blockHash: block.blockHash },
+    isCommitmentLoading: false,
+    commitmentError: '',
+  });
+  vi.mocked(getWalletsForArgon, { partial: true, deep: true }).mockReturnValue({
+    defaultArgonWallet: { address: 'primary' },
+    addresses: ['primary'],
+    ownedAddresses: ['primary'],
+    data: walletData,
+    refreshCommitment: async () => undefined,
+  });
+
+  try {
+    const record = await db.transactionsTable.insert({
+      extrinsicHash: `0x${'44'.repeat(32)}`,
+      extrinsicMethodJson: {},
+      metadataJson: {},
+      extrinsicType: ExtrinsicType.AccountCommitmentSet,
+      accountAddress: 'primary',
+      submittedAtBlockHeight: 100,
+      submittedAtTime: new Date(block.blockTime),
+      txNonce: 0,
+    });
+    await db.transactionStatusHistoryTable.record({
+      transactionId: record.id,
+      status: TransactionHistoryStatus.InBlock,
+      source: TransactionHistorySource.Watch,
+      blockHash: included.blockHash,
+    });
+    await db.transactionsTable.recordSubmissionError(record, new Error('Synthetic inclusion lookup interrupted'));
+    await tracker.load();
+    const earnings = useEarnings();
+    expect(earnings.isCommitmentPending).toBe(true);
+
+    lookup.mockResolvedValue({
+      blockNumber: 101,
+      blockHash: included.blockHash,
+      blockTime: included.blockTime,
+      fee: 1n,
+      tip: 0n,
+      extrinsicIndex: 0,
+      extrinsicEvents: [],
+    });
+    watch.latestHeaders = [included];
+    await tracker.getTxAttemptState(tracker.data.txInfos[0], 2);
+    expect(tracker.data.txInfos[0].tx.isFinalized).toBe(true);
+    expect(earnings.isCommitmentPending).toBe(true);
+
+    walletData.commitmentError = 'Synthetic snapshot refresh interrupted';
+    expect(earnings.isCommitmentPending).toBe(true);
+    walletData.commitmentObservation = { blockNumber: 101, blockHash: included.blockHash };
+    walletData.commitmentError = '';
+    expect(earnings.isCommitmentPending).toBe(false);
+  } finally {
+    lookup.mockRestore();
+    await tracker.shutdown();
+    watch.destroy();
+    disposePinia(pinia);
+    await db.close();
   }
 });

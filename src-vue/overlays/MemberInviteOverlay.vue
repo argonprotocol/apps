@@ -41,11 +41,7 @@
                 Choose how much of this member's Bitcoin locking fees to waive.
                 The waiver can be applied across eligible locks until its amount is exhausted or it expires.
                 The maximum waiver is based on your current
-                {{
-                  numeral(inviteVaultSnapshot?.terms.bitcoinAnnualPercentRate.times(100).toNumber() ?? 0).format(
-                    '0.[00]',
-                  )
-                }}% vault fee and available Bitcoin lock space.
+                <FormattedPercent :value="inviteVaultSnapshot?.terms.bitcoinAnnualPercentRate.times(100).toNumber() ?? 0" /> vault fee and available Bitcoin lock space.
                 You can
                 <a href="#" class="cursor-pointer" @click.prevent="openFlexibleAssets">manage flexible assets</a>
                 to make more space available.
@@ -57,7 +53,7 @@
             <div class="flex items-center justify-between text-sm text-slate-600">
               <span class="font-semibold">Fees to waive</span>
               <span class="font-mono font-semibold text-slate-800">
-                {{ currency.symbol }}{{ microgonToMoneyNm(feeCreditMicrogons).format('0,0.[00]') }}
+                <FormattedMoney :microgons="feeCreditMicrogons" />
               </span>
             </div>
             <SliderRoot
@@ -78,8 +74,7 @@
             </SliderRoot>
             <div class="mt-2 flex items-start justify-between gap-4">
               <div class="text-sm text-slate-500">
-                Supports {{ currency.symbol
-                }}{{ microgonToMoneyNm(maximumBitcoinLockMicrogons).format('0,0.[00]') }} in Bitcoin Locks (~{{
+                Supports <FormattedMoney :microgons="maximumBitcoinLockMicrogons" /> in Bitcoin Locks (~{{
                   satToBtcNm(maximumBitcoinLockSatoshis).format('0,0.[00000000]')
                 }} BTC)
               </div>
@@ -173,6 +168,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import FormattedPercent from '../components/FormattedPercent.vue';
 import * as Vue from 'vue';
 import BigNumber from 'bignumber.js';
 
@@ -192,7 +189,7 @@ import {
 import ProgressBar from '../components/ProgressBar.vue';
 import Tooltip from '../components/Tooltip.vue';
 import basicEmitter from '../emitters/basicEmitter.ts';
-import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
+import { createNumeralHelpers } from '../lib/numeral.ts';
 import type { IVaultFlexibleAssetChanges } from '../lib/MyVault.ts';
 import type { TransactionInfo } from '../lib/TransactionInfo.ts';
 import { generateProgressLabel, isValidOperatorName } from '../lib/Utils.ts';
@@ -219,7 +216,7 @@ const currency = getCurrency();
 const myVault = getMyVault();
 const serverApiClient = getServerApiClient();
 const walletKeys = getWalletKeys();
-const { microgonToArgonNm, microgonToMoneyNm, satToBtcNm } = createNumeralHelpers(currency);
+const { microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
 
 const isOpen = Vue.ref(false);
 const isLoading = Vue.ref(false);
@@ -498,7 +495,7 @@ async function waitForSetupTransaction(transaction: TransactionInfo) {
   });
 
   try {
-    await transaction.txResult.waitForInFirstBlock;
+    await transaction.waitForCompletion;
   } finally {
     clearSetupProgress();
   }

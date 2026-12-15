@@ -38,6 +38,7 @@ export const MINING_BID_FEE_RESERVE = 2n * MINING_BID_PROXY_FEE_FLOAT;
 export type MiningBidProxySetupMetadata = {
   fundingAccountId: string;
   proxyAccountId: string;
+  phase?: 'register' | 'fund';
 };
 
 export type MiningBidProxySetupPlan =
@@ -45,8 +46,7 @@ export type MiningBidProxySetupPlan =
   | { kind: 'insufficientFunds'; error: string }
   | {
       kind: 'tx';
-      tx: SubmittableExtrinsic;
-      metadata: MiningBidProxySetupMetadata;
+      steps: { tx: SubmittableExtrinsic; metadata: MiningBidProxySetupMetadata }[];
     };
 
 export type AccountsetOptions = {
@@ -321,7 +321,7 @@ export class Accountset {
     );
   }
 
-  public async planMiningBidProxySetup(): Promise<MiningBidProxySetupPlan> {
+  public async planMiningBidProxySetup({ topUpExistingProxy = false } = {}): Promise<MiningBidProxySetupPlan> {
     if (!this.isProxy) {
       throw new Error('Mining bid proxy setup requires a proxy submitter.');
     }
@@ -336,28 +336,36 @@ export class Accountset {
     const isProxyRegistered = proxyDefinitions.some(def => {
       return def.delegate === proxyAccountId && def.proxyType.type === 'MiningBidRealPaysFee';
     });
-    if (isProxyRegistered) {
+    if (isProxyRegistered && !topUpExistingProxy) return { kind: 'ready' };
+
+    const proxyBalance = (await client.query.system.account(proxyAccountId)).data.free;
+    if (isProxyRegistered && proxyBalance >= MINING_BID_PROXY_FEE_FLOAT) {
       return { kind: 'ready' };
     }
 
-    if (fundingAccountBalance < MINING_BID_PROXY_FEE_FLOAT) {
+    const amountToFund = proxyBalance < MINING_BID_PROXY_FEE_FLOAT ? MINING_BID_PROXY_FEE_FLOAT - proxyBalance : 0n;
+    if (fundingAccountBalance < amountToFund) {
       return {
         kind: 'insufficientFunds',
         error: 'Mining bid account needs 1 ARGN to seed its bid proxy.',
       };
     }
 
-    return {
-      kind: 'tx',
-      tx: client.tx.utility.batchAll([
-        client.tx.proxy.addProxy(proxyAccountId, 'MiningBidRealPaysFee', 0),
-        client.tx.balances.transferAllowDeath(proxyAccountId, MINING_BID_PROXY_FEE_FLOAT),
-      ]),
-      metadata: {
-        fundingAccountId: this.fundingAccountId,
-        proxyAccountId,
-      },
-    };
+    const steps: Extract<MiningBidProxySetupPlan, { kind: 'tx' }>['steps'] = [];
+    const metadata = { fundingAccountId: this.fundingAccountId, proxyAccountId };
+    if (!isProxyRegistered) {
+      steps.push({
+        tx: client.tx.proxy.addProxy(proxyAccountId, 'MiningBidRealPaysFee', 0),
+        metadata: { ...metadata, phase: 'register' },
+      });
+    }
+    if (amountToFund > 0n) {
+      steps.push({
+        tx: client.tx.balances.transferAllowDeath(proxyAccountId, amountToFund),
+        metadata: { ...metadata, phase: 'fund' },
+      });
+    }
+    return { kind: 'tx', steps };
   }
 
   public getAccountsInRange(range?: SubaccountRange): IAccountAndIndex[] {

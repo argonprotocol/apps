@@ -151,7 +151,7 @@ async function activateDevEthereumMintingAuthority(args: {
 }): Promise<IEthereumMintingAuthorityStatus> {
   const { actor, archiveUrl, client, executionRpcUrl, logPrefix } = args;
   const initialCommittedMicronots = 1n * BigInt(MICROGONS_PER_ARGON);
-  const mintingAuthorityRegistrationMicrogonCollateral = 2000n * BigInt(MICROGONS_PER_ARGON);
+  const mintingAuthorityRegistrationMicrogonCollateral = 2_000_000n * BigInt(MICROGONS_PER_ARGON);
   const requiredVaultingBalance = actor.config.vaultSetup.securitizationMicrogons + 2n * BigInt(MICROGONS_PER_ARGON);
 
   NetworkConfig.setRuntimeOverride('dev-docker', {

@@ -24,19 +24,19 @@
             v-if="props.liquid.estimatedMintFramesRemaining === 1"
             class="mt-2 leading-relaxed font-light text-slate-700"
           >
-            At the current schedule, the remaining {{ argonSymbol
-            }}{{ microgonToArgonNm(props.liquid.pendingLiquidity).format('0,0.00') }} is expected in the next daily
-            payout to your Internal App Wallet.
+            At the current schedule, the remaining
+            <FormattedMoney :microgons="props.liquid.pendingLiquidity" :fixedCurrency="UnitOfMeasurement.ARGN" />
+            is expected in the next daily payout to your Internal App Wallet.
           </p>
           <p
             v-else-if="props.liquid.estimatedMintFramesRemaining"
             class="mt-2 leading-relaxed font-light text-slate-700"
           >
-            At the current schedule, {{ argonSymbol
-            }}{{ microgonToArgonNm(props.liquid.expectedMintPerFrame).format('0,0.00') }} is expected in each daily
-            payout. The remaining {{ argonSymbol
-            }}{{ microgonToArgonNm(props.liquid.pendingLiquidity).format('0,0.00') }} should reach your Internal App
-            Wallet by about {{ estimatedMintCompletionDate }}.
+            At the current schedule,
+            <FormattedMoney :microgons="props.liquid.expectedMintPerFrame" :fixedCurrency="UnitOfMeasurement.ARGN" />
+            is expected in each daily payout. The remaining
+            <FormattedMoney :microgons="props.liquid.pendingLiquidity" :fixedCurrency="UnitOfMeasurement.ARGN" />
+            should reach your Internal App Wallet by about {{ estimatedMintCompletionDate }}.
           </p>
           <p v-else class="mt-2 leading-relaxed font-light text-slate-700">
             Argons will be deposited into your Internal App Wallet as network minting capacity becomes available.
@@ -301,15 +301,20 @@
             One-time fee of
             <template v-if="couponCreditMicrogons">
               <span class="line-through">
-                {{ argonSymbol }}{{ microgonToArgonNm(feeMicrogons + couponCreditMicrogons).format('0,0.00') }}
+                <FormattedMoney
+                  :microgons="feeMicrogons + couponCreditMicrogons"
+                  :fixedCurrency="UnitOfMeasurement.ARGN"
+                />
               </span>
-              {{ argonSymbol }}{{ microgonToArgonNm(feeMicrogons).format('0,0.00') }} ({{ argonSymbol
-              }}{{ microgonToArgonNm(couponCreditMicrogons).format('0,0.00') }} gifted from
-              {{ config.upstreamOperator?.name ?? 'your upstream operator' }})
+
+              <FormattedMoney :microgons="feeMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+              (
+              <FormattedMoney :microgons="couponCreditMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+              gifted from {{ config.upstreamOperator?.name ?? 'your upstream operator' }})
             </template>
             <template v-else>
-              {{ argonSymbol }}{{ microgonToArgonNm(feeMicrogons).format('0,0.00') }} will be pulled from your Internal
-              App Wallet.
+              <FormattedMoney :microgons="feeMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+              will be pulled from your Internal App Wallet.
             </template>
           </div>
           <div
@@ -333,8 +338,14 @@
           </WalletFundingCallout>
           <WalletFundingCallout v-else-if="walletShortfallMicrogons" @open-wallet="openArgonWallet">
             <AlertIcon class="mr-2 h-4 shrink-0 text-yellow-700" />
-            Your wallet needs another {{ argonSymbol
-            }}{{ microgonToArgonNm(walletShortfallMicrogons).format('0,0.00') }} to cover the one-time fees.
+            Your wallet needs another
+            <FormattedMoney
+              :decimals="6"
+              trimDecimals
+              :microgons="walletShortfallMicrogons"
+              :fixedCurrency="UnitOfMeasurement.ARGN"
+            />
+            to cover the one-time fees.
           </WalletFundingCallout>
           <div
             v-else-if="maximumLiquidSatoshis < availableSatoshis"
@@ -367,7 +378,7 @@
                 <sup>&dagger;</sup>
               </header>
               <div class="text-argon-600 py-1 text-3xl font-bold">
-                {{ argonSymbol }}{{ microgonToArgonNm(liquidityMicrogons).format('0,0.00') }}
+                <FormattedMoney :microgons="liquidityMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
               </div>
               <div class="text-sm font-light opacity-80">In Argon Liquidity</div>
             </div>
@@ -375,7 +386,8 @@
             <div class="w-1/3 px-3">
               <header class="text-sm font-bold opacity-40">PROJECTED EARNINGS</header>
               <div class="text-argon-600 py-1 text-3xl font-bold">
-                +{{ currency.symbol }}{{ microgonToMoneyNm(projectedEarningsMicrogons).format('0,0.00') }}
+                +
+                <FormattedMoney :microgons="projectedEarningsMicrogons" />
               </div>
               <div class="text-sm font-light opacity-80">Modeled Over One Year</div>
             </div>
@@ -386,15 +398,16 @@
                 <sup>&dagger;</sup>
               </header>
               <div class="text-argon-600 py-1 text-3xl font-bold">
-                {{ argonSymbol }}{{ microgonToArgonNm(liquidityMicrogons).format('0,0.00') }}
+                <FormattedMoney :microgons="liquidityMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
               </div>
               <div class="text-sm font-light opacity-80">Capped at Market Value</div>
             </div>
           </div>
           <div class="mx-2 border-t border-slate-600/30 px-2 py-3 text-sm font-light opacity-80">
-            &dagger; The {{ argonSymbol }}{{ microgonToArgonNm(liquidityMicrogons).format('0,0.00') }} in Argon
-            liquidity you receive is also your maximum repayment amount. If your Bitcoin's market value is lower when
-            you close, you repay the lower amount.
+            &dagger; The
+            <FormattedMoney :microgons="liquidityMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+            in Argon liquidity you receive is also your maximum repayment amount. If your Bitcoin's market value is
+            lower when you close, you repay the lower amount.
             <a :href="`${NetworkConfig.websiteHost}/docs/assets-and-entities/bitcoin-locks`" target="_blank">
               Learn more.
             </a>
@@ -453,6 +466,7 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import BigNumber from 'bignumber.js';
 import {
@@ -512,8 +526,7 @@ const myVault = getMyVault();
 const wallets = useWallets();
 const vaultingStats = useVaultingStats();
 
-const { microgonToMoneyNm, microgonToArgonNm, satToBtcNm } = createNumeralHelpers(currency);
-const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
+const { satToBtcNm } = createNumeralHelpers(currency);
 
 const selectedVaultIds = Vue.ref([...props.state.selectedVaultIds]);
 const vaultIds = Vue.computed(() => {

@@ -190,7 +190,7 @@ export function createBitcoinReturnCheckpoints({
     const collectionCheckpoints: IFinancialReturnCheckpoint[] = [];
     for (const collection of accountCollections) {
       const earningsByLiquid = collection.bitcoinEarningsByLiquid;
-      if (earningsByLiquid && !earningsByLiquid[liquidId]) continue;
+      if (earningsByLiquid && !(liquidId in earningsByLiquid)) continue;
 
       collectionCheckpoints.push({ categories: ['bitcoinEarnings'], positionId, collection });
     }
@@ -297,7 +297,10 @@ export function createBitcoinLiquidPositions(
     collections.reduce((sum, receipt) => sum + receipt.amounts.bitcoinEarnings, 0n) === args.collectedBitcoinEarnings;
   const hasCompleteDisbursements =
     hasAllReceipts &&
-    collections.every(receipt => receipt.amounts.bitcoinEarnings === 0n || receipt.bitcoinEarningsByLiquid != null);
+    collections.every(receipt => {
+      const gross = receipt.amounts.bitcoinEarnings + (receipt.withheld?.bitcoinEarnings ?? 0n);
+      return gross === 0n || receipt.bitcoinEarningsByLiquid != null;
+    });
   const currentCoverageTerms = mergeCurrentCoverageTerms({ summaries, fissions, terms });
   const costAllocation = allocateBitcoinCosignerGuaranteeCosts({
     terms: currentCoverageTerms,

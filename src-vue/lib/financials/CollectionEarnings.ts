@@ -1,16 +1,25 @@
 import {
+  accountCommitmentRewardShareAtFrame,
   calculatePerformanceReturn,
+  collectCategories,
   Currency,
+  emptyCollectAmounts,
+  estimateCollectionPayout,
   NetworkConfig,
+  previewAccountCommitmentChange,
+  totalCollectArgons,
+  type AccountCommitmentSnapshot,
   type AccountEarnings,
   type CollectCategory,
+  type CommitmentTerms,
   type ICapitalFlow,
   type IPerformanceReturnInput,
   type MiningFrames,
 } from '@argonprotocol/apps-core';
 import type { IFinancialGroupSummary, IFinancialInvestmentPosition } from '../../interfaces/IFinancialPosition.ts';
 import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
-import { compareReturnLocations, isBeforeCollection, positionCollectCategories } from './collections.ts';
+import { isBeforeCollection, positionCollectCategories } from './collections.ts';
+import { compareCollectionLocations } from '../db/AccountCollectionsTable.ts';
 
 /** The amounts and earning cutoff shown for one account in a Collect action. */
 export interface ICollectPayment
@@ -18,6 +27,86 @@ export interface ICollectPayment
   receipts?: readonly IAccountCollectionRecord[];
   hasMoreIndexedEarnings?: boolean;
   canSettlePoolEarnings?: boolean;
+}
+
+/** Price each account's settled earnings using its actual runtime commitment group. */
+export function projectCollectionPayout({
+  payments,
+  accountEarnings,
+  commitments,
+  selection,
+  framesFromNow = 0,
+  argonotPriceMicrogons,
+}: {
+  payments: readonly ICollectPayment[];
+  accountEarnings: readonly AccountEarnings[];
+  commitments: ReadonlyMap<string, AccountCommitmentSnapshot>;
+  selection?: { account: string; terms: CommitmentTerms };
+  framesFromNow?: number;
+  argonotPriceMicrogons?: bigint;
+}) {
+  if (!payments.length) return;
+
+  const projected: ICollectPayment[] = [];
+  const potentialPayments: ICollectPayment[] = [];
+  const amounts = { ...emptyCollectAmounts() };
+  const potentialAmounts = { ...emptyCollectAmounts() };
+  const shares = new Set<number>();
+  let isPartial = false;
+
+  for (const payment of payments) {
+    const earnings = accountEarnings.find(earnings => earnings.account === payment.account);
+    const snapshot = commitments.get(payment.account);
+    if (!earnings || !snapshot || snapshot.status === 'history-incomplete') return;
+
+    let share = 1_000_000;
+    let gross = payment.amounts;
+    if (snapshot.status === 'ready') {
+      share = snapshot.rewardShareParts;
+      let commitment = snapshot;
+      if (selection && snapshot.defaultAccount === selection.account) {
+        const preview = previewAccountCommitmentChange(snapshot, selection.terms);
+        share = preview.effectiveRewardShareParts;
+        commitment = { ...snapshot, currentTerms: preview.effectiveTerms, pendingChange: preview.pendingChange };
+      }
+      if (framesFromNow > 0) share = accountCommitmentRewardShareAtFrame(commitment, snapshot.frameId + framesFromNow);
+
+      gross = earnings.collectionEstimateBasis.settledGross;
+      isPartial ||= earnings.collectionEstimateBasis.partialReasons.length > 0;
+    }
+
+    const payable = estimateCollectionPayout(
+      { ...earnings.collectionEstimateBasis, settledGross: gross },
+      share,
+    ).payableFromSettled;
+    projected.push({ ...payment, amounts: payable });
+    potentialPayments.push({ ...payment, amounts: gross });
+    for (const category of collectCategories) {
+      amounts[category] += payable[category];
+      potentialAmounts[category] += gross[category];
+    }
+
+    if (collectCategories.some(category => gross[category] > 0n)) shares.add(share);
+  }
+
+  let rewardShareParts = shares.size === 1 ? shares.values().next().value : undefined;
+  if (shares.size > 1 && (potentialAmounts.miningMicronots === 0n || (argonotPriceMicrogons ?? 0n) > 0n)) {
+    let grossValue = totalCollectArgons(potentialAmounts);
+    let payableValue = totalCollectArgons(amounts);
+    if (argonotPriceMicrogons) {
+      grossValue += Currency.convertMicronotToMicrogonAtPrice(potentialAmounts.miningMicronots, argonotPriceMicrogons);
+      payableValue += Currency.convertMicronotToMicrogonAtPrice(amounts.miningMicronots, argonotPriceMicrogons);
+    }
+    if (grossValue > 0n) rewardShareParts = Number((payableValue * 1_000_000n) / grossValue);
+  }
+
+  return {
+    payments: projected,
+    amounts,
+    potential: { payments: potentialPayments, amounts: potentialAmounts },
+    isPartial,
+    rewardShareParts,
+  };
 }
 
 const returnCategories: readonly (readonly CollectCategory[])[] = [
@@ -97,7 +186,7 @@ export function calculateCollectionEarnings({
           if (payment.receipts?.length) return !isBeforeCollection(payment.receipts[0], receipt);
           return receipt.blockTime.getTime() < payment.blockTime.getTime();
         })
-        .sort(compareReturnLocations)
+        .sort(compareCollectionLocations)
         .at(-1);
 
       const positions = groups.flatMap(group =>

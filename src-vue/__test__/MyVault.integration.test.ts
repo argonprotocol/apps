@@ -36,6 +36,7 @@ import { createMockWalletKeys } from './helpers/wallet.ts';
 import { BlockWatch } from '@argonprotocol/apps-core/src/BlockWatch.ts';
 import { setDbPromise } from '../stores/helpers/dbPromise.ts';
 import { ExtrinsicType, TransactionStatus } from '../lib/db/TransactionsTable.ts';
+import { LinkFeeWallets } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
 
 const skipE2E = Boolean(JSON.parse(process.env.SKIP_E2E ?? '0'));
 
@@ -131,6 +132,7 @@ describe.skipIf(skipE2E).sequential('Your Vault tests', {}, () => {
         () => {
           throw new Error('Flexible-asset reads are not used by this fixture.');
         },
+        new LinkFeeWallets(walletKeys, transactionTracker),
       );
       vi.spyOn(myVault.vaults, 'load').mockImplementation(async () => {});
       vi.spyOn(myVault.vaults, 'updateRevenue').mockImplementation(async () => {
@@ -178,6 +180,7 @@ describe.skipIf(skipE2E).sequential('Your Vault tests', {}, () => {
         () => {
           throw new Error('Flexible-asset reads are not used by this fixture.');
         },
+        new LinkFeeWallets(walletKeys, transactionTracker),
       );
       bitcoinLockCreate = new BitcoinLockCreate(
         bitcoinLocks,

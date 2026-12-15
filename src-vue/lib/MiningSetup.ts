@@ -24,7 +24,8 @@ import { ExtrinsicType } from './db/TransactionsTable.ts';
 import type { WalletKeys } from './WalletKeys.ts';
 import { BootstrapRecovery } from './BootstrapRecovery.ts';
 import { BalanceTransfer, type IAssetsToMove, type ITransactionMoveMetadata } from './txs/Balance.transfer.ts';
-import type { MiningBidProxySetup, MiningBidProxySetupResult } from './txs/MiningBidProxy.setup.ts';
+import type { MiningBidProxySetup } from './txs/MiningBidProxy.setup.ts';
+import type { FeeWalletLinkMetadata, LinkFeeWallets } from './txs/AccountSecurity.linkFeeWallets.ts';
 
 export interface MiningSetupInput {
   defaultWallet: IWallet;
@@ -42,15 +43,19 @@ export type MiningSetupResult =
   | { kind: 'noSpendableFundsToSweep' }
   | { kind: 'blocked'; error: string };
 
+export type MiningProxySetupResult = Exclude<MiningSetupResult, { kind: 'noSpendableFundsToSweep' }>;
+
 export class MiningSetup {
   private readonly fundingTransfer: BalanceTransfer;
   private ensurePromise?: Promise<MiningSetupResult>;
+  private proxySetupPromise?: Promise<MiningProxySetupResult>;
 
   constructor(
     private readonly walletKeys: WalletKeys,
     private readonly transactionTracker: TransactionTracker,
     private readonly proxySetup: MiningBidProxySetup,
     private readonly config: Config,
+    private readonly linkFeeWallets: LinkFeeWallets,
   ) {
     this.fundingTransfer = new BalanceTransfer(walletKeys, transactionTracker, {
       ownsTransfer: txInfo => this.isFundingTransfer(txInfo),
@@ -74,6 +79,27 @@ export class MiningSetup {
     }
   }
 
+  public async ensureProxyReady(client?: ArgonClient): Promise<MiningProxySetupResult> {
+    if (this.proxySetupPromise) return await this.proxySetupPromise;
+    const promise = (async () => {
+      client ??= await getMainchainClient(false);
+      const first = await this.prepareProxySetup(client);
+      if (first.kind !== 'transaction') return first;
+      return { ...first, waitForCompletion: this.completeProxySetup(first, client) };
+    })();
+    this.proxySetupPromise = promise;
+
+    const clear = () => {
+      if (this.proxySetupPromise === promise) this.proxySetupPromise = undefined;
+    };
+    void promise.then(result => {
+      if (result.kind === 'transaction') void result.waitForCompletion.then(clear, clear);
+      else clear();
+    }, clear);
+
+    return await promise;
+  }
+
   private async ensureInner(input: MiningSetupInput): Promise<MiningSetupResult> {
     await this.load();
 
@@ -83,11 +109,11 @@ export class MiningSetup {
         await this.publishServerBootstrap(input.client);
         const proxySetup = await this.ensureLinkedProxySetup(recoveredFunding, input.client);
         if (proxySetup.kind === 'ready') return proxySetup;
-        if (proxySetup.kind === 'insufficientFunds') return { kind: 'blocked', error: proxySetup.error };
+        if (proxySetup.kind === 'blocked') return proxySetup;
         return {
           kind: 'transaction',
           txInfo: proxySetup.txInfo,
-          waitForCompletion: proxySetup.txInfo.waitForPostProcessing,
+          waitForCompletion: proxySetup.waitForCompletion,
         };
       }
 
@@ -116,13 +142,13 @@ export class MiningSetup {
       }
 
       await this.publishServerBootstrap(input.client);
-      const proxySetup = await this.proxySetup.ensure(input.client);
+      const proxySetup = await this.ensureProxyReady(input.client);
       if (proxySetup.kind === 'ready') return proxySetup;
-      if (proxySetup.kind === 'insufficientFunds') return { kind: 'blocked', error: proxySetup.error };
+      if (proxySetup.kind === 'blocked') return proxySetup;
       return {
         kind: 'transaction',
         txInfo: proxySetup.txInfo,
-        waitForCompletion: proxySetup.txInfo.waitForPostProcessing,
+        waitForCompletion: proxySetup.waitForCompletion,
       };
     }
 
@@ -134,6 +160,137 @@ export class MiningSetup {
       client: funding.client,
     });
     return this.trackFunding(txInfo);
+  }
+
+  private async prepareProxySetup(
+    client?: ArgonClient,
+    followOnFrom?: TransactionInfo,
+  ): Promise<MiningProxySetupResult> {
+    await Promise.all([this.linkFeeWallets.load(), this.proxySetup.load()]);
+    const proxy = await this.walletKeys.getMiningBidProxySigner();
+    const attempts = this.transactionTracker.data.txInfos
+      .filter(info => {
+        if (info.tx.extrinsicType === ExtrinsicType.MiningBidProxySetup) {
+          return info.tx.accountAddress === this.walletKeys.miningBotAddress;
+        }
+        if (info.tx.extrinsicType !== ExtrinsicType.AccountSecurityLinkFeeWallets) return false;
+        const metadata = info.tx.metadataJson as FeeWalletLinkMetadata;
+        return (
+          (metadata.group ?? info.tx.accountAddress) === this.walletKeys.defaultArgonAddress &&
+          metadata.feeWallets.includes(proxy.address)
+        );
+      })
+      .toSorted((left, right) => right.tx.id - left.tx.id);
+
+    let pending = attempts.find(info => {
+      if (getTransactionFailureMessage(info)) return false;
+      if (info.tx.isFinalized || info.txResult.isFinalized) return info.hasPendingPostProcessing;
+      return true;
+    });
+    if (pending) {
+      while (true) {
+        const parent = attempts.find(info => info.tx.followOnTxId === pending!.tx.id);
+        if (!parent) break;
+        if (getTransactionFailureMessage(parent) && parent.tx.extrinsicType === pending.tx.extrinsicType) {
+          const parentPhase = (parent.tx.metadataJson as MiningBidProxySetupMetadata).phase;
+          const childPhase = (pending.tx.metadataJson as MiningBidProxySetupMetadata).phase;
+          if (!parentPhase || parentPhase === childPhase) break;
+        }
+        pending = parent;
+      }
+      return { kind: 'transaction', txInfo: pending, waitForCompletion: pending.waitForPostProcessing };
+    }
+
+    const { client: setupClient, fundingAccount, proxySetup } = await this.proxySetup.plan(client);
+    if (proxySetup.kind === 'insufficientFunds') return { kind: 'blocked', error: proxySetup.error };
+
+    let root: TransactionInfo | undefined;
+    let tail = followOnFrom;
+    try {
+      const registration =
+        proxySetup.kind === 'tx' ? proxySetup.steps.find(step => step.metadata.phase === 'register') : undefined;
+      if (registration) {
+        tail?.registerDeferredFollowOnTx();
+        root = await this.proxySetup.submit({
+          client: setupClient,
+          fundingAccount,
+          proxySetup: registration,
+          followOnFrom: tail,
+        });
+        tail = root;
+        if (getTransactionFailureMessage(root)) {
+          return { kind: 'transaction', txInfo: root, waitForCompletion: root.waitForPostProcessing };
+        }
+      }
+
+      tail?.registerDeferredFollowOnTx();
+      const link = await this.linkFeeWallets.ensure({
+        client: setupClient,
+        requireHistory: true,
+        txSigner: fundingAccount,
+        feeWallets: [proxy],
+        followOnFrom: tail,
+      });
+      if (link) {
+        root ??= link;
+        tail = link;
+        if (getTransactionFailureMessage(link)) {
+          return { kind: 'transaction', txInfo: root, waitForCompletion: root.waitForPostProcessing };
+        }
+      }
+
+      const funding =
+        proxySetup.kind === 'tx' ? proxySetup.steps.find(step => step.metadata.phase === 'fund') : undefined;
+      if (funding) {
+        tail?.registerDeferredFollowOnTx();
+        const funded = await this.proxySetup.submit({
+          client: setupClient,
+          fundingAccount,
+          proxySetup: funding,
+          followOnFrom: tail,
+        });
+        root ??= funded;
+        tail = funded;
+      }
+      if (!root) return { kind: 'ready' };
+      return { kind: 'transaction', txInfo: root, waitForCompletion: root.waitForPostProcessing };
+    } catch (error) {
+      tail?.registerDeferredFollowOnTx().reject(error);
+      throw error;
+    }
+  }
+
+  private async completeProxySetup(
+    current: Extract<MiningProxySetupResult, { kind: 'transaction' }>,
+    client?: ArgonClient,
+  ): Promise<void> {
+    const steps: TransactionInfo[] = [];
+    let tail = current.txInfo;
+    while (true) {
+      steps.push(tail);
+      if (!tail.tx.followOnTxId) break;
+      const next = await tail.followOnTxInfo;
+      if (!next) break;
+      tail = next;
+    }
+    const intent = this.transactionTracker.createIntentForFollowOnTx(tail);
+    try {
+      await Promise.all(steps.map(info => info.waitForPostProcessing));
+      const next = await this.prepareProxySetup(client, tail);
+      if (next.kind === 'blocked') throw new Error(next.error);
+      if (next.kind === 'ready') {
+        intent.resolve(undefined);
+        await tail.followOnTxInfo;
+        return;
+      }
+
+      intent.resolve(next.txInfo);
+      await tail.followOnTxInfo;
+      await this.completeProxySetup(next, client);
+    } catch (error) {
+      intent.reject(error);
+      throw error;
+    }
   }
 
   private async createFunding(
@@ -236,9 +393,9 @@ export class MiningSetup {
   private async completeFunding(txInfo: TransactionInfo<ITransactionMoveMetadata>): Promise<void> {
     await this.publishServerBootstrap();
     const proxySetup = await this.ensureLinkedProxySetup(txInfo);
-    if (proxySetup.kind === 'insufficientFunds') throw new Error(proxySetup.error);
+    if (proxySetup.kind === 'blocked') throw new Error(proxySetup.error);
     if (proxySetup.kind === 'ready') return;
-    await proxySetup.txInfo.waitForPostProcessing;
+    await proxySetup.waitForCompletion;
   }
 
   private async publishServerBootstrap(client?: ArgonClient): Promise<void> {
@@ -253,18 +410,24 @@ export class MiningSetup {
   private async ensureLinkedProxySetup(
     fundingTxInfo: TransactionInfo<ITransactionMoveMetadata>,
     client?: ArgonClient,
-  ): Promise<MiningBidProxySetupResult> {
+  ): Promise<MiningProxySetupResult> {
     const linkedTxInfo = (await fundingTxInfo.followOnTxInfo) as
       | TransactionInfo<MiningBidProxySetupMetadata>
       | undefined;
     if (linkedTxInfo && !getTransactionFailureMessage(linkedTxInfo)) {
-      return { kind: 'transaction', txInfo: linkedTxInfo };
+      const step = {
+        kind: 'transaction' as const,
+        txInfo: linkedTxInfo,
+        waitForCompletion: linkedTxInfo.waitForPostProcessing,
+      };
+      return { ...step, waitForCompletion: this.completeProxySetup(step, client) };
     }
 
-    const proxySetup = await this.proxySetup.ensure(client);
+    const proxySetup = await this.ensureProxyReady(client);
     if (proxySetup.kind !== 'transaction') return proxySetup;
 
-    if (!linkedTxInfo) this.transactionTracker.createIntentForFollowOnTx(fundingTxInfo).resolve(proxySetup.txInfo);
+    this.transactionTracker.createIntentForFollowOnTx(fundingTxInfo).resolve(proxySetup.txInfo);
+    await fundingTxInfo.followOnTxInfo;
     return proxySetup;
   }
 

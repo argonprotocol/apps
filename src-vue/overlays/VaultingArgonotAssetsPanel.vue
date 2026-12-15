@@ -8,8 +8,9 @@
     >
       <AlertIcon class="size-6 shrink-0" aria-hidden="true" />
       <p class="grow">
-        OVERFILLED by {{ microgonToMoneyNm(overflowMicrogons).formatCurrency(currency.symbol, 1_000) }}. Maximize your
-        earnings by adding securitization.
+        OVERFILLED by
+        <FormattedMoney :microgons="overflowMicrogons" />
+        . Maximize your earnings by adding securitization.
       </p>
       <button
         type="button"
@@ -55,6 +56,7 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import { bigIntMax } from '@argonprotocol/apps-core';
 import TreemapChart from '../components/TreemapChart.vue';

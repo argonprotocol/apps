@@ -979,9 +979,11 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     await sudoFundWallet({ client, address: funding.address, microgons: 100_000_000n, micronots: stake * 8n });
     const setup = await accounts.planMiningBidProxySetup();
     if (setup.kind !== 'tx') throw new Error(`Expected proxy setup transaction, got ${setup.kind}`);
-    await (
-      await new TxSubmitter(client, setup.tx, funding).submit({ useLatestNonce: true })
-    ).waitForFinalizedBlock;
+    for (const step of setup.steps) {
+      await (
+        await new TxSubmitter(client, step.tx, funding).submit({ useLatestNonce: true })
+      ).waitForFinalizedBlock;
+    }
     const frameId = await prepareNextAuction();
     const seats = await accounts.getAvailableMinerAccounts(4);
     const prepared: IMiningBidTransaction[] = [];
@@ -1055,8 +1057,10 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     });
     const setup = await proxyAccountset.planMiningBidProxySetup();
     if (setup.kind !== 'tx') throw new Error(`Expected proxy setup transaction, got ${setup.kind}`);
-    const setupResult = await new TxSubmitter(client, setup.tx, fundingAccount).submit({ useLatestNonce: true });
-    await setupResult.waitForFinalizedBlock;
+    for (const step of setup.steps) {
+      const setupResult = await new TxSubmitter(client, step.tx, fundingAccount).submit({ useLatestNonce: true });
+      await setupResult.waitForFinalizedBlock;
+    }
 
     const frameId = await prepareNextAuction();
     await Mining.assertRangeBidding(client, frameId);
@@ -1181,8 +1185,10 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
     await accounts.registerKeys(network.archiveUrl);
     const setup = await accounts.planMiningBidProxySetup();
     if (setup.kind !== 'tx') throw new Error(`Expected proxy setup transaction, got ${setup.kind}`);
-    const setupResult = await new TxSubmitter(client, setup.tx, funding).submit({ useLatestNonce: true });
-    await setupResult.waitForFinalizedBlock;
+    for (const step of setup.steps) {
+      const setupResult = await new TxSubmitter(client, step.tx, funding).submit({ useLatestNonce: true });
+      await setupResult.waitForFinalizedBlock;
+    }
 
     // The untipped commitment is affordable; its fee leaves too little for the reveal's tip.
     const tip = 600_000n;

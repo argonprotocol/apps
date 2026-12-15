@@ -1,9 +1,17 @@
-import { AccountActivityKind, BondLot, Currency } from '@argonprotocol/apps-core';
+import {
+  ACCOUNT_ACTIVITY_DEFINITION_VERSION,
+  AccountActivityKind,
+  BondLot,
+  Currency,
+  type BlockWatch,
+} from '@argonprotocol/apps-core';
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
 import type { Codec } from '@polkadot/types-codec/types';
 import { describe, expect, it, vi } from 'vitest';
 import { ArgonBonds } from '../lib/ArgonBonds.ts';
-import { FinancialHistoryImporter } from '../lib/recovery/index.ts';
+import { FinancialHistoryImporter, restoreFinancialHistory } from '../lib/recovery/index.ts';
+import { findAddressActivity } from '../lib/IndexerClient.ts';
+import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
 import {
   getHistoricalBitcoinFundingUtxos,
   getHistoricalBitcoinLock,
@@ -22,7 +30,113 @@ const registry = getOfflineRegistry();
 const accountId = encodeAddress(new Uint8Array(32).fill(0x33));
 const withBackgroundArchiveRead = async <T>(read: () => Promise<T>): Promise<T> => await read();
 
+vi.mock('../lib/IndexerClient.ts', () => ({ findAddressActivity: vi.fn() }));
+
 describe('financial history spec boundaries', () => {
+  it.each([true, false])(
+    'resumes durable partial vault history and validates its creation event (%s)',
+    async withCreation => {
+      const db = await createTestDb();
+      let indexedThrough = 10;
+      let earlierArchiveAvailable = true;
+      vi.mocked(findAddressActivity).mockImplementation(async (_address, { afterBlock = 0 } = {}) => ({
+        asOfBlock: indexedThrough,
+        definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
+        blocks: [10, 20]
+          .filter(blockNumber => blockNumber > afterBlock && blockNumber <= indexedThrough)
+          .map(blockNumber => ({
+            blockNumber,
+            blockHash: `0x${blockNumber}`,
+            specVersion: 116,
+            activityMask: AccountActivityKind.VaultPosition,
+          })),
+        coverage: { fromBlock: afterBlock, toBlock: indexedThrough, gaps: [] },
+      }));
+      const blockWatch = {
+        withBackgroundArchiveRead,
+        getHeader: async (value: number | { blockNumber: number }) => {
+          const blockNumber = typeof value === 'number' ? value : value.blockNumber;
+          if (blockNumber === 10 && !earlierArchiveAvailable) throw new Error('Earlier archive block is unavailable');
+          return { blockNumber, blockHash: `0x${blockNumber}`, blockTime: Date.UTC(2026, 0, 1) + blockNumber * 1_000 };
+        },
+        getEventsWithSpec: async ({ blockNumber }: { blockNumber: number }) => ({
+          specVersion: 116,
+          events: [
+            blockNumber === 10 && withCreation
+              ? eventRecord(
+                  116,
+                  'VaultCreated',
+                  {
+                    vaultId: 7,
+                    operatorAccountId: accountId,
+                    lockedBitcoinArgons: 1_000n,
+                    bondedBitcoinArgons: 500n,
+                    addedSecuritizationPercent: 2_000_000_000_000_000_000n,
+                    activationTick: 1,
+                  },
+                  1,
+                )
+              : eventRecord(
+                  116,
+                  'VaultModified',
+                  {
+                    vaultId: 7,
+                    lockedBitcoinArgons: 1_200n,
+                    bondedBitcoinArgons: 500n,
+                    addedSecuritizationPercent: 2_000_000_000_000_000_000n,
+                  },
+                  1,
+                ),
+          ],
+        }),
+        getApi: async () => ({ query: { vaults: { vaultIdByOperator: async () => 7 } } }),
+      } as unknown as BlockWatch;
+      const recovery = {
+        db,
+        blockWatch,
+        accountId,
+        enabledDomains: ['vaulting'] as const,
+        recoverMissingCheckpointsFor: ['vaulting'] as const,
+        minimumAsOfBlock: 20,
+      };
+
+      try {
+        await restoreFinancialHistory({ ...recovery, vaultHistory: new VaultHistory(Promise.resolve(db), accountId) });
+        expect(
+          (await db.syncStateTable.get(SyncStateKeys.FinancialHistory))?.domainCheckpoints?.vaulting,
+        ).toMatchObject({ asOfBlock: 10, partialRecovery: true });
+
+        indexedThrough = 20;
+        earlierArchiveAvailable = false;
+        const resumed = restoreFinancialHistory({
+          ...recovery,
+          vaultHistory: new VaultHistory(Promise.resolve(db), accountId),
+        });
+        if (!withCreation) {
+          await expect(resumed).rejects.toThrow('vault creation event');
+          expect(
+            (await db.syncStateTable.get(SyncStateKeys.FinancialHistory))?.domainCheckpoints?.vaulting?.partialRecovery,
+          ).toBe(true);
+          return;
+        }
+
+        await expect(resumed).resolves.toMatchObject({ asOfBlock: 20, importedBlockCount: 1 });
+        expect((await db.vaultCapitalHistoryTable.fetchAll(accountId, 7)).map(record => record.eventType)).toEqual([
+          'created',
+          'modified',
+        ]);
+        expect((await db.syncStateTable.get(SyncStateKeys.FinancialHistory))?.domainCheckpoints?.vaulting).toEqual({
+          asOfBlock: 20,
+          definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
+          recoveryVersion: 1,
+        });
+      } finally {
+        vi.mocked(findAddressActivity).mockReset();
+        await db.close();
+      }
+    },
+  );
+
   it('distinguishes unavailable Bitcoin lock storage from a removed lock', async () => {
     const client = runtimeClient({ query: { bitcoinLocks: {} } });
     await expect(getHistoricalBitcoinLock(client as never, 7)).rejects.toThrow('storage is unavailable');

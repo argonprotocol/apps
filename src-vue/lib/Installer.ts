@@ -23,7 +23,7 @@ import { IS_LOCAL_BUILD, NETWORK_NAME, SERVER_ENV_VARS, TICK_MILLIS } from './En
 import * as semver from 'semver';
 import { getEthereumBeaconApiUrl, getEthereumExecutionRpcUrl } from './EthereumClient.ts';
 import { MyVault } from './MyVault.ts';
-import type { MiningBidProxySetupResult } from './txs/MiningBidProxy.setup.ts';
+import type { MiningProxySetupResult } from './MiningSetup.ts';
 import { MiningSetupStatus } from '../interfaces/IConfig.ts';
 import type { AccountSecurity } from './AccountSecurity.ts';
 import { EncryptionSecret, type EncryptionAuthentication } from './EncryptionSecret.ts';
@@ -49,7 +49,7 @@ type InstallerFns = {
   isAppUpdateBlockingInstall?: () => boolean | Promise<boolean>;
   publishOwnServer?: () => Promise<void>;
   publishOwnServerEndpoint?: () => Promise<void>;
-  ensureMiningBidProxy?: () => Promise<MiningBidProxySetupResult>;
+  ensureMiningBidProxy?: () => Promise<MiningProxySetupResult>;
 };
 
 export default class Installer {
@@ -523,7 +523,7 @@ export default class Installer {
     if (!this.fns.ensureMiningBidProxy) return;
     const proxySetup = await this.fns.ensureMiningBidProxy();
 
-    if (proxySetup.kind === 'insufficientFunds') {
+    if (proxySetup.kind === 'blocked') {
       console.warn('[Installer] Skipping mining bid proxy migration until the mining funding account is topped up', {
         error: proxySetup.error,
       });
@@ -551,10 +551,8 @@ export default class Installer {
       );
     }
 
-    // The bot already holds off bidding until the mining bid proxy is ready, so first inclusion is
-    // enough to let the installer continue without waiting for full finality here.
     try {
-      await proxySetup.txInfo.txResult.waitForInFirstBlock;
+      await proxySetup.waitForCompletion;
       this.miningBidProxyIsReady = true;
     } finally {
       if (uploadProgressInterval) clearInterval(uploadProgressInterval);
@@ -562,12 +560,6 @@ export default class Installer {
         this.fileUploadProgress = Math.max(this.fileUploadProgress, 96);
       }
     }
-
-    void proxySetup.txInfo.waitForPostProcessing.catch(error => {
-      console.warn('[Installer] Mining bid proxy setup is still pending finalization', {
-        error: getErrorDiagnostics(error),
-      });
-    });
   }
 
   private async saveLocalGatewayPortWhenReady(

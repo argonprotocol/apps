@@ -39,6 +39,9 @@ import { getMyVault, getVaults } from '../../src-vue/stores/vaults.ts';
 import type { TransactionInfo } from '../../src-vue/lib/TransactionInfo.ts';
 import { createScenarioVault } from './createScenarioVault.ts';
 import { setupAppScenario } from './setupAppScenario.ts';
+import type { LinkFeeWallets } from '../../src-vue/lib/txs/AccountSecurity.linkFeeWallets.ts';
+
+const feeWalletLink = { load: async () => undefined, ensure: async () => undefined } as unknown as LinkFeeWallets;
 
 export function setupOperationalProfileScenario(state: 'draft' | 'loadError' | 'settings') {
   const { controller } = setupAppScenario({ selectedTab: TopTab.Onboarding });
@@ -201,6 +204,7 @@ export function setupVaultSettingsDomain({ loading = false }: { loading?: boolea
     source.globalCouncil,
     source.mintingAuthorities,
     getArgonBonds,
+    feeWalletLink,
   );
   myVault.data = source.data;
   myVault.load = source.load;

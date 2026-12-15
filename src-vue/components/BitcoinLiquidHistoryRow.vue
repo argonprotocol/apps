@@ -4,7 +4,13 @@
       <div class="min-w-0 grow">
         <div v-if="entry.kind === 'closed'" class="flex items-baseline gap-x-2">
           <strong v-if="entry.repaymentAmount !== undefined" class="text-slate-700">
-            {{ argonSymbol }}{{ microgonToArgonNm(entry.repaymentAmount).format('0,0.00[0000]') }} repaid
+            <FormattedMoney
+              :microgons="entry.repaymentAmount"
+              :fixedCurrency="UnitOfMeasurement.ARGN"
+              :decimals="6"
+              :trimDecimals="true"
+            />
+            repaid
           </strong>
           <strong v-else class="text-slate-500">Repayment unavailable</strong>
           <span class="text-sm text-slate-400">
@@ -13,15 +19,19 @@
         </div>
         <div v-else class="flex items-baseline gap-x-2">
           <strong v-if="liquidityState?.liabilityAfter !== undefined" class="text-slate-700">
-            {{ argonSymbol }}{{ microgonToArgonNm(liquidityState.liabilityAfter).format('0,0.00') }}
+            <FormattedMoney :microgons="liquidityState.liabilityAfter" :fixedCurrency="UnitOfMeasurement.ARGN" />
           </strong>
           <strong v-else class="text-slate-500">Amount unavailable</strong>
           <span v-if="liquidityChangePercent !== undefined" class="text-sm text-slate-400">
             <template v-if="entry.kind === 'paydown'">
-              ({{ numeral(liquidityChangePercent).format(Math.abs(liquidityChangePercent) < 10 ? '0,0.[0]' : '0,0') }}%)
+              (
+              <FormattedPercent :value="liquidityChangePercent" />
+              )
             </template>
             <template v-else>
-              ({{ liquidityChangePercent > 0 ? '+' : '' }}{{ numeral(liquidityChangePercent).format('0,0.[00]') }}%)
+              ({{ liquidityChangePercent > 0 ? '+' : '' }}
+              <FormattedPercent :value="liquidityChangePercent" />
+              )
             </template>
           </span>
           <span class="text-sm text-slate-400">
@@ -38,7 +48,8 @@
 
       <div v-if="entry.kind === 'closed'" class="text-right text-sm font-normal text-slate-500">
         <template v-if="entry.transactionFee !== undefined">
-          {{ currency.symbol }}{{ microgonToMoneyNm(entry.transactionFee).format('0,0.00[0000]') }} fees
+          <FormattedMoney :microgons="entry.transactionFee" :decimals="6" :trimDecimals="true" />
+          fees
         </template>
         <template v-else>Fees unavailable</template>
       </div>
@@ -57,8 +68,11 @@
             <div class="flex justify-end gap-x-2 font-semibold">
               <span v-if="entry.kind === 'paydown'" class="text-argon-700">
                 <template v-if="entry.paydown.repaymentState?.liquidityRepaid !== undefined">
-                  −{{ argonSymbol
-                  }}{{ microgonToArgonNm(entry.paydown.repaymentState.liquidityRepaid).format('0,0.00') }}
+                  −
+                  <FormattedMoney
+                    :microgons="entry.paydown.repaymentState.liquidityRepaid"
+                    :fixedCurrency="UnitOfMeasurement.ARGN"
+                  />
                   paydown
                 </template>
                 <template v-else>Paydown unavailable</template>
@@ -66,12 +80,15 @@
               <template v-else>
                 <span v-if="entry.kind !== 'created' && entry.liquidityUnlocked">
                   <span class="text-argon-700">
-                    +{{ argonSymbol }}{{ microgonToArgonNm(entry.liquidityUnlocked).format('0,0.00') }} unlocked
+                    +
+                    <FormattedMoney :microgons="entry.liquidityUnlocked" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                    unlocked
                   </span>
                 </span>
                 <span v-if="entry.pocketed">
                   <span class="text-argon-700">
-                    {{ argonSymbol }}{{ microgonToArgonNm(entry.pocketed).format('0,0.00') }} pocketed
+                    <FormattedMoney :microgons="entry.pocketed" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                    pocketed
                   </span>
                 </span>
                 <span
@@ -82,7 +99,8 @@
                 </span>
                 <span class="font-normal text-slate-500">
                   <template v-if="entry.actionFees !== undefined">
-                    {{ currency.symbol }}{{ microgonToMoneyNm(entry.actionFees).format('0,0.00') }} fees
+                    <FormattedMoney :microgons="entry.actionFees" />
+                    fees
                   </template>
                   <template v-else>Fees unavailable</template>
                 </span>
@@ -120,8 +138,9 @@
 
     <p v-if="entry.kind === 'closed'" class="mt-1 text-sm text-slate-500">
       <template v-if="entry.totalCloseCost !== undefined">
-        Total close cost was {{ currency.symbol }}{{ microgonToMoneyNm(entry.totalCloseCost).format('0,0.00[0000]') }},
-        including transaction fees.
+        Total close cost was
+        <FormattedMoney :microgons="entry.totalCloseCost" :decimals="6" :trimDecimals="true" />
+        , including transaction fees.
       </template>
       <template v-else>This Liquid closed; its total close cost is unavailable.</template>
     </p>
@@ -141,7 +160,8 @@
     <p v-else-if="entry.kind === 'created'" class="mt-1 text-sm text-slate-500">
       This Liquid opened at the initial Bitcoin price target.
       <template v-if="entry.liquidityPending">
-        {{ argonSymbol }}{{ microgonToArgonNm(entry.liquidityPending).format('0,0.00') }} is still minting.
+        <FormattedMoney :microgons="entry.liquidityPending" :fixedCurrency="UnitOfMeasurement.ARGN" />
+        is still minting.
       </template>
     </p>
     <p v-else-if="entry.liquidityUnlocked && entry.pocketed" class="mt-1 text-sm text-slate-500">
@@ -149,11 +169,16 @@
     </p>
     <p v-else-if="entry.liquidityUnlocked" class="mt-1 text-sm text-slate-500">
       Bitcoin's higher price unlocked more liquidity; the Liquid amount increased by
-      {{ argonSymbol }}{{ microgonToArgonNm(entry.liabilityAfter - entry.liabilityBefore).format('0,0.00') }}.
+      <FormattedMoney
+        :microgons="entry.liabilityAfter - entry.liabilityBefore"
+        :fixedCurrency="UnitOfMeasurement.ARGN"
+      />
+      .
     </p>
     <p v-else-if="entry.pocketed" class="mt-1 text-sm text-slate-500">
-      The lower floor made {{ argonSymbol }}{{ microgonToArgonNm(entry.pocketed).format('0,0.00') }} yours to keep and
-      restored room for a future upward ratchet.
+      The lower floor made
+      <FormattedMoney :microgons="entry.pocketed" :fixedCurrency="UnitOfMeasurement.ARGN" />
+      yours to keep and restored room for a future upward ratchet.
     </p>
   </article>
 </template>
@@ -174,14 +199,14 @@ export type BitcoinLiquidActivity = BitcoinLiquidHistoryRowEntry | BitcoinLiquid
 </script>
 
 <script setup lang="ts">
+import FormattedMoney from './FormattedMoney.vue';
+import FormattedPercent from './FormattedPercent.vue';
 import { getPercent, UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { ChevronDownIcon } from '@heroicons/vue/24/outline';
 import dayjs from 'dayjs';
 import { HoverCardArrow, HoverCardContent, HoverCardPortal, HoverCardRoot, HoverCardTrigger } from 'reka-ui';
 import * as Vue from 'vue';
 
-import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
-import { getCurrency } from '../stores/currency.ts';
 import BitcoinLiquidHistoryDetails from './BitcoinLiquidHistoryDetails.vue';
 
 const props = withDefaults(
@@ -195,9 +220,6 @@ const props = withDefaults(
 );
 const emit = defineEmits<{ viewPaydown: [admissionFrame: number] }>();
 
-const currency = getCurrency();
-const { microgonToMoneyNm, microgonToArgonNm } = createNumeralHelpers(currency);
-const argonSymbol = currency.recordsByKey[UnitOfMeasurement.ARGN].symbol;
 const inlineDetailsOpen = Vue.ref(false);
 const liquidityState = Vue.computed(() => {
   if (props.entry.kind === 'closed') return;

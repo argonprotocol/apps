@@ -18,14 +18,13 @@
         <template v-if="invite.defaultAccountId">
           <span v-if="isMemberBalanceLoading" class="text-slate-400">Loading balances…</span>
           <template v-else-if="memberAvailableMicrogons != null && memberAvailableMicronots != null">
-            <span class="font-mono">{{ formatArgonTokenAmount(memberAvailableMicrogons) }} ARGN</span>
+            <span class="font-mono">
+              <FormattedMoney :microgons="memberAvailableMicrogons" fixedCurrency="ARGN" symbol="" />
+              ARGN
+            </span>
             <span>·</span>
             <span class="font-mono">
-              {{
-                micronotToArgonotNm(memberAvailableMicronots).format(
-                  memberAvailableMicronots % BigInt(MICRONOTS_PER_ARGONOT) === 0n ? '0,0' : '0,0.00',
-                )
-              }}
+              <FormattedMoney :micronots="memberAvailableMicronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
               ARGNOT
             </span>
           </template>
@@ -68,8 +67,7 @@
         <div class="mt-3 text-sm text-slate-500">
           <div class="flex items-center">
             <span class="font-mono text-slate-700">
-              {{ currency.symbol
-              }}{{ microgonToMoneyNm(invite.bitcoinLockCoupon.originalFeeCreditMicrogons).format('0,0') }}
+              <FormattedMoney :microgons="invite.bitcoinLockCoupon.originalFeeCreditMicrogons" />
             </span>
             <span class="ml-1">fee waiver</span>
             <template v-if="invite.bitcoinLockCoupon.status === 'Used'">
@@ -87,12 +85,13 @@
                 · Unused
               </span>
               <span v-if="(invite.bitcoinLockCoupon.usedFeeCreditMicrogons ?? 0n) > 0n" class="ml-2">
-                · {{ currency.symbol
-                }}{{ microgonToMoneyNm(invite.bitcoinLockCoupon.usedFeeCreditMicrogons ?? 0n).format('0,0') }} used
+                ·
+                <FormattedMoney :microgons="invite.bitcoinLockCoupon.usedFeeCreditMicrogons ?? 0n" />
+                used
               </span>
               <span v-if="(invite.bitcoinLockCoupon.pendingFeeCreditMicrogons ?? 0n) > 0n" class="ml-2">
-                · {{ currency.symbol
-                }}{{ microgonToMoneyNm(invite.bitcoinLockCoupon.pendingFeeCreditMicrogons ?? 0n).format('0,0') }}
+                ·
+                <FormattedMoney :microgons="invite.bitcoinLockCoupon.pendingFeeCreditMicrogons ?? 0n" />
                 pending
               </span>
             </template>
@@ -162,16 +161,16 @@
               class="min-w-32 text-right font-light whitespace-nowrap text-slate-500"
             >
               <template v-if="(certificationProgress.treasuryBitcoinAmount ?? 0n) > 0n">
-                {{ currency.symbol
-                }}{{ microgonToMoneyNm(certificationProgress.treasuryBitcoinAmount ?? 0n).format('0,0.00') }}
+                <FormattedMoney :microgons="certificationProgress.treasuryBitcoinAmount ?? 0n" />
               </template>
               <template v-else-if="(memberPendingBitcoinMicrogons ?? 0n) > 0n">
-                {{ currency.symbol }}{{ microgonToMoneyNm(memberPendingBitcoinMicrogons ?? 0n).format('0,0.00') }}
+                <FormattedMoney :microgons="memberPendingBitcoinMicrogons ?? 0n" />
               </template>
               <span v-if="(memberPendingBitcoinMicrogons ?? 0n) > 0n" class="ml-1">
                 <template v-if="(certificationProgress.treasuryBitcoinAmount ?? 0n) > 0n">
-                  · {{ currency.symbol
-                  }}{{ microgonToMoneyNm(memberPendingBitcoinMicrogons ?? 0n).format('0,0.00') }} awaiting funding
+                  ·
+                  <FormattedMoney :microgons="memberPendingBitcoinMicrogons ?? 0n" />
+                  awaiting funding
                 </template>
                 <template v-else>· awaiting funding</template>
               </span>
@@ -191,8 +190,7 @@
               v-if="(certificationProgress.treasuryBondAmount ?? 0n) > 0n"
               class="w-32 text-right font-light text-slate-500"
             >
-              {{ currency.symbol
-              }}{{ microgonToMoneyNm(certificationProgress.treasuryBondAmount ?? 0n).format('0,0.00') }}
+              <FormattedMoney :microgons="certificationProgress.treasuryBondAmount ?? 0n" />
             </span>
             <span
               class="rounded-full px-2.5 py-1 text-xs font-semibold"
@@ -209,8 +207,7 @@
               v-if="(certificationProgress.uniswapArgonTransfersInAmount ?? 0n) > 0n"
               class="w-32 text-right font-light text-slate-500"
             >
-              {{ currency.symbol
-              }}{{ microgonToMoneyNm(certificationProgress.uniswapArgonTransfersInAmount ?? 0n).format('0,0.00') }}
+              <FormattedMoney :microgons="certificationProgress.uniswapArgonTransfersInAmount ?? 0n" />
             </span>
             <span
               class="rounded-full px-2.5 py-1 text-xs font-semibold"
@@ -234,8 +231,7 @@
                 v-if="(certificationProgress.operationalVaultSecuritization ?? 0n) > 0n"
                 class="w-32 text-right font-light text-slate-500"
               >
-                {{ currency.symbol
-                }}{{ microgonToMoneyNm(certificationProgress.operationalVaultSecuritization ?? 0n).format('0,0.00') }}
+                <FormattedMoney :microgons="certificationProgress.operationalVaultSecuritization ?? 0n" />
               </span>
               <span
                 class="rounded-full px-2.5 py-1 text-xs font-semibold"
@@ -274,8 +270,7 @@
                 v-if="(certificationProgress.uniswapArgonTransfersInAmount ?? 0n) > 0n"
                 class="w-32 text-right font-light text-slate-500"
               >
-                {{ currency.symbol
-                }}{{ microgonToMoneyNm(certificationProgress.uniswapArgonTransfersInAmount ?? 0n).format('0,0.00') }}
+                <FormattedMoney :microgons="certificationProgress.uniswapArgonTransfersInAmount ?? 0n" />
               </span>
               <span
                 class="rounded-full px-2.5 py-1 text-xs font-semibold"
@@ -309,6 +304,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import type { IMemberInvite } from '@argonprotocol/apps-router';
 import dayjs from 'dayjs';
@@ -320,8 +317,6 @@ import {
   createOperationalAccessProof,
   hasCompletedTreasuryCertificationRequirements,
   InviteEnvelope,
-  MICROGONS_PER_ARGON,
-  MICRONOTS_PER_ARGONOT,
   MiningFrames,
   NetworkConfig,
   operationalCertificationRequirementCount,
@@ -330,13 +325,12 @@ import {
 import CopyCommandBlock from '../components/CopyCommandBlock.vue';
 import CopyableArgonAddress from '../components/CopyableArgonAddress.vue';
 import basicEmitter from '../emitters/basicEmitter.ts';
-import { createNumeralHelpers } from '../lib/numeral.ts';
 import { UpstreamOperatorClient } from '../lib/UpstreamOperatorClient.ts';
 import { readArgonWalletBalanceValues } from '../lib/WalletsForArgon.ts';
 import { useBasics } from '../stores/basics.ts';
 import { useCertificationController } from '../stores/certificationController.ts';
 import { getConfig } from '../stores/config.ts';
-import { getCurrency } from '../stores/currency.ts';
+
 import { getMainchainClient } from '../stores/mainchain.ts';
 import { getServerApiClient } from '../stores/server.ts';
 import { getWalletKeys } from '../stores/wallets.ts';
@@ -351,8 +345,6 @@ const config = getConfig();
 const controller = useCertificationController();
 const serverApiClient = getServerApiClient();
 const walletKeys = getWalletKeys();
-const currency = getCurrency();
-const { microgonToArgonNm, microgonToMoneyNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 
 const isOpen = Vue.ref(false);
 const invite = Vue.shallowRef<IMemberInvite>();
@@ -585,11 +577,6 @@ Vue.onUnmounted(() => {
   memberBalanceRequestVersion.value += 1;
   basicEmitter.off('openMemberDetailsOverlay', openOverlay);
 });
-
-function formatArgonTokenAmount(amount: bigint) {
-  const format = amount % BigInt(MICROGONS_PER_ARGON) === 0n ? '0,0' : '0,0.00';
-  return microgonToArgonNm(amount).format(format);
-}
 
 function formatMemberDate(date: Date) {
   return dayjs.utc(date).local().fromNow();

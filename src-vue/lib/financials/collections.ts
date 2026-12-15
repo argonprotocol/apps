@@ -2,6 +2,7 @@ import {
   calculatePerformanceReturn,
   NetworkConfig,
   type CollectCategory,
+  TreasuryBonds,
   type IPerformanceReturnInput,
   type MiningFrames,
 } from '@argonprotocol/apps-core';
@@ -11,9 +12,9 @@ import type {
   IFinancialInvestmentPosition,
   IFinancialPosition,
 } from '../../interfaces/IFinancialPosition.ts';
-import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
+import { compareCollectionLocations, type IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
 
-/** Positive payments for one source, in canonical event order. */
+/** Payments or withheld earnings for one source, in canonical event order. */
 export function collectionCutoffs(
   collections: readonly IAccountCollectionRecord[],
   account: string,
@@ -21,9 +22,11 @@ export function collectionCutoffs(
 ): IAccountCollectionRecord[] {
   return collections
     .filter(
-      collection => collection.account === account && categories.some(category => collection.amounts[category] > 0n),
+      collection =>
+        collection.account === account &&
+        categories.some(category => collection.amounts[category] > 0n || (collection.withheld?.[category] ?? 0n) > 0n),
     )
-    .sort(compareReturnLocations);
+    .sort(compareCollectionLocations);
 }
 
 /** Reconstruct the two newest cutoffs, looking farther back only when both APYs are incomplete. */
@@ -55,6 +58,44 @@ export function collectionFrame(
   const next = frames.find(next => next.frameId === frame.frameId + 1);
   if (next?.firstBlockNumber == null) return;
   if (collection.blockNumber < next.firstBlockNumber) return frame.frameId;
+}
+
+/** Allocate each finalized payment only to the frame income it actually settled. */
+export function allocateCollectedFrameIncome({
+  incomeByFrame,
+  settlements,
+  category,
+  frames,
+  earningCutoffs,
+}: {
+  incomeByFrame: ReadonlyMap<number, bigint>;
+  settlements: readonly IAccountCollectionRecord[];
+  category: CollectCategory;
+  frames: MiningFrames['frames'];
+  earningCutoffs?: ReadonlyMap<IAccountCollectionRecord, number | undefined>;
+}): Map<number, bigint> | undefined {
+  const netIncome = new Map(incomeByFrame);
+  const cutoffs = earningCutoffs ?? new Map(settlements.map(receipt => [receipt, collectionFrame(receipt, frames)]));
+  for (const [index, settlement] of settlements.entries()) {
+    const withheld = settlement.withheld?.[category];
+    if (withheld === undefined) return;
+    if (withheld === 0n) continue;
+
+    const frame = cutoffs.get(settlement);
+    const previous = settlements[index - 1];
+    const previousFrame = previous ? cutoffs.get(previous) : 0;
+    if (frame === undefined || previousFrame === undefined || previousFrame >= frame) return;
+
+    const interval = new Map(
+      [...incomeByFrame].filter(([earnedFrame]) => earnedFrame >= previousFrame && earnedFrame < frame),
+    );
+    const gross = [...interval.values()].reduce((sum, income) => sum + income, 0n);
+    if (gross !== settlement.amounts[category] + withheld) return;
+
+    const allocation = TreasuryBonds.allocateIndexedEarnings(settlement.amounts[category], interval);
+    for (const [earnedFrame, income] of allocation) netIncome.set(earnedFrame, income);
+  }
+  return netIncome;
 }
 
 /** Each investment retains its source calculation and its own fixed capital-time weight. */
@@ -132,24 +173,11 @@ export function returnCheckpointKey(checkpoint: IFinancialReturnCheckpoint): str
 }
 
 export function compareReturnCheckpoints(left: IFinancialReturnCheckpoint, right: IFinancialReturnCheckpoint): number {
-  return compareReturnLocations(returnCheckpointLocation(left), returnCheckpointLocation(right));
+  return compareCollectionLocations(returnCheckpointLocation(left), returnCheckpointLocation(right));
 }
 
 export function returnCheckpointGroupKey(checkpoint: IFinancialReturnCheckpoint): string {
   return `${returnCheckpointLocation(checkpoint).account}:${checkpoint.categories.join(',')}:${checkpoint.positionId ?? ''}`;
-}
-
-export function compareReturnLocations(
-  a: Pick<IAccountCollectionRecord, 'blockNumber'> &
-    Partial<Pick<IAccountCollectionRecord, 'extrinsicIndex' | 'collectionIndex'>>,
-  b: Pick<IAccountCollectionRecord, 'blockNumber'> &
-    Partial<Pick<IAccountCollectionRecord, 'extrinsicIndex' | 'collectionIndex'>>,
-): number {
-  return (
-    a.blockNumber - b.blockNumber ||
-    (a.extrinsicIndex ?? Number.MAX_SAFE_INTEGER) - (b.extrinsicIndex ?? Number.MAX_SAFE_INTEGER) ||
-    (a.collectionIndex ?? Number.MAX_SAFE_INTEGER) - (b.collectionIndex ?? Number.MAX_SAFE_INTEGER)
-  );
 }
 
 function groupReturnCheckpoints<Checkpoint extends IFinancialReturnCheckpoint>(

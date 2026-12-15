@@ -256,7 +256,7 @@ async function waitForSetupTransaction(txInfo?: TransactionInfo) {
     }
   });
 
-  await txInfo.waitForPostProcessing;
+  await txInfo.waitForCompletion;
   clearSetupProgress();
 }
 

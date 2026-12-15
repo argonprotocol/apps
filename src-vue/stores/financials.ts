@@ -88,12 +88,7 @@ export const useFinancials = defineStore('financials', () => {
   let accountSourcesAreLoaded = false;
   let accountRefreshRetryTimer: ReturnType<typeof setTimeout> | undefined;
   let accountRefreshRetryAttempts = 0;
-  let lastCoveredWalletSnapshotBlock = 0;
-  let lastPublishedArgonotCustodyRevision = 0;
-  let queuedWalletHistoryBlock = 0;
-  let queuedArgonotCustodyRevision = 0;
   let walletHistoryCoverage: { blockNumber: number; promise: Promise<boolean> } | undefined;
-  let walletHistoryRefreshPromise: Promise<void> | undefined;
   Vue.onScopeDispose(() => {
     resetAccountRefreshRetry();
   });
@@ -141,12 +136,7 @@ export const useFinancials = defineStore('financials', () => {
   function hasWalletHistoryCoverage(blockNumber: number): Promise<boolean> {
     if (walletHistoryCoverage?.blockNumber === blockNumber) return walletHistoryCoverage.promise;
 
-    const promise = getWalletHistoryRecovery()
-      .hasCompleteCoverage(blockNumber)
-      .then(hasCoverage => {
-        if (hasCoverage) lastCoveredWalletSnapshotBlock = Math.max(lastCoveredWalletSnapshotBlock, blockNumber);
-        return hasCoverage;
-      });
+    const promise = getWalletHistoryRecovery().hasCompleteCoverage(blockNumber);
     walletHistoryCoverage = { blockNumber, promise };
     void promise.catch(() => {
       if (walletHistoryCoverage?.promise === promise) walletHistoryCoverage = undefined;
@@ -198,6 +188,7 @@ export const useFinancials = defineStore('financials', () => {
 
     const positions = await bondFinancials.loadPositions({
       account,
+      collections: snapshot.collections,
       liveArgonotRateMicrogons: currency.microgonsPer.ARGNOT,
     });
     if (account.earnings) {
@@ -537,11 +528,33 @@ export const useFinancials = defineStore('financials', () => {
   const bitcoinLiquidPendingMintMicrogons = Vue.computed(() =>
     bitcoinLockSummaries.value.reduce((sum, lock) => sum + lock.pendingLiquidity, 0n),
   );
-  const savingsTotalReadyToUse = Vue.computed(() => wallets.defaultArgonWallet.availableMicrogons);
+  const defaultWalletAccount = Vue.computed(() =>
+    accountSnapshot.value?.accounts.find(account => account.address === wallets.defaultArgonWallet.address),
+  );
+  const savingsTotalReadyToUse = Vue.computed(
+    () => defaultWalletAccount.value?.availableMicrogons ?? wallets.defaultArgonWallet.availableMicrogons,
+  );
+  const walletWithdrawalBalances = Vue.computed(() => {
+    const account = defaultWalletAccount.value;
+    const microgons =
+      account?.microgonHolds
+        .filter(hold => hold.id.type === 'AccountCommitments' && hold.id.value.type === 'WithdrawableFunds')
+        .reduce((sum, hold) => sum + hold.amount, 0n) ?? 0n;
+    const micronots =
+      account?.micronotHolds
+        .filter(hold => hold.id.type === 'AccountCommitments' && hold.id.value.type === 'WithdrawableFunds')
+        .reduce((sum, hold) => sum + hold.amount, 0n) ?? 0n;
+    return { microgons, micronots };
+  });
   const savingsTotalValue = Vue.computed(() => {
     return (
-      wallets.defaultArgonWallet.availableMicrogons +
-      currency.convertMicronotTo(wallets.defaultArgonWallet.availableMicronots, UnitOfMeasurement.Microgon) +
+      (defaultWalletAccount.value?.availableMicrogons ?? wallets.defaultArgonWallet.availableMicrogons) +
+      walletWithdrawalBalances.value.microgons +
+      currency.convertMicronotTo(
+        (defaultWalletAccount.value?.availableMicronots ?? wallets.defaultArgonWallet.availableMicronots) +
+          walletWithdrawalBalances.value.micronots,
+        UnitOfMeasurement.Microgon,
+      ) +
       bitcoinLiquidPendingMintMicrogons.value +
       currency.convertSatToMicrogon(bitcoinWalletTotalSatoshis.value)
     );
@@ -764,44 +777,11 @@ export const useFinancials = defineStore('financials', () => {
     void queueAccountRefresh();
   });
 
-  walletsForArgon.events.on('history:recovered', revisions => {
-    const historyCutoff = getBlockWatch().finalizedBlockHeader.blockNumber;
-    if (!isLoaded.value) return;
-    // Published receipts remain valid when recovery finishes behind the moving chain head.
-    if (revisions.asOfBlock < historyCutoff) {
-      void queueAccountRefresh({ force: true });
-      return;
-    }
-    if (
-      lastCoveredWalletSnapshotBlock >= historyCutoff &&
-      lastPublishedArgonotCustodyRevision >= revisions.argonotCustody
-    ) {
-      void queueAccountRefresh({ force: true });
-      return;
-    }
-
-    queuedWalletHistoryBlock = Math.max(queuedWalletHistoryBlock, revisions.asOfBlock);
-    queuedArgonotCustodyRevision = Math.max(queuedArgonotCustodyRevision, revisions.argonotCustody);
+  walletsForArgon.events.on('history:recovered', () => {
     walletHistoryCoverage = undefined;
-    walletHistoryRefreshPromise ??= Promise.resolve()
-      .then(async () => {
-        while (true) {
-          const refreshBlock = queuedWalletHistoryBlock;
-          const refreshRevision = queuedArgonotCustodyRevision;
-          const currentHistoryCutoff = getBlockWatch().finalizedBlockHeader.blockNumber;
-          if (refreshBlock < currentHistoryCutoff) return;
+    if (!accountSourcesAreLoaded) return;
 
-          await queueAccountRefresh({ force: true });
-          lastPublishedArgonotCustodyRevision = refreshRevision;
-          if (refreshBlock === queuedWalletHistoryBlock && refreshRevision === queuedArgonotCustodyRevision) return;
-        }
-      })
-      .catch(error => {
-        console.warn('Unable to refresh recovered financial positions', error);
-      })
-      .finally(() => {
-        walletHistoryRefreshPromise = undefined;
-      });
+    void queueAccountRefresh({ force: true });
   });
 
   Vue.watch(
@@ -868,9 +848,6 @@ export const useFinancials = defineStore('financials', () => {
     () => (config.isLoaded && config.hasExtensionOperations ? getMyMiningSeatsSource().financialRevision : 0),
     () => {
       if (!accountSourcesAreLoaded || !config.hasExtensionOperations || !getMyMiningSeatsSource().isLoaded) return;
-      const sourceBlockNumber = getMyMiningSeatsSource().serverState.argonLocalNodeBlockNumber;
-      if (sourceBlockNumber && sourceBlockNumber > (accountSnapshot.value?.observation.blockNumber ?? 0)) return;
-
       void queueAccountRefresh({ force: true });
     },
   );
@@ -960,6 +937,8 @@ export const useFinancials = defineStore('financials', () => {
     bitcoinLiquidPendingMintMicrogons,
     savingsTotalReadyToUse,
     savingsTotalValue,
+    walletWithdrawalBalances,
+    defaultWalletAccount,
     savingsAllTimeFiatKey,
     savingsAllTimeReturn,
     savingsRestabilizationPower,

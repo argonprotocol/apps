@@ -1,4 +1,11 @@
-import { JsonExt, MoveToken, NetworkConfig, SingleFileQueue, bigIntMin } from '@argonprotocol/apps-core';
+import {
+  JsonExt,
+  MoveToken,
+  NetworkConfig,
+  SingleFileQueue,
+  bigIntMin,
+  bridgeFeeRequiresWithdrawalNotice,
+} from '@argonprotocol/apps-core';
 import { BlockWatch } from '@argonprotocol/apps-core/src/BlockWatch.ts';
 import { nanoid } from 'nanoid';
 import { formatEther } from 'viem';
@@ -1346,6 +1353,8 @@ export class EthereumOutboundTransferTracker {
   public async quoteTransferOut(args: {
     amount: bigint;
     availableAmount: bigint;
+    eligibleCommitmentAmount?: bigint;
+    heldAmount?: bigint;
     moveToken: MoveToken.ARGN | MoveToken.ARGNOT;
     sourceWalletType: IArgonWalletType;
     ethereumWallet: WalletForEthereum;
@@ -1355,7 +1364,15 @@ export class EthereumOutboundTransferTracker {
     transactionFeeMicrogons: bigint;
     mintingAuthorityTip: bigint;
   }> {
-    const { amount, availableAmount, moveToken, sourceWalletType, ethereumWallet } = args;
+    const {
+      amount,
+      availableAmount,
+      eligibleCommitmentAmount,
+      heldAmount = 0n,
+      moveToken,
+      sourceWalletType,
+      ethereumWallet,
+    } = args;
     if (amount <= 0n) {
       return { amountToTransfer: 0n, amountToSpend: 0n, transactionFeeMicrogons: 0n, mintingAuthorityTip: 0n };
     }
@@ -1377,7 +1394,32 @@ export class EthereumOutboundTransferTracker {
     }
 
     const availableForTransfer = availableAmount - transactionFeeInSendToken;
-    const maximumAmount = calculateMaximumTransferOutAmount(availableForTransfer, tipBasisPoints, minimumBalance);
+    let maximumAmount = calculateMaximumTransferOutAmount(availableForTransfer, tipBasisPoints, minimumBalance);
+    const feeRequiresNotice = bridgeFeeRequiresWithdrawalNotice(client);
+    if (eligibleCommitmentAmount !== undefined) {
+      let noticeMaximum = eligibleCommitmentAmount;
+      if (feeRequiresNotice) {
+        noticeMaximum = calculateMaximumTransferOutAmount(eligibleCommitmentAmount, tipBasisPoints, 0n);
+      }
+      maximumAmount = bigIntMin(maximumAmount, noticeMaximum);
+    }
+
+    if (!feeRequiresNotice && heldAmount > 0n && maximumAmount >= minimumBalance) {
+      const tipBudget = availableAmount - heldAmount - transactionFeeInSendToken - minimumBalance;
+      if (tipBudget < 0n) {
+        maximumAmount = 0n;
+      } else if (tipBasisPoints > 0n) {
+        // The runtime rounds the tip down, so the next whole tip unit is the exclusive upper bound.
+        const maximumFromTip = ((tipBudget + 1n) * 10_000n - 1n) / tipBasisPoints;
+        maximumAmount = bigIntMin(maximumAmount, maximumFromTip);
+      }
+
+      if (maximumAmount < minimumBalance) {
+        throw new Error(`Keep some ${moveToken} usable in app to cover transfer fees and the minimum balance.`);
+      }
+    }
+
+    if (maximumAmount < minimumBalance) maximumAmount = 0n;
     const amountToTransfer = bigIntMin(amount, maximumAmount);
 
     const mintingAuthorityTip = calculateTransferOutMintingAuthorityTip(amountToTransfer, tipBasisPoints);

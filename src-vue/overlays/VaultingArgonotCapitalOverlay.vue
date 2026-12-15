@@ -11,7 +11,10 @@
       <p class="mb-4">Choose how much ARGNOT to hold as securitization for your vault.</p>
       <template v-if="transaction">
         <p class="mb-3 text-center font-mono">
-          {{ micronotToArgonotNm(transaction.tx.metadataJson.committedMicronots ?? currentTarget).format('0,0.[0]') }}
+          <FormattedMoney
+            :micronots="transaction.tx.metadataJson.committedMicronots ?? currentTarget"
+            :fixedCurrency="UnitOfMeasurement.ARGNOT"
+          />
           ARGNOT target
         </p>
         <VaultCapitalProgress
@@ -75,8 +78,14 @@
             />
           </SliderRoot>
           <div class="mt-1 flex justify-between text-sm text-slate-500">
-            <span>{{ micronotToArgonotNm(minimumTarget).format('0,0.[0]') }} min</span>
-            <span>{{ micronotToArgonotNm(maximumTarget).format('0,0.[0]') }} max</span>
+            <span>
+              <FormattedMoney :micronots="minimumTarget" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+              min
+            </span>
+            <span>
+              <FormattedMoney :micronots="maximumTarget" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+              max
+            </span>
           </div>
           <p v-if="!argonotRewardsEnabled" class="mt-4 text-sm text-slate-500">
             Argonot securitization currently has no impact on vault rewards.
@@ -90,10 +99,25 @@
           @open-wallet="openWallet"
         >
           <span v-if="argonotShortfall > 0n">
-            Add {{ micronotToArgonotNm(argonotShortfall).format('0,0.[00]') }} ARGNOT to your wallet.
+            Add
+            <FormattedMoney
+              :decimals="6"
+              trimDecimals
+              :micronots="argonotShortfall"
+              :fixedCurrency="UnitOfMeasurement.ARGNOT"
+            />
+            ARGNOT to your wallet.
           </span>
           <span v-if="walletShortfall > 0n">
-            Add {{ microgonToArgonNm(walletShortfall).format('0,0.[000000]') }} ARGN for the transaction fee.
+            Add
+            <FormattedMoney
+              symbol=""
+              :microgons="walletShortfall"
+              :fixedCurrency="UnitOfMeasurement.ARGN"
+              :decimals="6"
+              :trimDecimals="true"
+            />
+            ARGN for the transaction fee.
           </span>
         </WalletFundingCallout>
         <p v-if="draftError" role="alert" class="mt-3 text-sm text-red-700">
@@ -108,17 +132,34 @@
           </button>
         </p>
         <div class="mt-4 border-t border-slate-200 pt-3 text-sm">
-          <p v-if="added > 0n">Adding {{ micronotToArgonotNm(added).format('0,0.[0]') }} ARGNOT</p>
+          <p v-if="added > 0n">
+            Adding
+            <FormattedMoney :micronots="added" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+            ARGNOT
+          </p>
           <p v-else-if="withdrawn > 0n">
-            Requesting withdrawal of {{ micronotToArgonotNm(withdrawn).format('0,0.[0]') }} ARGNOT
+            Requesting withdrawal of
+            <FormattedMoney :micronots="withdrawn" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+            ARGNOT
           </p>
           <div class="mt-2 flex justify-between text-slate-500">
             <span>Transaction fee</span>
             <span v-if="isCheckingFee">Estimating…</span>
-            <span v-else>{{ microgonToArgonNm(txFee).format('0,0.[000000]') }} ARGN</span>
+            <span v-else>
+              <FormattedMoney
+                symbol=""
+                :microgons="txFee"
+                :fixedCurrency="UnitOfMeasurement.ARGN"
+                :decimals="6"
+                :trimDecimals="true"
+              />
+              ARGN
+            </span>
           </div>
           <p v-if="withdrawn > 0n" class="mt-3">
-            Returned immediately: {{ micronotToArgonotNm(immediateReturn).format('0,0.[0]') }} ARGNOT
+            Returned immediately:
+            <FormattedMoney :micronots="immediateReturn" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+            ARGNOT
           </p>
           <VaultExitSchedule
             v-if="target !== currentTarget"
@@ -128,7 +169,9 @@
             aria-label="Argonot exit schedule after change"
           />
           <p v-if="withdrawalCancellation > 0n" class="mt-3 text-slate-500">
-            Cancels {{ micronotToArgonotNm(withdrawalCancellation).format('0,0.[0]') }} ARGNOT of pending withdrawals.
+            Cancels
+            <FormattedMoney :micronots="withdrawalCancellation" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+            ARGNOT of pending withdrawals.
           </p>
         </div>
       </template>
@@ -158,6 +201,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import { bigIntMax, bigIntMin } from '@argonprotocol/apps-core';
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui';
@@ -166,9 +211,9 @@ import VaultCapitalProgress from './VaultCapitalProgress.vue';
 import VaultExitSchedule from './VaultExitSchedule.vue';
 import InputToken from '../components/InputToken.vue';
 import WalletFundingCallout from '../components/WalletFundingCallout.vue';
-import { createNumeralHelpers } from '../lib/numeral.ts';
+
 import { getBitcoinLocks } from '../stores/bitcoin.ts';
-import { getCurrency } from '../stores/currency.ts';
+
 import { getVaults } from '../stores/vaults.ts';
 import { useVaultCapitalChange } from './helpers/useVaultCapitalChange.ts';
 
@@ -203,7 +248,6 @@ const {
   openWallet,
 } = useVaultCapitalChange('ARGNOT');
 
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(getCurrency());
 const bitcoinLocks = getBitcoinLocks();
 const vaults = getVaults();
 const argonotRewardsEnabled = Vue.computed(

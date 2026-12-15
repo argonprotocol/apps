@@ -88,21 +88,21 @@
                 <div class="rounded-md border border-slate-200 bg-white px-3 py-2">
                   <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Current Balance</div>
                   <div class="mt-1 font-semibold text-slate-800">
-                    {{ microgonToArgonNm(relayDelegateBalance).format('0,0.[00]') }} ARGN
+                    <FormattedMoney symbol="" :microgons="relayDelegateBalance" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
                   </div>
                 </div>
 
                 <div class="rounded-md border border-slate-200 bg-white px-3 py-2">
                   <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Minimum Balance</div>
                   <div class="mt-1 font-semibold text-slate-800">
-                    {{ microgonToArgonNm(minimumVaultDelegateBalance).format('0,0.[00]') }} ARGN
+                    <FormattedMoney symbol="" :microgons="minimumVaultDelegateBalance" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
                   </div>
                 </div>
 
                 <div class="rounded-md border border-slate-200 bg-white px-3 py-2">
                   <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Setup Funding</div>
                   <div class="mt-1 font-semibold text-slate-800">
-                    {{ microgonToArgonNm(targetVaultDelegateBalance).format('0,0.[00]') }} ARGN
+                    <FormattedMoney symbol="" :microgons="targetVaultDelegateBalance" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
                   </div>
                 </div>
               </div>
@@ -135,21 +135,21 @@
                 <div class="rounded-md border border-slate-200 bg-white px-3 py-2">
                   <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Current Balance</div>
                   <div class="mt-1 font-semibold text-slate-800">
-                    {{ microgonToArgonNm(relayDelegateBalance).format('0,0.[00]') }} ARGN
+                    <FormattedMoney symbol="" :microgons="relayDelegateBalance" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
                   </div>
                 </div>
 
                 <div class="rounded-md border border-slate-200 bg-white px-3 py-2">
                   <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Minimum Balance</div>
                   <div class="mt-1 font-semibold text-slate-800">
-                    {{ microgonToArgonNm(minimumVaultDelegateBalance).format('0,0.[00]') }} ARGN
+                    <FormattedMoney symbol="" :microgons="minimumVaultDelegateBalance" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
                   </div>
                 </div>
 
                 <div class="rounded-md border border-slate-200 bg-white px-3 py-2">
                   <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">Top-Up Needed</div>
                   <div class="mt-1 font-semibold text-slate-800">
-                    {{ microgonToArgonNm(relayDelegateTopUpAmount).format('0,0.[00]') }} ARGN
+                    <FormattedMoney symbol="" :microgons="relayDelegateTopUpAmount" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
                   </div>
                 </div>
               </div>
@@ -228,14 +228,14 @@
                 <div>
                   <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">ARGN</div>
                   <div class="mt-1 font-semibold text-slate-800">
-                    {{ microgonToArgonNm(authority.microgonCollateral).format('0,0.[00]') }}
+                    <FormattedMoney  :microgons="authority.microgonCollateral" :fixedCurrency="UnitOfMeasurement.ARGN" />
                   </div>
                 </div>
 
                 <div>
                   <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">ARGNOT</div>
                   <div class="mt-1 font-semibold text-slate-800">
-                    {{ micronotToArgonotNm(authority.micronotCollateral).format('0,0.[00]') }}
+                    <FormattedMoney :micronots="authority.micronotCollateral" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
                   </div>
                 </div>
               </div>
@@ -247,21 +247,21 @@
           <div class="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
             <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">Epoch Argonot Conversion</div>
             <div class="mt-1 text-lg font-semibold text-slate-800">
-              {{ microgonToArgonNm(epochMicrogonsPerArgonot).format('0,0.[00]') }} ARGN / ARGNOT
+              <FormattedMoney symbol="" :microgons="epochMicrogonsPerArgonot" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN / ARGNOT
             </div>
           </div>
 
           <div class="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
             <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">Minimum request value</div>
             <div class="mt-1 text-lg font-semibold text-slate-800">
-              {{ microgonToArgonNm(minimumRequiredMicrogons).format('0,0.[00]') }} ARGN
+              <FormattedMoney symbol="" :microgons="minimumRequiredMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
             </div>
           </div>
 
           <div class="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3">
             <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">Bond-backed ARGN available</div>
             <div class="mt-1 text-lg font-semibold text-slate-800">
-              {{ microgonToArgonNm(remainingBondMicrogons).format('0,0.[00]') }} ARGN
+              <FormattedMoney symbol="" :microgons="remainingBondMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
             </div>
           </div>
 
@@ -269,7 +269,7 @@
             <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">Committed ARGNOT available</div>
             <div class="mt-1 flex items-end justify-between gap-3">
               <div class="text-lg font-semibold text-slate-800">
-                {{ micronotToArgonotNm(remainingCommittedMicronots).format('0,0.[00]') }} ARGNOT
+                <FormattedMoney :micronots="remainingCommittedMicronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" /> ARGNOT
               </div>
               <button
                 type="button"
@@ -279,7 +279,7 @@
               </button>
             </div>
             <div class="mt-1 text-xs text-slate-500">
-              {{ micronotToArgonotNm(encumberedMicronots).format('0,0.[00]') }} ARGNOT encumbered
+              <FormattedMoney :micronots="encumberedMicronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" /> ARGNOT encumbered
             </div>
           </div>
         </div>
@@ -325,7 +325,7 @@
           <div class="mt-4 rounded-md border border-slate-200 bg-slate-50 px-4 py-3">
             <div class="text-xs font-semibold uppercase tracking-wide text-slate-400">Total request value</div>
             <div class="mt-1 text-2xl font-semibold text-slate-800">
-              {{ microgonToArgonNm(requestValueMicrogons).format('0,0.[00]') }} ARGN
+              <FormattedMoney symbol="" :microgons="requestValueMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
             </div>
             <div class="mt-1 text-xs text-slate-500">
               This combines your direct bond-backed ARGN with committed ARGNOT converted at the current council value.
@@ -369,6 +369,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import {
   BondLot,
@@ -398,7 +400,7 @@ const myVault = getMyVault();
 const walletKeys = getWalletKeys();
 const wallets = useWallets();
 
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+const { microgonToArgonNm } = createNumeralHelpers(currency);
 
 const isOpen = Vue.ref(false);
 const isLoading = Vue.ref(false);
@@ -626,7 +628,7 @@ async function submit() {
 
   try {
     const relaySetupTx = await myVault.ensureVaultDelegateReady();
-    await relaySetupTx?.waitForPostProcessing;
+    await relaySetupTx?.waitForCompletion;
 
     const info = await myVault.mintingAuthorities.register({
       microgonCollateral: microgonCollateral.value,
@@ -666,7 +668,7 @@ async function updateRelayDelegate() {
 
   try {
     const relaySetupTx = await myVault.ensureVaultDelegateReady();
-    await relaySetupTx?.waitForPostProcessing;
+    await relaySetupTx?.waitForCompletion;
     await loadState();
   } catch (error) {
     submitError.value = error instanceof Error ? error.message : 'Unable to update the relay delegate.';

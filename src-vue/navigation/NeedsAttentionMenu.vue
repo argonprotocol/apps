@@ -68,7 +68,7 @@
                   :returns="{ apy: attention.stabilizerBuyOpportunity.apy }"
                   metric="APY"
                   :showLabel="false"
-                  :hideDecimalsAt="10"
+
                 />
                 estimated APY ·
                 {{

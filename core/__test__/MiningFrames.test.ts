@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import Path from 'node:path';
-import { createDeferred, MiningFrames, NetworkConfig } from '../src/index.ts';
+import { createDeferred, createTypedEventEmitter, MiningFrames, NetworkConfig } from '../src/index.ts';
 import type { IBlockHeaderInfo } from '../src/BlockWatch.ts';
 import type { IFrameHistory } from '../src/interfaces/IFramesHistory.ts';
 
@@ -10,6 +10,76 @@ describe('MiningFrames frame refresh recovery', () => {
   afterEach(() => {
     NetworkConfig.clearRuntimeOverride('dev-docker');
     vi.restoreAllMocks();
+  });
+
+  it('resolves blocks inside sparse frame history from exact metadata or bracketed timing', async () => {
+    NetworkConfig.setNetwork('dev-docker');
+    const getHeader = vi.fn(async (blockNumber: number) =>
+      createHeaderInfo(blockNumber, `0xblock${blockNumber}`, '0xparent', 16, 1_650),
+    );
+    const miningFrames = new MiningFrames(createClientsWithGenesis('0xgenesis') as any, { getHeader } as any);
+    miningFrames.framesById = {
+      ...Object.fromEntries(Array.from({ length: 18 }, (_, id) => [id, createFrameHistory(id)])),
+      16: { ...createFrameHistory(16), firstBlockNumber: null },
+    };
+    miningFrames.currentFrameId = 17;
+
+    await expect(miningFrames.getForBlock(165)).resolves.toBe(16);
+    getHeader.mockResolvedValueOnce(createHeaderInfo(166, '0x166', '0x165', undefined, 1_660));
+    await expect(miningFrames.getForBlock(166)).resolves.toBe(16);
+
+    delete miningFrames.framesById[16];
+    await expect(miningFrames.getForBlock(165)).resolves.toBe(16);
+    getHeader.mockResolvedValueOnce(createHeaderInfo(166, '0x166', '0x165', undefined, 1_660));
+    await expect(miningFrames.getForBlock(166)).rejects.toThrow('Frame timing is unavailable for block 166');
+
+    getHeader.mockClear();
+    await expect(miningFrames.getForBlock(172)).resolves.toBe(17);
+    expect(getHeader).not.toHaveBeenCalled();
+  });
+
+  it('keeps live ticks moving after genesis when runtime frame history starts at frame one', async () => {
+    NetworkConfig.setNetwork('dev-docker');
+
+    const firstFrame = createHeaderInfo(4, '0xframe1', '0x3', 1, 100);
+    const latestHeader = createHeaderInfo(5, '0x5', firstFrame.blockHash, 1, 101);
+    const frameStarts = vi.fn().mockResolvedValue([4]);
+    const api = {
+      query: { miningSlot: { frameStartBlockNumbers: frameStarts } },
+      runtimeVersion: { specVersion: createNumberLike(163) },
+    };
+    const events = createTypedEventEmitter<{ 'best-blocks': (headers: IBlockHeaderInfo[]) => void }>();
+    const blockWatch = {
+      latestHeaders: [latestHeader],
+      start: async () => undefined,
+      getApi: async () => api,
+      getHeader: async () => firstFrame,
+      events,
+    };
+    const miningFrames = new MiningFrames(createClientsWithGenesis('0xgenesis') as any, blockWatch as any);
+    const unavailableHistory = createDeferred<number[]>();
+
+    try {
+      await miningFrames.load();
+      expect(miningFrames.framesById[0].firstBlockNumber).toBe(0);
+      expect(miningFrames.getTickStart(1)).toBe(100);
+
+      // An unrelated historical read must not block ordinary live updates after bootstrap.
+      frameStarts.mockReturnValue(unavailableHistory.promise);
+      const nextHeader = {
+        ...createHeaderInfo(6, '0x6', latestHeader.blockHash, 1, 102),
+        frameRewardTicksRemaining: 8,
+      };
+      events.emit('best-blocks', [nextHeader]);
+
+      await vi.waitFor(() => expect(miningFrames.currentTick).toBe(102));
+      expect(miningFrames.currentFrameRewardTicksRemaining).toBe(8);
+      expect(miningFrames.getTickEnd(1)).toBe(110);
+      expect(miningFrames.getTickStart(1)).toBe(100);
+    } finally {
+      unavailableHistory.resolve([]);
+      await miningFrames.stop();
+    }
   });
 
   it('repairs the saved frame at startup and reads history only when the frame changes', async () => {
@@ -206,10 +276,29 @@ describe('MiningFrames frame refresh recovery', () => {
       expect(waiting.every(result => result.status === 'rejected')).toBe(true);
       expect(blockWatch.getApi.mock.calls.length).toBe(historyReadsBeforeWaiting);
 
+      const history = createDeferred<number[]>();
+      api.query.miningSlot.frameStartBlockNumbers.mockReturnValueOnce(history.promise);
+      const refreshes: Promise<void>[] = [];
+      let parentHash = latestHeader.blockHash;
+      for (let blockNumber = 183; blockNumber <= 186; blockNumber++) {
+        const header = {
+          ...latestHeader,
+          blockNumber,
+          blockHash: `0x${blockNumber}`,
+          parentHash,
+          tick: blockNumber * 10,
+          frameRewardTicksRemaining: 7,
+        };
+        parentHash = header.blockHash;
+        blockWatch.latestHeaders = [header];
+        refreshes.push(miningFrames['onBestBlocks']([header]));
+      }
+      expect(miningFrames.currentTick).toBe(1_860);
+      expect(miningFrames.currentFrameRewardTicksRemaining).toBe(7);
+
       api.query.miningSlot.frameStartBlockNumbers.mockResolvedValue([181, 171, 161, 151, 141]);
-      await miningFrames['onBestBlocks']([
-        { ...latestHeader, blockNumber: 183, blockHash: '0xnext', parentHash: latestHeader.blockHash, tick: 1_830 },
-      ]);
+      history.resolve([181, 171, 161, 151, 141]);
+      await Promise.all(refreshes);
 
       await expect(miningFrames.waitForFrameId(17)).resolves.toBeUndefined();
       expect(miningFrames.getTickStart(15)).toBe(1_510);
@@ -217,7 +306,7 @@ describe('MiningFrames frame refresh recovery', () => {
       expect(miningFrames.getTickStart(16)).toBe(1_610);
       expect(miningFrames.currentFrameId).toBe(18);
       expect(observedFrame.mock.calls.map(([id]) => id)).toEqual([18, 18, 18]);
-      expect(observedTick.mock.calls.map(([tick]) => tick)).toEqual([1_820, 1_820, 1_820, 1_830]);
+      expect(observedTick).toHaveBeenLastCalledWith(1_860);
     } finally {
       frameSubscription.unsubscribe();
       tickSubscription.unsubscribe();

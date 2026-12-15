@@ -4,9 +4,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { getOfflineRegistry, type PalletTreasuryBondLot } from '@argonprotocol/mainchain';
 import {
   BondLot,
+  MiningFrames,
   NetworkConfig,
+  type BlockWatch,
   type IBlockHeaderInfo,
-  type MiningFrames,
+  type MainchainClients,
   type RuntimeSystemEventRecord,
 } from '@argonprotocol/apps-core';
 import { Metadata, TypeRegistry, type Option } from '@polkadot/types';
@@ -16,6 +18,7 @@ import { getBondEarnings } from '../lib/BondEarnings.ts';
 import { ArgonBondsFinancials } from '../lib/financials/ArgonBonds.ts';
 import { VaultFinancials } from '../lib/financials/MyVault.ts';
 import { calculatePositionReturn } from '../lib/financials/index.ts';
+import type { IArgonAccountBalance } from '../lib/WalletsForArgon.ts';
 import { VaultHistory } from '../lib/recovery/MyVault.ts';
 import { ArgonBondsRecovery, didFailedReleaseRemoveHold, readHistoricalBondLot } from '../lib/recovery/ArgonBonds.ts';
 import { createTestDb } from './helpers/db.ts';
@@ -689,6 +692,7 @@ it('keeps frozen displacement, zero payouts and missing payouts distinct across 
       { frameId: 11, firstBlockNumber: 151, firstBlockSpecVersion: 160 },
     ],
     getFrameStart: async (frameId: number) => ({ api: frameId === 10 ? paid : before }),
+    getFrameDate: () => new Date('2026-07-01T00:00:00Z'),
   } as unknown as MiningFrames;
   const createDomain = () => {
     const domain = new ArgonBonds(
@@ -723,6 +727,13 @@ it('keeps frozen displacement, zero payouts and missing payouts distinct across 
   const previousRows = await db.bondEarningsTable.fetchAll(owner);
   const domain = createDomain();
   await domain.load();
+  await db.bondLotHistoryTable.recordObservation({
+    lot: (await readHistoricalBondLot(before as any, 9, owner))!,
+    blockNumber: 100,
+    blockHash: '0x100',
+    purchase: { blockTime: new Date('2026-07-01T00:00:00Z'), entryArgonotRateMicrogons: 1_000_000n },
+  });
+  await db.bondLotHistoryTable.recordEarningsCoverage(owner, 3, 8);
   let visible = domain.data.dailyEarnings;
   let visibleStakeHistory = domain.getEarningsHistory(9);
   const stop = watch(
@@ -787,7 +798,10 @@ it('keeps frozen displacement, zero payouts and missing payouts distinct across 
     completedFrame: 10,
     frameDates: new Map([[3, new Date(block.blockTime)]]),
   });
-  expect(positions.find(position => position.bondLot?.id === 9)?.paidIncome).toBe(1_000_000n);
+  expect(positions.find(position => position.bondLot?.id === 9)).toMatchObject({
+    paidIncome: 0n,
+    returnIsComplete: true,
+  });
 
   const nextBlock = { ...block, blockNumber: 151, blockHash: '0x151', parentHash: '0x150', frameId: 11 };
   const nextPayout = {
@@ -819,12 +833,71 @@ it('keeps frozen displacement, zero payouts and missing payouts distinct across 
     expect.objectContaining({ frameId: 9, earningsMicrogons: 0n }),
     expect.objectContaining({ frameId: 10, earningsMicrogons: 1_000_000n }),
   ]);
+  // A new live payout must not invalidate the prior coherent positive return.
+  const financials = new ArgonBondsFinancials(domain);
+  const totals = BondLot.getTotals(domain.data.bondLots);
+  const account = {
+    address: owner,
+    microgonHolds: [{ id: { type: 'Treasury' }, amount: totals.totalBondMicrogons }],
+    micronotHolds: [{ id: { type: 'Treasury' }, amount: totals.totalArgonotBondMicronots }],
+  } as IArgonAccountBalance;
+  const previousPosition = (await financials.loadPositions({ account })).find(position => position.bondLot?.id === 9)!;
+  const previousReturn = calculatePositionReturn([previousPosition]);
+  expect(previousReturn.availability).toBe('available');
+  expect(previousReturn.apy).toBeGreaterThan(0);
+
+  const laterStake = registry.createType<Option<PalletTreasuryBondLot>>('Option<PalletTreasuryBondLot>', {
+    ...Object.fromEntries(nextStake.unwrap()),
+    participatedFrames: 3,
+    cumulativeEarnings: 2_000_000n,
+    lastFrameEarningsFrameId: 11,
+  });
+  const later = snapshot(
+    new Map([
+      [7, storedLot(9_000_000n)],
+      [9, laterStake],
+    ]),
+    12,
+  );
+  const laterBlock = { ...nextBlock, blockNumber: 152, blockHash: '0x152', parentHash: '0x151', frameId: 12 };
+  blockWatch.finalizedBlockHeader = laterBlock;
+  blockWatch.getCurrentApi = async () => later;
+  await domain.refreshBondLots(later as any);
+  const pendingPosition = (await financials.loadPositions({ account })).find(position => position.bondLot?.id === 9)!;
+  expect(pendingPosition.paidIncome).toBe(1_000_000n);
+  expect(calculatePositionReturn([pendingPosition])).toMatchObject({
+    availability: 'available',
+    paidIncome: previousReturn.paidIncome,
+    percent: previousReturn.percent,
+    apy: previousReturn.apy,
+  });
+  expect(calculatePositionReturn([pendingPosition]).isStale).toBeUndefined();
+
+  blockWatch.getHeader = async height => (height === 152 ? laterBlock : nextBlock);
+  blockWatch.getApi = async header => (header.blockNumber === 152 ? later : live);
+  blockWatch.getEvents = async () => [
+    {
+      ...nextPayout,
+      event: { ...nextPayout.event, data: { ...nextPayout.event.data, frameId: 11 } },
+    },
+  ];
+  await db.execute(`CREATE TEMP TRIGGER FailDailyEarnings BEFORE INSERT ON BondEarnings
+    BEGIN SELECT RAISE(ABORT, 'disk temporarily unavailable'); END`);
+  await expect(domain.recordFinalizedTransaction(152)).rejects.toThrow('disk temporarily unavailable');
+  const failedPosition = (await financials.loadPositions({ account })).find(position => position.bondLot?.id === 9)!;
+  expect(calculatePositionReturn([failedPosition])).toMatchObject({ apy: previousReturn.apy, isStale: true });
+  await db.execute('DROP TRIGGER FailDailyEarnings');
+  await domain.retryHistory();
+  const updatedPosition = (await financials.loadPositions({ account })).find(position => position.bondLot?.id === 9)!;
+  expect(updatedPosition).toMatchObject({ paidIncome: 2_000_000n, returnIsComplete: true });
+  expect(calculatePositionReturn([updatedPosition]).isStale).toBeUndefined();
+
   stop();
   const durable = await db.bondEarningsTable.fetchAll(owner);
   const restarted = createDomain();
   await restarted.load();
   restarted.beginHistoryReplay();
-  await restarted.recoverDailyEarnings(151, 0);
+  await restarted.recoverDailyEarnings(152, 0);
   await restarted.publishRecoveredHistory();
   expect(restarted.data.dailyEarnings).toEqual(durable);
   expect(restarted.data.bondHistory.find(x => x.bondLotId === 7)?.cumulativeEarningsMicrogons).toBe(9_000_000n);
@@ -1288,8 +1361,12 @@ it('publishes indexed bond income after collection without losing first-block pa
   const snapshot = (released: boolean, collected: boolean) => {
     const lots = nativeLots(released);
     return runtimeClient({
+      runtimeVersion: { specVersion: currentRegistry.createType('u32', 163) },
       consts: { treasuryPositions: { maxEarningChangesPerCall: currentRegistry.createType('u32', 64) } },
       query: {
+        miningSlot: {
+          frameStartBlockNumbers: async () => currentRegistry.createType('Vec<u32>', [150, 140]),
+        },
         treasury: {
           bondLotIdsByAccount: { keys: async () => [...lots.keys()].map(id => ({ args: [owner, id] })) },
           bondLotById: Object.assign(async (id: number) => lots.get(id), {
@@ -1414,6 +1491,39 @@ it('publishes indexed bond income after collection without losing first-block pa
   await restarted.load();
   expect(restarted.data.dailyEarnings).toEqual(visible);
   expect(restarted.getEarningsHistory(7).lifetimeEarnings).toBe(2_000n);
+
+  // A live timeline can advance beyond an absent older entry. The earnings
+  // reader must request repair from the frame owner before retrying this payout.
+  const liveFrames = new MiningFrames({} as MainchainClients, watchState as unknown as BlockWatch);
+  liveFrames.currentFrameId = 10;
+  liveFrames.framesById[10] = {
+    frameId: 10,
+    frameStartTick: block.tick,
+    dateStart: new Date(block.blockTime),
+    firstBlockNumber: block.blockNumber,
+    firstBlockHash: block.blockHash,
+    firstBlockTick: block.tick,
+    firstBlockSpecVersion: 163,
+  };
+  const reader = new ArgonBondsRecovery({ fetchMainchainRatesAtBlock: vi.fn() }, liveFrames, owner);
+  await expect(reader.readFrameEarnings(block, 9, [allocated])).rejects.toThrow();
+
+  await liveFrames['onBestBlocks']([
+    { ...block, blockNumber: 151, blockHash: '0x151', parentHash: block.blockHash, frameRewardTicksRemaining: 0 },
+  ]);
+  expect(liveFrames.framesById[9]?.firstBlockNumber).toBe(140);
+  const repairedIncome = await reader.readFrameEarnings(block, 9, [allocated]);
+  expect(repairedIncome).toEqual([
+    expect.objectContaining({
+      kind: 'daily-earnings',
+      record: expect.objectContaining({ bondLotId: 7, earningsMicrogons: 2_000n }),
+    }),
+    expect.objectContaining({
+      kind: 'daily-earnings',
+      record: expect.objectContaining({ bondLotId: 8, earningsMicrogons: 1_000n }),
+    }),
+  ]);
+  await liveFrames.stop();
   stop();
 });
 

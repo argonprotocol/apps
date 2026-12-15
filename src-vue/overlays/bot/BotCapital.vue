@@ -42,22 +42,24 @@
                 <td
                   class="text-argon-800/40 border-t border-dashed border-slate-300 pr-10 pl-2 text-left font-sans font-light"
                 >
-                  Maximum Bid ({{ currency.symbol }}{{ microgonToMoneyNm(maximumBidAmount).format('0,0.00') }})
+                  Maximum Bid (
+                  <FormattedMoney :microgons="maximumBidAmount" />
+                  )
                 </td>
                 <td class="border-t border-dashed border-slate-300 text-right">
                   {{ maximumBidProbableSeatCount }}
                 </td>
                 <td class="border-t border-dashed border-slate-300 text-right">
-                  {{ microgonToArgonNm(maximumBidArgonPerSeat).formatIfElse('>1000', '0,0.[00]', '0,0.00') }}
+                  <FormattedMoney :microgons="maximumBidArgonPerSeat" :fixedCurrency="UnitOfMeasurement.ARGN" />
                 </td>
                 <td class="border-t border-dashed border-slate-300 text-right">
-                  {{ micronotToArgonotNm(maximumBidArgonotPerSeat).formatIfElse('>1000', '0,0.[00]', '0,0.00') }}
+                  <FormattedMoney :micronots="maximumBidArgonotPerSeat" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
                 </td>
                 <td class="border-t border-dashed border-slate-300 text-right">
-                  {{ currency.symbol }}{{ microgonToMoneyNm(maximumBidCostTotal).format('0,0.00') }}
+                  <FormattedMoney :microgons="maximumBidCostTotal" />
                 </td>
                 <td class="border-t border-dashed border-slate-300 text-right">
-                  {{ currency.symbol }}{{ microgonToMoneyNm(maximumBidEarningsTotal).format('0,0.00') }}
+                  <FormattedMoney :microgons="maximumBidEarningsTotal" />
                 </td>
               </tr>
             </tbody>
@@ -71,9 +73,9 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import { getCurrency } from '../../stores/currency.ts';
-import { createNumeralHelpers } from '../../lib/numeral.ts';
 import { TooltipArrow, TooltipContent, TooltipPortal, TooltipProvider, TooltipRoot, TooltipTrigger } from 'reka-ui';
 import { getBiddingCalculator, getBiddingCalculatorData } from '../../stores/mainchain.ts';
 import { getConfig } from '../../stores/config.ts';
@@ -90,7 +92,7 @@ const calculatorData = getBiddingCalculatorData();
 
 const config = getConfig();
 const currency = getCurrency();
-const { microgonToMoneyNm, microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+
 const floatingZIndex = useFloatingZIndex();
 
 const rules = Vue.computed(() => config.biddingRules as IBiddingRules);

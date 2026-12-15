@@ -1,5 +1,6 @@
-import { MoveTo, TreasuryPositions, type TxSigner } from '@argonprotocol/apps-core';
+import { JsonExt, MoveTo, TreasuryPositions, type TxSigner } from '@argonprotocol/apps-core';
 import type { WalletsForArgon } from '../WalletsForArgon.ts';
+import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
 import type { MyVault } from '../MyVault.ts';
 import type { IVaultCollectMetadata } from '../VaultCollectBuilder.ts';
 import type { TransactionTracker } from '../TransactionTracker.ts';
@@ -103,38 +104,88 @@ export class VaultCollect extends TransactionOperation<
   }
 
   protected async onFinalized(info: TransactionInfo<IVaultCollectMetadata>): Promise<void> {
-    const { myVault, wallets, transactionTracker } = this;
-    const metadata = info.tx.metadataJson;
-    await transactionTracker.ensureStoredEvents(info);
-    const blockNumber = info.txResult.blockNumber ?? info.tx.blockHeight;
-    const extrinsicIndex = info.tx.blockExtrinsicIndex ?? info.txResult.extrinsicIndex;
-    if (blockNumber === undefined || extrinsicIndex === undefined)
-      throw new Error('The finalized collection is missing its block identity; retry reconciliation.');
-    const block = await wallets.blockWatch.getHeader(blockNumber);
-    const { vaultId, cosignedReleases } = metadata;
-    const requested = new Set(cosignedReleases.map(({ lockId, releaseNumber }) => `${lockId}:${releaseNumber}`));
-    for (const event of info.txResult.events) {
-      if (event.section !== 'bitcoinLocks' || event.method !== 'BitcoinUtxoCosigned') continue;
-      const { lockId, releaseNumber, signatures } = event.data;
-      if (lockId === undefined || releaseNumber === undefined) continue;
-      if (!requested.has(`${lockId}:${releaseNumber}`) || !signatures?.length) continue;
-      await myVault.bitcoinLocks.releases.applyVaultCosignResult({
-        lockId,
-        releaseNumber,
-        vaultSignatures: [...signatures],
-        cosignBlockNumber: blockNumber,
-      });
-    }
-    const collectedEvent = info.txResult.events.find(
-      event => event.section === 'vaults' && event.method === 'VaultCollected' && event.data.vaultId === vaultId,
-    );
-    let revenue: bigint | undefined;
-    if (collectedEvent?.section === 'vaults' && collectedEvent.method === 'VaultCollected')
-      revenue = readVaultCollectedRevenue(collectedEvent);
-    await wallets.recordCollections(block, (await wallets.blockWatch.getEventsWithSpec(block)).events);
-    await myVault.cosignBitcoinRollovers(metadata.cosignedRollovers ?? []);
-    await myVault.applyCollectResult({ vaultId, revenue, block, extrinsicIndex, transaction: info.tx });
+    await publishVaultCollectResult(this.myVault, this.wallets, this.transactionTracker, info, info.tx.metadataJson);
   }
+}
+
+export async function publishVaultCollectResult(
+  myVault: MyVault,
+  wallets: WalletsForArgon,
+  transactionTracker: TransactionTracker,
+  info: TransactionInfo,
+  metadata: IVaultCollectMetadata,
+): Promise<void> {
+  await transactionTracker.ensureStoredEvents(info);
+  const blockNumber = info.txResult.blockNumber ?? info.tx.blockHeight;
+  const extrinsicIndex = info.tx.blockExtrinsicIndex ?? info.txResult.extrinsicIndex;
+  if (blockNumber === undefined || extrinsicIndex === undefined)
+    throw new Error('The finalized collection is missing its block identity; retry reconciliation.');
+  const block = await wallets.blockWatch.getHeader(blockNumber);
+  const { vaultId, cosignedReleases } = metadata;
+  const requested = new Set(cosignedReleases.map(({ lockId, releaseNumber }) => `${lockId}:${releaseNumber}`));
+  for (const event of info.txResult.events) {
+    if (event.section !== 'bitcoinLocks' || event.method !== 'BitcoinUtxoCosigned') continue;
+    const { lockId, releaseNumber, signatures } = event.data;
+    if (lockId === undefined || releaseNumber === undefined) continue;
+    if (!requested.has(`${lockId}:${releaseNumber}`) || !signatures?.length) continue;
+    await myVault.bitcoinLocks.releases.applyVaultCosignResult({
+      lockId,
+      releaseNumber,
+      vaultSignatures: [...signatures],
+      cosignBlockNumber: blockNumber,
+    });
+  }
+  const collectedEvent = info.txResult.events.find(
+    event => event.section === 'vaults' && event.method === 'VaultCollected' && event.data.vaultId === vaultId,
+  );
+  let revenue: bigint | undefined;
+  if (collectedEvent?.section === 'vaults' && collectedEvent.method === 'VaultCollected') {
+    revenue = readVaultCollectedRevenue(collectedEvent);
+  }
+  await wallets.recordCollections(block, (await wallets.blockWatch.getEventsWithSpec(block)).events);
+  await myVault.cosignBitcoinRollovers(metadata.cosignedRollovers ?? []);
+  await myVault.applyCollectResult({ vaultId, revenue, block, extrinsicIndex, transaction: info.tx });
+}
+
+export function hasMissingCollectionReceipt(
+  info: TransactionInfo,
+  receipts: readonly IAccountCollectionRecord[],
+): boolean {
+  const settled = receipts.filter(
+    receipt => receipt.blockNumber === info.tx.blockHeight && receipt.extrinsicIndex === info.tx.blockExtrinsicIndex,
+  );
+  const unmatchedPayments = [...settled];
+  const unmatchedWithholding = [...settled];
+
+  for (const event of info.txResult.events) {
+    if (event.section !== 'treasuryPositions') continue;
+    if (event.method !== 'Collected' && event.method !== 'RewardsWithheld') continue;
+
+    const candidates = event.method === 'Collected' ? unmatchedPayments : unmatchedWithholding;
+    const index = candidates.findIndex(receipt => {
+      if (receipt.account !== event.data.account) return false;
+      const amounts = event.method === 'Collected' ? receipt.amounts : receipt.withheld;
+      return JsonExt.stringify(amounts) === JsonExt.stringify(event.data.amounts);
+    });
+    if (index < 0) return true;
+    candidates.splice(index, 1);
+  }
+  return false;
+}
+
+export async function publishAccountCollectResult(
+  wallets: WalletsForArgon,
+  transactionTracker: TransactionTracker,
+  info: TransactionInfo,
+): Promise<void> {
+  await transactionTracker.ensureStoredEvents(info);
+  const blockNumber = info.txResult.blockNumber ?? info.tx.blockHeight;
+  const extrinsicIndex = info.tx.blockExtrinsicIndex ?? info.txResult.extrinsicIndex;
+  if (blockNumber === undefined || extrinsicIndex === undefined)
+    throw new Error('The finalized collection is missing its block identity; retry reconciliation.');
+
+  const block = await wallets.blockWatch.getHeader(blockNumber);
+  await wallets.recordCollections(block, (await wallets.blockWatch.getEventsWithSpec(block)).events);
 }
 
 export interface IAccountCollectMetadata {
@@ -213,29 +264,11 @@ export class AccountCollect extends TransactionOperation<
     return transactions.filter(info => {
       if (getTransactionFailureMessage(info)) return false;
       if (!info.tx.isFinalized) return true;
-      const payments = info.txResult.events.filter(
-        event => event.section === 'treasuryPositions' && event.method === 'Collected',
-      );
-      return payments.some(
-        payment =>
-          !receipts.some(
-            receipt =>
-              receipt.blockNumber === info.tx.blockHeight &&
-              receipt.extrinsicIndex === info.tx.blockExtrinsicIndex &&
-              receipt.account === payment.data.account,
-          ),
-      );
+      return hasMissingCollectionReceipt(info, receipts);
     });
   }
 
   protected async onFinalized(info: TransactionInfo): Promise<void> {
-    await this.transactionTracker.ensureStoredEvents(info);
-    const blockNumber = info.txResult.blockNumber ?? info.tx.blockHeight;
-    const extrinsicIndex = info.tx.blockExtrinsicIndex ?? info.txResult.extrinsicIndex;
-    if (blockNumber === undefined || extrinsicIndex === undefined)
-      throw new Error('The finalized collection is missing its block identity; retry reconciliation.');
-
-    const block = await this.wallets.blockWatch.getHeader(blockNumber);
-    await this.wallets.recordCollections(block, (await this.wallets.blockWatch.getEventsWithSpec(block)).events);
+    await publishAccountCollectResult(this.wallets, this.transactionTracker, info);
   }
 }

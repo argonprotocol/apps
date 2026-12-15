@@ -20,7 +20,7 @@
           <div class="w-1/3 border-b border-slate-400/30 py-5">
             <div class="text-argon-600 inline-flex text-5xl font-bold">
               <template v-if="summary && summary.returnSummary.availability !== 'unavailable'">
-                <FormattedMoney :value="summary.returnSummary.investedCost" :symbol="currency.symbol" />
+                <FormattedMoney dimDecimals :microgons="summary.returnSummary.investedCost" />
               </template>
               <template v-else>--</template>
             </div>
@@ -30,7 +30,7 @@
           <div class="w-1/3 border-b border-slate-400/30 py-5">
             <div class="text-argon-600 inline-flex text-5xl font-bold">
               <template v-if="hasNoInvestments || summary?.returnSummary.returnAmount !== undefined">
-                <FormattedMoney :value="summary?.returnSummary.returnAmount ?? 0n" :symbol="currency.symbol" />
+                <FormattedMoney dimDecimals :microgons="summary?.returnSummary.returnAmount ?? 0n" />
               </template>
               <template v-else>--</template>
             </div>
@@ -40,7 +40,7 @@
           <div class="w-1/3 border-b border-slate-400/30 py-5">
             <div class="text-argon-600 text-5xl font-bold">
               <span v-if="hasNoInvestments">0%</span>
-              <Returns v-else :returns="summary?.returnSummary" :showLabel="false" :hideDecimalsAt="10" />
+              <Returns v-else :returns="summary?.returnSummary" :showLabel="false" />
             </div>
             <div>{{ config.returnMetric }}</div>
           </div>
@@ -191,7 +191,7 @@ import numeral from '../../lib/numeral.ts';
 import Returns from '../../components/Returns.vue';
 import FormattedMoney from '../../components/FormattedMoney.vue';
 import { formatUnits } from 'viem';
-import { getCurrency } from '../../stores/currency.ts';
+
 import BlankSlate from './BlankSlate.vue';
 import StabilizerBuyOpportunity from './components/StabilizerBuyOpportunity.vue';
 import StabilizerBuyRecord from './components/StabilizerBuyRecord.vue';
@@ -216,7 +216,6 @@ const emit = defineEmits<{
 }>();
 
 const config = getConfig();
-const currency = getCurrency();
 const hasBuyAlert = computed(() => minimumAlertApy.value !== undefined);
 const purchaseGroups = computed(() => {
   const ids = new Set<number | string>(frameRewards.value.map(rewards => rewards.admissionFrame));

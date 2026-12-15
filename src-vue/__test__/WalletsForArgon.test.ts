@@ -4,6 +4,7 @@ import {
   AccountEventsFilter,
   createDeferred,
   type ArgonQueryClient,
+  type AccountCommitmentSnapshot,
   type IBlockHeaderInfo,
   type RuntimeSystemEventRecord,
 } from '@argonprotocol/apps-core';
@@ -16,10 +17,14 @@ import { Metadata } from '@polkadot/types';
 import { decorateConstants } from '@polkadot/types/metadata/decorate';
 import { runtimeClient } from '@argonprotocol/runtime-client';
 import { toHistoricalEvent } from '@argonprotocol/runtime-client/events';
-import { computed, shallowRef } from 'vue';
+import { computed, shallowRef, shallowReactive } from 'vue';
 import { getCollectAlertNotice } from '../lib/Alerts.ts';
 import { createMockWalletKeys } from './helpers/wallet.ts';
 import { createHistoricalEventData } from '../../indexer/__test__/helpers/historicalEvents.ts';
+
+vi.mock('../stores/mainchain.ts', () => ({
+  getFinalizedClient: async () => runtimeClient({ query: {}, registry: getOfflineRegistry() }),
+}));
 
 describe('WalletsForArgon live balance tracking', () => {
   it('refreshes mining payouts on a new quote and expiry while ignoring referral accrual', async () => {
@@ -147,6 +152,87 @@ describe('WalletsForArgon live balance tracking', () => {
       await wallets.close();
       await db.close();
     }
+  });
+
+  it('preserves commitment state through a failed refresh and publishes repaired state on a frame turn', async () => {
+    let finalized = blockHeader(10, 'finalized');
+    const wallets = createWallets(
+      {},
+      {
+        getEventsWithSpec: async () => ({ events: [], api: {} }),
+        getLatestFinalizedSnapshot: async () => ({ block: finalized, api: {} }),
+      },
+    );
+    wallets.data = shallowReactive(wallets.data);
+    const address = wallets.defaultArgonWallet.address;
+    const snapshots = new Map<string, AccountCommitmentSnapshot>([
+      [address, { status: 'not-activated', defaultAccount: address, rewardShareParts: 1_000_000 }],
+    ]);
+    const read = vi.spyOn(wallets, 'readAccountCommitments').mockResolvedValue(snapshots);
+    const status = computed(() => wallets.data.commitmentSnapshots.get(address)?.status);
+    await wallets.refreshCommitment();
+    expect(status.value).toBe('not-activated');
+
+    read.mockRejectedValueOnce(new Error('RPC connection interrupted'));
+    await wallets.refreshCommitment();
+    expect(wallets.data.commitmentSnapshots).toBe(snapshots);
+    expect(status.value).toBe('not-activated');
+    expect(wallets.data.commitmentError).toBe('RPC connection interrupted');
+
+    const processBlock = (
+      wallets as unknown as { processFinalizedBlock(block: IBlockHeaderInfo): Promise<void> }
+    ).processFinalizedBlock.bind(wallets);
+    await processBlock({ ...finalized, frameId: 1 });
+
+    const delayed = createDeferred<Map<string, AccountCommitmentSnapshot>>();
+    const started = createDeferred();
+    read.mockImplementationOnce(() => {
+      started.resolve();
+      return delayed.promise;
+    });
+    const refreshed = wallets.refreshCommitment();
+    await started.promise;
+    expect(wallets.data.isCommitmentLoading).toBe(true);
+
+    // A finalized frame turn must not disappear into the older in-flight read.
+    finalized = { ...blockHeader(11, 'frame-2'), frameId: 2 };
+    const updated = new Map<string, AccountCommitmentSnapshot>([
+      [address, { status: 'history-incomplete', defaultAccount: address }],
+    ]);
+    read.mockResolvedValueOnce(updated);
+    await processBlock(finalized);
+    delayed.resolve(new Map(snapshots));
+    await refreshed;
+    await vi.waitFor(() => expect(status.value).toBe('history-incomplete'));
+    expect(wallets.data.commitmentObservation?.blockNumber).toBe(11);
+    expect(wallets.data.commitmentError).toBe('');
+
+    // A failed catch-up keeps the last valid map until the existing Retry succeeds.
+    const beforeNextFrame = createDeferred<Map<string, AccountCommitmentSnapshot>>();
+    const nextStarted = createDeferred();
+    read.mockImplementationOnce(() => {
+      nextStarted.resolve();
+      return beforeNextFrame.promise;
+    });
+    const pending = wallets.refreshCommitment();
+    await nextStarted.promise;
+    finalized = { ...blockHeader(12, 'frame-3'), frameId: 3 };
+    wallets.finalizedBlock = finalized;
+    read.mockRejectedValueOnce(new Error('RPC connection interrupted'));
+    await processBlock(finalized);
+    beforeNextFrame.resolve(updated);
+    await pending;
+    await vi.waitFor(() => expect(wallets.data.isCommitmentLoading).toBe(false));
+    expect(wallets.data.commitmentSnapshots).toBe(updated);
+    expect(status.value).toBe('history-incomplete');
+    expect(wallets.data.commitmentError).toBe('RPC connection interrupted');
+    expect(wallets.data.commitmentObservation?.blockNumber).toBe(11);
+
+    read.mockResolvedValueOnce(snapshots);
+    await wallets.refreshCommitment();
+    expect(status.value).toBe('not-activated');
+    expect(wallets.data.commitmentObservation?.blockNumber).toBe(12);
+    expect(wallets.data.commitmentError).toBe('');
   });
 
   it('publishes an ID-only pool report that races the first membership snapshot', async () => {
@@ -881,8 +967,8 @@ describe('WalletsForArgon live balance tracking', () => {
       },
     } as unknown as import('@argonprotocol/apps-core').ArgonQueryClient;
 
-    await wallets.readAccountSnapshot({ api: chainApi, header: headers[0], includeHolds: false });
-    expect(holds).not.toHaveBeenCalled();
+    const reserved = await wallets.readAccountSnapshot({ api: chainApi, header: headers[0], includeHolds: false });
+    expect(reserved.accounts[0].microgonHolds).toEqual([stabilizerHold]);
     const initial = await wallets.readAccountSnapshot({ api: chainApi, header: headers[0] });
     expect(initial.accounts[0].microgonHolds).toEqual([stabilizerHold]);
     expect(initial.accounts[0].earnings?.available.miningEarnings).toBe(0n);

@@ -22,20 +22,14 @@
           <td label>Winning Bid Price</td>
           <td colon>:</td>
           <td>
-            {{ seat.miner ? `${currency.symbol}${microgonToMoneyNm(seat.miner.bidAmount).format('0,0.00')}` : '--.--' }}
+            <FormattedMoney v-if="seat.miner" :microgons="seat.miner.bidAmount" />
+            <template v-else>--.--</template>
           </td>
           <td label>ROI Absolute</td>
           <td colon>:</td>
           <td>
             <template v-if="roiAbsolute !== undefined">
-              {{
-                numeral(roiAbsolute).formatIfElseCapped(
-                  Math.abs(roiAbsolute) < 100,
-                  Math.abs(roiAbsolute) < 10 ? '0,0.[00]' : '0,0.[0]',
-                  '0,0',
-                  9999,
-                )
-              }}%
+              <FormattedPercent :value="roiAbsolute" :maximum="9999" />
             </template>
             <template v-else>--</template>
           </td>
@@ -45,7 +39,7 @@
           <td colon>:</td>
           <td>
             <template v-if="rewardsToDate">
-              {{ currency.symbol }}{{ microgonToMoneyNm(rewardsToDate.microgonValue).format('0,0.00') }}
+              <FormattedMoney :microgons="rewardsToDate.microgonValue" />
             </template>
             <template v-else>--.--</template>
           </td>
@@ -53,14 +47,7 @@
           <td colon>:</td>
           <td>
             <template v-if="roiRelative !== undefined">
-              {{
-                numeral(roiRelative).formatIfElseCapped(
-                  Math.abs(roiRelative) < 100,
-                  Math.abs(roiRelative) < 10 ? '0,0.[00]' : '0,0.[0]',
-                  '0,0',
-                  9999,
-                )
-              }}%
+              <FormattedPercent :value="roiRelative" :maximum="9999" />
             </template>
             <template v-else>--</template>
           </td>
@@ -70,7 +57,10 @@
           <td colon>:</td>
           <td>
             <template v-if="rewardsToDate">
-              {{ microgonToArgonNm(rewardsToDate.microgonsMined + rewardsToDate.microgonsMinted).format('0,0.[00]') }}
+              <FormattedMoney
+                :microgons="rewardsToDate.microgonsMined + rewardsToDate.microgonsMinted"
+                :fixedCurrency="UnitOfMeasurement.ARGN"
+              />
             </template>
             <template v-else>--.--</template>
           </td>
@@ -85,7 +75,7 @@
           <td colon>:</td>
           <td>
             <template v-if="rewardsToDate">
-              {{ micronotToArgonotNm(rewardsToDate.micronotsMined).format('0,0.[00]') }}
+              <FormattedMoney :micronots="rewardsToDate.micronotsMined" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
             </template>
             <template v-else>--.--</template>
           </td>
@@ -101,11 +91,12 @@
         <div class="pt-2 pb-3">
           <div v-if="isWinningBid" class="font-medium">
             You Bid
-            {{ seat.bid ? `${currency.symbol}${microgonToMoneyNm(seat.bid.bidAmount).format('0,0.00')}` : '--.--' }}
+            <FormattedMoney v-if="seat.bid" :microgons="seat.bid.bidAmount" />
+            <template v-else>--.--</template>
           </div>
           <div v-else-if="seat.bid" class="font-medium">
             Someone Else Bid
-            {{ `${currency.symbol}${microgonToMoneyNm(seat.bid.bidAmount ?? 0n).format('0,0.00')}` }}
+            <FormattedMoney :microgons="seat.bid.bidAmount ?? 0n" />
           </div>
           <div v-else class="font-medium">No Bid Yet</div>
         </div>
@@ -121,6 +112,9 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../../components/FormattedMoney.vue';
+import FormattedPercent from '../../../components/FormattedPercent.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
@@ -135,7 +129,6 @@ import {
 } from '@argonprotocol/apps-core';
 import { getMyMiningSeats } from '../../../stores/myMiningSeats.ts';
 import { getCurrency } from '../../../stores/currency.ts';
-import numeral, { createNumeralHelpers } from '../../../lib/numeral.ts';
 import { getMiningFrames } from '../../../stores/mainchain.ts';
 import { TICK_MILLIS } from '../../../lib/Env.ts';
 import { getMiningSeatProgressAtFrame } from '../miningSeatProgress.ts';
@@ -151,8 +144,6 @@ const currency = getCurrency();
 const config = getConfig();
 const addressBook = getAddressBook();
 const miningFrames = getMiningFrames();
-
-const { microgonToMoneyNm, microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
 
 type IMiningDisplaySeat = IMiningSeat & {
   startingFrameId?: number | null;

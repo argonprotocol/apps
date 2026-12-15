@@ -6,7 +6,7 @@ import { decorateConstants } from '@polkadot/types/metadata/decorate';
 import type { Percent } from '@polkadot/types/interfaces';
 import type { ArgonCurrentQueryClient, RuntimeSystemEventRecord } from '../src/index.ts';
 import { computed, nextTick, shallowReactive, watchEffect } from 'vue';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred } from '../src/Deferred.ts';
 import { createTypedEventEmitter } from '../src/utils.ts';
 import { calculateRestabilizationLeverage } from '../src/GlobalVaultingStats.ts';
@@ -637,6 +637,7 @@ describe('Vault revenue sync', () => {
     const miningFrames = {
       load: vi.fn().mockResolvedValue(undefined),
       currentFrameId: 20,
+      getForBlock: async () => 20,
       frameIds: [20],
       framesById: { 20: { firstBlockHash: '0x20' } },
       getFrameStart: vi.fn().mockResolvedValue({
@@ -679,11 +680,16 @@ describe('Vault revenue sync', () => {
   it('refreshes recent frames without consuming an older history gap, then satisfies broader demand', async () => {
     const registry = getOfflineRegistry();
     const readFrames: number[] = [];
+    let failOlderRead = false;
     const frameReadStarted = createDeferred<void>();
     const frameReadReleased = createDeferred<void>();
     const frameIds = Array.from({ length: 41 }, (_, index) => 40 - index);
     const frames = createRevenueMiningFrames(frameIds, frameId => {
       readFrames.push(frameId);
+      if (frameId === 30 && failOlderRead) {
+        failOlderRead = false;
+        throw new Error('Older snapshot temporarily unavailable');
+      }
       const revenue = toPlain(
         registry.createType('Vec<PalletVaultsVaultFrameRevenue>', [
           {
@@ -749,16 +755,27 @@ describe('Vault revenue sync', () => {
     frames.framesById[41] = { firstBlockHash: '0x41' };
     const recentUpdate = vaults.updateRevenue(undefined, 31);
     await frameReadStarted.promise;
+    failOlderRead = true;
     const accountHistory = vaults.updateRevenue(undefined, 20);
     frameReadReleased.resolve();
-    await Promise.all([recentUpdate, accountHistory]);
-    expect(readFrames).toEqual([41, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21]);
+    await recentUpdate;
+    await expect(accountHistory).rejects.toThrow('Older snapshot temporarily unavailable');
+    expect(vaults.stats?.synchedToFrame).toBe(40);
+    expect(vaults.stats?.vaultsById[1].changesByFrame[0].frameId).toBe(40);
+    expect(vaults.stats?.revenueBackfill).toEqual({ nextFrame: 30, throughFrame: 11 });
+
+    await vaults.updateRevenue(undefined, 20);
+    expect(readFrames).toEqual([41, 30, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21]);
     expect(vaults.stats?.revenueBackfill).toEqual({ nextFrame: 20, throughFrame: 11 });
     expect(vaults.stats?.vaultsById[1].changesByFrame.find(frame => frame.frameId === 20)?.bitcoinFeeRevenue).toBe(20n);
   });
 
   it('finishes every history batch before returning the snapshot and preserves it across restart', async () => {
     vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    });
 
     const apiAtFrame = (observedAtFrame: number) => ({
       query: {
@@ -841,6 +858,11 @@ describe('Vault revenue sync', () => {
     );
     expect(firstUpdateFinished).toBe(false);
 
+    // A new head during the pause must not restart the recent window above the saved cursor.
+    frameIds.unshift(41);
+    firstMiningFrames.currentFrameId = 41;
+    firstMiningFrames.framesById[41] = { firstBlockHash: '0x41' };
+
     // A finalized-block refresh must share the pause instead of starting another batch.
     const repeatedUpdate = firstVaults.updateRevenue();
     await vi.advanceTimersByTimeAsync(249);
@@ -849,9 +871,17 @@ describe('Vault revenue sync', () => {
     expect(firstUpdateFinished).toBe(false);
 
     await vi.advanceTimersByTimeAsync(1);
+    expect(persistedStats?.synchedToFrame).toBe(40);
+    expect(persistedStats?.revenueBackfill).toEqual({ nextFrame: 20, throughFrame: 11 });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(persistedStats?.revenueBackfill).toBeUndefined();
     await Promise.all([firstUpdate, repeatedUpdate]);
     expect(firstUpdateFinished).toBe(true);
-    expect(firstReadFrames).toEqual(Array.from({ length: 30 }, (_, index) => 40 - index));
+    expect(firstReadFrames).toEqual([
+      ...Array.from({ length: 20 }, (_, index) => 40 - index),
+      41,
+      ...Array.from({ length: 10 }, (_, index) => 20 - index),
+    ]);
     expect(persistedStats?.revenueBackfill).toBeUndefined();
     vi.clearAllTimers();
 
@@ -875,10 +905,10 @@ describe('Vault revenue sync', () => {
 
     expect(secondReadFrames).toEqual([]);
     expect(secondVaults.stats).toMatchObject({
-      synchedToFrame: 39,
+      synchedToFrame: 40,
     });
     expect(secondVaults.stats?.revenueBackfill).toBeUndefined();
-    expect(secondVaults.stats?.vaultsById[1].changesByFrame[0].bitcoinFeeRevenue).toBe(39n);
+    expect(secondVaults.stats?.vaultsById[1].changesByFrame[0].bitcoinFeeRevenue).toBe(40n);
     expect(
       secondVaults.stats?.vaultsById[1].changesByFrame.find(frame => frame.frameId === 10)?.bitcoinFeeRevenue,
     ).toBe(10n);
@@ -889,15 +919,15 @@ describe('Vault revenue sync', () => {
     const revenueHistory = secondVaults.stats!.vaultsById[1].changesByFrame;
     const savedFrame = revenueHistory.find(frame => frame.frameId === 35)!;
     const savedFees = savedFrame.bitcoinFeeRevenue;
-    frameIds.unshift(41);
-    secondMiningFrames.currentFrameId = 41;
-    secondMiningFrames.framesById[41] = { firstBlockHash: '0x41' };
+    frameIds.unshift(42);
+    secondMiningFrames.currentFrameId = 42;
+    secondMiningFrames.framesById[42] = { firstBlockHash: '0x42' };
     secondReadFrames.length = 0;
 
     await secondVaults.updateRevenue();
 
-    expect(secondReadFrames).toEqual([41]);
-    expect(secondVaults.stats?.vaultsById[1].changesByFrame[0]).toMatchObject({ frameId: 40, bitcoinFeeRevenue: 40n });
+    expect(secondReadFrames).toEqual([42]);
+    expect(secondVaults.stats?.vaultsById[1].changesByFrame[0]).toMatchObject({ frameId: 41, bitcoinFeeRevenue: 41n });
     expect(
       secondVaults.stats!.vaultsById[1].changesByFrame.find(frame => frame.frameId === 35)?.bitcoinFeeRevenue,
     ).toBe(savedFees);
@@ -1166,6 +1196,7 @@ function createRevenueMiningFrames(
   return {
     load: vi.fn().mockResolvedValue(undefined),
     currentFrameId: frameIds[0],
+    getForBlock: async (block: number) => Math.min(block, frameIds[0]),
     frameIds,
     framesById: Object.fromEntries(frameIds.map(frameId => [frameId, { firstBlockHash: `0x${frameId}` }])),
     getFrameStart: vi.fn(async (frameId: number) => {

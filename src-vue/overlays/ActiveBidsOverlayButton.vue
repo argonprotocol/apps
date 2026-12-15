@@ -33,7 +33,7 @@
             <tbody class="font-mono font-light">
               <tr v-for="(bid, index) in allWinningBids" :key="bid.address">
                 <td class="text-left opacity-50">{{ index + 1 }})</td>
-                <td class="text-left">{{ currency.symbol }}{{ formatMicrogonsBid(bid.microgonsPerSeat) }}</td>
+                <td class="text-left"><FormattedMoney :microgons="bid.microgonsPerSeat" /></td>
                 <td class="text-left">{{ lastBidAtTickFromNow(bid.lastBidAtTick) }}</td>
                 <td class="relative text-right">
                   {{ bid.address.slice(0, 10) }}...{{ bid.address.slice(-7) }}
@@ -58,16 +58,16 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import relativeTime from 'dayjs/plugin/relativeTime';
-import { getCurrency } from '../stores/currency.ts';
+
 import { getMainchainClient } from '../stores/mainchain.ts';
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
 import { getMyMiningSeats } from '../stores/myMiningSeats.ts';
 import { type IWinningBid, Mining } from '@argonprotocol/apps-core';
-import { createNumeralHelpers } from '../lib/numeral.ts';
 import { TICK_MILLIS } from '../lib/Env.ts';
 import { getWalletKeys } from '../stores/wallets.ts';
 import PopoverPanelArrow from '../components/PopoverPanelArrow.vue';
@@ -88,7 +88,6 @@ const props = withDefaults(
 );
 
 const myMiningSeats = getMyMiningSeats();
-const currency = getCurrency();
 const walletKeys = getWalletKeys();
 const floatingZIndex = useFloatingZIndex();
 
@@ -100,14 +99,7 @@ const popoverSide = Vue.computed(() => {
   return props.position === 'right' ? 'right' : 'top';
 });
 
-const { microgonToMoneyNm } = createNumeralHelpers(currency);
-
 const allWinningBids = Vue.computed<IWinningBid[]>(() => myMiningSeats.allWinningBids);
-
-function formatMicrogonsBid(microgonsBid: bigint | undefined): string {
-  if (!microgonsBid) return '0.00';
-  return microgonToMoneyNm(microgonsBid).format('0,0.00');
-}
 
 function lastBidAtTickFromNow(lastBidAtTick: number | undefined): string {
   if (!lastBidAtTick) return '---';

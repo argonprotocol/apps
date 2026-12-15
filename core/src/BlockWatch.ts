@@ -547,21 +547,31 @@ export class BlockWatch {
     const cached = this.eventsByBlockHash.get(block.blockHash);
     if (cached) return await cached;
 
-    const promise = (async () => {
-      // ApiPromise.at binds storage reads to this block while selecting the
-      // runtime registry from its parent state, including upgrade blocks.
-      const api = await this.getApi(block);
-      const events = await api.query.system.events();
-      return { events: [...events], specVersion: api.runtimeVersion.specVersion.toNumber(), api };
-    })();
+    const promise = this.readWithArchiveRetry(
+      block.blockNumber,
+      `getEventsWithSpec(${block.blockNumber})`,
+      async client => {
+        // ApiPromise.at binds storage reads to this block while selecting the
+        // runtime registry from its parent state, including upgrade blocks.
+        const api = await client.at(block.blockHash);
+        const events = await api.query.system.events();
+        return { events: [...events], specVersion: api.runtimeVersion.specVersion.toNumber(), api };
+      },
+    );
     this.eventsByBlockHash.set(block.blockHash, promise);
     this.trimBlockCaches();
 
     try {
-      return await promise;
+      const result = await promise;
+      if (this.eventsByBlockHash.get(block.blockHash) === promise) {
+        this.apiByBlockHash.set(block.blockHash, Promise.resolve(result.api));
+        this.trimBlockCaches();
+      }
+      return result;
     } catch (error) {
       if (this.eventsByBlockHash.get(block.blockHash) === promise) {
         this.eventsByBlockHash.delete(block.blockHash);
+        this.apiByBlockHash.delete(block.blockHash);
       }
       throw error;
     }

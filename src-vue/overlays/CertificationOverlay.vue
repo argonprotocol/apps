@@ -181,7 +181,10 @@ const overlayDescription = Vue.computed(() => {
   }
 
   const withUpstream = controller.chainProgress.hasUpstreamAccount ? ' (along with your upstream operator)' : '';
-  const reward = microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).formatCurrency(currency.symbol);
+  const reward = microgonToMoneyNm(controller.rewardConfig.operationalActivationReward).formatCurrency(
+    currency.symbol,
+    1_000,
+  );
   return `Complete the following steps, and you'll earn${withUpstream} a ${reward} bonus from the Argon Network.`;
 });
 

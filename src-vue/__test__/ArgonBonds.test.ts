@@ -2046,8 +2046,9 @@ describe('ArgonBonds', () => {
       frameDates: new Map([[2, new Date('2026-07-01T12:00:00Z')]]),
     });
     const priorReturn = calculatePositionReturn(positions);
-    expect(priorReturn).toMatchObject({ availability: 'partial', isStale: true });
-    expect(priorReturn.percent).toBeUndefined();
+    expect(priorReturn.availability).toBe('available');
+    expect(priorReturn.isStale).toBeUndefined();
+    expect(priorReturn.percent).toBe(10);
     expect(Math.log1p(priorReturn.apy! / 100)).toBeCloseTo(Math.log(1.1) * 365);
     const initialRevision = argonBonds.data.financialRevision;
     eventsAt101.resolve([

@@ -38,6 +38,7 @@ export interface ExternalTransferInput {
   amount: bigint;
   availableMicrogons: bigint;
   availableMicronots: bigint;
+  withdrawableAmount?: bigint;
   client?: ArgonClient;
 }
 
@@ -215,33 +216,34 @@ export class MoveCapital {
   }
 
   public async getExternalTransferQuote(input: ExternalTransferQuoteInput): Promise<ExternalTransferQuote> {
+    const { moveToken, availableMicrogons, availableMicronots, withdrawableAmount, client } = input;
     const destinationAddress = input.destinationAddress.trim();
     if (!isValidArgonAccountAddress(destinationAddress)) throw new Error('Enter a valid Argon address.');
 
-    const availableAmount =
-      input.moveToken === MoveToken.ARGN
-        ? input.availableMicrogons
-        : bigIntMax(input.availableMicronots - existentialDepositMicronots, 0n);
+    let availableAmount: bigint;
+    if (moveToken === MoveToken.ARGN) {
+      availableAmount = availableMicrogons + (withdrawableAmount ?? 0n);
+    } else {
+      availableAmount = bigIntMax(availableMicronots + (withdrawableAmount ?? 0n) - existentialDepositMicronots, 0n);
+    }
     if (availableAmount <= 0n) return { maximumAmount: 0n, transactionFeeMicrogons: 0n };
 
     const transactionFeeMicrogons = await this.getTransferFee({
       moveFrom: MoveFrom.DefaultArgon,
       moveTo: MoveTo.External,
       externalAddress: destinationAddress,
-      assetsToMove: { [input.moveToken]: availableAmount },
-      client: input.client,
+      assetsToMove: { [moveToken]: availableAmount },
+      client,
     });
-    if (input.moveToken === MoveToken.ARGNOT && transactionFeeMicrogons > input.availableMicrogons) {
+    if (moveToken === MoveToken.ARGNOT && transactionFeeMicrogons > availableMicrogons) {
       throw new Error('Your wallet does not have enough ARGN to pay the network fee.');
     }
 
-    return {
-      maximumAmount:
-        input.moveToken === MoveToken.ARGN
-          ? bigIntMax(input.availableMicrogons - transactionFeeMicrogons, 0n)
-          : availableAmount,
-      transactionFeeMicrogons,
-    };
+    let maximumAmount = availableAmount;
+    if (moveToken === MoveToken.ARGN) {
+      maximumAmount = bigIntMax(availableAmount - transactionFeeMicrogons, 0n);
+    }
+    return { maximumAmount, transactionFeeMicrogons };
   }
 
   public async sendToAddress(input: ExternalTransferInput): Promise<TransactionInfo<ITransactionMoveMetadata>> {
@@ -257,6 +259,7 @@ export class MoveCapital {
       moveTo: MoveTo.External,
       externalAddress: input.destinationAddress.trim(),
       assetsToMove: { [input.moveToken]: input.amount },
+      withdrawableMicrogons: input.moveToken === MoveToken.ARGN ? input.withdrawableAmount : undefined,
       client: input.client,
     });
   }

@@ -82,11 +82,11 @@ export class VaultSetFlexibleAssets extends TransactionOperation<
     bitcoinChanges,
     bondChanges,
     client,
-    delegateSetupTxs = [],
+    delegateSetupTxs,
   }: VaultSetFlexibleAssetsInput): Promise<TransactionOperationBuild<IVaultFlexibleAssetMetadata>> {
     const vault = this.myVault.createdVault;
     if (!vault) throw new Error('Create your vault before managing flexible assets.');
-    if (!bitcoinChanges.length && !bondChanges.length && !delegateSetupTxs.length)
+    if (!bitcoinChanges.length && !bondChanges.length && !delegateSetupTxs?.length)
       throw new Error('Select at least one flexible asset change.');
     client ??= await getMainchainClient(false);
     const txSigner = await this.myVault.walletKeys.getVaultingSigner();
@@ -107,7 +107,7 @@ export class VaultSetFlexibleAssets extends TransactionOperation<
       if (lot.owner !== txSigner.address) throw new Error('Only the bond lot owner can change its flexible status.');
     }
 
-    const txs = [...delegateSetupTxs];
+    const txs = [...(delegateSetupTxs ?? [])];
     for (const isFlexible of [true, false]) {
       for (const { lock } of bitcoinChanges.filter(change => change.isFlexible === isFlexible))
         txs.push(BitcoinLock.createSetFlexibleTx({ client, lockId: lock.lockId, isFlexible }));
@@ -132,7 +132,7 @@ export class VaultSetFlexibleAssets extends TransactionOperation<
   }: VaultSetFlexibleAssetsInput): IVaultFlexibleAssetMetadata {
     return {
       vaultId: this.myVault.vaultId ?? this.myVault.createdVault?.vaultId,
-      includesDelegateSetup: !!delegateSetupTxs?.length,
+      includesDelegateSetup: delegateSetupTxs !== undefined,
       bitcoinChanges: bitcoinChanges
         .map(({ lock, isFlexible }) => ({ utxoId: lock.lockId, isBackfill: isFlexible }))
         .sort((a, b) => a.utxoId - b.utxoId),

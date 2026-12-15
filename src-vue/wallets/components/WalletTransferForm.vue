@@ -7,7 +7,7 @@
           <InputToken
             v-model="tokensToMove"
             :min="minimumAmount"
-            :max="maxValue"
+            :max="sendMaxValue"
             :unitsPerToken="selectedMoveToken === MoveToken.BTC ? SATOSHIS_PER_BITCOIN : undefined"
             :maxDecimals="selectedMoveToken === MoveToken.BTC ? 8 : 2"
             class="rounded-r-none border-r-0"
@@ -27,7 +27,7 @@
         class="relative mt-2 flex h-5 w-full touch-none items-center select-none"
         :min="0"
         :max="100"
-        :disabled="maxValue < minimumAmount"
+        :disabled="sendMaxValue < minimumAmount"
         :step="selectedMoveToken === MoveToken.BTC ? 1 : 0.01"
         @pointerdown.capture="isSliding = true"
         @pointerup="isSliding = false"
@@ -40,12 +40,140 @@
         <!-- prettier-ignore -->
         <SliderThumb class="block h-6 w-6 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none" />
       </SliderRoot>
-      <div class="mt-1 flex justify-between text-xs text-stone-400">
+      <div class="mt-1 flex items-start justify-between gap-2 text-xs text-stone-400">
         <span>{{ microgonToArgonNm(minimumAmount).format('0,0.[00]') }} {{ selectedMoveToken }}</span>
+        <button
+          v-if="isCommittedAsset && !isInternalGroupDestination"
+          type="button"
+          class="cursor-pointer text-center hover:text-stone-600"
+          @click="tokensToMove = sendMaxValue"
+        >
+          <FormattedMoney
+            v-if="selectedMoveToken === MoveToken.ARGNOT"
+            :micronots="heldReady"
+            :fixedCurrency="UnitOfMeasurement.ARGNOT"
+            showTokenUnit
+          />
+          <FormattedMoney v-else :microgons="heldReady" :fixedCurrency="UnitOfMeasurement.ARGN" showTokenUnit />
+          withdrawable now
+        </button>
         <span v-if="selectedMoveToken === MoveToken.BTC" :data-testid="props.testIdPrefix + '.maximum'">
-          {{ satToBtcNm(maxValue).format('0,0.[00000000]') }} BTC
+          {{ satToBtcNm(sliderMaximum).format('0,0.[00000000]') }} BTC
         </span>
-        <span v-else>{{ microgonToArgonNm(maxValue).format('0,0.[00]') }} {{ selectedMoveToken }}</span>
+        <span v-else-if="selectedMoveToken === MoveToken.ARGNOT">
+          {{ micronotToArgonotNm(sliderMaximum).format('0,0.[00]') }} ARGNOT
+        </span>
+        <span v-else>{{ microgonToArgonNm(sliderMaximum).format('0,0.[00]') }} ARGN</span>
+      </div>
+      <div v-if="isCommitmentUnresolved" class="mt-4 text-sm">
+        <p v-if="props.isCommitmentLoading && !props.commitmentError">Updating withdrawal limits...</p>
+        <template v-else>
+          <p role="alert">Unable to load wallet withdrawal details: {{ props.commitmentError }}</p>
+          <button
+            type="button"
+            class="text-argon-700 mt-2 cursor-pointer font-semibold"
+            @click="emit('refreshCommitment')"
+          >
+            Retry
+          </button>
+        </template>
+      </div>
+    </div>
+
+    <div
+      v-if="!isCommitmentLimitedSend && unavailableToSend > 0n && tokensToMove >= sendMaxValue"
+      class="mt-4 text-sm text-slate-600"
+    >
+      {{ microgonToArgonNm(unavailableToSend).format('0,0.[00]') }} ARGN · Waiting to mint
+    </div>
+    <div
+      v-else-if="isCommitmentLimitedSend && unavailableToSend > 0n && tokensToMove >= sendMaxValue"
+      class="mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800"
+    >
+      <div class="flex items-start gap-2">
+        <AlertIcon class="mt-2 w-5 shrink-0" />
+        <div class="grow">
+          <table class="w-full border-collapse">
+            <tbody>
+              <tr class="cursor-pointer" @click="unavailableExpanded = !unavailableExpanded">
+                <td class="w-px py-1.5 pr-3 text-right font-mono whitespace-nowrap">
+                  <template v-if="selectedMoveToken === MoveToken.ARGNOT">
+                    {{ micronotToArgonotNm(unavailableToSend).format('0,0.[00]') }} ARGNOT
+                  </template>
+                  <template v-else>{{ microgonToArgonNm(unavailableToSend).format('0,0.[00]') }} ARGN</template>
+                </td>
+                <td>
+                  <button
+                    type="button"
+                    :data-testid="props.testIdPrefix + '.unavailable'"
+                    :aria-expanded="unavailableExpanded"
+                    class="flex w-full cursor-pointer items-center gap-1 text-left"
+                  >
+                    <span>Unavailable to send</span>
+                    <ChevronDownIcon
+                      class="ml-auto size-4 shrink-0 transition-transform"
+                      :class="{ 'rotate-180': unavailableExpanded }"
+                    />
+                  </button>
+                </td>
+              </tr>
+              <template v-if="unavailableExpanded">
+                <tr
+                  v-if="selectedMoveToken === MoveToken.ARGN && props.microgonsToMint"
+                  class="border-t border-current/10 first:border-t-0"
+                >
+                  <td class="w-px py-1.5 pr-3 text-right font-mono whitespace-nowrap">
+                    {{ microgonToArgonNm(props.microgonsToMint).format('0,0.[00]') }} ARGN
+                  </td>
+                  <td>Waiting to mint</td>
+                </tr>
+                <tr
+                  v-if="isInternalGroupDestination && heldReady > 0n"
+                  class="border-t border-current/10 first:border-t-0"
+                >
+                  <td class="w-px py-1.5 pr-3 text-right font-mono whitespace-nowrap">
+                    <template v-if="withdrawalAsset === 'Argon'">
+                      {{ microgonToArgonNm(heldReady).format('0,0.[00]') }} ARGN
+                    </template>
+                    <template v-else>{{ micronotToArgonotNm(heldReady).format('0,0.[00]') }} ARGNOT</template>
+                  </td>
+                  <td>Withdrawable</td>
+                </tr>
+                <tr
+                  v-if="!isInternalGroupDestination && freeAmount > 0n"
+                  class="border-t border-current/10 first:border-t-0"
+                >
+                  <td class="w-px py-1.5 pr-3 text-right font-mono whitespace-nowrap">
+                    <template v-if="withdrawalAsset === 'Argon'">
+                      {{ microgonToArgonNm(freeAmount).format('0,0.[00]') }} ARGN
+                    </template>
+                    <template v-else>{{ micronotToArgonotNm(freeAmount).format('0,0.[00]') }} ARGNOT</template>
+                  </td>
+                  <td>Usable in app</td>
+                </tr>
+                <tr v-if="waitingToMove > 0n" class="border-t border-current/10 first:border-t-0">
+                  <td class="w-px py-1.5 pr-3 text-right font-mono whitespace-nowrap">
+                    <template v-if="withdrawalAsset === 'Argon'">
+                      {{ microgonToArgonNm(waitingToMove).format('0,0.[00]') }} ARGN
+                    </template>
+                    <template v-else>{{ micronotToArgonotNm(waitingToMove).format('0,0.[00]') }} ARGNOT</template>
+                  </td>
+                  <td>Withdrawable in {{ longestMaturityDays }} days</td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <button
+            v-if="!isInternalGroupDestination"
+            type="button"
+            :data-testid="props.testIdPrefix + '.requestWithdrawal'"
+            :class="unavailableExpanded ? 'border-t border-current/20 pt-1.5' : 'mt-2'"
+            class="block w-full cursor-pointer text-left font-semibold text-amber-800 hover:text-amber-950"
+            @click="emit('requestWithdrawal', withdrawalAsset!)"
+          >
+            Request withdrawal &raquo;
+          </button>
+        </div>
       </div>
     </div>
 
@@ -197,6 +325,14 @@
       class="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
     >
       {{ formError }}
+      <button
+        v-if="maximumTransferError && isDirectArgonTransfer"
+        type="button"
+        class="ml-2 cursor-pointer font-semibold underline"
+        @click="feeEstimateRetry += 1"
+      >
+        Retry
+      </button>
     </div>
   </div>
   <div v-else class="mt-4">Your wallet is empty. There are no tokens to send.</div>
@@ -207,6 +343,7 @@ import { DEFAULT_BITCOIN_FEE_RATES } from '../../lib/BitcoinMempool.ts';
 import * as Vue from 'vue';
 import {
   bigIntMax,
+  bigIntMin,
   ETHEREUM_MIN_TRANSFER_AMOUNT,
   getPercent,
   isValidArgonAccountAddress,
@@ -214,27 +351,33 @@ import {
   percentOf,
   raceWithTimeout,
   SATOSHIS_PER_BITCOIN,
+  UnitOfMeasurement,
+  type AccountCommitmentReady,
+  type AccountWithdrawalNotice,
   type Vault,
 } from '@argonprotocol/apps-core';
 import { EvmContracts } from '@argonprotocol/mainchain';
 import { addressBytesHex } from '@argonprotocol/bitcoin';
+import { ChevronDownIcon } from '@heroicons/vue/20/solid';
 import { InformationCircleIcon } from '@heroicons/vue/24/outline';
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui';
 import AlertIcon from '../../assets/alert.svg';
 import InputMenu, { type IOption } from '../../components/InputMenu.vue';
 import InputToken from '../../components/InputToken.vue';
+import FormattedMoney from '../../components/FormattedMoney.vue';
 import Tooltip from '../../components/Tooltip.vue';
 import { validateBitcoinAddressForNetwork } from '../../lib/BitcoinAddressValidation.ts';
 import BitcoinLocks from '../../lib/BitcoinLocks.ts';
 import BitcoinReleases from '../../lib/BitcoinReleases.ts';
 import type { IEthereumMoveToken } from '../../lib/EthereumClient.ts';
-import type { IArgonWalletType } from '../../interfaces/IEthereumInboundTransferTracker.ts';
+
 import { WalletType } from '../../lib/Wallet.ts';
 import { existentialDepositMicrogons, type WalletForArgon } from '../../lib/WalletForArgon.ts';
 import type { WalletForBitcoin } from '../../lib/WalletForBitcoin.ts';
 import type { WalletForEthereum } from '../../lib/WalletForEthereum.ts';
 import { createNumeralHelpers } from '../../lib/numeral.ts';
 import { getCurrency } from '../../stores/currency.ts';
+import { getWalletsForArgon } from '../../stores/wallets.ts';
 import { getBitcoinLocks, getBitcoinTransactionOperations } from '../../stores/bitcoin.ts';
 import { getEthereumMoveTracker } from '../../stores/moveFromEthereum.ts';
 import { getEthereumOutboundTransferTracker } from '../../stores/moveToEthereum.ts';
@@ -258,12 +401,18 @@ const props = withDefaults(
   defineProps<{
     fromWallet: ITransferWallet;
     toWallets: ITransferWallet[];
+    commitmentSnapshot?: AccountCommitmentReady;
+    isCommitmentLoading?: boolean;
+    commitmentError?: string;
+    microgonsToMint?: bigint;
     testIdPrefix?: string;
   }>(),
   { testIdPrefix: 'WalletTransferForm' },
 );
 const emit = defineEmits<{
   (event: 'selectDestinationWallet', wallet: ITransferWallet | undefined): void;
+  (event: 'requestWithdrawal', asset: AccountWithdrawalNotice['asset']): void;
+  (event: 'refreshCommitment'): void;
 }>();
 
 const currency = getCurrency();
@@ -288,6 +437,64 @@ const {
 const tokensToMove = Vue.ref(0n);
 const selectedMoveToken = Vue.ref<MoveToken>(MoveToken.ARGN);
 const isSliding = Vue.ref(false);
+const internalGroupAddress = Vue.ref('');
+
+const withdrawalAsset = Vue.computed<AccountWithdrawalNotice['asset'] | undefined>(() => {
+  if (selectedMoveToken.value === MoveToken.ARGN) return 'Argon';
+  if (selectedMoveToken.value === MoveToken.ARGNOT) return 'Argonot';
+});
+const isCommitmentWallet = Vue.computed(
+  () => !!props.commitmentSnapshot?.hasEnrolled && isArgonWallet(props.fromWallet),
+);
+const isCommittedAsset = Vue.computed(
+  () => isCommitmentWallet.value && !!withdrawalAsset.value && !!props.commitmentSnapshot?.currentTerms,
+);
+const hasHeldNoticeFunds = Vue.computed(() => {
+  const asset = withdrawalAsset.value;
+  return isCommitmentWallet.value && !!asset && (props.commitmentSnapshot?.held[asset].total ?? 0n) > 0n;
+});
+const isCommitmentLimitedSend = Vue.computed(
+  () => isCommittedAsset.value || (isInternalGroupDestination.value && hasHeldNoticeFunds.value),
+);
+const argonFeeMustBeLoose = Vue.computed(
+  () => isCommittedAsset.value || (isCommitmentWallet.value && (props.commitmentSnapshot?.held.Argon.total ?? 0n) > 0n),
+);
+const isCommitmentUnresolved = Vue.computed(
+  () => !!withdrawalAsset.value && (!!props.commitmentError || props.isCommitmentLoading),
+);
+
+const waitingNotices = Vue.computed(
+  () =>
+    props.commitmentSnapshot?.notices.filter(notice => notice.asset === withdrawalAsset.value && !notice.eligibleNow) ??
+    [],
+);
+const waitingToMove = Vue.computed(() => waitingNotices.value.reduce((total, notice) => total + notice.amount, 0n));
+const longestMaturityDays = Vue.computed(() =>
+  Math.max(0, ...waitingNotices.value.map(notice => notice.maturesAtFrame - (props.commitmentSnapshot?.frameId ?? 0))),
+);
+const heldReady = Vue.computed(() => {
+  if (!withdrawalAsset.value) return 0n;
+  return props.commitmentSnapshot?.held[withdrawalAsset.value].eligible ?? 0n;
+});
+
+const withdrawableAmount = Vue.computed(() => {
+  if (!isCommitmentWallet.value || !withdrawalAsset.value) return 0n;
+  if (isCommittedAsset.value) return heldReady.value;
+  return props.commitmentSnapshot?.held[withdrawalAsset.value].total ?? 0n;
+});
+const readyToSend = Vue.computed(() => {
+  const asset = withdrawalAsset.value;
+  if (!asset) return 0n;
+  if (isInternalGroupDestination.value && isCommitmentLimitedSend.value) return freeAmount.value;
+  if (isCommittedAsset.value) return heldReady.value;
+  return availableAmount.value;
+});
+
+const unavailableExpanded = Vue.ref(false);
+
+Vue.watch([selectedMoveToken, () => props.fromWallet.address], () => {
+  unavailableExpanded.value = false;
+});
 
 const destination = Vue.ref('');
 const enteredAddress = Vue.ref('');
@@ -410,6 +617,9 @@ const selectedEthereumWallet = Vue.computed(() => {
 const isDirectArgonTransfer = Vue.computed(
   () => isArgonWallet(props.fromWallet) && isArgonWallet(selectedDestinationWallet.value),
 );
+const isInternalGroupDestination = Vue.computed(
+  () => !!internalGroupAddress.value && internalGroupAddress.value === destinationAddress.value.trim(),
+);
 const isOutboundTransfer = Vue.computed(
   () => isArgonWallet(props.fromWallet) && isEthereumWallet(selectedDestinationWallet.value),
 );
@@ -441,16 +651,21 @@ const availableBitcoinSatoshis = Vue.computed(() =>
 );
 
 const tokenOptions = Vue.computed<IOption[]>(() => {
+  const argons =
+    props.fromWallet.data.availableMicrogons +
+    (props.microgonsToMint ?? 0n) +
+    (props.commitmentSnapshot?.held.Argon.total ?? 0n);
+  const argonots = props.fromWallet.data.availableMicronots + (props.commitmentSnapshot?.held.Argonot.total ?? 0n);
   const options: IOption[] = [
     {
       name: 'ARGN',
       value: MoveToken.ARGN,
-      disabled: getWalletAvailableAmount(props.fromWallet, MoveToken.ARGN) <= 0n,
+      disabled: argons <= 0n,
     },
     {
       name: 'ARGNOT',
       value: MoveToken.ARGNOT,
-      disabled: getWalletAvailableAmount(props.fromWallet, MoveToken.ARGNOT) <= 0n,
+      disabled: argonots <= 0n,
     },
   ];
 
@@ -466,7 +681,11 @@ const tokenOptions = Vue.computed<IOption[]>(() => {
 });
 const hasTokens = Vue.computed(() => {
   const sourceWallet = props.fromWallet;
-  const hasArgonTokens = sourceWallet.data.availableMicrogons > 0n || sourceWallet.data.availableMicronots > 0n;
+  let hasArgonTokens = sourceWallet.data.availableMicrogons > 0n || sourceWallet.data.availableMicronots > 0n;
+  hasArgonTokens ||=
+    (props.commitmentSnapshot?.held.Argon.total ?? 0n) > 0n ||
+    (props.commitmentSnapshot?.held.Argonot.total ?? 0n) > 0n;
+  hasArgonTokens ||= (props.microgonsToMint ?? 0n) > 0n;
   if (isEthereumWallet(sourceWallet)) return hasArgonTokens;
   if (isArgonWallet(sourceWallet)) return hasArgonTokens || !!bitcoinWallet.value?.getSendableChannels().length;
 
@@ -474,15 +693,17 @@ const hasTokens = Vue.computed(() => {
 });
 
 const maximumSpendableAmount = Vue.ref<bigint>();
+const maximumTransferFeeMicrogons = Vue.ref<bigint>();
 const maximumTransferError = Vue.ref('');
 const isCalculatingMaximum = Vue.ref(false);
+const freeAmount = Vue.computed(() => getWalletAvailableAmount(props.fromWallet, selectedMoveToken.value));
 const availableAmount = Vue.computed(() => {
   const moveToken = selectedEthereumMoveToken.value;
   if (moveToken && isEthereumWallet(props.fromWallet)) {
     return inboundTracker.getAvailableAmount(props.fromWallet, moveToken);
   }
 
-  const rawAmount = getWalletAvailableAmount(props.fromWallet, selectedMoveToken.value);
+  const rawAmount = freeAmount.value + withdrawableAmount.value;
   if (moveToken && isArgonWallet(props.fromWallet) && isEthereumWallet(selectedDestinationWallet.value)) {
     return bigIntMax(
       rawAmount -
@@ -492,20 +713,56 @@ const availableAmount = Vue.computed(() => {
   }
   return rawAmount;
 });
-const maxValue = Vue.computed(() => maximumSpendableAmount.value ?? availableAmount.value);
+const looseArgons = Vue.computed(() => {
+  if (!isArgonWallet(props.fromWallet)) return 0n;
+  return props.fromWallet.data.availableMicrogons;
+});
+const unavailableToSend = Vue.computed(() => {
+  if (!withdrawalAsset.value) return 0n;
+  const waitingToMint = selectedMoveToken.value === MoveToken.ARGN ? (props.microgonsToMint ?? 0n) : 0n;
+  if (isInternalGroupDestination.value && isCommitmentLimitedSend.value)
+    return waitingToMint + (props.commitmentSnapshot?.held[withdrawalAsset.value].total ?? 0n);
+  if (!isCommittedAsset.value) return waitingToMint;
+  return waitingToMint + freeAmount.value + waitingToMove.value;
+});
+const sendMaxValue = Vue.computed(() => {
+  if (isCommitmentUnresolved.value) return 0n;
+  const transferMaximum = maximumSpendableAmount.value ?? availableAmount.value;
+  if (isDirectArgonTransfer.value && argonFeeMustBeLoose.value) {
+    const fee = directArgonFeeMicrogons.value;
+    if (fee === undefined || looseArgons.value < fee) return 0n;
+    if (isInternalGroupDestination.value && withdrawalAsset.value === 'Argon') {
+      return bigIntMin(bigIntMax(readyToSend.value - fee, 0n), transferMaximum);
+    }
+  }
+  if (argonFeeMustBeLoose.value && isOutboundTransfer.value) {
+    const fee = maximumTransferFeeMicrogons.value;
+    if (fee === undefined || looseArgons.value < fee) return 0n;
+    if (
+      selectedMoveToken.value === MoveToken.ARGNOT &&
+      props.fromWallet.data.availableMicrogons < fee + existentialDepositMicrogons
+    ) {
+      return 0n;
+    }
+  }
+  if (isCommitmentWallet.value && withdrawalAsset.value) return bigIntMin(readyToSend.value, transferMaximum);
+  return transferMaximum;
+});
+const sliderMaximum = Vue.computed(() => sendMaxValue.value + unavailableToSend.value);
 
 const sliderValue = Vue.computed<number[]>({
   get: () => {
-    const range = maxValue.value - minimumAmount.value;
+    const range = sliderMaximum.value - minimumAmount.value;
     if (range <= 0n) return [0];
 
     return [getPercent(bigIntMax(tokensToMove.value - minimumAmount.value, 0n), range)];
   },
   set: ([percentage]) => {
-    const range = maxValue.value - minimumAmount.value;
-    if (range < 0n) return;
+    const range = sliderMaximum.value - minimumAmount.value;
+    if (range <= 0n) return;
 
-    tokensToMove.value = minimumAmount.value + percentOf(range, percentage ?? 0);
+    const amount = minimumAmount.value + percentOf(range, percentage ?? 0);
+    tokensToMove.value = amount > sendMaxValue.value ? sendMaxValue.value : amount;
   },
 });
 
@@ -551,7 +808,15 @@ const hasSufficientEthereumFeeBalance = Vue.computed(
   () => !showEthereumFees.value || (feeEstimateWei.value != null && ethereumBalanceWei.value >= feeEstimateWei.value),
 );
 const hasSufficientArgonFeeBalance = Vue.computed(() => {
-  if (!isOutboundTransfer.value || selectedMoveToken.value !== MoveToken.ARGNOT) return true;
+  if (!isOutboundTransfer.value) return true;
+  if (argonFeeMustBeLoose.value && outboundQuote.value) {
+    const fee = outboundQuote.value.transactionFeeMicrogons;
+    if (looseArgons.value < fee) return false;
+    if (selectedMoveToken.value === MoveToken.ARGNOT)
+      return props.fromWallet.data.availableMicrogons >= fee + existentialDepositMicrogons;
+    return true;
+  }
+  if (selectedMoveToken.value !== MoveToken.ARGNOT) return true;
 
   return (
     isArgonWallet(props.fromWallet) &&
@@ -614,10 +879,27 @@ const formError = Vue.computed(() => {
   }
   if (submissionError.value) return submissionError.value;
   if (!isOutboundTransfer.value && maximumTransferError.value) return maximumTransferError.value;
+  if (argonFeeMustBeLoose.value && isDirectArgonTransfer.value && directArgonFeeMicrogons.value !== undefined) {
+    if (looseArgons.value < directArgonFeeMicrogons.value) {
+      return 'Your usable ARGN does not cover the network fee.';
+    }
+  }
+  if (argonFeeMustBeLoose.value && isOutboundTransfer.value && maximumTransferFeeMicrogons.value !== undefined) {
+    if (looseArgons.value < maximumTransferFeeMicrogons.value) {
+      return 'Your usable ARGN does not cover the network fee.';
+    }
+    if (
+      selectedMoveToken.value === MoveToken.ARGNOT &&
+      props.fromWallet.data.availableMicrogons < maximumTransferFeeMicrogons.value + existentialDepositMicrogons
+    ) {
+      return 'Your wallet needs ARGN for the network fee and minimum balance.';
+    }
+  }
 
   return bitcoinDestinationError.value;
 });
 const isReady = Vue.computed(() => {
+  if (isCommitmentUnresolved.value) return false;
   if (isSliding.value || isCalculatingMaximum.value || isEstimatingFees.value) return false;
   if (feeEstimateError.value) return false;
   if (!hasValidDestination.value) return false;
@@ -626,7 +908,7 @@ const isReady = Vue.computed(() => {
   } else if (formError.value) {
     return false;
   }
-  if (tokensToMove.value <= 0n || tokensToMove.value > maxValue.value) return false;
+  if (tokensToMove.value <= 0n || tokensToMove.value > sendMaxValue.value) return false;
 
   if (isDirectArgonTransfer.value) return directArgonFeeMicrogons.value !== undefined;
   if (isBitcoinTransfer.value) return bitcoinFeeEstimate.value?.canAfford === true;
@@ -707,22 +989,40 @@ Vue.watch(
 );
 
 Vue.watch(
-  () =>
-    [
-      selectedMoveToken.value,
-      destination.value,
-      destinationAddress.value,
-      availableAmount.value,
-      props.fromWallet.data.availableMicrogons,
-      feeEstimateRetry.value,
-    ] as const,
-  async ([moveToken, _destination, address, available], _oldValues, onCleanup) => {
+  [
+    selectedMoveToken,
+    destination,
+    destinationAddress,
+    isCommittedAsset,
+    hasHeldNoticeFunds,
+    heldReady,
+    () => props.commitmentSnapshot,
+    availableAmount,
+    () => props.fromWallet.data.availableMicrogons,
+    feeEstimateRetry,
+  ],
+  async (
+    [moveToken, destinationValue, address, _committed, _hasHeldFunds, _heldReady, commitment, available],
+    [previousToken, previousDestination, previousAddress, , , , previousCommitment],
+    onCleanup,
+  ) => {
     maximumTransferError.value = '';
-    maximumSpendableAmount.value = undefined;
-    directArgonFeeMicrogons.value = undefined;
+
+    const selectionChanged =
+      moveToken !== previousToken ||
+      destinationValue !== previousDestination ||
+      address !== previousAddress ||
+      commitment?.defaultAccount !== previousCommitment?.defaultAccount;
+    if (selectionChanged) {
+      maximumSpendableAmount.value = undefined;
+      maximumTransferFeeMicrogons.value = undefined;
+      directArgonFeeMicrogons.value = undefined;
+      internalGroupAddress.value = '';
+    }
 
     const destinationWallet = selectedDestinationWallet.value;
     if (!isArgonWallet(props.fromWallet) || moveToken === MoveToken.BTC || available <= 0n) {
+      maximumSpendableAmount.value = undefined;
       isCalculatingMaximum.value = false;
       return;
     }
@@ -746,6 +1046,8 @@ Vue.watch(
           outboundTracker.quoteTransferOut({
             amount: available,
             availableAmount: available,
+            eligibleCommitmentAmount: isCommittedAsset.value ? heldReady.value : undefined,
+            heldAmount: withdrawableAmount.value,
             moveToken,
             sourceWalletType: WalletType.argon,
             ethereumWallet: destinationWallet,
@@ -755,18 +1057,37 @@ Vue.watch(
             throw new Error('Fee estimation timed out. Check your connection and try again.');
           },
         );
-        if (!cancelled) maximumSpendableAmount.value = quote.amountToTransfer;
+        if (!cancelled) {
+          maximumSpendableAmount.value = quote.amountToTransfer;
+          maximumTransferFeeMicrogons.value = quote.transactionFeeMicrogons;
+        }
       } else {
-        const quote = await moveCapital.getExternalTransferQuote({
+        const quotePromise = moveCapital.getExternalTransferQuote({
           destinationAddress: address,
           moveToken,
           availableMicrogons: props.fromWallet.data.availableMicrogons,
           availableMicronots: props.fromWallet.data.availableMicronots,
+          withdrawableAmount: withdrawableAmount.value,
         });
+        let groupPromise: Promise<string | null> | undefined;
+        // Same-group native transfers bypass notice release even after commitment terms end.
+        if (isCommittedAsset.value || hasHeldNoticeFunds.value) {
+          groupPromise = getWalletsForArgon()
+            .resolveAccountCommitmentDefaultAccount(address.trim())
+            .then(group => {
+              if (!group) throw new Error('Unable to check this address’s commitment group. Retry the fee estimate.');
+              return group;
+            })
+            .catch(() => {
+              throw new Error('Unable to check this address’s commitment group. Retry the fee estimate.');
+            });
+        }
+        const [quote, group] = await Promise.all([quotePromise, groupPromise]);
         if (!cancelled) {
           maximumSpendableAmount.value = quote.maximumAmount;
           directArgonFeeMicrogons.value = quote.transactionFeeMicrogons;
           feeEstimateMicrogon.value = quote.transactionFeeMicrogons;
+          if (group && group === props.commitmentSnapshot?.defaultAccount) internalGroupAddress.value = address.trim();
         }
       }
     } catch (error) {
@@ -783,9 +1104,10 @@ Vue.watch(
 );
 
 Vue.watch(
-  maxValue,
-  max => {
-    if (tokensToMove.value === 0n || tokensToMove.value > max) tokensToMove.value = max;
+  [sendMaxValue, isCalculatingMaximum],
+  ([max, calculating]) => {
+    if (calculating) return;
+    if (tokensToMove.value > max) tokensToMove.value = max;
   },
   { immediate: true },
 );
@@ -800,7 +1122,7 @@ Vue.watch(
     receivingVault,
     bitcoinFeeRatePerSatVb,
     feeEstimateRetry,
-    availableAmount,
+    () => (isOutboundTransfer.value ? undefined : availableAmount.value),
   ],
   async ([sliding, amount], _oldValues, onCleanup) => {
     amountFeeEstimateError.value = '';
@@ -809,7 +1131,6 @@ Vue.watch(
       isEstimatingFees.value = false;
       return;
     }
-
     if (isBitcoinTransfer.value) {
       bitcoinFeeEstimate.value = undefined;
       feeEstimateWei.value = undefined;
@@ -876,6 +1197,8 @@ Vue.watch(
         const quote = await outboundTracker.quoteTransferOut({
           amount,
           availableAmount: availableAmount.value,
+          eligibleCommitmentAmount: isCommittedAsset.value ? heldReady.value : undefined,
+          heldAmount: withdrawableAmount.value,
           moveToken,
           sourceWalletType: WalletType.argon,
           ethereumWallet: selectedDestinationWallet.value,
@@ -1022,6 +1345,7 @@ function getMinimumBitcoinRetainedSatoshis(): Promise<bigint> {
 
 defineExpose({
   availableAmount,
+  withdrawableAmount,
   bitcoinFeeEstimate,
   selectedBitcoinVault,
   destinationAddress,

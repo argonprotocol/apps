@@ -289,6 +289,15 @@ describe('MoveCapital', () => {
         availableMicronots: 0n,
       }),
     ).resolves.toEqual({ maximumAmount: 975n, transactionFeeMicrogons: 25n });
+    await expect(
+      moveCapital.getExternalTransferQuote({
+        destinationAddress: argonAddress,
+        moveToken: MoveToken.ARGN,
+        availableMicrogons: 1_000n,
+        availableMicronots: 0n,
+        withdrawableAmount: 2_000n,
+      }),
+    ).resolves.toEqual({ maximumAmount: 2_975n, transactionFeeMicrogons: 25n });
   });
 
   it('requires enough ARGN to pay the network fee for an ARGNOT transfer', async () => {

@@ -94,11 +94,11 @@
                   </td>
                   <td class="border-b border-slate-200 px-2 py-2 font-bold">{{ row.seat.id }}</td>
                   <td class="border-b border-slate-200 px-2 py-2 font-mono">
-                    {{ microgonToMoneyNm(row.seat.miner?.bidAmount ?? 0n).formatCurrency(currency.symbol) }}
+                    <FormattedMoney :microgons="row.seat.miner?.bidAmount ?? 0n" />
                   </td>
                   <td class="border-b border-slate-200 px-2 py-2 font-mono">
                     <template v-if="row.earnedMicrogons !== undefined">
-                      ₳{{ microgonToArgonNm(row.earnedMicrogons).format('0,0.00') }}
+                      <FormattedMoney :microgons="row.earnedMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
                     </template>
                     <template v-else>Pending history</template>
                   </td>
@@ -207,6 +207,8 @@ interface IMiningSeatRow {
 }
 </script>
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import Returns from '../../components/Returns.vue';
@@ -218,7 +220,7 @@ import {
   calculateMiningSeatTermReturn,
   createMiningCohortFinancialPosition,
 } from '../../lib/financials/MyMiningSeats.ts';
-import numeral, { createNumeralHelpers } from '../../lib/numeral.ts';
+import numeral from '../../lib/numeral.ts';
 import { getCurrency } from '../../stores/currency.ts';
 import { TooltipArrow, TooltipContent, TooltipPortal, TooltipProvider, TooltipRoot, TooltipTrigger } from 'reka-ui';
 import SeatTooltip from '../../screens/mining-screen/components/SeatTooltip.vue';
@@ -235,7 +237,7 @@ const emit = defineEmits<{ (event: 'close'): void }>();
 const currency = getCurrency();
 const miningFrames = getMiningFrames();
 const myMiningSeats = getMyMiningSeats();
-const { microgonToMoneyNm, microgonToArgonNm } = createNumeralHelpers(currency);
+
 const ourBidAddresses = new Set<string>();
 const floatingZIndex = useTopOverlayFloatingZIndex();
 

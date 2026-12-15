@@ -1,15 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { MICRONOTS_PER_ARGONOT, MoveToken, UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
-import { fn, mocked, userEvent, within } from 'storybook/test';
+import { fn, mocked } from 'storybook/test';
 import AppScreen from '../../components/AppScreen.vue';
 import { setupAppScenario } from '../../scenarios/setupAppScenario.ts';
 import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
 import { CrosschainHistory, type ICrosschainHistoryRecord } from '../../../src-vue/lib/CrosschainHistory.ts';
 import { createKnownCrosschainSourceIdentities } from '../../../src-vue/lib/CrosschainTransferView.ts';
-import type { IMintingAuthorityAuthorization } from '../../../src-vue/lib/MintingAuthorities.ts';
-import type { IVaultCollectNotice } from '../../../src-vue/lib/VaultCollectBuilder.ts';
-import CollectOverlay from '../../../src-vue/overlays/CollectOverlay.vue';
 import CrosschainTransfers from '../../../src-vue/screens/CrosschainTransfers.vue';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
 import {
@@ -97,53 +94,6 @@ export const CouncilAppliedOnEthereum: Story = {
   beforeEach: () => setupCouncilApprovalScenario(7n),
 };
 
-export const PendingAuthorizationOverlay: Story = {
-  render: () => ({
-    components: { CollectOverlay },
-    template: '<CollectOverlay />',
-  }),
-  beforeEach: () => {
-    setupAppScenario({ selectedTab: TopTab.CrosschainTransfers, config: { hasActivatedCrosschain: true } });
-    selectUsdCurrency();
-
-    const myVault = getMyVault();
-    myVault.mintingAuthorities.data.authorities = [
-      {
-        signer: '0xauthority',
-        isPendingActivation: false,
-        isDeactivating: false,
-        isActive: true,
-        gatewayRemainingMicrogonCollateral: 0n,
-        pendingReservedMicrogonCollateral: 0n,
-        gatewayRemainingMicronotCollateral: 2_000_000n,
-        pendingReservedMicronotCollateral: 0n,
-        activePendingTransferIds: [],
-      },
-    ];
-    myVault.mintingAuthorities.data.pendingMintingAuthorizations = [pendingAuthorization];
-    myVault.mintingAuthorities.data.sourceTotalsByAccount.set(pendingAuthorization.sourceAccount, {
-      microgonsOut: 0n,
-      micronotsOut: 5n * BigInt(MICRONOTS_PER_ARGONOT),
-      transferOutCount: 1,
-    });
-    mocked(getKnownCrosschainSourceIdentities).mockReturnValue(
-      new Map([[pendingAuthorization.sourceAccount, { name: 'Ada', kind: 'operator', upstreamName: 'Beacon' }]]),
-    );
-    Object.assign(myVault, {
-      collectBuilder: {
-        getNotice: () => pendingAuthorizationNotice,
-        getBitcoinSigningRequests: () => [],
-      },
-    });
-  },
-  play: async ({ canvasElement }) => {
-    const overlay = within(canvasElement.ownerDocument.body);
-
-    await userEvent.click(await overlay.findByRole('button', { name: '1 crosschain authorization' }));
-    await userEvent.click(await overlay.findByText('Authorize ARGNOT to Ethereum'));
-  },
-};
-
 const recoveredSourceAccount = '5source';
 const upstreamOnlySourceAccount = '5upstream-only-source';
 
@@ -226,61 +176,6 @@ const upstreamOnlyRecoveredAuthorization: ICrosschainHistoryRecord = {
     transferId: '0xtransfer-upstream-only',
     sourceAccount: upstreamOnlySourceAccount,
   },
-};
-
-const pendingTipNotice: IVaultCollectNotice = {
-  isProcessing: true,
-  collectRevenue: 0n,
-  expiringCollectAmount: 0n,
-  nextCollectDueDate: 0,
-  signatureCount: 0,
-  orphanSignatureCount: 0,
-  nextCosignDueDate: 0,
-  councilApprovalCount: 0,
-  authorizedTransferCount: 0,
-  authorizedTransferRewardAmount: 0n,
-  pendingAuthorizedTransferCount: 1,
-  pendingAuthorizedTransferRewardAmount: 2_000_000n,
-  signaturePenalty: 0n,
-  earningsAmountMicrogons: 0n,
-  amountAtRiskMicrogons: 0n,
-  transactionCount: 1,
-  processing: undefined,
-};
-
-const pendingAuthorization: IMintingAuthorityAuthorization = {
-  transferId: `0x${'01'.repeat(32)}`,
-  authorityIndex: 0,
-  moveToken: MoveToken.ARGNOT,
-  sourceAccount: '5SyntheticSourceWallet',
-  destinationSigningKey: '0xauthority',
-  finalizeRequest: {
-    argonAccountId: `0x${'02'.repeat(32)}`,
-    argonTransferNonce: 1n,
-    chainId: 1n,
-    recipient: `0x${'03'.repeat(20)}`,
-    validUntilBlock: 1_000n,
-    token: `0x${'04'.repeat(20)}`,
-    amount: 5n * BigInt(MICRONOTS_PER_ARGONOT),
-    mintingAuthorityTip: 1_000_000n,
-    microgonsPerArgonot: 4_000_000n,
-  },
-  authorizationHash: `0x${'05'.repeat(32)}`,
-  mintingAuthorityTip: 1_000_000n,
-  mintingAuthorityTipShare: 500_000n,
-  mintingAuthorityTipValueMicrogons: 2_000_000n,
-  microgonCollateral: 0n,
-  micronotCollateral: 2_000_000n,
-  securityAmountMicrogons: 8_000_000n,
-};
-
-const pendingAuthorizationNotice: IVaultCollectNotice = {
-  ...pendingTipNotice,
-  isProcessing: false,
-  authorizedTransferCount: 1,
-  authorizedTransferRewardAmount: 2_000_000n,
-  pendingAuthorizedTransferCount: 0,
-  pendingAuthorizedTransferRewardAmount: 0n,
 };
 
 function selectUsdCurrency() {

@@ -31,9 +31,9 @@
           <tbody class="font-light font-mono">
             <tr v-for="(vault, index) in vaults" :key="vault.vaultId">
               <td class="text-left opacity-50">{{ index + 1 }})</td>
-              <td class="text-left">{{ currency.symbol }}{{ microgonToMoneyNm(vault.bitcoinBaseFee).format('0,0.00') }} + {{numeral(vault.bitcoinAnnualPercentRate * 100).format('0,[0.0]')}}%</td>
-              <td class="text-left">{{ currency.symbol }}{{ microgonToMoneyNm(vault.feeRevenue).format('0,0.00') }}</td>
-              <td class="text-left">{{ currency.symbol }}{{ microgonToMoneyNm(vault.poolEarnings).format('0,0.00') }}</td>
+              <td class="text-left"><FormattedMoney :microgons="vault.bitcoinBaseFee" /> + <FormattedPercent :value="vault.bitcoinAnnualPercentRate * 100" /></td>
+              <td class="text-left"><FormattedMoney :microgons="vault.feeRevenue" /></td>
+              <td class="text-left"><FormattedMoney :microgons="vault.poolEarnings" /></td>
               <td class="text-right relative"><Returns metric="APY" :returns="{ apy: vault.apy }" :showLabel="false" /></td>
             </tr>
           </tbody>
@@ -44,14 +44,15 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import FormattedPercent from '../components/FormattedPercent.vue';
 import * as Vue from 'vue';
 import Returns from '../components/Returns.vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import relativeTime from 'dayjs/plugin/relativeTime';
-import { getCurrency } from '../stores/currency.ts';
+
 import { Popover, PopoverButton, PopoverPanel } from '@headlessui/vue';
-import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
 import { getVaults } from '../stores/vaults.ts';
 import { useFloatingZIndex } from './helpers/OverlayZIndex.ts';
 
@@ -68,7 +69,6 @@ const props = withDefaults(
 );
 
 const vaultStore = getVaults();
-const currency = getCurrency();
 const floatingZIndex = useFloatingZIndex();
 
 const panelPositioningClasses = Vue.computed(() => {
@@ -88,8 +88,6 @@ const arrowPositioningClasses = Vue.computed(() => {
     return 'top-full left-1/2 -translate-x-1/2 rotate-180';
   }
 });
-
-const { microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const vaults = Vue.ref<
   {

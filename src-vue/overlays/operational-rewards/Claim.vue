@@ -4,15 +4,16 @@
       <div class="rounded-2xl border border-slate-200 bg-white px-5 py-4">
         <div class="text-lg font-semibold text-slate-800">Claim Operational Rewards</div>
         <div class="mt-2 text-sm leading-6 text-slate-500">
-          You can claim up to {{ currency.symbol }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }} of your
-          rewards from the Argon Treasury Reserves right now.
+          You can claim up to
+          <FormattedMoney :microgons="claimableNow" />
+          of your rewards from the Argon Treasury Reserves right now.
         </div>
       </div>
 
       <div StatsBox box class="grid grid-cols-3 overflow-hidden text-center">
         <div StatWrapper class="border-r border-slate-200/70 px-4 py-4">
           <div Stat class="text-3xl! leading-none">
-            {{ currency.symbol }}{{ microgonToMoneyNm(pendingRewards).format('0,0.[00]') }}
+            <FormattedMoney :microgons="pendingRewards" />
           </div>
           <div class="mt-2 text-xs font-semibold tracking-widest text-slate-400 uppercase">Pending</div>
         </div>
@@ -21,7 +22,7 @@
           <div Stat class="text-3xl! leading-none">
             <template v-if="treasuryReserves === undefined">Pending</template>
             <template v-else>
-              {{ currency.symbol }}{{ microgonToMoneyNm(treasuryReserves).format('0,0.[00]') }}
+              <FormattedMoney :microgons="treasuryReserves" />
             </template>
           </div>
           <div class="mt-2 text-xs font-semibold tracking-widest text-slate-400 uppercase">Treasury Reserves</div>
@@ -29,7 +30,7 @@
 
         <div StatWrapper class="px-4 py-4">
           <div Stat class="text-3xl! leading-none">
-            {{ currency.symbol }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }}
+            <FormattedMoney :microgons="claimableNow" />
           </div>
           <div class="mt-2 text-xs font-semibold tracking-widest text-slate-400 uppercase">Claimable Now</div>
         </div>
@@ -41,8 +42,9 @@
           v-if="hasClaimFeeShortfall"
           class="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs leading-5 text-amber-800"
         >
-          Your Internal App Wallet needs ~₳{{ microgonToArgonNm(claimFeeEstimate ?? 0n).format('0,0.[00]') }} available
-          to pay the network fee. Add funds before claiming.
+          Your Internal App Wallet needs ~
+          <FormattedMoney :microgons="claimFeeEstimate ?? 0n" :fixedCurrency="UnitOfMeasurement.ARGN" />
+          available to pay the network fee. Add funds before claiming.
         </div>
       </div>
 
@@ -89,7 +91,8 @@
           class="bg-argon-button hover:bg-argon-button-hover rounded-lg px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-default disabled:opacity-40"
           @click="claimRewards"
         >
-          Claim {{ currency.symbol }}{{ microgonToMoneyNm(claimableNow).format('0,0.[00]') }}
+          Claim
+          <FormattedMoney :microgons="claimableNow" />
         </button>
       </div>
     </div>
@@ -106,7 +109,7 @@
         Your claim is finalized. The claimed rewards should now be available in your Internal App Wallet.
       </p>
 
-      <div class="text-argon-700 mt-8 text-center text-4xl font-bold">{{ numeral(progressPct).format('0.00') }}%</div>
+      <div class="text-argon-700 mt-8 text-center text-4xl font-bold"><FormattedPercent :value="progressPct" /></div>
 
       <ProgressBar :progress="progressPct" :showLabel="false" class="mt-4 h-4" />
 
@@ -135,20 +138,22 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import FormattedPercent from '../../components/FormattedPercent.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import dayjs, { type Dayjs } from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import { MICROGONS_PER_ARGON } from '@argonprotocol/apps-core';
 import CountdownClock from '../../components/CountdownClock.vue';
 import ProgressBar from '../../components/ProgressBar.vue';
-import numeral, { createNumeralHelpers } from '../../lib/numeral.ts';
 import {
   buildOperationalRewardsClaimTx,
   getOperationalRewardsClaimAvailability,
 } from '../../lib/OperationalAccount.ts';
 import { ExtrinsicType } from '../../lib/db/TransactionsTable.ts';
 import { getSpendableDefaultArgonMicrogons } from '../../lib/WalletForArgon.ts';
-import { getCurrency } from '../../stores/currency.ts';
+
 import { getMainchainClient, getMiningFrames } from '../../stores/mainchain.ts';
 import { getTransactionTracker } from '../../stores/transactions.ts';
 import { getWalletKeys, useWallets } from '../../stores/wallets.ts';
@@ -163,12 +168,9 @@ const emit = defineEmits<{
   close: [];
 }>();
 
-const currency = getCurrency();
 const wallets = useWallets();
 const walletKeys = getWalletKeys();
 const transactionTracker = getTransactionTracker();
-
-const { microgonToArgonNm, microgonToMoneyNm } = createNumeralHelpers(currency);
 
 const pendingRewards = Vue.ref(0n);
 const treasuryReserves = Vue.ref<bigint>();

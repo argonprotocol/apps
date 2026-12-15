@@ -26,9 +26,8 @@ import {
 } from '@argonprotocol/apps-core';
 import { ExtrinsicType, ITransactionRecord, TransactionsTable, TransactionStatus } from './db/TransactionsTable.ts';
 import { LRU } from 'tiny-lru';
-import { TransactionInfo } from './TransactionInfo.ts';
+import { getTransactionFailureMessage, TransactionInfo } from './TransactionInfo.ts';
 import {
-  type ITransactionStatusHistoryRecord,
   TransactionHistorySource,
   TransactionHistoryStatus,
   type TransactionStatusHistoryTable,
@@ -70,9 +69,8 @@ export class TransactionTracker {
   #waitForLoad?: IDeferred;
   #table?: TransactionsTable;
   #historyTable?: TransactionStatusHistoryTable;
-  #latestHistoryByTxId = new Map<number, ITransactionStatusHistoryRecord>();
   #blockCache = new LRU<SignedBlock>(25);
-  #bestBlockNumber?: number;
+  #bestHeadKey?: string;
   #watchUnsubscribe?: () => void;
   #nonceLaneByAddress = new Map<string, Promise<void>>();
   #statusLaneByTxId = new Map<number, Promise<void>>();
@@ -107,7 +105,17 @@ export class TransactionTracker {
     try {
       const table = await this.getTable();
       const txs = await table.fetchAll();
-      this.#latestHistoryByTxId = await this.getHistoryTable().then(x => x.fetchLatestForTransactions());
+      const historyTable = await this.getHistoryTable();
+      const latestHistoryByTxId = await historyTable.fetchLatestForTransactions();
+      for (const [id, latest] of latestHistoryByTxId) {
+        if (latest.status !== TransactionHistoryStatus.Error) continue;
+
+        // A failed local lookup does not retract a node's earlier inclusion report.
+        const history = await historyTable.fetchByTransactionId(id);
+        const previous = history.findLast(entry => entry.status !== TransactionHistoryStatus.Error);
+        if (previous) latestHistoryByTxId.set(id, previous);
+        else latestHistoryByTxId.delete(id);
+      }
       const client = await getMainchainClient(false);
       await this.blockWatch.start();
 
@@ -140,10 +148,8 @@ export class TransactionTracker {
             events: [],
           });
         }
-        const txInfo = new TransactionInfo({
-          tx,
-          txResult,
-        });
+        const txInfo = new TransactionInfo({ tx, txResult }, this.watchForUpdates.bind(this));
+        txInfo.observedStatus = latestHistoryByTxId.get(tx.id);
         if (this.shouldRestoreStoredEventsAtLoad(txInfo)) {
           await this.ensureStoredEvents(txInfo);
         }
@@ -160,9 +166,14 @@ export class TransactionTracker {
           await txResult.setFinalized(client);
         }
         this.data.txInfos.push(txInfo);
-        this.data.txInfosByType[tx.extrinsicType] = txInfo;
+        const published = this.data.txInfos.at(-1)!;
+        this.data.txInfosByType[tx.extrinsicType] = published;
+        await this.updateCanonicalInclusion(published);
       }
       for (const txInfo of this.data.txInfos) {
+        if (txInfo.tx.followOnTxId === txInfo.tx.id) {
+          await table.recordFollowOnTxId(txInfo.tx, undefined);
+        }
         if (txInfo.tx.followOnTxId) {
           const followOnTx = this.data.txInfos.find(x => x.tx.id === txInfo.tx.followOnTxId);
           if (followOnTx) {
@@ -256,15 +267,21 @@ export class TransactionTracker {
       txSigner: TxSigner;
       extrinsicType: ExtrinsicType;
       metadata?: T;
+      followOnFrom?: TransactionInfo;
     } & ISubmittableOptions,
   ): Promise<TransactionInfo<T>> {
-    await this.load();
-    const txInfo = await this.submitAttempt(args);
-    void this.watchForUpdates().catch(error => {
-      console.error('[TransactionTracker] Error starting transaction status watch:', error);
-    });
-
-    return txInfo;
+    args.followOnFrom?.registerDeferredFollowOnTx();
+    try {
+      await this.load();
+      const txInfo = await this.submitAttempt(args);
+      void this.watchForUpdates().catch(error => {
+        console.error('[TransactionTracker] Error starting transaction status watch:', error);
+      });
+      return txInfo;
+    } catch (error) {
+      args.followOnFrom?.registerDeferredFollowOnTx().reject(error);
+      throw error;
+    }
   }
 
   private async submitAttempt<T>(
@@ -274,10 +291,20 @@ export class TransactionTracker {
       txSigner: TxSigner;
       extrinsicType: ExtrinsicType;
       metadata?: T;
+      followOnFrom?: TransactionInfo;
     } & ISubmittableOptions,
     outdatedNonceAttempt = 1,
   ): Promise<TransactionInfo<T>> {
-    const { client: providedClient, tx, txSigner, extrinsicType, metadata, useLatestNonce, ...providedOptions } = args;
+    const {
+      client: providedClient,
+      tx,
+      txSigner,
+      extrinsicType,
+      metadata,
+      followOnFrom,
+      useLatestNonce,
+      ...providedOptions
+    } = args;
     const client = providedClient ?? (await getMainchainClient(false));
     const submissionTx = client.tx(tx);
     console.log('[TransactionTracker] SUBMITTING TRANSACTION', extrinsicType);
@@ -317,6 +344,7 @@ export class TransactionTracker {
         txResult,
         extrinsicType,
         metadata,
+        followOnFrom,
       });
 
       let shouldRetryOutdatedNonce = false;
@@ -353,24 +381,25 @@ export class TransactionTracker {
   public async shutdown(): Promise<void> {
     this.#isClosed = true;
     this.stopWatching();
+    for (const info of this.data.txInfos) {
+      info.rejectCanonicalInclusionWaiters(new Error('Transaction tracking stopped before inclusion.'));
+    }
     await Promise.all(this.#statusLaneByTxId.values());
   }
 
-  public createIntentForFollowOnTx<T>(txInfo: TransactionInfo): IDeferred<TransactionInfo<T>> {
-    const deferred = txInfo.registerDeferredFollowOnTx<T>();
-    void deferred.promise
-      .then(
-        async x => {
-          const table = await this.getTable();
-          await table.recordFollowOnTxId(txInfo.tx, x.tx.id);
-        },
-        () => undefined,
-      )
-      .catch(error => {
-        console.error(`[TransactionTracker] Unable to link follow-on transaction for #${txInfo.tx.id}`, error);
-      });
+  public createIntentForFollowOnTx<T>(txInfo: TransactionInfo): IDeferred<TransactionInfo<T> | undefined> {
+    const published = txInfo.registerDeferredFollowOnTx<T>();
+    const intent = createDeferred<TransactionInfo<T> | undefined>();
+    void intent.promise
+      .then(async child => {
+        if (child?.tx.id === txInfo.tx.id) throw new Error('A transaction cannot continue with itself.');
 
-    return deferred;
+        const table = await this.getTable();
+        await table.recordFollowOnTxId(txInfo.tx, child?.tx.id);
+        published.resolve(child);
+      })
+      .catch(error => published.reject(error));
+    return intent;
   }
 
   public findLatestTxInfo<MetadataType = unknown>(
@@ -400,18 +429,37 @@ export class TransactionTracker {
     };
   }
 
+  public hasUnresolvedInclusion(txInfo: TransactionInfo): boolean {
+    if (txInfo.tx.isFinalized || txInfo.tx.status === TransactionStatus.TimedOutWaitingForBlock) return false;
+
+    const error = txInfo.txResult.submissionError;
+    if (!error && !txInfo.tx.submissionErrorJson) return false;
+
+    const status = txInfo.observedStatus?.status;
+    return (
+      status === TransactionHistoryStatus.InBlock ||
+      status === TransactionHistoryStatus.Finalized ||
+      status === TransactionHistoryStatus.Retracted
+    );
+  }
+
   public async getTxAttemptState(txInfo: TransactionInfo, waitForConfirmations: number): Promise<TxAttemptState> {
     return await this.runInTransactionStatusLane(txInfo.tx.id, async () => {
+      if (txInfo.tx.isFinalized) {
+        if (txInfo.tx.blockExtrinsicErrorJson) return TxAttemptState.Replace;
+        return TxAttemptState.Finalized;
+      }
       if (
-        txInfo.tx.submissionErrorJson ||
-        txInfo.tx.blockExtrinsicErrorJson ||
-        txInfo.tx.status === TransactionStatus.Error ||
-        txInfo.tx.status === TransactionStatus.TimedOutWaitingForBlock
+        !this.hasUnresolvedInclusion(txInfo) &&
+        (txInfo.tx.submissionErrorJson ||
+          txInfo.tx.blockExtrinsicErrorJson ||
+          txInfo.tx.status === TransactionStatus.Error ||
+          txInfo.tx.status === TransactionStatus.TimedOutWaitingForBlock)
       ) {
         return TxAttemptState.Replace;
       }
 
-      const latestHistoryStatus = this.getLatestHistoryStatus(txInfo.tx.id);
+      const latestHistoryStatus = txInfo.observedStatus?.status;
       if (
         latestHistoryStatus === TransactionHistoryStatus.Dropped ||
         latestHistoryStatus === TransactionHistoryStatus.Usurped ||
@@ -420,7 +468,11 @@ export class TransactionTracker {
         return TxAttemptState.Replace;
       }
 
-      if (latestHistoryStatus === TransactionHistoryStatus.Retracted && txInfo.tx.txNonce != null) {
+      if (
+        latestHistoryStatus === TransactionHistoryStatus.Retracted &&
+        !this.hasUnresolvedInclusion(txInfo) &&
+        txInfo.tx.txNonce != null
+      ) {
         for (const otherTxInfo of this.data.txInfos) {
           if (otherTxInfo.tx.id === txInfo.tx.id) continue;
           if (otherTxInfo.tx.accountAddress !== txInfo.tx.accountAddress) continue;
@@ -464,9 +516,14 @@ export class TransactionTracker {
         }
       }
 
-      if (txInfo.txResult.submissionError || txInfo.txResult.extrinsicError) {
+      if (txInfo.tx.isFinalized) {
+        if (txInfo.tx.blockExtrinsicErrorJson) return TxAttemptState.Replace;
+        return TxAttemptState.Finalized;
+      }
+      if (!this.hasUnresolvedInclusion(txInfo) && (txInfo.txResult.submissionError || txInfo.txResult.extrinsicError)) {
         return TxAttemptState.Replace;
       }
+      if (this.hasUnresolvedInclusion(txInfo)) return TxAttemptState.Pending;
       if (txInfo.tx.status === TransactionStatus.Finalized) {
         return TxAttemptState.Finalized;
       }
@@ -556,13 +613,14 @@ export class TransactionTracker {
     txResult: TxResult;
     extrinsicType: ExtrinsicType;
     metadata?: T;
+    followOnFrom?: TransactionInfo;
   }): Promise<TransactionInfo<T>> {
-    const { txResult, extrinsicType, metadata } = args;
+    const { txResult, extrinsicType, metadata, followOnFrom } = args;
     const table = await this.getTable();
     const txNonce = txResult.extrinsic.nonce;
 
     const extrinsicHash = txResult.extrinsic.signedHash;
-    const record = await table.insert({
+    const insert = {
       extrinsicHash,
       extrinsicMethodJson: txResult.extrinsic.method,
       metadataJson: metadata ?? {},
@@ -572,12 +630,28 @@ export class TransactionTracker {
       submittedAtTime: txResult.extrinsic.submittedTime,
       txNonce,
       mortalityPeriod: txResult.extrinsic.mortalityPeriod,
-    });
+    };
+    let record: ITransactionRecord;
+    if (followOnFrom) {
+      const existing = this.data.txInfos.find(info => info.tx.id === followOnFrom.tx.followOnTxId);
+      if (existing && !getTransactionFailureMessage(existing) && !existing.hasFailedPostProcessing) {
+        throw new Error('Resume the existing follow-on transaction before submitting another.');
+      }
+      const db = await this.dbPromise;
+      record = await db.transaction(async transaction => {
+        const child = await transaction.transactionsTable.insert(insert);
+        await transaction.transactionsTable.recordFollowOnTxId(followOnFrom.tx, child.id);
+        return child;
+      });
+    } else {
+      record = await table.insert(insert);
+    }
 
-    this.data.txInfos.unshift(new TransactionInfo<T>({ tx: record, txResult }));
+    this.data.txInfos.unshift(new TransactionInfo<T>({ tx: record, txResult }, this.watchForUpdates.bind(this)));
     // Submission callbacks must update the same observable object that consumers read.
     const txInfo = this.data.txInfos[0] as TransactionInfo<T>;
     this.data.txInfosByType[extrinsicType] = txInfo;
+    followOnFrom?.registerDeferredFollowOnTx<T>().resolve(txInfo);
     if (txResult.submissionError) {
       await this.recordSubmissionError(txInfo.tx, txResult.submissionError);
     }
@@ -586,12 +660,14 @@ export class TransactionTracker {
   }
 
   private async watchForUpdates() {
-    this.#bestBlockNumber = this.blockWatch.bestBlockHeader.blockNumber;
+    const currentHead = this.blockWatch.bestBlockHeader;
+    this.#bestHeadKey = `${currentHead.blockNumber}:${currentHead.blockHash}`;
     this.#watchUnsubscribe ??= this.blockWatch.events.on('best-blocks', async best => {
       try {
-        const bestBlockNumber = best.at(-1)!.blockNumber;
-        if (bestBlockNumber !== this.#bestBlockNumber) {
-          this.#bestBlockNumber = bestBlockNumber;
+        const head = best.at(-1)!;
+        const headKey = `${head.blockNumber}:${head.blockHash}`;
+        if (headKey !== this.#bestHeadKey) {
+          this.#bestHeadKey = headKey;
           await this.updatePendingStatuses(best.at(-1)!);
         }
       } catch (error) {
@@ -611,28 +687,80 @@ export class TransactionTracker {
     const finalizedAccountNonceByAddress = new Map<string, Promise<number | undefined>>();
 
     for (const txInfo of this.data.txInfos) {
-      if (!this.isTrackedAsPending(txInfo)) {
+      if (!this.isTrackedAsPending(txInfo) && !txInfo.hasPendingCanonicalInclusionWaiters) {
         continue;
       }
       try {
         await this.runInTransactionStatusLane(txInfo.tx.id, async () => {
-          if (!this.isTrackedAsPending(txInfo)) {
-            return;
+          if (this.isTrackedAsPending(txInfo)) {
+            await this.reconcilePendingTransaction({
+              txInfo,
+              bestBlockInfo,
+              finalizedBlockHeader,
+              finalizedAccountNonceByAddress,
+            });
           }
-          await this.reconcilePendingTransaction({
-            txInfo,
-            bestBlockInfo,
-            finalizedBlockHeader,
-            finalizedAccountNonceByAddress,
-          });
+          await this.updateCanonicalInclusion(txInfo);
         });
       } catch (error) {
         console.error(`[TransactionTracker] Error updating pending transaction #${txInfo.tx.id} status:`, error);
       }
     }
-    if (this.data.txInfos.every(x => !this.isTrackedAsPending(x))) {
+    if (this.data.txInfos.every(info => !this.isTrackedAsPending(info) && !info.hasPendingCanonicalInclusionWaiters)) {
       this.stopWatching();
     }
+  }
+
+  private async updateCanonicalInclusion(txInfo: TransactionInfo): Promise<void> {
+    const { blockHeight, blockHash, isFinalized } = txInfo.tx;
+    let failure = getTransactionFailureMessage(txInfo);
+    if (this.hasUnresolvedInclusion(txInfo) && !txInfo.txResult.extrinsicError && !txInfo.tx.blockExtrinsicErrorJson) {
+      failure = undefined;
+    }
+    const watchStatus = txInfo.observedStatus?.status;
+    if (!isFinalized && this.isNonResumableWatchStatus(watchStatus)) {
+      txInfo.setCanonicalInclusion(undefined, 0, new Error(failure ?? `Transaction ended with status ${watchStatus}.`));
+      return;
+    }
+    if (blockHeight === undefined) {
+      txInfo.setCanonicalInclusion(undefined, 0, failure ? new Error(failure) : undefined);
+      return;
+    }
+
+    const bestBlockHeight = this.blockWatch.bestBlockHeader.blockNumber;
+    if (isFinalized) {
+      txInfo.setCanonicalInclusion(
+        { blockNumber: blockHeight, blockHash: blockHash! },
+        bestBlockHeight,
+        failure ? new Error(failure) : undefined,
+      );
+      return;
+    }
+    if (watchStatus === TransactionHistoryStatus.Retracted) {
+      txInfo.setCanonicalInclusion(undefined, bestBlockHeight);
+      return;
+    }
+
+    const header = this.blockWatch.latestHeaders.find(block => block.blockNumber === blockHeight);
+    const isCanonical = header !== undefined && header.blockHash === blockHash;
+    if (!isCanonical) {
+      txInfo.setCanonicalInclusion(undefined, bestBlockHeight);
+      if (header && blockHash) {
+        await this.recordHistoryStatus({
+          transactionId: txInfo.tx.id,
+          status: TransactionHistoryStatus.Retracted,
+          source: TransactionHistorySource.Block,
+        });
+        this.#reconciliationByTxId.delete(txInfo.tx.id);
+      }
+      return;
+    }
+
+    txInfo.setCanonicalInclusion(
+      { blockNumber: blockHeight, blockHash },
+      bestBlockHeight,
+      failure ? new Error(failure) : undefined,
+    );
   }
 
   private async reconcilePendingTransaction(args: {
@@ -656,7 +784,7 @@ export class TransactionTracker {
     const table = await this.getTable();
     let reconciliationState: TxReconciliationState | undefined;
     const client = await getMainchainClient(false);
-    const latestHistoryStatus = this.getLatestHistoryStatus(tx.id);
+    const latestHistoryStatus = txInfo.observedStatus?.status;
     const shouldRescanBestBlockTx =
       latestHistoryStatus === TransactionHistoryStatus.Retracted || this.isNonResumableWatchStatus(latestHistoryStatus);
 
@@ -726,6 +854,15 @@ export class TransactionTracker {
             });
             await txResult.setFinalized(client);
           }
+        }
+        if (shouldRescanBestBlockTx) {
+          await this.recordHistoryStatus({
+            transactionId: tx.id,
+            status: TransactionHistoryStatus.InBlock,
+            source: TransactionHistorySource.Block,
+            blockHeight: findTransactionResult.blockNumber,
+            blockHash: findTransactionResult.blockHash,
+          });
         }
       } else {
         reconciliationState = TxReconciliationState.Absent;
@@ -948,6 +1085,8 @@ export class TransactionTracker {
         if (submissionError) {
           await this.recordSubmissionError(record, submissionError);
         }
+        const txInfo = this.data.txInfos.find(info => info.tx.id === record.id)!;
+        await this.updateCanonicalInclusion(txInfo);
       });
     } catch (error) {
       console.error(`[TransactionTracker] Error handling watched tx #${record.id} update`, error);
@@ -1097,36 +1236,37 @@ export class TransactionTracker {
     const historyTable = await this.getHistoryTable();
     const latest = await historyTable.record(entry);
     if (!latest) return;
-    this.#latestHistoryByTxId.set(entry.transactionId, latest);
-  }
+    if (latest.status === TransactionHistoryStatus.Error) return;
 
-  private getLatestHistoryStatus(transactionId: number) {
-    return this.#latestHistoryByTxId.get(transactionId)?.status;
+    const info = this.data.txInfos.find(info => info.tx.id === entry.transactionId);
+    if (info) info.observedStatus = latest;
   }
 
   private isPendingTxInfoAtLoad(txInfo: TransactionInfo) {
+    if (this.hasUnresolvedInclusion(txInfo)) return true;
     if (txInfo.statusAtLoad !== TransactionStatus.Submitted && txInfo.statusAtLoad !== TransactionStatus.InBlock) {
       return false;
     }
 
-    const latestWatchStatus = this.getLatestHistoryStatus(txInfo.tx.id);
+    const latestWatchStatus = txInfo.observedStatus?.status;
     return !this.isNonResumableWatchStatus(latestWatchStatus);
   }
 
   private isTrackedAsPending(txInfo: TransactionInfo) {
+    if (this.hasUnresolvedInclusion(txInfo)) return true;
     if (txInfo.tx.status !== TransactionStatus.Submitted && txInfo.tx.status !== TransactionStatus.InBlock) {
       return false;
     }
     if (txInfo.txResult.submissionError) {
       return false;
     }
-    return !this.isNonResumableWatchStatus(this.getLatestHistoryStatus(txInfo.tx.id));
+    return !this.isNonResumableWatchStatus(txInfo.observedStatus?.status);
   }
 
   private reservesNonceLane(txInfo: TransactionInfo, address: string) {
     if (txInfo.tx.accountAddress !== address) return false;
     if (!this.isTrackedAsPending(txInfo)) return false;
-    return !this.isNonResumableWatchStatus(this.getLatestHistoryStatus(txInfo.tx.id));
+    return !this.isNonResumableWatchStatus(txInfo.observedStatus?.status);
   }
 
   private isNonResumableWatchStatus(status?: TransactionHistoryStatus) {

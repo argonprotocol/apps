@@ -380,261 +380,270 @@ export class Vaults {
       return this.updateRevenue(clients, fromFrameId);
     }
 
-    const currentFrameId = this.miningFrames.currentFrameId;
-    const minimumSnapshotFrameId = Math.max(1, fromFrameId + 1);
-    const backfill = this.stats!.revenueBackfill;
-    const needsLatestFrame = this.stats!.synchedToFrame < currentFrameId - 1;
-    let nextSnapshotFrameId = currentFrameId;
-    let oldestSnapshotFrameId = this.stats!.synchedToFrame + 2;
-    if (backfill && backfill.nextFrame >= minimumSnapshotFrameId) {
-      if (!needsLatestFrame) nextSnapshotFrameId = backfill.nextFrame;
-      oldestSnapshotFrameId = Math.min(oldestSnapshotFrameId, backfill.throughFrame);
-    }
-    oldestSnapshotFrameId = Math.max(oldestSnapshotFrameId, minimumSnapshotFrameId);
-    if (nextSnapshotFrameId < oldestSnapshotFrameId) return this.stats!;
-
     const refreshClients = clients ?? this.mainchainClients;
+    const minimumSnapshotFrameId = Math.max(1, fromFrameId + 1);
     const refresh = (async () => {
-      const initialStats = { ...this.stats!, vaultsById: { ...this.stats!.vaultsById } };
-      const stats: IAllVaultStats = {
-        ...initialStats,
-        formatVersion: VAULT_STATS_FORMAT_VERSION,
-        vaultsById: { ...initialStats.vaultsById },
-        ...(initialStats.revenueBackfill ? { revenueBackfill: { ...initialStats.revenueBackfill } } : {}),
-      };
-
-      const revenueBackfill = (stats.revenueBackfill ??= {
-        nextFrame: this.miningFrames.currentFrameId,
-        throughFrame: stats.synchedToFrame + 2,
-      });
-      // A stale cache can have both an older unfinished scan and newer frames skipped by this request.
-      if (oldestSnapshotFrameId > stats.synchedToFrame + 2) {
-        revenueBackfill.nextFrame = Math.max(revenueBackfill.nextFrame, oldestSnapshotFrameId - 1);
-      }
-      const oldestCompletedFrameId = oldestSnapshotFrameId - 1;
-      const finalizedHead = this.miningFrames.blockWatch.finalizedBlockHeader;
-      const argonBondPayoutsByFrame = new Map<number, NonNullable<IAllVaultStats['argonBondsByFrame']>[number]>();
-      const argonotStakePayoutsByFrame = new Map(stats.argonotStakingByFrame.map(frame => [frame.frameId, frame]));
-      let latestCompletedFrameId = Math.min(stats.synchedToFrame, this.miningFrames.currentFrameId - 1);
-      let snapshotsProcessed = 0;
-      let lastSnapshotFrameId: number | undefined;
-      let reachedHistoryBoundary = false;
-
-      const frameIterator = new FrameIterator(refreshClients, this.miningFrames, 'VaultHistory');
-      await frameIterator.iterateFramesLimited(
-        async (snapshotFrameId, firstBlockMeta, api, abortController) => {
-          if (firstBlockMeta.specVersion < VAULT_REVENUE_COUPON_SPEC_VERSION) {
-            console.log(
-              `[VaultHistory] Aborting iteration at frame ${snapshotFrameId} as it uses specVersion ${firstBlockMeta.specVersion}`,
-            );
-            reachedHistoryBoundary = true;
-            return abortController.abort();
-          }
-
-          snapshotsProcessed += 1;
-          lastSnapshotFrameId = snapshotFrameId;
-
-          if (firstBlockMeta.blockNumber <= finalizedHead.blockNumber) {
-            const completedFrameId = snapshotFrameId - 1;
-            let parentApi: ArgonApi | undefined;
-            latestCompletedFrameId = Math.max(latestCompletedFrameId, completedFrameId);
-
-            if (
-              'currentFrameArgonotBondParticipants' in api.query.treasury ||
-              'earningsIndexes' in (api.query.treasuryPositions ?? {})
-            ) {
-              const parent = await this.miningFrames.blockWatch.getHeader(firstBlockMeta.blockNumber - 1);
-              parentApi = await this.miningFrames.blockWatch.getApi(parent);
-              const [participants, events] = await Promise.all([
-                parentApi.query.treasury.currentFrameArgonotBondParticipants(),
-                api.query.system.events(),
-              ]);
-
-              for (const { event } of events) {
-                if (event.section === 'treasury' && event.method === 'FrameEarningsAllocated') {
-                  if (event.data.frameId !== completedFrameId) continue;
-                  const capital = await parentApi.query.treasury.currentFrameVaultCapital();
-                  if (
-                    !capital ||
-                    !('quantities' in capital) ||
-                    !capital.quantities ||
-                    capital.frameId !== completedFrameId
-                  ) {
-                    throw new Error(`Frame ${completedFrameId} is missing its indexed earning quantities.`);
-                  }
-                  const { frame, api: frameStartApi } = await this.miningFrames.getFrameStart(completedFrameId);
-                  const rates = await this.currency.fetchMainchainRatesAtBlock({
-                    api: frameStartApi,
-                    block: { blockHash: frame.firstBlockHash! },
-                  });
-                  argonotStakePayoutsByFrame.set(completedFrameId, {
-                    frameId: completedFrameId,
-                    poolDistributed: event.data.stakeEarnings,
-                    participatingBonds: Number(capital.quantities.stakes),
-                    microgonsPerArgonot: rates.ARGNOT,
-                  });
-                  argonBondPayoutsByFrame.set(completedFrameId, {
-                    frameId: completedFrameId,
-                    poolDistributed: event.data.bondEarnings,
-                    participatingBonds: capital.quantities.bonds,
-                  });
-                  continue;
-                }
-                if (event.section !== 'treasury' || event.method !== 'FrameEarningsDistributed') continue;
-                const payout = event.data;
-                if (payout.frameId !== completedFrameId) continue;
-                const argonotStakePayoutMicrogons =
-                  payout.stakePoolDistributed ?? payout.argonotBondPoolDistributed ?? 0n;
-                if (
-                  argonotStakePayoutMicrogons > 0n &&
-                  !argonotStakePayoutsByFrame.has(completedFrameId) &&
-                  participants?.frameId !== completedFrameId
-                ) {
-                  throw new Error(
-                    `Frame ${completedFrameId} is missing its Argonot payout participants. Retry history loading.`,
-                  );
-                }
-                if (participants?.frameId === completedFrameId && !argonotStakePayoutsByFrame.has(completedFrameId)) {
-                  const { frame, api: frameStartApi } = await this.miningFrames.getFrameStart(completedFrameId);
-                  const rates = await this.currency.fetchMainchainRatesAtBlock({
-                    api: frameStartApi,
-                    block: { blockHash: frame.firstBlockHash! },
-                  });
-                  argonotStakePayoutsByFrame.set(completedFrameId, {
-                    frameId: completedFrameId,
-                    poolDistributed: argonotStakePayoutMicrogons,
-                    participatingBonds: participants.totalBonds,
-                    microgonsPerArgonot: rates.ARGNOT,
-                  });
-                }
-                if (payout.argonBondPoolDistributed === undefined) continue;
-                if (argonBondPayoutsByFrame.has(payout.frameId)) continue;
-                const savedPayout = stats.argonBondsByFrame?.find(frame => frame.frameId === payout.frameId);
-                if (savedPayout?.participatingBonds !== undefined) continue;
-
-                // The payout block has already replaced capital with the next frame's terms.
-                const capital = await parentApi.query.treasury.currentFrameVaultCapital();
-                let participatingBonds: bigint | undefined;
-                if (capital && 'totalActiveBonds' in capital && capital.frameId === payout.frameId) {
-                  participatingBonds = capital.totalActiveBonds;
-                }
-                if (payout.argonBondPoolDistributed > 0n && participatingBonds === undefined) {
-                  throw new Error(
-                    `Frame ${completedFrameId} is missing its Argon bond payout capital. Retry history loading.`,
-                  );
-                }
-                argonBondPayoutsByFrame.set(payout.frameId, {
-                  frameId: payout.frameId,
-                  poolDistributed: payout.argonBondPoolDistributed,
-                  participatingBonds,
-                });
-              }
-            }
-
-            const vaultRevenues = await api.query.vaults.revenuePerFrameByVault.entries();
-            for (const [vaultIdRaw, frameRevenues] of vaultRevenues ?? []) {
-              const vaultId = vaultIdRaw.args[0];
-              for (const frameRevenue of frameRevenues) {
-                if (frameRevenue.frameId !== completedFrameId) continue;
-                if (completedFrameId < oldestCompletedFrameId) continue;
-                await this.updateVaultRevenue(vaultId, [frameRevenue], stats);
-              }
-            }
-
-            const hasFlexibleCapital = Object.values(stats.vaultsById).some(vault =>
-              vault.changesByFrame.some(
-                frame => frame.frameId === completedFrameId && frame.treasuryPool.vaultCapital > 0n,
-              ),
-            );
-            if (hasFlexibleCapital) {
-              const { api: participationApi } = await this.miningFrames.getFrameStart(completedFrameId);
-              await Vaults.loadFlexibleBondEarnings(stats, completedFrameId, participationApi);
-            }
-            if (completedFrameId >= oldestCompletedFrameId) {
-              await this.loadFrameHistory(stats, { frameId: completedFrameId, firstBlockMeta, api, parentApi });
-            }
-          }
-
-          if (snapshotFrameId <= oldestSnapshotFrameId) {
-            abortController.abort();
-          } else if (snapshotsProcessed >= VAULT_REVENUE_BACKFILL_BATCH_FRAMES) {
-            abortController.abort();
-          }
-        },
-        nextSnapshotFrameId,
-        oldestSnapshotFrameId,
-      );
-
-      if (argonBondPayoutsByFrame.size) {
-        const retainedFrames = (stats.argonBondsByFrame ?? []).filter(
-          frame => !argonBondPayoutsByFrame.has(frame.frameId),
+      while (true) {
+        const currentFrameId = await this.miningFrames.getForBlock(
+          this.miningFrames.blockWatch.finalizedBlockHeader.blockNumber,
         );
-        stats.argonBondsByFrame = [...retainedFrames, ...argonBondPayoutsByFrame.values()].sort(
-          (a, b) => b.frameId - a.frameId,
-        );
-      }
+        const oldestRecentFrame = Math.max(this.stats!.synchedToFrame + 2, minimumSnapshotFrameId);
+        if (currentFrameId >= oldestRecentFrame) {
+          await this.loadRevenueRange(refreshClients, currentFrameId, oldestRecentFrame);
+        } else {
+          const backfill = this.stats!.revenueBackfill;
+          if (!backfill || backfill.nextFrame < minimumSnapshotFrameId) return this.stats!;
 
-      stats.argonotStakingByFrame = [...argonotStakePayoutsByFrame.values()].sort((a, b) => b.frameId - a.frameId);
-      stats.synchedToFrame = latestCompletedFrameId;
-
-      let scannedThroughFrame = lastSnapshotFrameId ?? oldestSnapshotFrameId;
-      if (snapshotsProcessed < VAULT_REVENUE_BACKFILL_BATCH_FRAMES) scannedThroughFrame = oldestSnapshotFrameId;
-      if (reachedHistoryBoundary || scannedThroughFrame <= revenueBackfill.throughFrame) {
-        delete stats.revenueBackfill;
-      } else if (scannedThroughFrame <= revenueBackfill.nextFrame) {
-        revenueBackfill.nextFrame = scannedThroughFrame - 1;
-      }
-
-      // Live observations made during the scan keep their newer values and any recovered attribution.
-      for (const [id, current] of Object.entries(this.stats!.vaultsById)) {
-        const vaultId = Number(id);
-        const previousFrames = initialStats.vaultsById[vaultId]?.changesByFrame ?? [];
-        const updatedFrames = current.changesByFrame.filter(frame => !previousFrames.includes(frame));
-        if (!updatedFrames.length) continue;
-        const reconstructed = stats.vaultsById[vaultId] ?? current;
-        const frames = new Map(reconstructed.changesByFrame.map(frame => [frame.frameId, frame]));
-        for (const frame of updatedFrames) {
-          frames.set(frame.frameId, {
-            ...frames.get(frame.frameId),
-            ...frame,
-            argonotSecuritizationMicronots:
-              frame.argonotSecuritizationMicronots ?? frames.get(frame.frameId)?.argonotSecuritizationMicronots,
-            treasuryPool: { ...frames.get(frame.frameId)?.treasuryPool, ...frame.treasuryPool },
-          });
+          await this.loadRevenueRange(
+            refreshClients,
+            backfill.nextFrame,
+            Math.max(backfill.throughFrame, minimumSnapshotFrameId),
+          );
         }
-        stats.vaultsById[vaultId] = {
-          ...current,
-          changesByFrame: [...frames.values()].sort((a, b) => b.frameId - a.frameId),
-        };
-      }
+        const remaining = this.stats!.revenueBackfill;
+        if (!remaining || remaining.nextFrame < minimumSnapshotFrameId) return this.stats!;
 
-      this.stats = stats;
-      this.currentState.statsRevision += 1;
-      await this.saveStats();
-
-      if (stats.revenueBackfill && stats.revenueBackfill.nextFrame >= minimumSnapshotFrameId) {
-        console.info(`[VaultHistory] Saved revenue backfill through frame ${lastSnapshotFrameId}`);
+        console.info(`[VaultHistory] Saved revenue backfill through frame ${remaining.nextFrame + 1}`);
         await new Promise<void>(resolve => setTimeout(resolve, VAULT_REVENUE_BACKFILL_PAUSE_MS));
       }
-
-      return stats;
     })();
     this.refreshingPromise = refresh;
 
-    let stats: IAllVaultStats;
     try {
-      stats = await refresh;
+      return await refresh;
     } catch (error) {
       console.error('Error refreshing vault revenue stats:', error);
       throw error;
     } finally {
       if (this.refreshingPromise === refresh) this.refreshingPromise = undefined;
     }
+  }
 
-    if (stats.revenueBackfill && stats.revenueBackfill.nextFrame >= minimumSnapshotFrameId) {
-      return this.updateRevenue(clients, fromFrameId);
+  private async loadRevenueRange(
+    refreshClients: MainchainClients,
+    nextSnapshotFrameId: number,
+    oldestSnapshotFrameId: number,
+  ): Promise<void> {
+    const initialStats = { ...this.stats!, vaultsById: { ...this.stats!.vaultsById } };
+    const stats: IAllVaultStats = {
+      ...initialStats,
+      formatVersion: VAULT_STATS_FORMAT_VERSION,
+      vaultsById: { ...initialStats.vaultsById },
+      ...(initialStats.revenueBackfill ? { revenueBackfill: { ...initialStats.revenueBackfill } } : {}),
+    };
+
+    const revenueBackfill = (stats.revenueBackfill ??= {
+      nextFrame: this.miningFrames.currentFrameId,
+      throughFrame: stats.synchedToFrame + 2,
+    });
+    // A stale cache can have both an older unfinished scan and newer frames skipped by this request.
+    if (oldestSnapshotFrameId > stats.synchedToFrame + 2) {
+      revenueBackfill.nextFrame = Math.max(revenueBackfill.nextFrame, oldestSnapshotFrameId - 1);
     }
-    return stats;
+    const oldestCompletedFrameId = oldestSnapshotFrameId - 1;
+    const finalizedHead = this.miningFrames.blockWatch.finalizedBlockHeader;
+    const argonBondPayoutsByFrame = new Map<number, NonNullable<IAllVaultStats['argonBondsByFrame']>[number]>();
+    const argonotStakePayoutsByFrame = new Map(stats.argonotStakingByFrame.map(frame => [frame.frameId, frame]));
+    let latestCompletedFrameId = Math.min(stats.synchedToFrame, this.miningFrames.currentFrameId - 1);
+    let snapshotsProcessed = 0;
+    let lastSnapshotFrameId: number | undefined;
+    let reachedHistoryBoundary = false;
+
+    const frameIterator = new FrameIterator(refreshClients, this.miningFrames, 'VaultHistory');
+    await frameIterator.iterateFramesLimited(
+      async (snapshotFrameId, firstBlockMeta, api, abortController) => {
+        if (firstBlockMeta.specVersion < VAULT_REVENUE_COUPON_SPEC_VERSION) {
+          console.log(
+            `[VaultHistory] Aborting iteration at frame ${snapshotFrameId} as it uses specVersion ${firstBlockMeta.specVersion}`,
+          );
+          reachedHistoryBoundary = true;
+          return abortController.abort();
+        }
+
+        snapshotsProcessed += 1;
+        lastSnapshotFrameId = snapshotFrameId;
+
+        if (firstBlockMeta.blockNumber <= finalizedHead.blockNumber) {
+          const completedFrameId = snapshotFrameId - 1;
+          let parentApi: ArgonApi | undefined;
+          latestCompletedFrameId = Math.max(latestCompletedFrameId, completedFrameId);
+
+          if (
+            'currentFrameArgonotBondParticipants' in api.query.treasury ||
+            'earningsIndexes' in (api.query.treasuryPositions ?? {})
+          ) {
+            const parent = await this.miningFrames.blockWatch.getHeader(firstBlockMeta.blockNumber - 1);
+            parentApi = await this.miningFrames.blockWatch.getApi(parent);
+            const [participants, events] = await Promise.all([
+              parentApi.query.treasury.currentFrameArgonotBondParticipants(),
+              api.query.system.events(),
+            ]);
+
+            for (const { event } of events) {
+              if (event.section === 'treasury' && event.method === 'FrameEarningsAllocated') {
+                if (event.data.frameId !== completedFrameId) continue;
+                const capital = await parentApi.query.treasury.currentFrameVaultCapital();
+                if (
+                  !capital ||
+                  !('quantities' in capital) ||
+                  !capital.quantities ||
+                  capital.frameId !== completedFrameId
+                ) {
+                  throw new Error(`Frame ${completedFrameId} is missing its indexed earning quantities.`);
+                }
+                const { frame, api: frameStartApi } = await this.miningFrames.getFrameStart(completedFrameId);
+                const rates = await this.currency.fetchMainchainRatesAtBlock({
+                  api: frameStartApi,
+                  block: { blockHash: frame.firstBlockHash! },
+                });
+                argonotStakePayoutsByFrame.set(completedFrameId, {
+                  frameId: completedFrameId,
+                  poolDistributed: event.data.stakeEarnings,
+                  participatingBonds: Number(capital.quantities.stakes),
+                  microgonsPerArgonot: rates.ARGNOT,
+                });
+                argonBondPayoutsByFrame.set(completedFrameId, {
+                  frameId: completedFrameId,
+                  poolDistributed: event.data.bondEarnings,
+                  participatingBonds: capital.quantities.bonds,
+                });
+                continue;
+              }
+              if (event.section !== 'treasury' || event.method !== 'FrameEarningsDistributed') continue;
+              const payout = event.data;
+              if (payout.frameId !== completedFrameId) continue;
+              const argonotStakePayoutMicrogons =
+                payout.stakePoolDistributed ?? payout.argonotBondPoolDistributed ?? 0n;
+              if (
+                argonotStakePayoutMicrogons > 0n &&
+                !argonotStakePayoutsByFrame.has(completedFrameId) &&
+                participants?.frameId !== completedFrameId
+              ) {
+                throw new Error(
+                  `Frame ${completedFrameId} is missing its Argonot payout participants. Retry history loading.`,
+                );
+              }
+              if (participants?.frameId === completedFrameId && !argonotStakePayoutsByFrame.has(completedFrameId)) {
+                const { frame, api: frameStartApi } = await this.miningFrames.getFrameStart(completedFrameId);
+                const rates = await this.currency.fetchMainchainRatesAtBlock({
+                  api: frameStartApi,
+                  block: { blockHash: frame.firstBlockHash! },
+                });
+                argonotStakePayoutsByFrame.set(completedFrameId, {
+                  frameId: completedFrameId,
+                  poolDistributed: argonotStakePayoutMicrogons,
+                  participatingBonds: participants.totalBonds,
+                  microgonsPerArgonot: rates.ARGNOT,
+                });
+              }
+              if (payout.argonBondPoolDistributed === undefined) continue;
+              if (argonBondPayoutsByFrame.has(payout.frameId)) continue;
+              const savedPayout = stats.argonBondsByFrame?.find(frame => frame.frameId === payout.frameId);
+              if (savedPayout?.participatingBonds !== undefined) continue;
+
+              // The payout block has already replaced capital with the next frame's terms.
+              const capital = await parentApi.query.treasury.currentFrameVaultCapital();
+              let participatingBonds: bigint | undefined;
+              if (capital && 'totalActiveBonds' in capital && capital.frameId === payout.frameId) {
+                participatingBonds = capital.totalActiveBonds;
+              }
+              if (payout.argonBondPoolDistributed > 0n && participatingBonds === undefined) {
+                throw new Error(
+                  `Frame ${completedFrameId} is missing its Argon bond payout capital. Retry history loading.`,
+                );
+              }
+              argonBondPayoutsByFrame.set(payout.frameId, {
+                frameId: payout.frameId,
+                poolDistributed: payout.argonBondPoolDistributed,
+                participatingBonds,
+              });
+            }
+          }
+
+          const vaultRevenues = await api.query.vaults.revenuePerFrameByVault.entries();
+          for (const [vaultIdRaw, frameRevenues] of vaultRevenues ?? []) {
+            const vaultId = vaultIdRaw.args[0];
+            for (const frameRevenue of frameRevenues) {
+              if (frameRevenue.frameId !== completedFrameId) continue;
+              if (completedFrameId < oldestCompletedFrameId) continue;
+              await this.updateVaultRevenue(vaultId, [frameRevenue], stats);
+            }
+          }
+
+          const hasFlexibleCapital = Object.values(stats.vaultsById).some(vault =>
+            vault.changesByFrame.some(
+              frame => frame.frameId === completedFrameId && frame.treasuryPool.vaultCapital > 0n,
+            ),
+          );
+          if (hasFlexibleCapital) {
+            const { api: participationApi } = await this.miningFrames.getFrameStart(completedFrameId);
+            await Vaults.loadFlexibleBondEarnings(stats, completedFrameId, participationApi);
+          }
+          if (completedFrameId >= oldestCompletedFrameId) {
+            await this.loadFrameHistory(stats, { frameId: completedFrameId, firstBlockMeta, api, parentApi });
+          }
+        }
+
+        if (snapshotFrameId <= oldestSnapshotFrameId) {
+          abortController.abort();
+        } else if (snapshotsProcessed >= VAULT_REVENUE_BACKFILL_BATCH_FRAMES) {
+          abortController.abort();
+        }
+      },
+      nextSnapshotFrameId,
+      oldestSnapshotFrameId,
+    );
+
+    if (argonBondPayoutsByFrame.size) {
+      const retainedFrames = (stats.argonBondsByFrame ?? []).filter(
+        frame => !argonBondPayoutsByFrame.has(frame.frameId),
+      );
+      stats.argonBondsByFrame = [...retainedFrames, ...argonBondPayoutsByFrame.values()].sort(
+        (a, b) => b.frameId - a.frameId,
+      );
+    }
+
+    stats.argonotStakingByFrame = [...argonotStakePayoutsByFrame.values()].sort((a, b) => b.frameId - a.frameId);
+    stats.synchedToFrame = latestCompletedFrameId;
+
+    let scannedThroughFrame = lastSnapshotFrameId ?? oldestSnapshotFrameId;
+    if (snapshotsProcessed < VAULT_REVENUE_BACKFILL_BATCH_FRAMES) scannedThroughFrame = oldestSnapshotFrameId;
+    // A bounded recent pass can leave a new gap above the saved older cursor.
+    if (scannedThroughFrame > initialStats.synchedToFrame + 2 && scannedThroughFrame > revenueBackfill.nextFrame + 1) {
+      revenueBackfill.nextFrame = scannedThroughFrame - 1;
+    }
+    if (reachedHistoryBoundary || scannedThroughFrame <= revenueBackfill.throughFrame) {
+      delete stats.revenueBackfill;
+    } else if (scannedThroughFrame <= revenueBackfill.nextFrame) {
+      revenueBackfill.nextFrame = scannedThroughFrame - 1;
+    }
+
+    // Live observations made during the scan keep their newer values and any recovered attribution.
+    for (const [id, current] of Object.entries(this.stats!.vaultsById)) {
+      const vaultId = Number(id);
+      const previousFrames = initialStats.vaultsById[vaultId]?.changesByFrame ?? [];
+      const updatedFrames = current.changesByFrame.filter(frame => !previousFrames.includes(frame));
+      if (!updatedFrames.length) continue;
+      const reconstructed = stats.vaultsById[vaultId] ?? current;
+      const frames = new Map(reconstructed.changesByFrame.map(frame => [frame.frameId, frame]));
+      for (const frame of updatedFrames) {
+        frames.set(frame.frameId, {
+          ...frames.get(frame.frameId),
+          ...frame,
+          argonotSecuritizationMicronots:
+            frame.argonotSecuritizationMicronots ?? frames.get(frame.frameId)?.argonotSecuritizationMicronots,
+          treasuryPool: { ...frames.get(frame.frameId)?.treasuryPool, ...frame.treasuryPool },
+        });
+      }
+      stats.vaultsById[vaultId] = {
+        ...current,
+        changesByFrame: [...frames.values()].sort((a, b) => b.frameId - a.frameId),
+      };
+    }
+
+    this.stats = stats;
+    this.currentState.statsRevision += 1;
+    await this.saveStats();
   }
 
   /** Enrich detached shared history with bond-holder income from archived frame-start terms. */

@@ -17,17 +17,23 @@
             <div>{{ item.label }}</div>
             <div v-if="!item.isCompact" class="mt-1 text-sm font-normal opacity-60">
               <template v-if="item.key.startsWith('bonds-')">
-                {{ microgonToArgonNm(BigInt(item.value)).format('0,0.[00]') }} bonds
+                <FormattedMoney :microgons="BigInt(item.value)" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                bonds
               </template>
-              <template v-else>₳{{ microgonToArgonNm(BigInt(item.value)).format('0,0.[00]') }}</template>
+              <template v-else>
+                <FormattedMoney :microgons="BigInt(item.value)" :fixedCurrency="UnitOfMeasurement.ARGN" />
+              </template>
             </div>
           </template>
           <template #tooltip="{ item }">
             <div class="font-semibold">{{ item.label }}</div>
             <div v-if="item.key.startsWith('bonds-')">
-              {{ microgonToArgonNm(BigInt(item.value)).format('0,0.[00]') }} bonds
+              <FormattedMoney :microgons="BigInt(item.value)" :fixedCurrency="UnitOfMeasurement.ARGN" />
+              bonds
             </div>
-            <div v-else>₳{{ microgonToArgonNm(BigInt(item.value)).format('0,0.[00]') }}</div>
+            <div v-else>
+              <FormattedMoney :microgons="BigInt(item.value)" :fixedCurrency="UnitOfMeasurement.ARGN" />
+            </div>
           </template>
         </TreemapChart>
       </div>
@@ -87,15 +93,17 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import TreemapChart, { type ITreemapItem } from '../components/TreemapChart.vue';
 import VaultingAssetTable from '../components/VaultingAssetTable.vue';
 import basicEmitter from '../emitters/basicEmitter.ts';
-import { createNumeralHelpers } from '../lib/numeral.ts';
+
 import { getConfig } from '../stores/config.ts';
 import { getArgonBonds } from '../stores/argonBonds.ts';
 import { getBitcoinLocks } from '../stores/bitcoin.ts';
-import { getCurrency } from '../stores/currency.ts';
+
 import { getMiningFrames } from '../stores/mainchain.ts';
 import { useCertificationController } from '../stores/certificationController.ts';
 import { useVaultingAssetBreakdown, type IVaultStabilizationAsset } from '../stores/vaultingAssetBreakdown.ts';
@@ -108,7 +116,6 @@ const argonBonds = getArgonBonds();
 const bitcoinLocks = getBitcoinLocks();
 const breakdown = useVaultingAssetBreakdown();
 const miningFrames = getMiningFrames();
-const { microgonToArgonNm } = createNumeralHelpers(getCurrency());
 
 const upstreamVaultId = Vue.computed(() => breakdown.upstreamContribution?.vaultId ?? config.upstreamOperator?.vaultId);
 const upstreamAssetsLoading = Vue.computed(

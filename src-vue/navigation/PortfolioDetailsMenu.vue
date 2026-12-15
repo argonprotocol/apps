@@ -7,20 +7,22 @@
         aria-label="View portfolio details"
         class="flex h-[30px] shrink-0 cursor-pointer flex-row items-center justify-center rounded-l-md border border-r-0 border-slate-400/50 px-3.5 font-mono text-[17px] font-semibold text-argon-600/70 hover:border-slate-400/50 hover:bg-slate-400/10 focus:outline-none data-[state=open]:border-slate-400/60 data-[state=open]:bg-slate-400/10"
       >
-        <ArgonSign v-if="!currency?.record?.key || currency?.record?.key === 'ARGN'" class="relative top-0 h-[13px]" />
-        <DollarSign v-else-if="currency?.record?.key === 'USD'" class="h-[15px]" />
-        <EuroSign v-else-if="currency?.record?.key === 'EUR'" class="h-[15px]" />
-        <PoundSign v-else-if="currency?.record?.key === 'GBP'" class="h-[15px]" />
-        <RupeeSign v-else-if="currency?.record?.key === 'INR'" class="h-[15px]" />
-        <div v-else class="h-[18px] w-[13px]" />
-        <div class="relative top-px -mr-0.5 ml-[3px]">
-          <template v-if="currency.isLoaded && accountValue !== undefined">
-            <template v-if="pendingCollectMicrogons > 0n && (microgonToMoneyNm(accountValue).value() ?? 0) >= 10_000">
-              {{ microgonToMoneyNm(accountValue).format('0,0', Math.floor) }}
+        <div class="flex items-baseline">
+          <ArgonSign v-if="!currency?.record?.key || currency?.record?.key === 'ARGN'" class="h-[13px]" />
+          <DollarSign v-else-if="currency?.record?.key === 'USD'" class="h-[15px]" />
+          <EuroSign v-else-if="currency?.record?.key === 'EUR'" class="h-[15px]" />
+          <PoundSign v-else-if="currency?.record?.key === 'GBP'" class="h-[15px]" />
+          <RupeeSign v-else-if="currency?.record?.key === 'INR'" class="h-[15px]" />
+          <div v-else class="h-[18px] w-[13px]" />
+          <div class="-mr-0.5 ml-[3px]">
+            <template v-if="currency.isLoaded && accountValue !== undefined">
+              <template v-if="pendingCollectMicrogons > 0n && (microgonToMoneyNm(accountValue).value() ?? 0) >= 10_000">
+                {{ microgonToMoneyNm(accountValue).format('0,0', Math.floor) }}
+              </template>
+              <FormattedMoney symbol="" dimDecimals v-else :microgons="accountValue" :decimals="2" />
             </template>
-            <FormattedMoney v-else :value="accountValue" />
-          </template>
-          <template v-else>--.<span class="opacity-50">--</span></template>
+            <template v-else>--.<span class="opacity-50">--</span></template>
+          </div>
         </div>
       </NavigationMenuTrigger>
 
@@ -40,7 +42,7 @@
               <SparklesIcon aria-hidden="true" class="pointer-events-none absolute -top-2 -right-2 size-16 text-argon-300/25" />
               <SparklesIcon aria-hidden="true" class="pointer-events-none absolute -bottom-2 -left-2 size-12 text-argon-300/25" />
               <span class="relative text-base text-argon-700">
-                {{ currency.symbol }}<FormattedMoney :value="pendingCollectMicrogons" /> is ready to collect
+                <FormattedMoney dimDecimals :microgons="pendingCollectMicrogons" /> is ready to collect
               </span>
             </NavigationMenuLink>
           </li>

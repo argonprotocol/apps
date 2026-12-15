@@ -15,6 +15,7 @@ import type { MyVault } from './MyVault.ts';
 import type { IBitcoinLockRolloverTransaction } from '../interfaces/IBitcoinLocks.ts';
 import { TxAttemptState } from './TransactionTracker.ts';
 import type { BitcoinCooperativeReleases } from './BitcoinCooperativeReleases.ts';
+import type { AccountCommitmentCollectMetadata } from './txs/AccountCommitment.collect.ts';
 
 // Read-only display projection over the current chain and mailbox requests.
 export interface IVaultBitcoinSigningRequest {
@@ -312,16 +313,16 @@ function getManualPendingCosignEntries(myVault: MyVault) {
   });
 }
 
-function getPendingCollectProcessing(metadata?: IVaultCollectMetadata | null) {
-  if (!metadata) {
-    return;
-  }
+function getPendingCollectProcessing(metadata?: IVaultCollectMetadata | AccountCommitmentCollectMetadata | null) {
+  if (!metadata) return;
+  const vaultMetadata = 'terms' in metadata ? metadata.vault : metadata;
+  if (!vaultMetadata) return;
 
   return {
-    actionType: metadata.actionType,
-    collectRevenue: metadata.actionType === 'collectRevenue' ? metadata.expectedCollectRevenue : 0n,
-    signatureCount: metadata.actionType === 'approveCouncil' ? 0 : getStoredCosignCount(metadata),
-    councilApprovalCount: metadata.councilApprovalCount ?? 0,
+    actionType: vaultMetadata.actionType,
+    collectRevenue: vaultMetadata.actionType === 'collectRevenue' ? vaultMetadata.expectedCollectRevenue : 0n,
+    signatureCount: vaultMetadata.actionType === 'approveCouncil' ? 0 : getStoredCosignCount(vaultMetadata),
+    councilApprovalCount: vaultMetadata.councilApprovalCount ?? 0,
   };
 }
 

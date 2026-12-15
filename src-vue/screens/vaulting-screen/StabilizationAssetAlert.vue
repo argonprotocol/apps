@@ -42,7 +42,7 @@
         <p v-if="earningsIncreasePercent !== undefined" class="text-argon-600 mb-3">
           <slot name="earningsEstimate" :percent="earningsIncreasePercent">
             Estimated
-            <strong>{{ numeral(earningsIncreasePercent).formatPercent() }}</strong>
+            <strong><FormattedPercent :value="earningsIncreasePercent" /></strong>
             increase in vault earnings when filled.
           </slot>
         </p>
@@ -55,10 +55,10 @@
 </template>
 
 <script setup lang="ts">
+import FormattedPercent from '../../components/FormattedPercent.vue';
 import * as Vue from 'vue';
 import { PopoverAnchor, PopoverContent, PopoverPortal, PopoverRoot } from 'reka-ui';
 import AlertIcon from '../../assets/alert.svg?component';
-import numeral from '../../lib/numeral.ts';
 import PopoverPanelArrow from '../../components/PopoverPanelArrow.vue';
 import { useFloatingZIndex } from '../../overlays/helpers/OverlayZIndex.ts';
 

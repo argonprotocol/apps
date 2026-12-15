@@ -26,6 +26,10 @@
         </DropdownMenuItem>
         <DropdownMenuSeparator class="my-1 h-px bg-slate-400/30" />
         <DropdownMenuItem @select="emit('receive')">Receive {{ props.moveToken }}</DropdownMenuItem>
+        <template v-if="props.canManageCommitmentWithdrawals">
+          <DropdownMenuSeparator class="my-1 h-px bg-slate-400/30" />
+          <DropdownMenuItem @select="emit('manageCommitmentWithdrawals')">Manage Withdrawals</DropdownMenuItem>
+        </template>
         <template v-if="props.moveToken === MoveToken.BTC">
           <DropdownMenuSeparator class="my-1 h-px bg-slate-400/30" />
           <DropdownMenuItem @select="emit('findMissingDeposits')">Find missing deposits</DropdownMenuItem>
@@ -69,10 +73,12 @@ import { getUniswapMarketUrl } from '../../lib/Utils.ts';
 const props = defineProps<{
   moveToken: MoveToken;
   canSend: boolean;
+  canManageCommitmentWithdrawals?: boolean;
 }>();
 const emit = defineEmits<{
   (event: 'send'): void;
   (event: 'receive'): void;
+  (event: 'manageCommitmentWithdrawals'): void;
   (event: 'findMissingDeposits'): void;
 }>();
 

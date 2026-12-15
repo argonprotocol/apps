@@ -1,14 +1,28 @@
 import { AccountSecurityBatch } from '../lib/AccountSecurity.ts';
-import { TransactionEvents, type ArgonClient, type BlockWatch, MoveToken, TxSubmitter } from '@argonprotocol/apps-core';
+import {
+  TransactionEvents,
+  type ArgonClient,
+  BlockWatch,
+  type MainchainClients,
+  type IBlockHeaderInfo,
+  MoveToken,
+  TxResult,
+  TxSubmitter,
+} from '@argonprotocol/apps-core';
 import { ExtrinsicError, getOfflineRegistry } from '@argonprotocol/mainchain';
 import { SubmittableResult } from '@polkadot/api/submittable/Result';
 import type { ISubmittableResult } from '@polkadot/types/types';
 import { TypeRegistry } from '@polkadot/types';
-import { computed, reactive } from 'vue';
+import { computed, reactive, toRaw } from 'vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { numberCodec } from '../../core/__test__/helpers/codecs.ts';
 import { TxAttemptState, TransactionTracker } from '../lib/TransactionTracker.ts';
-import { ExtrinsicType, type ITransactionRecord, TransactionStatus } from '../lib/db/TransactionsTable.ts';
+import {
+  ExtrinsicType,
+  type ITransactionRecord,
+  TransactionsTable,
+  TransactionStatus,
+} from '../lib/db/TransactionsTable.ts';
 import { TransactionHistorySource, TransactionHistoryStatus } from '../lib/db/TransactionStatusHistoryTable.ts';
 import { getMainchainClient } from '../stores/mainchain.ts';
 import { createTestDb } from './helpers/db.ts';
@@ -118,6 +132,42 @@ describe('TransactionTracker', () => {
       await expect(txInfo.waitForPostProcessing).rejects.toThrow('Transaction expired');
       await expect(tracker.getTxAttemptState(txInfo, 2)).resolves.toBe(TxAttemptState.Replace);
       expect(tracker.pendingBlockTxInfosAtLoad).toHaveLength(0);
+    } finally {
+      await tracker.shutdown();
+      await db.close();
+    }
+  });
+
+  it('repairs a saved self-link and refuses to persist another one', async () => {
+    const db = await createTestDb();
+    const blockWatch = { start: async () => undefined } as unknown as BlockWatch;
+    const tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+    vi.mocked(getMainchainClient).mockResolvedValue({ registry: getOfflineRegistry() } as unknown as ArgonClient);
+
+    try {
+      const record = await db.transactionsTable.insert({
+        extrinsicHash: '0x01',
+        extrinsicMethodJson: {},
+        metadataJson: {},
+        extrinsicType: ExtrinsicType.AccountSecurityLinkFeeWallets,
+        accountAddress: '5synthetic',
+        submittedAtBlockHeight: 10,
+        submittedAtTime: new Date('2026-09-01T12:00:00Z'),
+        txNonce: 0,
+      });
+      await db.transactionsTable.markFinalized(record);
+      await db.transactionsTable.recordFollowOnTxId(record, record.id);
+
+      await tracker.load();
+      expect((await db.transactionsTable.fetchAll())[0].followOnTxId).toBeUndefined();
+      const restored = tracker.data.txInfos[0];
+      await expect(restored.followOnTxInfo).resolves.toBeUndefined();
+      expect(restored.getStatus().error).toBeUndefined();
+
+      const intent = tracker.createIntentForFollowOnTx(restored);
+      intent.resolve(restored);
+      await expect(restored.followOnTxInfo).rejects.toThrow('A transaction cannot continue with itself.');
+      expect((await db.transactionsTable.fetchAll())[0].followOnTxId).toBeUndefined();
     } finally {
       await tracker.shutdown();
       await db.close();
@@ -265,6 +315,7 @@ describe('TransactionTracker', () => {
       const walletKeys = createMockWalletKeys();
       const blockWatch = {
         start: vi.fn(async () => undefined),
+        bestBlockHeader: { blockNumber: 100 },
         events: { on: vi.fn() },
       } as unknown as BlockWatch;
       const tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
@@ -998,20 +1049,34 @@ describe('TransactionTracker', () => {
     vi.spyOn(tracker as any, 'watchForUpdates').mockResolvedValue(undefined);
 
     try {
+      const parent = await tracker.trackTxResult({
+        txResult: new TxResult({
+          signedHash: '0xparent',
+          method: {},
+          nonce: 6,
+          accountAddress: '5Alice',
+          submittedTime: new Date(),
+          submittedAtBlockNumber: 100,
+        }),
+        extrinsicType: ExtrinsicType.Transfer,
+      });
       const txInfo = await tracker.submitAndWatch({
         client: client as any,
         tx: createUnsignedTx() as any,
         txSigner: { address: '5Alice' } as any,
         extrinsicType: ExtrinsicType.CrosschainTransferAuthorize,
         useLatestNonce: true,
+        followOnFrom: parent,
       });
 
       const storedTxs = await db.transactionsTable.fetchAll();
-      expect(storedTxs).toHaveLength(2);
-      expect(storedTxs.map(record => record.txNonce).sort()).toEqual([7, 8]);
+      expect(storedTxs).toHaveLength(3);
+      expect(storedTxs.map(record => record.txNonce).sort()).toEqual([6, 7, 8]);
       expect(storedTxs.find(record => record.txNonce === 7)?.status).toBe(TransactionStatus.Error);
       expect(txInfo.tx.txNonce).toBe(8);
       expect(txInfo.tx.status).toBe(TransactionStatus.Submitted);
+      expect(storedTxs.find(record => record.id === parent.tx.id)?.followOnTxId).toBe(txInfo.tx.id);
+      expect((await parent.followOnTxInfo)?.tx.id).toBe(txInfo.tx.id);
 
       nextNonce = 9;
       rejectedNonce = 9;
@@ -1025,7 +1090,7 @@ describe('TransactionTracker', () => {
       });
 
       const storedTxsAfterGenericError = await db.transactionsTable.fetchAll();
-      expect(storedTxsAfterGenericError).toHaveLength(3);
+      expect(storedTxsAfterGenericError).toHaveLength(4);
       expect(storedTxsAfterGenericError.find(record => record.id === rejectedTxInfo.tx.id)?.status).toBe(
         TransactionStatus.Error,
       );
@@ -1276,44 +1341,246 @@ describe('TransactionTracker', () => {
     expect(table.updateFinalizedHead).toHaveBeenCalledWith(tx, expect.objectContaining({ blockNumber: 125 }));
   });
 
-  it('rescans a non-finalized block after a retracted watch event', async () => {
-    const tx = createTransaction({
-      id: 8,
-      submittedAtBlockHeight: 120,
-      blockHeight: 130,
-      blockHash: '0xretracted-block',
-      finalizedHeadHeight: 121,
-    });
-    const { tracker } = await createTracker({
-      txs: [tx],
-      finalizedHeight: 125,
-      latestHistoryByTxId: new Map([
-        [
-          tx.id,
-          {
-            id: 3,
-            transactionId: tx.id,
-            status: TransactionHistoryStatus.Retracted,
-            source: TransactionHistorySource.Watch,
-            createdAt: new Date('2026-03-21T10:06:00Z'),
-          },
-        ],
-      ]),
-    });
-    const trackerApi = tracker as unknown as ITransactionTrackerTestApi;
-    const findSpy = vi.spyOn(TransactionEvents, 'findByExtrinsicHash').mockResolvedValueOnce(undefined);
+  it('waits for canonical depth through a same-height reorg, then restores inclusion and terminal failure', async () => {
+    const db = await createTestDb();
+    const finalized: IBlockHeaderInfo = {
+      blockNumber: 100,
+      blockHash: `0x${'11'.repeat(32)}`,
+      parentHash: `0x${'10'.repeat(32)}`,
+      blockTime: new Date('2026-01-01T00:00:00Z').getTime(),
+      tick: 100,
+      frameId: 10,
+      author: 'synthetic-miner',
+      isFinalized: true,
+    };
+    const original = { ...finalized, blockNumber: 101, blockHash: `0x${'21'.repeat(32)}`, isFinalized: false };
+    const fork = { ...original, blockHash: `0x${'31'.repeat(32)}` };
+    const reincluded = { ...fork, blockNumber: 102, blockHash: `0x${'32'.repeat(32)}` };
+    const confirmed = { ...reincluded, blockNumber: 103, blockHash: `0x${'33'.repeat(32)}` };
+    const blockWatch = new BlockWatch({ events: { on: () => () => undefined } } as unknown as MainchainClients);
+    vi.spyOn(blockWatch, 'start').mockResolvedValue(undefined);
+    blockWatch.latestHeaders = [finalized, original];
+    vi.mocked(getMainchainClient).mockResolvedValue({ registry: getOfflineRegistry() } as unknown as ArgonClient);
+    const tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+    tracker.data = reactive(tracker.data) as TransactionTracker['data'];
+    let restored: TransactionTracker | undefined;
 
-    await trackerApi.updatePendingStatuses({ blockNumber: 132 });
+    try {
+      const record = await db.transactionsTable.insert({
+        extrinsicHash: `0x${'44'.repeat(32)}`,
+        extrinsicMethodJson: {},
+        metadataJson: {},
+        extrinsicType: ExtrinsicType.AccountCommitmentSet,
+        accountAddress: 'synthetic-committer',
+        submittedAtBlockHeight: 100,
+        submittedAtTime: new Date(finalized.blockTime),
+        txNonce: 0,
+      });
+      await db.transactionsTable.recordInBlock(record, {
+        blockNumber: 101,
+        blockHash: original.blockHash,
+        blockTime: new Date(finalized.blockTime),
+        feePlusTip: 1n,
+        tip: 0n,
+        extrinsicIndex: 0,
+        transactionEvents: [],
+      });
+      await tracker.load();
+      const info = tracker.data.txInfos[0];
+      await info.txResult.waitForInFirstBlock;
+      let resolved = false;
+      const inclusion = info.waitForCanonicalInclusion(2).then(() => {
+        resolved = true;
+      });
+      expect(info.canonicalConfirmations).toBe(1);
+      expect(resolved).toBe(false);
 
-    expect(findSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        extrinsicHash: tx.extrinsicHash,
-        searchStartBlockHeight: 121,
-        bestBlockHeight: 132,
-        maxBlocksToCheck: 11,
-      }),
-    );
+      blockWatch.latestHeaders = [finalized, fork];
+      blockWatch.events.emit('best-blocks', [fork]);
+      await vi.waitFor(() => expect(info.canonicalInclusion).toBeUndefined());
+      expect(info.canonicalConfirmations).toBe(0);
+      expect(resolved).toBe(false);
+
+      const chainLookup = vi.spyOn(TransactionEvents, 'findByExtrinsicHash').mockResolvedValue({
+        blockNumber: 102,
+        blockHash: reincluded.blockHash,
+        blockTime: reincluded.blockTime,
+        fee: 1n,
+        tip: 0n,
+        extrinsicIndex: 0,
+        extrinsicEvents: [],
+      });
+      blockWatch.latestHeaders = [finalized, fork, reincluded];
+      blockWatch.events.emit('best-blocks', [reincluded]);
+      await vi.waitFor(() => expect(info.canonicalInclusion?.blockHash).toBe(reincluded.blockHash));
+      expect(info.canonicalConfirmations).toBe(1);
+      expect(resolved).toBe(false);
+      expect((await db.transactionsTable.fetchAll())[0].blockHash).toBe(reincluded.blockHash);
+
+      blockWatch.latestHeaders = [finalized, fork, reincluded, confirmed];
+      blockWatch.events.emit('best-blocks', [confirmed]);
+      await inclusion;
+      expect(info.canonicalConfirmations).toBe(2);
+      expect(info.tx.isFinalized).toBe(false);
+      chainLookup.mockRestore();
+
+      await tracker.shutdown();
+      restored = new TransactionTracker(Promise.resolve(db), blockWatch);
+      await restored.load();
+      const restoredInfo = restored.data.txInfos[0];
+      await restoredInfo.waitForCanonicalInclusion(2);
+      expect(restoredInfo.canonicalInclusion?.blockHash).toBe(reincluded.blockHash);
+      expect(restoredInfo.canonicalConfirmations).toBe(2);
+      expect(restoredInfo.tx.isFinalized).toBe(false);
+
+      const deeperWait = restoredInfo.waitForCanonicalInclusion(5);
+      const stopped = expect(deeperWait).rejects.toThrow('Transaction tracking stopped');
+      await restored.shutdown();
+      await stopped;
+      expect(restoredInfo.hasPendingCanonicalInclusionWaiters).toBe(false);
+      expect(restoredInfo.canonicalInclusion?.blockHash).toBe(reincluded.blockHash);
+
+      const failed = await db.transactionsTable.insert({
+        extrinsicHash: `0x${'55'.repeat(32)}`,
+        extrinsicMethodJson: {},
+        metadataJson: {},
+        extrinsicType: ExtrinsicType.AccountCommitmentSet,
+        accountAddress: 'synthetic-committer',
+        submittedAtBlockHeight: 103,
+        submittedAtTime: new Date(finalized.blockTime),
+        txNonce: 1,
+      });
+      await db.transactionsTable.recordSubmissionError(failed, new Error('Synthetic node rejection'));
+      await restored.load(true);
+      const rejected = restored.data.txInfos.find(info => info.tx.id === failed.id)!;
+      await expect(rejected.waitForCanonicalInclusion()).rejects.toThrow('Synthetic node rejection');
+      expect(rejected.canonicalInclusion).toBeUndefined();
+      expect(rejected.hasPendingCanonicalInclusionWaiters).toBe(false);
+    } finally {
+      await tracker.shutdown();
+      await restored?.shutdown();
+      blockWatch.destroy();
+      await db.close();
+    }
   });
+
+  it.each([false, true])(
+    'reconciles an observed commitment after a lookup error (terminal drop: %s)',
+    async terminalDrop => {
+      const db = await createTestDb();
+      const finalized: IBlockHeaderInfo = {
+        blockNumber: 100,
+        blockHash: `0x${'11'.repeat(32)}`,
+        parentHash: `0x${'10'.repeat(32)}`,
+        blockTime: Date.parse('2026-01-01T00:00:00Z'),
+        tick: 100,
+        frameId: 10,
+        author: 'synthetic-miner',
+        isFinalized: true,
+      };
+      const included = { ...finalized, blockNumber: 101, blockHash: `0x${'22'.repeat(32)}`, isFinalized: false };
+      const blockWatch = new BlockWatch({ events: { on: () => () => undefined } } as unknown as MainchainClients);
+      vi.spyOn(blockWatch, 'start').mockResolvedValue(undefined);
+      blockWatch.latestHeaders = [finalized, included];
+      const registry = getOfflineRegistry();
+      const client = {
+        registry,
+        rpc: {
+          chain: {
+            getBlock: async () => {
+              throw new Error('Synthetic block lookup interrupted');
+            },
+          },
+        },
+      } as unknown as ArgonClient;
+      vi.mocked(getMainchainClient).mockResolvedValue(client);
+      const lookup = vi
+        .spyOn(TransactionEvents, 'findByExtrinsicHash')
+        .mockRejectedValue(new Error('Synthetic archive unavailable'));
+      const tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+      tracker.data = reactive(tracker.data) as TransactionTracker['data'];
+      let restored: TransactionTracker | undefined;
+
+      try {
+        const record = await db.transactionsTable.insert({
+          extrinsicHash: `0x${'44'.repeat(32)}`,
+          extrinsicMethodJson: {},
+          metadataJson: {},
+          extrinsicType: ExtrinsicType.AccountCommitmentSet,
+          accountAddress: 'synthetic-committer',
+          submittedAtBlockHeight: 100,
+          submittedAtTime: new Date(finalized.blockTime),
+          txNonce: 0,
+        });
+        await tracker.load();
+        const info = tracker.data.txInfos[0];
+        const notification = new SubmittableResult({
+          status: registry.createType('ExtrinsicStatus', { InBlock: included.blockHash }),
+          txHash: registry.createType('Hash', record.extrinsicHash),
+        });
+        toRaw(info.txResult).onSubscriptionResult(client, notification);
+        await expect(info.txResult.waitForInFirstBlock).rejects.toThrow('Synthetic block lookup interrupted');
+        await (tracker as unknown as ITransactionTrackerTestApi).handleWatchedResult(
+          info.tx,
+          info.txResult,
+          notification,
+        );
+        expect((await db.transactionsTable.fetchAll())[0].status).toBe(TransactionStatus.Error);
+        expect(await tracker.getTxAttemptState(info, 2)).toBe(TxAttemptState.Pending);
+        const pending = computed(() => tracker.hasUnresolvedInclusion(info));
+        expect(pending.value).toBe(true);
+        if (terminalDrop) {
+          const dropped = new SubmittableResult({
+            status: registry.createType('ExtrinsicStatus', 'Dropped'),
+            txHash: registry.createType('Hash', record.extrinsicHash),
+          });
+          toRaw(info.txResult).onSubscriptionResult(client, dropped);
+          expect(pending.value).toBe(true);
+          await (tracker as unknown as ITransactionTrackerTestApi).handleWatchedResult(info.tx, info.txResult, dropped);
+          expect(pending.value).toBe(false);
+          expect(await tracker.getTxAttemptState(info, 2)).toBe(TxAttemptState.Replace);
+          return;
+        }
+
+        await tracker.shutdown();
+        restored = new TransactionTracker(Promise.resolve(db), blockWatch);
+        restored.data = reactive(restored.data) as TransactionTracker['data'];
+        await restored.load();
+        const recovered = restored.data.txInfos[0];
+        const unresolved = computed(() => restored!.hasUnresolvedInclusion(recovered));
+        expect(unresolved.value).toBe(true);
+        expect(await restored.getTxAttemptState(recovered, 2)).toBe(TxAttemptState.Pending);
+
+        lookup.mockResolvedValue({
+          blockNumber: included.blockNumber,
+          blockHash: included.blockHash,
+          blockTime: included.blockTime,
+          fee: 1n,
+          tip: 0n,
+          extrinsicIndex: 0,
+          extrinsicEvents: [],
+        });
+        blockWatch.latestHeaders = [{ ...finalized, blockNumber: 104, blockHash: `0x${'33'.repeat(32)}` }];
+        const retry = await restored.findLatestTxAttempt({
+          extrinsicType: ExtrinsicType.AccountCommitmentSet,
+          waitForConfirmations: 2,
+          matches: candidate => candidate.tx.accountAddress === record.accountAddress,
+        });
+        expect(retry?.txInfo.tx.id).toBe(record.id);
+        expect(retry?.txAttemptState).toBe(TxAttemptState.Finalized);
+        expect(unresolved.value).toBe(false);
+        expect(await db.transactionsTable.fetchAll()).toMatchObject([
+          { id: record.id, status: TransactionStatus.Finalized, isFinalized: true, blockHash: included.blockHash },
+        ]);
+      } finally {
+        lookup.mockRestore();
+        await tracker.shutdown();
+        await restored?.shutdown();
+        blockWatch.destroy();
+        await db.close();
+      }
+    },
+  );
 
   it('does not advance finalized head when a pending status scan fails', async () => {
     const tx = createTransaction({
@@ -1508,10 +1775,84 @@ describe('TransactionTracker', () => {
     expect(usedNonces).toEqual([8, 9]);
   });
 
+  it.for([false, true])(
+    'persists a queued child and its parent before broadcasting, including rollback (%s)',
+    async failWrite => {
+      const db = await createTestDb();
+      const broadcasts: ITransactionRecord[][] = [];
+      const unsigned = () => ({
+        signAsync: async (_signer: string, options: { nonce: number }) => ({
+          hash: { toHex: () => `0x${options.nonce}` },
+          method: { toHuman: () => ({ section: 'balances', method: 'transferKeepAlive' }) },
+          nonce: numberCodec(options.nonce),
+          send: async () => {
+            broadcasts.push(await db.transactionsTable.fetchAll());
+          },
+        }),
+      });
+      const client = {
+        tx: (tx: unknown) => tx,
+        rpc: {
+          chain: { getHeader: async () => ({ number: numberCodec(100) }) },
+          system: { accountNextIndex: async () => numberCodec(0) },
+        },
+      } as unknown as ArgonClient;
+      vi.mocked(getMainchainClient).mockResolvedValue(client);
+      const blockWatch = { start: async () => undefined } as unknown as BlockWatch;
+      const tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+      vi.spyOn(tracker as any, 'watchForUpdates').mockResolvedValue(undefined);
+      const input = {
+        client,
+        txSigner: await createMockWalletKeys().getDefaultArgonSigner(),
+        extrinsicType: ExtrinsicType.MiningBidProxySetup,
+        useLatestNonce: true,
+      };
+      let restored: TransactionTracker | undefined;
+
+      try {
+        const parent = await tracker.submitAndWatch({ ...input, tx: unsigned() as any });
+        if (failWrite) {
+          const failure = vi
+            .spyOn(TransactionsTable.prototype, 'recordFollowOnTxId')
+            .mockRejectedValueOnce('disk write failed');
+          await expect(tracker.submitAndWatch({ ...input, tx: unsigned() as any, followOnFrom: parent })).rejects.toBe(
+            'disk write failed',
+          );
+          failure.mockRestore();
+          expect(await db.transactionsTable.fetchAll()).toHaveLength(1);
+          expect(tracker.data.txInfos).toHaveLength(1);
+          expect(parent.tx.followOnTxId).toBeUndefined();
+          expect(broadcasts).toHaveLength(1);
+          expect(parent.getStatus().error?.message).toBe('disk write failed');
+        }
+
+        const child = await tracker.submitAndWatch({ ...input, tx: unsigned() as any, followOnFrom: parent });
+        const atBroadcast = broadcasts[1];
+        expect(atBroadcast).toHaveLength(2);
+        expect(atBroadcast.find(record => record.id === parent.tx.id)?.followOnTxId).toBe(child.tx.id);
+        expect(atBroadcast.find(record => record.id === child.tx.id)?.txNonce).toBe(1);
+        expect((await parent.followOnTxInfo)?.tx.id).toBe(child.tx.id);
+
+        await tracker.shutdown();
+        restored = new TransactionTracker(Promise.resolve(db), blockWatch);
+        vi.spyOn(restored as any, 'watchForUpdates').mockResolvedValue(undefined);
+        await restored.load();
+        const restoredParent = restored.data.txInfos.find(info => info.tx.id === parent.tx.id)!;
+        expect((await restoredParent.followOnTxInfo)?.tx.id).toBe(child.tx.id);
+        expect(restored.data.txInfos).toHaveLength(2);
+      } finally {
+        await tracker.shutdown();
+        await restored?.shutdown();
+        await db.close();
+      }
+    },
+  );
+
   it('uses the provided client and publishes watched collection finalization to reactive consumers', async () => {
     const db = await createTestDb();
     const blockWatch = {
       start: vi.fn(async () => undefined),
+      bestBlockHeader: { blockNumber: 126 },
       finalizedBlockHeader: { blockNumber: 126, blockTime: new Date('2026-01-01T00:00:00Z').getTime() },
       getHeader: vi.fn(async () => ({ blockNumber: 126 })),
     } as unknown as BlockWatch;
@@ -1738,6 +2079,7 @@ async function createTracker(args: {
   const blockWatch = {
     start: vi.fn().mockResolvedValue(undefined),
     bestBlockHeader: { blockNumber: args.finalizedHeight },
+    latestHeaders: [],
     finalizedBlockHeader: {
       blockNumber: args.finalizedHeight,
       blockTime: new Date('2026-03-20T20:05:00Z').getTime(),
@@ -1788,6 +2130,7 @@ function createLoadTracker(args: {
     stop: vi.fn(),
     isLoaded: { isRejected: false },
     bestBlockHeader: { blockNumber: 100 },
+    latestHeaders: [],
     finalizedBlockHeader: {
       blockNumber: 100,
       blockTime: new Date('2026-03-20T20:05:00Z').getTime(),

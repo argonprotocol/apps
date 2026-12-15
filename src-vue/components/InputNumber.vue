@@ -24,6 +24,12 @@
           data-testid="input-number"
           :contenteditable="!props.disabled"
           :aria-disabled="props.disabled"
+          role="spinbutton"
+          :aria-label="$attrs['aria-label'] as string | undefined"
+          :aria-labelledby="$attrs['aria-labelledby'] as string | undefined"
+          :aria-valuemin="props.min"
+          :aria-valuemax="props.max"
+          :aria-valuenow="props.modelValue"
           ref="inputElem"
           @focus="handleFocus"
           @blur="handleBlur"
@@ -98,6 +104,8 @@ const props = withDefaults(
     suffix?: string;
     minDecimals?: number;
     maxDecimals?: number;
+    roundUp?: boolean;
+    allowedValues?: readonly number[];
     format?: 'percent' | 'number' | 'minutes';
     class?: string;
   }>(),
@@ -129,6 +137,7 @@ const emit = defineEmits<{
 const $el = Vue.ref<HTMLElement | null>(null);
 const inputElem = Vue.ref<HTMLInputElement | null>(null);
 const hasFocus = Vue.ref(false);
+let hasTypedInput = false;
 
 let incrementTimeoutId: ReturnType<typeof setTimeout> | undefined = undefined;
 let incrementIntervalId: ReturnType<typeof setInterval> | undefined = undefined;
@@ -163,6 +172,10 @@ function updateInputValue(
   isManualInput: boolean,
   setAsLastValueBeforeMinIncrease: boolean = false,
 ) {
+  if (props.allowedValues?.length) {
+    inputValue = props.allowedValues.find(value => value >= inputValue) ?? props.allowedValues.at(-1)!;
+  }
+
   const boundedInputValue = calculateBoundedInputValue(inputValue);
   currentInputValue = inputValue;
 
@@ -279,7 +292,8 @@ function formatFn(value: number) {
   decimalCount = Math.min(decimalCount, props.maxDecimals);
   decimalCount = Math.max(decimalCount, props.minDecimals);
   const decimals = ''.padEnd(decimalCount, '0');
-  return numeral(value).formatIfElse(!!decimals, `0,0.${decimals}`, '0,0');
+  const format = decimals ? `0,0.${decimals}` : '0,0';
+  return numeral(value).format(format, props.roundUp ? Math.ceil : Math.round);
 }
 
 function moveCursorToEnd() {
@@ -313,8 +327,14 @@ function handleBlur() {
   const activeElementIsOther = !activeElement || !$el.value?.contains(activeElement);
   if (activeElementIsOther) {
     hasFocus.value = false;
+    if (props.allowedValues?.length && !hasTypedInput) {
+      insertIntoInputElem(currentInputValue);
+      return;
+    }
+
     const boundedInputValue = calculateBoundedInputValue(currentInputValue);
     updateInputValue(boundedInputValue, true);
+    hasTypedInput = false;
   }
 }
 
@@ -417,7 +437,12 @@ function emitDrag(event: PointerEvent) {
     const minStep = props.dragByMin || props.dragBy;
     const stepsToInteger = direction > 0 ? minStepsUp : minStepsDown;
 
-    if (remainingSteps <= stepsToInteger) {
+    if (props.allowedValues?.length) {
+      const startIndex = props.allowedValues.findIndex(value => value >= startValue);
+      const index = Math.max(0, Math.min(props.allowedValues.length - 1, startIndex + Math.trunc(deltaY / 10)));
+      newValue = props.allowedValues[index];
+      remainingSteps = 0;
+    } else if (remainingSteps <= stepsToInteger) {
       // Still in decimal territory, use min steps
       newValue += direction * remainingSteps * minStep;
       remainingSteps = 0;
@@ -599,6 +624,7 @@ function handleInput() {
   currentInputValue = boundedInputValue;
   currentInputValueFormatted.value = formatFn(inputValue);
 
+  hasTypedInput = true;
   inputValueInserted.value = currentText;
   emit('update:modelValue', boundedInputValue);
   emit('change', boundedInputValue);
@@ -645,6 +671,12 @@ function setCaretPosition(position: number) {
 function incrementValue() {
   const startValue = currentInputValue;
 
+  if (props.allowedValues?.length) {
+    const nextValue = props.allowedValues.find(value => value > startValue) ?? props.allowedValues.at(-1)!;
+    updateInputValue(nextValue, true);
+    return;
+  }
+
   let incrementBy = props.dragBy;
   if (startValue < props.dragBy) {
     incrementBy = props.dragByMin || props.dragBy;
@@ -659,6 +691,12 @@ function incrementValue() {
 
 function decrementValue() {
   const startValue = currentInputValue;
+
+  if (props.allowedValues?.length) {
+    const previousValue = props.allowedValues.findLast(value => value < startValue) ?? props.allowedValues[0];
+    updateInputValue(previousValue, true);
+    return;
+  }
 
   let decrementBy = props.dragBy;
   if (startValue <= props.dragBy) {

@@ -1,4 +1,5 @@
-import { TxResult } from '@argonprotocol/apps-core';
+import { TxResult, type ArgonClient } from '@argonprotocol/apps-core';
+import { getOfflineRegistry } from '@argonprotocol/mainchain';
 import { expect, it, vi } from 'vitest';
 
 import { TransactionInfo } from '../lib/TransactionInfo.ts';
@@ -15,9 +16,14 @@ vi.mock('../stores/mainchain.ts', () => ({
 }));
 
 it('resumes restored transactions at load without restarting them when pending state is read', async () => {
-  let resolveFinalization!: () => void;
-  const waitForFinalizedBlock = new Promise<void>(resolve => {
-    resolveFinalization = resolve;
+  const txResult = new TxResult({
+    accountAddress: '5synthetic',
+    method: {},
+    nonce: 0,
+    mortalityPeriod: 0,
+    signedHash: '0x01',
+    submittedTime: new Date(),
+    submittedAtBlockNumber: 100,
   });
   const txInfo = new TransactionInfo({
     tx: {
@@ -27,9 +33,7 @@ it('resumes restored transactions at load without restarting them when pending s
       isFinalized: false,
       createdAt: new Date(),
     } as ITransactionRecord,
-    txResult: {
-      waitForFinalizedBlock,
-    } as unknown as TxResult,
+    txResult,
   });
   const transactionTracker = {
     data: { txInfos: [txInfo] },
@@ -48,12 +52,21 @@ it('resumes restored transactions at load without restarting them when pending s
   await operation.load();
   expect(txInfo.hasPendingPostProcessing).toBe(true);
 
-  resolveFinalization();
+  const client = { registry: getOfflineRegistry() } as unknown as ArgonClient;
+  await txResult.setSeenInBlock(client, {
+    blockHash: new Uint8Array(32).fill(1),
+    blockNumber: 100,
+    extrinsicIndex: 0,
+    events: [],
+  });
+  await txResult.setFinalized(client);
   await txInfo.waitForPostProcessing;
   await Promise.resolve();
   expect(operation.finalizationCount).toBe(1);
   expect(onPostProcessed).toHaveBeenCalledOnce();
   expect(wasPendingWhenPostProcessed).toBe(false);
+  expect(operation.readPendingTransactions()).toEqual([]);
+  expect(operation.getPending()).toBeUndefined();
 
   operation.readPendingTransactions();
   operation.readPendingTransactions();

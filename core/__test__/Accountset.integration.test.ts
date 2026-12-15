@@ -41,10 +41,13 @@ describe.skipIf(SKIP_E2E)('Public mining bid transactions', { tags: ['mining-auc
       if (accountset.isProxy) {
         const setup = await accountset.planMiningBidProxySetup();
         if (setup.kind !== 'tx') throw new Error(`Expected proxy setup transaction, got ${setup.kind}`);
-        const result = await new TxSubmitter(client, setup.tx, new TxSigner(fundingAccount)).submit({
-          useLatestNonce: true,
-        });
-        await result.waitForFinalizedBlock;
+        expect(setup.steps.map(step => step.metadata.phase)).toEqual(['register', 'fund']);
+        for (const step of setup.steps) {
+          const result = await new TxSubmitter(client, step.tx, new TxSigner(fundingAccount)).submit({
+            useLatestNonce: true,
+          });
+          await result.waitForFinalizedBlock;
+        }
         expect(await accountset.planMiningBidProxySetup()).toEqual({ kind: 'ready' });
       }
       const signerBalanceBefore = (await client.query.system.account(signer.address)).data.free;

@@ -111,6 +111,9 @@ describe.each([162, 163])('runtime %s protocol normalization', spec => {
     });
     const [settled] = await positions.readAccounts(client, [account], { frameId: 8 });
     expect(settled.available).toEqual(closedFrame.available);
+    expect(settled.collectionEstimateBasis.settledGross.miningEarnings).toBe(miningEarnings);
+    expect(settled.collectionEstimateBasis.settledGross.miningMicronots).toBe(miningMicronots);
+    expect(settled.collectionEstimateBasis.pendingBidCostRecovery.miningEarnings).toBe(0n);
   });
 
   it('keeps Lock coverage separate from each Fission guarantee', async () => {

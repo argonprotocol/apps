@@ -57,9 +57,11 @@
                   {{ transfer.amount < 0n ? '-0.01' : '+0.01' }}
                 </template>
                 <template v-else-if="transfer.currency === 'argon'">
-                  {{ microgonToArgonNm(transfer.amount).format('+0,0.00') }}
+                  <FormattedMoney showSign :microgons="transfer.amount" :fixedCurrency="UnitOfMeasurement.ARGN" />
                 </template>
-                <template v-else>{{ micronotToArgonotNm(transfer.amount).format('+0,0.00') }}</template>
+                <template v-else>
+                  <FormattedMoney showSign :micronots="transfer.amount" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+                </template>
               </td>
             </tr>
             <tr v-if="!capital.transfers?.length">
@@ -97,12 +99,13 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import { MICROGONS_PER_ARGON, MICRONOTS_PER_ARGONOT } from '@argonprotocol/apps-core';
 import OverlayBase from '../OverlayBase.vue';
 import TableLoadingRows from '../../components/TableLoadingRows.vue';
-import { createNumeralHelpers } from '../../lib/numeral.ts';
 import { getCurrency } from '../../stores/currency.ts';
 import { useMiningCapital } from '../../stores/miningCapital.ts';
 
@@ -111,7 +114,7 @@ const emit = defineEmits<{ (event: 'close'): void }>();
 
 const capital = useMiningCapital();
 const currency = getCurrency();
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(currency);
+
 const isLoading = Vue.computed(() => !capital.transfers && (!capital.loadError || capital.isRefreshing));
 
 const minimumDisplayAmounts = {

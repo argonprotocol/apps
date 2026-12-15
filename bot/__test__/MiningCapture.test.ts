@@ -108,7 +108,9 @@ it.each([
     const capture = new MiningCapture(accountset, storage, mainchainClients, miningFrames);
     vi.spyOn(capture['mining'], 'fetchMicrogonsPerBlockForMiner').mockResolvedValue(30n);
 
-    vi.spyOn(capture['currency'], 'fetchMainchainRates').mockResolvedValue({ USD: 1n, BTC: 1n, ARGNOT: 2n } as any);
+    const rates = vi
+      .spyOn(capture['currency'], 'fetchMainchainRates')
+      .mockResolvedValue({ USD: 1n, BTC: 1n, ARGNOT: 2n } as any);
 
     const bidsForNextSlotCohort = vi.fn(async () => [{ accountId: 'our-miner', bid: 120n, bidAtTick: 121 }]);
     let bidCounts = [{ bidsCount: 3 }, { bidsCount: 5 }];
@@ -200,13 +202,16 @@ it.each([
     expect((await storage.miningFrameFile(3).get()).auctionCloseTick).toBe(119);
     expect((await storage.miningFrameFile(3).get()).winningBids[0].micronotsStakedPerSeat).toBe(10n);
     expect((await storage.miningFrameFile(3).get()).winningBids[0].fundingAddress).toBe('funding-account');
+    expect((await storage.earningsFile(4).get()).microgonToArgonot).toEqual([2n]);
 
     miningFrames.currentFrameId = 4;
+    rates.mockClear();
     await capture.processBlock(
       { number: 121, hash: '0x124', author: 'another-miner', tick: 121, frameId: 4, isNewFrame: false },
       { api, events: [] },
     );
     expect(bidsForNextSlotCohort).not.toHaveBeenCalled();
+    expect(rates).not.toHaveBeenCalled();
     expect(await storage.bidsFile(4, 5).get()).toMatchObject({
       lastBlockNumber: 121,
       biddingFrameRewardTicksRemaining: 100,
@@ -224,7 +229,7 @@ it.each([
     vi.spyOn(replacementCapture['currency'], 'fetchMainchainRates').mockResolvedValue({
       USD: 1n,
       BTC: 1n,
-      ARGNOT: 2n,
+      ARGNOT: 4n,
     } as any);
     await replacementCapture.restore(api);
     const replacementEvents = [
@@ -254,6 +259,9 @@ it.each([
       micronotsStakedPerSeat: 15n,
     });
     await restartedStorage.close();
+    const reloaded = new Storage(dataDir);
+    expect((await reloaded.earningsFile(4).get()).microgonToArgonot).toEqual([4n]);
+    await reloaded.close();
   },
 );
 

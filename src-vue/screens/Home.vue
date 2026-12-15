@@ -78,10 +78,10 @@
         <article class="border-t border-slate-500/30 py-2">
           <div @click="openWallet" class="hover:bg-argon-100/20 cursor-pointer rounded py-4">
             <div class="text-argon-600/70 flex flex-row justify-center text-3xl font-bold xl:text-4xl">
-              <span>{{ currency.symbol }}</span>
               <FormattedMoney
+                dimDecimals
                 :isLoaded="financials.savingsIsLoaded && currency.isLoaded"
-                :value="financials.savingsTotalReadyToUse"
+                :microgons="financials.savingsTotalReadyToUse"
               />
             </div>
             <div class="mt-1 font-light opacity-70">Immediately Usable In Wallet</div>
@@ -93,10 +93,10 @@
         >
           <div @click="openWallet" class="hover:bg-argon-100/20 cursor-pointer rounded py-4">
             <div class="text-argon-600/70 flex flex-row justify-center text-3xl font-bold xl:text-4xl">
-              <span>{{ currency.symbol }}</span>
               <FormattedMoney
+                dimDecimals
                 :isLoaded="bitcoinLiquidInvestment.isLoaded"
-                :value="financials.bitcoinLiquidPendingMintMicrogons"
+                :microgons="financials.bitcoinLiquidPendingMintMicrogons"
               />
             </div>
             <div class="mt-1 font-light opacity-70">Actively Minting In Wallet</div>
@@ -105,8 +105,11 @@
         <article class="border-t border-slate-500/30 py-2">
           <div class="hover:bg-argon-100/20 cursor-pointer rounded py-4">
             <div class="text-argon-600/70 flex flex-row justify-center text-3xl font-bold xl:text-4xl">
-              <span>{{ currency.symbol }}</span>
-              <FormattedMoney :isLoaded="treasuryInvestment.isLoaded" :value="treasuryInvestment.value" />
+              <FormattedMoney
+                dimDecimals
+                :isLoaded="treasuryInvestment.isLoaded"
+                :microgons="treasuryInvestment.value"
+              />
             </div>
             <div class="mt-1 font-light opacity-70">Invested In Treasury</div>
           </div>
@@ -116,8 +119,11 @@
         >
           <div class="hover:bg-argon-100/20 cursor-pointer rounded py-4">
             <div class="text-argon-600/70 flex flex-row justify-center text-3xl font-bold xl:text-4xl">
-              <span>{{ currency.symbol }}</span>
-              <FormattedMoney :isLoaded="operationsInvestment.isLoaded" :value="operationsInvestment.value" />
+              <FormattedMoney
+                dimDecimals
+                :isLoaded="operationsInvestment.isLoaded"
+                :microgons="operationsInvestment.value"
+              />
             </div>
             <div class="mt-1 font-light opacity-70">Invested In Operations</div>
           </div>
@@ -201,7 +207,7 @@ const config = getConfig();
 
 const oneArgon = BigInt(MICROGONS_PER_ARGON);
 const targetCurrency = currency.recordsByKey[UnitOfMeasurement.USD];
-const { microgonToNm, microgonToMoneyNm } = createNumeralHelpers(currency);
+const { microgonToNm } = createNumeralHelpers(currency);
 
 const targetDiff = Vue.computed(() => {
   const adjusted = currency.adjustByTargetOffset(oneArgon);

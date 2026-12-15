@@ -12,6 +12,9 @@ import {
   Currency,
   getPercent,
   NetworkConfig,
+  TreasuryBonds,
+  TreasuryPositions,
+  emptyCollectAmounts,
   type IAggregateReturnInput,
 } from '@argonprotocol/apps-core';
 import type {
@@ -37,7 +40,12 @@ import { takeFifoLots } from '../Utils.ts';
 import type { IArgonAccountBalance } from '../WalletsForArgon.ts';
 import type { MyMiningSeats } from '../MyMiningSeats.ts';
 import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
-import { collectionCutoffs, collectionFrame, recentReturnCheckpoints } from './collections.ts';
+import {
+  allocateCollectedFrameIncome,
+  collectionCutoffs,
+  collectionFrame,
+  recentReturnCheckpoints,
+} from './collections.ts';
 
 export type MiningFinancialPosition = Extract<IFinancialPosition, { group: 'mining' }>;
 type MiningArgonotPosition = IMiningArgonotFinancialPosition | IMiningBalanceFinancialPosition;
@@ -101,6 +109,8 @@ type MiningArgonotBoundary =
 export class MiningFinancials
   implements IFinancialPositionSource<MiningFinancialPositionArgs, MiningFinancialPosition>
 {
+  private readonly completedPositions = new WeakMap<IMiningCohortFinancialRecord, IMiningCohortFinancialPosition>();
+
   constructor(private readonly seats: MyMiningSeats) {}
 
   public async loadPositions(args: MiningFinancialPositionArgs): Promise<MiningFinancialPosition[]> {
@@ -170,6 +180,14 @@ export class MiningFinancials
     }
 
     const positions: MiningFinancialPosition[] = cohorts.map(cohort => {
+      const cached = this.completedPositions.get(cohort);
+      const startsAt = frameDates.get(cohort.id);
+      const endsAt = frameDates.get(cohort.id + NetworkConfig.framesPerCohort);
+      if (cached && cohort.id + NetworkConfig.framesPerCohort <= latestFrameId) {
+        if (cached.startedAt?.valueOf() === startsAt?.getTime() && cached.endedAt?.valueOf() === endsAt?.getTime())
+          return cached;
+      }
+
       const dailyHistory = getCohortDailyReturns({
         cohort,
         frames: framesByCohort.get(cohort.id) ?? [],
@@ -177,7 +195,7 @@ export class MiningFinancials
         argonotPrices,
         latestFrameId,
       });
-      return createMiningCohortFinancialPosition({
+      const position = createMiningCohortFinancialPosition({
         cohort,
         latestFrameId,
         liveArgonotRateMicrogons,
@@ -185,6 +203,13 @@ export class MiningFinancials
         dailyReturns: dailyHistory?.returns ?? null,
         dailyReturnPeriodDays: dailyHistory?.periodDays,
       });
+      if (position.lifecycle !== 'completed') return position;
+      if (!startsAt || !endsAt) return position;
+      if (dailyHistory?.periodDays !== NetworkConfig.framesPerCohort) return position;
+      if (position.performanceEndingCapital === undefined) return position;
+
+      if (Object.isFrozen(cohort)) this.completedPositions.set(cohort, position);
+      return position;
     });
     if (miningBotMicrogons > 0n) {
       positions.push(
@@ -299,11 +324,32 @@ export function createMiningCollectionReturns(
 ): IFinancialCollectionReturn[] {
   const categories = ['miningEarnings', 'miningMints', 'miningMicronots'] as const;
   const cutoffs = collectionCutoffs(collections, account, categories);
+  const earningCutoffs = new Map(
+    cutoffs.map(collection => {
+      let frame = collectionFrame(collection, seats.miningFrames.frames);
+      if (frame !== undefined) {
+        const opening = seats.miningFrames.frames.find(record => record.frameId === frame)?.firstBlockNumber;
+        // The first block's extrinsics run before its closing-frame mining settlement.
+        if (opening == null) frame = undefined;
+        else if (opening === collection.blockNumber) frame -= 1;
+      }
+      return [collection, frame] as const;
+    }),
+  );
 
   return recentReturnCheckpoints(cutoffs, collection => {
     const snapshot: IFinancialCollectionReturn = { categories, collection };
-    const frameId = collectionFrame(collection, seats.miningFrames.frames);
+    const frameId = earningCutoffs.get(collection);
     if (frameId === undefined) return snapshot;
+
+    const settlements = cutoffs.slice(0, cutoffs.indexOf(collection) + 1);
+    const withholding = getMiningWithholding(seats, settlements, earningCutoffs);
+    if (!withholding) return snapshot;
+
+    let collectedThrough = collection.blockTime;
+    if (collectionFrame(collection, seats.miningFrames.frames) !== frameId) {
+      collectedThrough = seats.miningFrames.getFrameDate(frameId);
+    }
 
     const investments: NonNullable<IFinancialCollectionReturn['investments']>[number][] = [];
     for (const cohort of seats.miningCohorts) {
@@ -318,6 +364,7 @@ export function createMiningCollectionReturns(
         processedFrames: seats.financialProcessedFrames,
         argonotPrices: seats.financialArgonotPrices,
         latestFrameId: frameId,
+        withholding,
       });
       if (!daily) return snapshot;
 
@@ -325,7 +372,7 @@ export function createMiningCollectionReturns(
       if (daily.periodDays !== completedDays) return snapshot;
 
       const startedAt = seats.miningFrames.getFrameDate(cohort.id);
-      let endedAt = collection.blockTime;
+      let endedAt = collectedThrough;
       if (cohort.id + NetworkConfig.framesPerCohort <= frameId) {
         endedAt = seats.miningFrames.getFrameDate(cohort.id + NetworkConfig.framesPerCohort);
       }
@@ -347,19 +394,124 @@ export function createMiningCollectionReturns(
   });
 }
 
+/** Attribute finalized native withholding; the shared protocol model owns the profit split. */
+function getMiningWithholding(
+  seats: Parameters<typeof createMiningCollectionReturns>[0],
+  settlements: readonly IAccountCollectionRecord[],
+  earningCutoffs: ReadonlyMap<IAccountCollectionRecord, number | undefined>,
+): Map<ICohortFrameRecord, ReturnType<typeof emptyCollectAmounts>> | undefined {
+  if (settlements.some(receipt => receipt.withheld === undefined)) return;
+
+  const categories = (['miningEarnings', 'miningMints', 'miningMicronots'] as const).filter(category =>
+    settlements.some(receipt => (receipt.withheld?.[category] ?? 0n) > 0n),
+  );
+  const reductions = new Map<ICohortFrameRecord, ReturnType<typeof emptyCollectAmounts>>();
+  if (!categories.length) return reductions;
+
+  const frames = new Map<number, ICohortFrameRecord[]>();
+  for (const record of seats.financialCohortFrames) {
+    const records = frames.get(record.frameId) ?? [];
+    records.push(record);
+    frames.set(record.frameId, records);
+  }
+
+  const bidBasis = new Map<number, bigint>();
+  for (const cohort of seats.miningCohorts) {
+    const bid = cohort.microgonsBidPerSeat * BigInt(cohort.seatCountWon);
+    for (let frame = cohort.id; frame < cohort.id + NetworkConfig.framesPerCohort; frame += 1) {
+      bidBasis.set(frame, (bidBasis.get(frame) ?? 0n) + bid);
+    }
+  }
+
+  const profits = new Map<number, ReturnType<typeof TreasuryPositions.calculateMiningFrameProfit>>();
+  const unpricedArgonotFrames = new Map<number, bigint>();
+  for (const [frame, records] of frames) {
+    const microgons = records.reduce(
+      (sum, record) => sum + record.microgonsMinedTotal + record.microgonFeesCollectedTotal,
+      0n,
+    );
+    const mints = records.reduce((sum, record) => sum + record.microgonsMintedTotal, 0n);
+    const micronots = records.reduce((sum, record) => sum + record.micronotsMinedTotal, 0n);
+    const cost = (bidBasis.get(frame) ?? 0n) / BigInt(NetworkConfig.framesPerCohort);
+    profits.set(frame, TreasuryPositions.calculateMiningFrameProfit({ microgons, micronots, mints, cost }));
+    if (cost > microgons + mints && micronots > 0n) unpricedArgonotFrames.set(frame, micronots);
+  }
+
+  for (const category of categories) {
+    const incomeByFrame = new Map([...profits].map(([frame, profit]) => [frame, profit[category]]));
+    if (category === 'miningMicronots') {
+      for (const [index, receipt] of settlements.entries()) {
+        if ((receipt.withheld?.[category] ?? 0n) === 0n) continue;
+
+        const through = earningCutoffs.get(receipt);
+        const previous = settlements[index - 1];
+        const after = previous ? earningCutoffs.get(previous) : 0;
+        if (through === undefined || after === undefined) return;
+
+        const unpriced = [...unpricedArgonotFrames].filter(([frame]) => frame >= after && frame < through);
+        if (unpriced.length > 1) return;
+        if (!unpriced.length) continue;
+
+        // One frame's native profit is identifiable from the actual receipt without a recovery-price guess.
+        const known = [...incomeByFrame].reduce((sum, [frame, income]) => {
+          return frame >= after && frame < through ? sum + income : sum;
+        }, 0n);
+        const income = receipt.amounts[category] + receipt.withheld![category] - known;
+        const [frame, maximum] = unpriced[0];
+        if (income < 0n || income > maximum) return;
+        incomeByFrame.set(frame, income);
+      }
+    }
+
+    const paidByFrame = allocateCollectedFrameIncome({
+      incomeByFrame,
+      settlements,
+      category,
+      frames: seats.miningFrames.frames,
+      earningCutoffs,
+    });
+    if (!paidByFrame) return;
+
+    for (const [frame, income] of paidByFrame) {
+      const withheld = incomeByFrame.get(frame)! - income;
+      if (withheld === 0n) continue;
+
+      const records = frames.get(frame)!;
+      const weights = new Map(
+        records.map((record, index) => {
+          let amount = record.micronotsMinedTotal;
+          if (category === 'miningEarnings') amount = record.microgonsMinedTotal + record.microgonFeesCollectedTotal;
+          else if (category === 'miningMints') amount = record.microgonsMintedTotal;
+          return [index, amount];
+        }),
+      );
+      const allocation = TreasuryBonds.allocateIndexedEarnings(withheld, weights);
+      for (const [index, amount] of allocation) {
+        const record = records[index];
+        const reduction = reductions.get(record) ?? emptyCollectAmounts();
+        reduction[category] = amount;
+        reductions.set(record, reduction);
+      }
+    }
+  }
+  return reductions;
+}
+
 function getCohortDailyReturns({
   cohort,
   frames,
   processedFrames,
   argonotPrices,
   latestFrameId,
+  withholding,
 }: {
   cohort: IMiningCohortFinancialRecord;
   frames: readonly ICohortFrameRecord[];
   processedFrames: Readonly<Record<number, boolean>>;
   argonotPrices: ReadonlyMap<number, bigint>;
   latestFrameId: number;
-}): { returns: IAggregateReturnInput[]; periodDays: number } | null {
+  withholding?: ReadonlyMap<ICohortFrameRecord, ReturnType<typeof emptyCollectAmounts>>;
+}): { returns: readonly IAggregateReturnInput[]; periodDays: number } | null {
   const termDays = NetworkConfig.framesPerCohort;
   const bidPrincipal = cohort.microgonsBidPerSeat * BigInt(cohort.seatCountWon);
   const investedCost = bidPrincipal + cohort.transactionFeesTotal;
@@ -377,18 +529,24 @@ function getCohortDailyReturns({
     const frame = byFrame.get(cohort.id + day);
     const argonotRate = argonotPrices.get(cohort.id + day);
     if (!argonotRate && (frame?.micronotsMinedTotal ?? 0n) > 0n) return null;
+    const withheld = frame && withholding?.get(frame);
     const income =
       (frame?.microgonsMinedTotal ?? 0n) +
       (frame?.microgonsMintedTotal ?? 0n) +
-      (frame?.microgonFeesCollectedTotal ?? 0n) +
-      Currency.convertMicronotToMicrogonAtPrice(frame?.micronotsMinedTotal ?? 0n, argonotRate ?? 0n);
+      (frame?.microgonFeesCollectedTotal ?? 0n) -
+      (withheld?.miningEarnings ?? 0n) -
+      (withheld?.miningMints ?? 0n) +
+      Currency.convertMicronotToMicrogonAtPrice(
+        (frame?.micronotsMinedTotal ?? 0n) - (withheld?.miningMicronots ?? 0n),
+        argonotRate ?? 0n,
+      );
     const cost =
       (bidPrincipal * BigInt(day + 1)) / BigInt(termDays) -
       (bidPrincipal * BigInt(day)) / BigInt(termDays) +
       (day === 0 ? cohort.transactionFeesTotal : 0n);
-    returns.push({ startingCapital: investedCost, endingCapital: investedCost + income - cost });
+    returns.push(Object.freeze({ startingCapital: investedCost, endingCapital: investedCost + income - cost }));
   }
-  return { returns, periodDays };
+  return { returns: Object.freeze(returns), periodDays };
 }
 
 export function createMiningCohortFinancialPosition({

@@ -29,14 +29,16 @@ export async function readHistoricalIndexedEarnings(api: ArgonApi, accountId: st
     Object.assign(earningPositions, { nextChangeFrame: change.nextFrame });
   }
   settleEarnings(amounts, earningPositions, indexes.values);
+  const withheld = 'withheld' in position ? position.withheld : undefined;
   return {
     earningPositions,
     indexes,
     collected: position.collected,
+    withheld,
     amounts: {
-      bondEarnings: amounts.bondEarnings + position.collected.bondEarnings,
-      stakeEarnings: amounts.stakeEarnings + position.collected.stakeEarnings,
-      bitcoinEarnings: amounts.bitcoinEarnings + position.collected.bitcoinEarnings,
+      bondEarnings: amounts.bondEarnings + position.collected.bondEarnings + (withheld?.bondEarnings ?? 0n),
+      stakeEarnings: amounts.stakeEarnings + position.collected.stakeEarnings + (withheld?.stakeEarnings ?? 0n),
+      bitcoinEarnings: amounts.bitcoinEarnings + position.collected.bitcoinEarnings + (withheld?.bitcoinEarnings ?? 0n),
     },
   };
 }

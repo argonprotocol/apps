@@ -100,18 +100,6 @@ export const MnemonicEntry: Story = {
   },
 };
 
-export const InvalidMnemonic: Story = {
-  beforeEach: () => useScenario('importReady'),
-  play: async () => {
-    const canvas = await openEthereumImport();
-
-    // The 12/24-word rule is local component validation, so this synthetic input never reaches an import service.
-    await userEvent.click(canvas.getByRole('radio', { name: /Mnemonic/ }));
-    await userEvent.type(canvas.getByPlaceholderText('Paste mnemonic'), 'synthetic words are intentionally invalid');
-    await userEvent.click(canvas.getByRole('button', { name: 'Load Wallets From Mnemonic' }));
-  },
-};
-
 export const ScanningBalances: Story = {
   beforeEach: () => {
     return useScenario('importScanning');
@@ -139,17 +127,6 @@ export const MnemonicAccounts: Story = {
   },
 };
 
-export const UnavailableMnemonicAccount: Story = {
-  beforeEach: () => useScenario('importUnavailable'),
-  play: async () => {
-    const canvas = await openEthereumImport();
-
-    await userEvent.click(canvas.getByRole('radio', { name: /Mnemonic/ }));
-    await userEvent.type(canvas.getByPlaceholderText('Paste mnemonic'), syntheticMnemonic);
-    await userEvent.click(canvas.getByRole('button', { name: 'Load Wallets From Mnemonic' }));
-  },
-};
-
 export const ImportFailure: Story = {
   beforeEach: () => useScenario('importFailure'),
   play: async () => {
@@ -170,126 +147,12 @@ export const TreasuryImportOptionsGuide: Story = {
   },
 };
 
-export const TreasuryMnemonicEntryGuide: Story = {
-  beforeEach: () => useScenario('importReady', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('radio', { name: /Mnemonic/ }));
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryPasteMnemonicGuide: Story = {
-  beforeEach: () => useScenario('importReady', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('radio', { name: /Mnemonic/ }));
-    await userEvent.click(canvas.getByText('How to export your mnemonic from Uniswap', { exact: false }));
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryMetaMaskHelpGuide: Story = {
-  beforeEach: () => useScenario('importReady', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('radio', { name: /Private key/ }));
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryPastePrivateKeyGuide: Story = {
-  beforeEach: () => useScenario('importReady', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByPlaceholderText('Paste private key'));
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryNamePrivateKeyWalletGuide: Story = {
-  beforeEach: () => useScenario('importReady', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.type(await canvas.findByPlaceholderText('Paste private key'), 'synthetic-not-a-private-key');
-    isInteractive.value = false;
-  },
-};
-
 export const TreasuryPrivateKeyReady: Story = {
   beforeEach: () => useScenario('importReady', true),
   play: async () => {
     const canvas = within(document.body);
     await userEvent.type(await canvas.findByPlaceholderText('Paste private key'), 'synthetic-not-a-private-key');
     await userEvent.type(canvas.getByPlaceholderText('Name this wallet'), 'Storybook wallet');
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryLoadMnemonicAccountsGuide: Story = {
-  beforeEach: () => useScenario('importAccounts', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('radio', { name: /Mnemonic/ }));
-    await userEvent.type(canvas.getByPlaceholderText('Paste mnemonic'), syntheticMnemonic);
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryChooseMnemonicAccountGuide: Story = {
-  beforeEach: () => useScenario('importAccounts', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('radio', { name: /Mnemonic/ }));
-    await userEvent.type(canvas.getByPlaceholderText('Paste mnemonic'), syntheticMnemonic);
-    await userEvent.click(canvas.getByRole('button', { name: 'Load Wallets From Mnemonic' }));
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryImportMnemonicAccountGuide: Story = {
-  beforeEach: () => useScenario('importAccounts', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('radio', { name: /Mnemonic/ }));
-    await userEvent.type(canvas.getByPlaceholderText('Paste mnemonic'), syntheticMnemonic);
-    await userEvent.click(canvas.getByRole('button', { name: 'Load Wallets From Mnemonic' }));
-    await userEvent.click(await canvas.findByRole('button', { name: /Account 2/ }));
-    await userEvent.type(canvas.getByPlaceholderText('Name this wallet'), 'Storybook wallet');
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryNameMnemonicWalletGuide: Story = {
-  beforeEach: () => useScenario('importAccounts', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('radio', { name: /Mnemonic/ }));
-    await userEvent.type(canvas.getByPlaceholderText('Paste mnemonic'), syntheticMnemonic);
-    await userEvent.click(canvas.getByRole('button', { name: 'Load Wallets From Mnemonic' }));
-    await userEvent.click(await canvas.findByRole('button', { name: /Account 2/ }));
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryMnemonicBalancesLoading: Story = {
-  beforeEach: () => useScenario('importScanning', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.click(await canvas.findByRole('radio', { name: /Mnemonic/ }));
-    await userEvent.type(canvas.getByPlaceholderText('Paste mnemonic'), syntheticMnemonic);
-    await userEvent.click(canvas.getByRole('button', { name: 'Load Wallets From Mnemonic' }));
-    isInteractive.value = false;
-  },
-};
-
-export const TreasuryImportFailure: Story = {
-  beforeEach: () => useScenario('importFailure', true),
-  play: async () => {
-    const canvas = within(document.body);
-    await userEvent.type(await canvas.findByPlaceholderText('Paste private key'), 'synthetic-not-a-private-key');
-    await userEvent.type(canvas.getByPlaceholderText('Name this wallet'), 'Storybook wallet');
-    await userEvent.click(canvas.getByRole('button', { name: 'Import Wallet' }));
     isInteractive.value = false;
   },
 };

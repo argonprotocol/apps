@@ -66,11 +66,25 @@
               </span>
               <span class="flex flex-col items-end">
                 <span aria-hidden="true" class="h-1.5 border-l border-slate-400" />
-                <span class="opacity-50">₳{{ microgonToArgonNm(sliderMaximum).format('0,0.[000000]') }}</span>
+                <span class="opacity-50">
+                  <FormattedMoney
+                    :microgons="sliderMaximum"
+                    :fixedCurrency="UnitOfMeasurement.ARGN"
+                    :decimals="6"
+                    :trimDecimals="true"
+                  />
+                </span>
               </span>
             </div>
             <p v-if="lowBid !== roundedLowBid" class="mt-1 text-sm text-slate-500">
-              Rounded up to the bid increment: ₳{{ microgonToArgonNm(roundedLowBid).format('0,0.[000000]') }}.
+              Rounded up to the bid increment:
+              <FormattedMoney
+                :microgons="roundedLowBid"
+                :fixedCurrency="UnitOfMeasurement.ARGN"
+                :decimals="6"
+                :trimDecimals="true"
+              />
+              .
             </p>
           </template>
         </div>
@@ -133,11 +147,25 @@
             </span>
             <span class="flex flex-col items-end">
               <span aria-hidden="true" class="h-1.5 border-l border-slate-400" />
-              <span class="opacity-50">₳{{ microgonToArgonNm(sliderMaximum).format('0,0.[000000]') }}</span>
+              <span class="opacity-50">
+                <FormattedMoney
+                  :microgons="sliderMaximum"
+                  :fixedCurrency="UnitOfMeasurement.ARGN"
+                  :decimals="6"
+                  :trimDecimals="true"
+                />
+              </span>
             </span>
           </div>
           <p v-if="highBid !== roundedHighBid" class="mt-1 text-sm text-slate-500">
-            Rounded to the bid increment: ₳{{ microgonToArgonNm(roundedHighBid).format('0,0.[000000]') }}.
+            Rounded to the bid increment:
+            <FormattedMoney
+              :microgons="roundedHighBid"
+              :fixedCurrency="UnitOfMeasurement.ARGN"
+              :decimals="6"
+              :trimDecimals="true"
+            />
+            .
           </p>
         </div>
         <dl class="grid grid-cols-3 gap-3">
@@ -193,6 +221,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import { BiddingCalculator, bigIntMax, Mining, type IMiningAuctionSnapshot } from '@argonprotocol/apps-core';
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui';

@@ -3,24 +3,18 @@
     <section class="mt-5 flex flex-row items-end gap-x-2 px-9 text-center">
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 inline-flex text-5xl font-bold">
-          <span>{{ currency.symbol }}</span>
-          <FormattedMoney
-            :isLoaded="isSummaryReady"
-            :value="stakesSummary?.currentValue ?? 0n"
-            :hideDecimalsAt="1_000"
-          />
+          <FormattedMoney dimDecimals :isLoaded="isSummaryReady" :microgons="stakesSummary?.currentValue ?? 0n" />
         </div>
         <div>Current Staking Value</div>
       </div>
       <div class="h-full w-px bg-slate-400/30" />
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 inline-flex text-5xl font-bold">
-          <span>{{ currency.symbol }}</span>
           <FormattedMoney
+            dimDecimals
             v-if="!isSummaryReady || stakesSummary?.returnSummary.paidIncome !== undefined"
             :isLoaded="isSummaryReady"
-            :value="stakesSummary?.returnSummary.paidIncome ?? 0n"
-            :hideDecimalsAt="1_000"
+            :microgons="stakesSummary?.returnSummary.paidIncome ?? 0n"
           />
           <span v-else>&mdash;</span>
         </div>
@@ -29,12 +23,7 @@
       <div class="h-full w-px bg-slate-400/30" />
       <div class="w-1/3 border-b border-slate-400/30 py-5">
         <div class="text-argon-600 text-5xl font-bold">
-          <Returns
-            :returns="stakesSummary?.returnSummary"
-            :showLabel="false"
-            :hideDecimalsAt="1_000"
-            decimalFormat="0,0.00"
-          />
+          <Returns :returns="stakesSummary?.returnSummary" :showLabel="false" />
         </div>
         <div>
           {{ config.returnMetric }}
@@ -138,8 +127,7 @@
 import * as Vue from 'vue';
 import Returns from '../../components/Returns.vue';
 import { ChevronDownIcon } from '@heroicons/vue/24/outline';
-import { createNumeralHelpers } from '../../lib/numeral.ts';
-import { getCurrency } from '../../stores/currency.ts';
+
 import { getVaults } from '../../stores/vaults.ts';
 import { getWalletKeys, useWallets } from '../../stores/wallets.ts';
 import { getMainchainClient } from '../../stores/mainchain.ts';
@@ -155,10 +143,7 @@ import BondDetailOverlay from '../../overlays/BondDetailOverlay.vue';
 import ArrowCalloutButton from '../../components/ArrowCalloutButton.vue';
 import { OperationalStepId, useCertificationController } from '../../stores/certificationController.ts';
 import type { IBondFinancialPosition } from '../../interfaces/IFinancialPosition.ts';
-import CurvedArrow from '../../components/CurvedArrow.vue';
-import CurvedArrowRadialGradient from '../../components/CurvedArrowRadialGradient.vue';
 
-const currency = getCurrency();
 const controller = useCertificationController();
 const financials = useFinancials();
 const vaults = getVaults();
@@ -166,8 +151,6 @@ const walletKeys = getWalletKeys();
 const wallets = useWallets();
 const config = getConfig();
 const argonBonds = getArgonBonds();
-
-const { micronotToArgonotNm } = createNumeralHelpers(currency);
 
 const isLoaded = Vue.computed(() => argonBonds.data.isLoaded);
 const showBondsOverlay = Vue.ref(false);

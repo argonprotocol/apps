@@ -117,10 +117,10 @@
           <span v-else />
           <span v-if="!pendingBuy && returns" class="text-right">
             <template v-if="isBiddingUpcoming && !paydowns.length">
-              <Returns :returns="returns" :hideDecimalsAt="10" :showLabel="false" />
+              <Returns :returns="returns" :showLabel="false" />
               savings {{ config.returnMetric }}
             </template>
-            <Returns v-else :returns="returns" :hideDecimalsAt="10" />
+            <Returns v-else :returns="returns" />
           </span>
         </div>
         <ProgressBar

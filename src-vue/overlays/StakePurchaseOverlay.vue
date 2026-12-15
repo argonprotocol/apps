@@ -121,13 +121,12 @@
             class="px-1 py-2 text-[17px]!"
           />
           <div class="mt-2 text-gray-600/70 text-md">
-            Cost: {{ numeral(purchaseBonds).format('0,0') }} ARGNOT (~{{ currency.symbol
-            }}{{ micronotToMoneyNm(purchaseAmount).format('0,0.00') }}) will be pulled from your Internal App
+            Cost: {{ numeral(purchaseBonds).format('0,0') }} ARGNOT (~<FormattedMoney :micronots="purchaseAmount" />) will be pulled from your Internal App
             Wallet for this acquisition.
           </div>
           <WalletFundingCallout v-if="neededMicronots" @open-wallet="openWallet">
             <AlertIcon class="h-4 text-yellow-700 mr-2" />
-            Your wallet needs {{ availableMicronots ? '' : 'another' }} {{ micronotToArgonotNm(neededMicronots).format('0,0.[00]') }} ARGNOT to purchase
+            Your wallet needs {{ availableMicronots ? '' : 'another' }} <FormattedMoney :decimals="6" trimDecimals :micronots="neededMicronots" :fixedCurrency="UnitOfMeasurement.ARGNOT" /> ARGNOT to purchase
             these stakes.
           </WalletFundingCallout>
 
@@ -136,7 +135,7 @@
               <div class="w-1/3">
                 <header class="font-bold opacity-40">COST OF PURCHASE</header>
                 <div class="text-3xl text-argon-600 font-bold py-1">
-                  {{ currency.symbol }}{{ micronotToMoneyNm(purchaseAmount).format('0,0.00') }}
+                  <FormattedMoney :micronots="purchaseAmount" />
                 </div>
                 <div class="font-light opacity-80">
                   To Acquire {{ numeral(purchaseBonds).format('0,0') }}
@@ -155,8 +154,7 @@
               <div class="w-1/3">
                 <header class="font-bold opacity-40">PROJECTED EARNINGS</header>
                 <div class="text-3xl text-argon-600 font-bold py-1">
-                  +{{ currency.symbol
-                  }}{{ micronotToMoneyNm(projectedEarnings).formatIfElse('< 100', '0,0.00', '0,0') }}
+                  +<FormattedMoney :micronots="projectedEarnings" />
                 </div>
                 <div class="font-light opacity-80">Modeled Over One Year<sup>&dagger;</sup></div>
               </div>
@@ -204,6 +202,8 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import Returns from '../components/Returns.vue';
 import OverlayBase from './OverlayBase.vue';
@@ -222,9 +222,9 @@ import basicEmitter from '../emitters/basicEmitter.ts';
 import InputNumber from '../components/InputNumber.vue';
 import ProgressBar from '../components/ProgressBar.vue';
 import { type TransactionInfo } from '../lib/TransactionInfo.ts';
-import numeral, { createNumeralHelpers } from '../lib/numeral.ts';
+import numeral from '../lib/numeral.ts';
 import { generateProgressLabel } from '../lib/Utils.ts';
-import { getCurrency } from '../stores/currency.ts';
+
 import { getMainchainClient } from '../stores/mainchain.ts';
 import type { IBuyStakeMetadata } from '../lib/txs/Stake.buy.ts';
 import ArgonotIcon from '../assets/wallets/tokens/argonot.svg?component';
@@ -241,12 +241,9 @@ const config = getConfig();
 const myVault = getMyVault();
 const wallets = useWallets();
 const argonBonds = getArgonBonds();
-const currency = getCurrency();
 const walletKeys = getWalletKeys();
 const vaultingStats = Vue.shallowRef<ReturnType<typeof useVaultingStats>>();
 const bondPurchase = getBondTransactionOperations().stakeBuy;
-
-const { micronotToArgonotNm, micronotToMoneyNm } = createNumeralHelpers(currency);
 
 const isOpen = Vue.ref(false);
 const isLoading = Vue.ref(false);

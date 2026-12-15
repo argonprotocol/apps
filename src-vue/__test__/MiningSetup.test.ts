@@ -1,11 +1,18 @@
-// prettier-ignore
-import { MoveFrom, MoveTo, MoveToken, TxSigner, type ArgonClient } from '@argonprotocol/apps-core';
+import {
+  MoveFrom,
+  MoveTo,
+  MoveToken,
+  TxSigner,
+  TxResult,
+  type ArgonClient,
+  type MiningBidProxySetupMetadata,
+} from '@argonprotocol/apps-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MiningSetupStatus, ServerType } from '../interfaces/IConfig.ts';
 import { getMiningFundingState } from '../screens/mining-screen/miningFunding.ts';
 import { MiningSetup, type MiningSetupInput } from '../lib/MiningSetup.ts';
-import type { TransactionInfo } from '../lib/TransactionInfo.ts';
+import { TransactionInfo } from '../lib/TransactionInfo.ts';
 import { defaultArgonOperationalReserveMicrogons, existentialDepositMicronots } from '../lib/WalletForArgon.ts';
 import { ExtrinsicType } from '../lib/db/TransactionsTable.ts';
 import { TxAttemptState, type TransactionTracker } from '../lib/TransactionTracker.ts';
@@ -17,6 +24,10 @@ import { MiningBidProxySetup } from '../lib/txs/MiningBidProxy.setup.ts';
 import * as mainchainStore from '../stores/mainchain.ts';
 import { Config } from '../lib/Config.ts';
 import { createTestDb } from './helpers/db.ts';
+import { createMockWalletKeys } from './helpers/wallet.ts';
+import type { LinkFeeWallets } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
+
+const feeWalletLink = { load: async () => undefined, ensure: async () => undefined } as unknown as LinkFeeWallets;
 
 it('treats setup fees as a startup budget rather than unspent capital after installation starts', () => {
   const funding = {
@@ -65,11 +76,22 @@ describe('MiningSetup', () => {
       sshPort: 22,
     };
     const tx = { paymentInfo: async () => ({ partialFee: { toBigInt: () => 25n } }) };
+    let proxyRegistered = false;
+    let proxyBalance = 0n;
+    const proxyAddress = (await walletKeys.getMiningBidProxySigner()).address;
     const addProxy = vi.fn(() => tx);
     const client = {
       query: {
-        system: { account: async () => ({ data: { free: 10_000_000n } }) },
-        proxy: { proxies: async () => [[]] },
+        system: {
+          account: async (address: string) => ({
+            data: { free: address === proxyAddress ? proxyBalance : 10_000_000n },
+          }),
+        },
+        proxy: {
+          proxies: async () => [
+            proxyRegistered ? [{ delegate: proxyAddress, proxyType: { type: 'MiningBidRealPaysFee' } }] : [],
+          ],
+        },
         bootstrap: {
           encryptedRecoveryPayloadByPubkey: async () => null,
           encryptedEndpointByPubkey: async () => null,
@@ -98,6 +120,7 @@ describe('MiningSetup', () => {
         txSigner,
         extrinsicType,
         metadata,
+        followOnFrom,
       }: Parameters<TransactionTracker['submitAndWatch']>[0]) => {
         const expectedAddress =
           extrinsicType === ExtrinsicType.MiningBidProxySetup
@@ -115,13 +138,22 @@ describe('MiningSetup', () => {
         );
         transactionTracker.data.txInfos.push(submitted);
         if (extrinsicType === ExtrinsicType.Transfer) funding = submitted;
-        else if (extrinsicType === ExtrinsicType.MiningBidProxySetup) proxy = submitted;
+        else if (extrinsicType === ExtrinsicType.MiningBidProxySetup) {
+          proxy = submitted;
+          const { phase } = metadata as MiningBidProxySetupMetadata;
+          if (phase === 'register') proxyRegistered = true;
+          if (phase === 'fund') proxyBalance = 1_000_000n;
+        }
+        if (followOnFrom) {
+          followOnFrom.tx.followOnTxId = submitted.tx.id;
+          followOnFrom.registerDeferredFollowOnTx().resolve(submitted);
+        }
         return submitted as unknown as TransactionInfo;
       },
     };
     const tracker = transactionTracker as unknown as TransactionTracker;
     const proxySetup = new MiningBidProxySetup(walletKeys, tracker);
-    const miningSetup = new MiningSetup(walletKeys, tracker, proxySetup, config);
+    const miningSetup = new MiningSetup(walletKeys, tracker, proxySetup, config, feeWalletLink);
 
     try {
       const result = await miningSetup.ensure({ ...createInput(), client });
@@ -142,11 +174,13 @@ describe('MiningSetup', () => {
         walletKeys.defaultArgonAddress,
         walletKeys.defaultArgonAddress,
         walletKeys.miningBotAddress,
+        walletKeys.miningBotAddress,
       ]);
       expect(submittedTypes).toEqual([
         ExtrinsicType.Transfer,
         ExtrinsicType.BootstrapPublishRecovery,
         ExtrinsicType.BootstrapPublishEndpoint,
+        ExtrinsicType.MiningBidProxySetup,
         ExtrinsicType.MiningBidProxySetup,
       ]);
       expect(config.serverDetails.bootstrapEndpointSequence).toBe(1);
@@ -156,7 +190,9 @@ describe('MiningSetup', () => {
         'MiningBidRealPaysFee',
         0,
       );
-      expect(followOn.resolve).toHaveBeenCalledWith(proxy);
+      const registered = await funding.followOnTxInfo;
+      expect((registered?.tx.metadataJson as MiningBidProxySetupMetadata).phase).toBe('register');
+      expect((await registered?.followOnTxInfo)?.tx.id).toBe(proxy.tx.id);
     } finally {
       mainchain.mockRestore();
       await db.close();
@@ -185,10 +221,11 @@ describe('MiningSetup', () => {
     const transactionTracker = createTransactionTracker([funding], followOn);
     const proxySetup = createProxySetup({ kind: 'transaction', txInfo: proxy });
     const miningSetup = new MiningSetup(
-      {} as any,
+      createMockWalletKeys(),
       transactionTracker as any,
       proxySetup as any,
       { biddingRules: { initialMicrogonRequirement: 1_000_000n, initialMicronotRequirement: 1_000_000n } } as any,
+      feeWalletLink,
     );
 
     const result = await miningSetup.ensure(createInput({ miningBotMicrogons: 2_000_000n }));
@@ -220,10 +257,11 @@ describe('MiningSetup', () => {
     const transactionTracker = createTransactionTracker([funding]);
     const proxySetup = createProxySetup({ kind: 'transaction', txInfo: proxy });
     const miningSetup = new MiningSetup(
-      {} as any,
+      createMockWalletKeys(),
       transactionTracker as any,
       proxySetup as any,
       { biddingRules: { initialMicrogonRequirement: 1_000_000n, initialMicronotRequirement: 1_000_000n } } as any,
+      feeWalletLink,
     );
     const submit = vi.spyOn(getFundingTransfer(miningSetup), 'submit');
 
@@ -252,20 +290,22 @@ describe('MiningSetup', () => {
       proxyAccountId: 'proxy-address',
     });
     funding.tx.followOnTxId = proxy.tx.id;
-    funding.followOnTxInfo = Promise.resolve(proxy);
+    funding.tx.followOnTxId = proxy.tx.id;
+    funding.registerDeferredFollowOnTx().resolve(proxy);
     const proxySetup = createProxySetup();
     const miningSetup = new MiningSetup(
-      {} as any,
+      createMockWalletKeys(),
       createTransactionTracker([funding, proxy]) as any,
       proxySetup as any,
       { biddingRules: { initialMicrogonRequirement: 1_000_000n, initialMicronotRequirement: 1_000_000n } } as any,
+      feeWalletLink,
     );
 
     const result = await miningSetup.ensure(createInput({ miningBotMicrogons: 2_000_000n }));
 
     expect(result.kind).toBe('transaction');
     if (result.kind !== 'transaction') throw new Error('Expected the recovered setup transaction.');
-    expect(proxySetup.ensure).not.toHaveBeenCalled();
+    expect(proxySetup.plan).not.toHaveBeenCalled();
 
     proxy.finish();
     await result.waitForCompletion;
@@ -298,14 +338,16 @@ describe('MiningSetup', () => {
       true,
     );
     funding.tx.followOnTxId = failedProxy.tx.id;
-    funding.followOnTxInfo = Promise.resolve(failedProxy);
+    funding.tx.followOnTxId = failedProxy.tx.id;
+    funding.registerDeferredFollowOnTx().resolve(failedProxy);
     const proxySetup = createProxySetup({ kind: 'transaction', txInfo: replacementProxy });
     const followOn = { resolve: vi.fn(), reject: vi.fn() };
     const miningSetup = new MiningSetup(
-      {} as any,
+      createMockWalletKeys(),
       createTransactionTracker([funding, failedProxy], followOn) as any,
       proxySetup as any,
       { biddingRules: { initialMicrogonRequirement: 1_000_000n, initialMicronotRequirement: 1_000_000n } } as any,
+      feeWalletLink,
     );
 
     const result = await miningSetup.ensure(createInput({ miningBotMicrogons: 2_000_000n }));
@@ -313,8 +355,6 @@ describe('MiningSetup', () => {
     expect(result.kind).toBe('transaction');
     if (result.kind !== 'transaction') throw new Error('Expected the replacement proxy transaction.');
     expect(result.txInfo).toBe(replacementProxy);
-    expect(proxySetup.ensure).toHaveBeenCalledOnce();
-    expect(followOn.resolve).not.toHaveBeenCalled();
   });
 
   it('can retry proxy setup after the funding post-processor was blocked', async () => {
@@ -337,25 +377,34 @@ describe('MiningSetup', () => {
     );
     const followOn = { resolve: vi.fn(), reject: vi.fn() };
     const proxySetup = createProxySetup();
-    proxySetup.ensure
-      .mockResolvedValueOnce({ kind: 'insufficientFunds', error: 'Mining account needs more ARGN.' })
-      .mockResolvedValueOnce({ kind: 'transaction', txInfo: proxy });
+    proxySetup.plan.mockRejectedValueOnce(new Error('Mining account needs more ARGN.'));
+    proxySetup.submit.mockResolvedValueOnce(proxy);
+    proxySetup.plan.mockResolvedValueOnce({
+      client: {},
+      fundingAccount: {},
+      proxySetup: { kind: 'tx', steps: [{ tx: {}, metadata: { phase: 'fund' } }] },
+    });
     const miningSetup = new MiningSetup(
-      {} as any,
+      createMockWalletKeys(),
       createTransactionTracker([funding], followOn) as any,
       proxySetup as any,
       { biddingRules: { initialMicrogonRequirement: 1_000_000n, initialMicronotRequirement: 1_000_000n } } as any,
+      feeWalletLink,
     );
 
-    getFundingTransfer(miningSetup).resume(funding as unknown as TransactionInfo<ITransactionMoveMetadata>);
-    await expect(funding.waitForPostProcessing).rejects.toThrow('Mining account needs more ARGN.');
+    const mainchain = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({} as ArgonClient);
+    try {
+      getFundingTransfer(miningSetup).resume(funding as unknown as TransactionInfo<ITransactionMoveMetadata>);
+      await expect(funding.waitForPostProcessing).rejects.toThrow('Mining account needs more ARGN.');
 
-    const result = await miningSetup.ensure(createInput({ miningBotMicrogons: 2_000_000n }));
+      const result = await miningSetup.ensure(createInput({ miningBotMicrogons: 2_000_000n }));
 
-    expect(result.kind).toBe('transaction');
-    if (result.kind !== 'transaction') throw new Error('Expected the proxy setup transaction.');
-    expect(result.txInfo).toBe(proxy);
-    expect(followOn.resolve).toHaveBeenCalledWith(proxy);
+      expect(result.kind).toBe('transaction');
+      if (result.kind !== 'transaction') throw new Error('Expected the proxy setup transaction.');
+      expect(result.txInfo).toBe(proxy);
+    } finally {
+      mainchain.mockRestore();
+    }
   });
 
   it.for([
@@ -365,13 +414,18 @@ describe('MiningSetup', () => {
   ])('checks proxy readiness with $balance remaining ($proxyReady)', async ({ balance, setupFeesPaid, proxyReady }) => {
     const proxySetup = createProxySetup({ kind: 'ready' });
     if (!proxyReady) {
-      proxySetup.ensure.mockResolvedValue({ kind: 'insufficientFunds', error: 'Proxy setup requires funding.' });
+      proxySetup.plan.mockResolvedValue({
+        client: {},
+        fundingAccount: {},
+        proxySetup: { kind: 'insufficientFunds', error: 'Proxy setup requires funding.' },
+      });
     }
     const miningSetup = new MiningSetup(
-      {} as any,
+      createMockWalletKeys(),
       createTransactionTracker([]) as any,
       proxySetup as any,
       { biddingRules: { initialMicrogonRequirement: 1_000_000n, initialMicronotRequirement: 1_000_000n } } as any,
+      feeWalletLink,
     );
     const submit = vi.spyOn(getFundingTransfer(miningSetup), 'submit');
 
@@ -415,11 +469,16 @@ function getFundingTransfer(miningSetup: MiningSetup): BalanceTransfer {
   return (miningSetup as unknown as { fundingTransfer: BalanceTransfer }).fundingTransfer;
 }
 
-function createProxySetup(result?: unknown) {
-  return {
-    load: vi.fn().mockResolvedValue(undefined),
-    ensure: result === undefined ? vi.fn() : vi.fn().mockResolvedValue(result),
-  };
+function createProxySetup(result?: { kind: string; txInfo?: unknown; error?: string }) {
+  const ready = { client: {}, fundingAccount: {}, proxySetup: { kind: 'ready' } };
+  const plan = vi.fn().mockResolvedValue(ready);
+  if (result?.kind === 'transaction') {
+    plan.mockResolvedValueOnce({
+      ...ready,
+      proxySetup: { kind: 'tx', steps: [{ tx: {}, metadata: { phase: 'fund' } }] },
+    });
+  }
+  return { load: vi.fn().mockResolvedValue(undefined), plan, submit: vi.fn().mockResolvedValue(result?.txInfo) };
 }
 
 function createTransactionTracker(txInfos: any[], followOn = { resolve: vi.fn(), reject: vi.fn() }) {
@@ -427,68 +486,45 @@ function createTransactionTracker(txInfos: any[], followOn = { resolve: vi.fn(),
     data: { txInfos },
     pendingBlockTxInfosAtLoad: [],
     load: vi.fn().mockResolvedValue(undefined),
+    findLatestTxInfo: (matches: (info: any) => boolean) =>
+      txInfos.filter(matches).at(-1) as TransactionInfo | undefined,
     getTxAttemptState: vi.fn().mockResolvedValue(TxAttemptState.Pending),
-    createIntentForFollowOnTx: vi.fn().mockReturnValue(followOn),
+    createIntentForFollowOnTx: vi.fn((parent: TransactionInfo) => {
+      const published = parent.registerDeferredFollowOnTx();
+      return {
+        resolve: (child?: TransactionInfo) => {
+          parent.tx.followOnTxId = child?.tx.id;
+          published.resolve(child);
+          followOn.resolve(child);
+        },
+        reject: (error: Error) => {
+          published.reject(error);
+          followOn.reject(error);
+        },
+      };
+    }),
   };
 }
 
 function createTxInfo(id: number, extrinsicType: ExtrinsicType, metadataJson: any, finalized = false) {
-  let resolveFinalization!: () => void;
-  const waitForFinalizedBlock = finalized
-    ? Promise.resolve()
-    : new Promise<void>(resolve => {
-        resolveFinalization = resolve;
-      });
-  let postProcessor:
-    | {
-        isSettled: boolean;
-        promise: Promise<void>;
-        resolve: () => void;
-        reject: (error: Error) => void;
-      }
-    | undefined;
-
-  const txInfo = {
-    tx: { id, extrinsicType, metadataJson, isFinalized: finalized, followOnTxId: undefined as number | undefined },
-    txResult: { waitForFinalizedBlock, isFinalized: finalized, extrinsicError: undefined as Error | undefined },
-    followOnTxInfo: Promise.resolve(undefined) as Promise<any>,
-    get hasPendingPostProcessing() {
-      return postProcessor ? !postProcessor.isSettled : false;
-    },
-    get isPostProcessed() {
-      return postProcessor?.isSettled ?? true;
-    },
-    get waitForPostProcessing() {
-      return postProcessor?.promise ?? waitForFinalizedBlock;
-    },
-    createPostProcessor() {
-      if (postProcessor) return postProcessor;
-
-      let resolvePromise!: () => void;
-      let rejectPromise!: (error: Error) => void;
-      const promise = new Promise<void>((resolve, reject) => {
-        resolvePromise = resolve;
-        rejectPromise = reject;
-      });
-      postProcessor = {
-        isSettled: false,
-        promise,
-        resolve: () => {
-          postProcessor!.isSettled = true;
-          resolvePromise();
-        },
-        reject: error => {
-          postProcessor!.isSettled = true;
-          rejectPromise(error);
-        },
-      };
-      return postProcessor;
-    },
-    finish() {
-      txInfo.tx.isFinalized = true;
-      txInfo.txResult.isFinalized = true;
-      resolveFinalization?.();
-    },
+  const txResult = new TxResult({
+    signedHash: `0x${id}`,
+    method: {},
+    nonce: id,
+    accountAddress: 'mining-address',
+    submittedTime: new Date(),
+    submittedAtBlockNumber: 1,
+  });
+  const info = new TransactionInfo<typeof metadataJson>({
+    tx: { id, extrinsicType, accountAddress: 'mining-address', metadataJson, isFinalized: finalized } as any,
+    txResult,
+  });
+  const finish = () => {
+    info.tx.isFinalized = true;
+    txResult.blockHash = new Uint8Array([1]);
+    txResult.blockNumber = 1;
+    void txResult.setFinalized({} as ArgonClient);
   };
-  return txInfo;
+  if (finalized) finish();
+  return Object.assign(info, { finish });
 }

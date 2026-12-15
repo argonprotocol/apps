@@ -121,14 +121,14 @@
             <div class="flex items-center justify-between gap-4 px-4 py-3">
               <dt class="text-sm text-slate-500">Expected repayment on Argon</dt>
               <dd class="text-sm font-semibold text-slate-800">
-                {{ microgonToArgonNm(preview.expectedRepaymentMicrogons).format('0,0.[00]') }} ARGN
+                <FormattedMoney symbol="" :microgons="preview.expectedRepaymentMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
               </dd>
             </div>
 
             <div v-if="estimatedFeeMicrogons != null" class="flex items-center justify-between gap-4 px-4 py-3">
               <dt class="text-sm text-slate-500">Fee at current repayment pricing</dt>
               <dd class="text-sm font-semibold text-slate-800">
-                {{ microgonToArgonNm(estimatedFeeMicrogons).format('0,0.[00]') }} ARGN
+                <FormattedMoney symbol="" :microgons="estimatedFeeMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" /> ARGN
               </dd>
             </div>
           </dl>
@@ -168,19 +168,18 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import type { Hash } from 'viem';
 import OverlayBase from './OverlayBase.vue';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import type { IEthereumGatewayRelayPreview } from '../lib/EthereumClient.ts';
-import { createNumeralHelpers } from '../lib/numeral.ts';
 import { formatEvmNativeFeeWei } from '../lib/Utils.ts';
-import { getCurrency } from '../stores/currency.ts';
+
 import { getMyVault } from '../stores/vaults.ts';
 
-const currency = getCurrency();
 const myVault = getMyVault();
-const { microgonToArgonNm } = createNumeralHelpers(currency);
 
 const isOpen = Vue.ref(false);
 const isLoading = Vue.ref(false);

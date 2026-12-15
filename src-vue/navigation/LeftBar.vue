@@ -514,11 +514,10 @@
               </header>
               <div class="my-2 flex flex-col justify-center rounded pt-3 pb-1">
                 <div class="wallet-summary-total text-argon-600/70 flex flex-row justify-center text-5xl font-bold">
-                  <span>{{ currency.symbol }}</span>
                   <FormattedMoney
+                    dimDecimals
                     :isLoaded="selectedWalletBalanceIsLoaded"
-                    :value="selectedWalletBalance"
-                    :hideDecimalsWhenMoreThan="1_000_000"
+                    :microgons="selectedWalletBalance"
                   />
                 </div>
                 <div
@@ -607,7 +606,7 @@ const miningBreakdown = useMiningAssetBreakdown();
 const vaultingBreakdown = useVaultingAssetBreakdown();
 const myVault = getMyVault();
 const crosschainHistory = getCrosschainHistory();
-const { microgonToArgonNm, microgonToMoneyNm, micronotToMoneyNm, satToMoneyNm } = createNumeralHelpers(currency);
+const { microgonToMoneyNm, satToMoneyNm } = createNumeralHelpers(currency);
 
 const serverMenuZIndex = useFloatingZIndex();
 const serverMenuIndicatorZIndex = useFloatingZIndex(2);

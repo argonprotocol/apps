@@ -46,7 +46,7 @@
             </td>
             <td class="border-b border-slate-200 px-2 py-2 text-right font-mono">
               <template v-if="frame.earningsMicrogons !== undefined">
-                {{ currency.recordsByKey.ARGN.symbol }}{{ microgonToArgonNm(frame.earningsMicrogons).format('0,0.00') }}
+                <FormattedMoney :microgons="frame.earningsMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
               </template>
               <template v-else>Unavailable</template>
             </td>
@@ -100,13 +100,14 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import OverlayBase from './OverlayBase.vue';
 import TableLoadingRows from '../components/TableLoadingRows.vue';
 import Tooltip from '../components/Tooltip.vue';
 import Returns from '../components/Returns.vue';
-import { createNumeralHelpers } from '../lib/numeral.ts';
 import { getCurrency } from '../stores/currency.ts';
 import { getMyVault } from '../stores/vaults.ts';
 import { useFinancials } from '../stores/financials.ts';
@@ -118,7 +119,6 @@ const emit = defineEmits<{ (event: 'close'): void }>();
 const myVault = getMyVault();
 const financials = useFinancials();
 const currency = getCurrency();
-const { microgonToArgonNm } = createNumeralHelpers(currency);
 
 const vaultingGroup = Vue.computed(() => financials.financialPositionAggregate.groupSummaries.vaulting);
 const position = Vue.computed(() =>

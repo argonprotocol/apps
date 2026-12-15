@@ -31,8 +31,14 @@
       :key="height"
       class="flex items-center justify-between border-b border-slate-200 py-2.5 last:border-b-0"
     >
-      <span v-if="asset === 'ARGN'">{{ microgonToArgonNm(amount).format('0,0.[0]') }} ARGN</span>
-      <span v-else>{{ micronotToArgonotNm(amount).format('0,0.[0]') }} ARGNOT</span>
+      <span v-if="asset === 'ARGN'">
+        <FormattedMoney symbol="" :microgons="amount" :fixedCurrency="UnitOfMeasurement.ARGN" />
+        ARGN
+      </span>
+      <span v-else>
+        <FormattedMoney :micronots="amount" :fixedCurrency="UnitOfMeasurement.ARGNOT" />
+        ARGNOT
+      </span>
       <span class="text-slate-500">
         <template v-if="height <= bitcoinLocks.data.oracleBitcoinBlockHeight">Awaiting Release</template>
         <template v-else>
@@ -49,12 +55,13 @@
 </template>
 
 <script setup lang="ts">
+import FormattedMoney from '../components/FormattedMoney.vue';
+import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { InformationCircleIcon } from '@heroicons/vue/24/outline';
 import Tooltip from '../components/Tooltip.vue';
 import { BITCOIN_BLOCK_MILLIS } from '../lib/Env.ts';
-import { createNumeralHelpers } from '../lib/numeral.ts';
+
 import { getBitcoinLocks } from '../stores/bitcoin.ts';
-import { getCurrency } from '../stores/currency.ts';
 
 defineProps<{
   asset: 'ARGN' | 'ARGNOT';
@@ -63,5 +70,4 @@ defineProps<{
 }>();
 
 const bitcoinLocks = getBitcoinLocks();
-const { microgonToArgonNm, micronotToArgonotNm } = createNumeralHelpers(getCurrency());
 </script>
