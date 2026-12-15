@@ -6,7 +6,10 @@ import {
   BlockWatch,
   type IAccountActivityQuery,
   type IBlockHeaderInfo,
+  type IFrameHistory,
+  type IFramesHistory,
   type IIndexerSpec,
+  MiningFrames,
   type RuntimeSystemEventRecord,
 } from '@argonprotocol/apps-core';
 import { TypeRegistry } from '@polkadot/types/create';
@@ -167,6 +170,41 @@ export class CapturedHistoryReader {
   public async getLatestFinalizedSnapshot(): ReturnType<BlockWatch['getLatestFinalizedSnapshot']> {
     const block = await this.getHeader(this.latestBlockNumber);
     return { block, api: runtimeClient(await this.getApi(block)) };
+  }
+
+  public readFrameHistory(fromFrameId: number, throughFrameId: number): IFramesHistory {
+    if (!this.hasRecoveryHeaders) {
+      throw new Error('Replay corpus has no recorded frame headers; recapture financial history.');
+    }
+
+    const frames = this.database
+      .prepare(
+        `SELECT headers.frameId,
+                headers.tick AS frameStartTick,
+                headers.blockNumber AS firstBlockNumber,
+                blocks.blockHash AS firstBlockHash,
+                headers.tick AS firstBlockTick,
+                blocks.specVersion AS firstBlockSpecVersion
+         FROM RecoveryHeaders headers
+         JOIN Blocks blocks ON blocks.blockNumber = headers.blockNumber
+         WHERE headers.isNewFrame = 1 AND headers.frameId BETWEEN ? AND ?
+         ORDER BY headers.frameId`,
+      )
+      .all(fromFrameId, throughFrameId) as (Omit<IFrameHistory, 'dateStart' | 'firstBlockHash'> & {
+      firstBlockHash: Uint8Array;
+    })[];
+
+    for (let frameId = fromFrameId; frameId <= throughFrameId; frameId += 1) {
+      if (frames[frameId - fromFrameId]?.frameId !== frameId) {
+        throw new Error(`Replay corpus is missing the start of frame ${frameId}; recapture financial history.`);
+      }
+    }
+
+    return frames.map(frame => ({
+      ...frame,
+      firstBlockHash: u8aToHex(frame.firstBlockHash),
+      dateStart: MiningFrames.getTickDate(frame.frameStartTick),
+    }));
   }
 
   public async getHeader(
