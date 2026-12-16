@@ -24,5 +24,13 @@
   "2.3.8": { "maxSpecVersion": 158 },
   "2.4.0": { "maxSpecVersion": 159 },
   "2.4.1": { "maxSpecVersion": 159 },
-  "2.4.2": { "maxSpecVersion": 159 }
+  "2.4.2": { "maxSpecVersion": 159 },
+  "2.5.0": { "maxSpecVersion": 163 },
+  "2.5.1": { "maxSpecVersion": 163 },
+  "2.6.0": { "maxSpecVersion": 163 },
+  "2.6.1": { "maxSpecVersion": 163 },
+  "2.7.0": { "maxSpecVersion": 163 },
+  "2.8.0": { "maxSpecVersion": 163 },
+  "2.8.1": { "maxSpecVersion": 163 },
+  "2.9.0": { "maxSpecVersion": 163 }
 }
