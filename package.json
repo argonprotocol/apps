@@ -109,7 +109,7 @@
     "qrcode-vue": "^1.2.0",
     "reka-ui": "^2.9.6",
     "sass-embedded": "^1.90.0",
-    "semver": "^7.7.3",
+    "semver": "^7.8.6",
     "sortablejs": "^1.15.7",
     "tailwind-merge": "^3.3.1",
     "tailwindcss": "^4.3.3",
