@@ -106,7 +106,9 @@
                   :commitmentSnapshot="commitmentSnapshot"
                   :isCommitmentLoading="
                     earnings.isCommitmentPending ||
-                    (!commitmentSnapshot && (earnings.isCommitmentLoading || isLoadingWithdrawalNotices))
+                    (earnings.commitmentSnapshot?.status !== 'not-activated' &&
+                      !commitmentSnapshot &&
+                      (earnings.isCommitmentLoading || isLoadingWithdrawalNotices))
                   "
                   :commitmentError="earnings.commitmentError || withdrawalNoticesError"
                   :moveToken="openWallet.centerView.type === 'send' ? openWallet.centerView.moveToken : undefined"

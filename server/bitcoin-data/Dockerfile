@@ -5,7 +5,9 @@ RUN apt-get update \
     libc-bin \
     libc6 \
     libssl3t64 \
+    login.defs \
     openssl-provider-legacy \
+    passwd \
   && rm -rf /var/lib/apt/lists/*
 
 FROM base

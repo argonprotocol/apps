@@ -1,7 +1,15 @@
 import { afterAll, afterEach, beforeEach, expect, vi } from 'vitest';
 import { server } from 'vitest/browser';
 
-const storyDate = new Date('2026-08-16T14:00:00.000Z');
+const storyTimestamp = vi.hoisted(() => Date.UTC(2026, 7, 16, 14));
+
+vi.mock('@vueuse/core', async importOriginal => {
+  const actual = await importOriginal<typeof import('@vueuse/core')>();
+  const { shallowRef } = await import('vue');
+  return { ...actual, useTimestamp: () => shallowRef(storyTimestamp) };
+});
+
+const storyDate = new Date(storyTimestamp);
 const freezeDate = /\/(ConnectorChannel|MarketStabilizers|StabilizerBuyDetailOverlay)\.stories\.ts$/.test(
   expect.getState().testPath ?? '',
 );

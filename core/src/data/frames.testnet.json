@@ -6307,5 +6307,14 @@
     "firstBlockSpecVersion": 163,
     "frameStartTick": 29955171,
     "dateStart": "2026-12-15T04:51:00.000Z"
+  },
+  {
+    "frameId": 689,
+    "firstBlockNumber": 1099911,
+    "firstBlockHash": "0xe4a3feab8d62401132e111c5061f17579eecbed326a9a75d376dffe0862efa6c",
+    "firstBlockTick": 29956611,
+    "firstBlockSpecVersion": 163,
+    "frameStartTick": 29956611,
+    "dateStart": "2026-12-16T04:51:00.000Z"
   }
 ]
