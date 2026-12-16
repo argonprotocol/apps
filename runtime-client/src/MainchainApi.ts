@@ -16,6 +16,22 @@ import { compressedRuntimeMetadata } from './RuntimeMetadata.generated.js';
 export class MainchainApi extends ApiPromise {
   private readonly registriesByRuntime = new Map<string, VersionedRegistry<'promise'>>();
 
+  constructor(options: ApiOptions = {}) {
+    super(options);
+
+    const resolveRegistry = async (blockHash: Uint8Array): Promise<VersionedRegistry<'promise'>> => {
+      try {
+        return await this.getBlockRegistry(blockHash);
+      } catch (error) {
+        // RpcCore retains rejected lookups. Reinstalling the resolver lets ordinary caller retries recover.
+        // This clears all hash lookups, while the actual runtime registries remain intact.
+        this._rpcCore.setRegistrySwap(resolveRegistry);
+        throw error;
+      }
+    };
+    this._rpcCore.setRegistrySwap(resolveRegistry);
+  }
+
   public static override async create(options: ApiOptions = {}): Promise<MainchainApi> {
     const client = new MainchainApi(options);
     if (!options.throwOnConnect) void client.isReadyOrError.catch(() => undefined);
