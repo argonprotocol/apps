@@ -115,21 +115,6 @@ export default class Installer {
     }
 
     try {
-      if (
-        this.config.miningSetupStatus === MiningSetupStatus.Finished &&
-        this.config.isServerInstalled &&
-        !this.config.isServerInstalling &&
-        this.installerCheck.isServerInstallComplete
-      ) {
-        try {
-          await this.ensureMiningBidProxyIsReady();
-        } catch (error) {
-          console.warn('[Installer] Unable to ensure the mining bid proxy during startup', {
-            error: getErrorDiagnostics(error),
-          });
-        }
-      }
-
       if (this.config.isServerAdded && !this.isRunning) {
         const hasServerDetails = !!this.config.serverDetails.ipAddress;
         if (hasServerDetails) {
@@ -214,6 +199,19 @@ export default class Installer {
 
     this.isLoaded = true;
     this.isLoadedDeferred.resolve();
+
+    if (
+      this.config.miningSetupStatus === MiningSetupStatus.Finished &&
+      this.config.isServerInstalled &&
+      !this.config.isServerInstalling &&
+      this.installerCheck.isServerInstallComplete
+    ) {
+      void this.ensureMiningBidProxyIsReady().catch(error => {
+        console.warn('[Installer] Unable to ensure the mining bid proxy during startup', {
+          error: getErrorDiagnostics(error),
+        });
+      });
+    }
 
     if (this.walletKeys.canAccessServer) void this.publishServerBootstrap();
   }

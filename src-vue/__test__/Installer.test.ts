@@ -159,49 +159,73 @@ it('attributes a reload failure to the install step already in progress', async 
   expect(config.serverInstaller.ServerConnect.status).toBe(InstallStepStatus.Completed);
 });
 
-it('ensures the mining bid proxy is funded when an existing miner starts', async () => {
-  const walletKeys = createMockWalletKeys();
-  const config = new Config(
-    createMockedDbPromise({
-      miningSetupStatus: `"${MiningSetupStatus.Finished}"`,
-      isServerInstalled: 'true',
-    }),
-  );
-  await config.load();
-  for (const stepKey of Object.values(InstallStepKey)) {
-    config.serverInstaller[stepKey].status = InstallStepStatus.Completed;
-  }
-  config.serverInstaller = config.serverInstaller;
+it.each(['success', 'failure'] as const)(
+  'publishes startup readiness while an existing miner waits for proxy funding (%s)',
+  async outcome => {
+    const walletKeys = createMockWalletKeys();
+    const config = new Config(
+      createMockedDbPromise({
+        miningSetupStatus: `"${MiningSetupStatus.Finished}"`,
+        isServerInstalled: 'true',
+      }),
+    );
+    await config.load();
+    config.serverDetails = {
+      ...config.serverDetails,
+      ipAddress: '127.0.0.1',
+      type: ServerType.CustomServer,
+    };
+    for (const stepKey of Object.values(InstallStepKey)) {
+      config.serverInstaller[stepKey].status = InstallStepStatus.Completed;
+      config.serverInstaller[stepKey].progress = 100;
+    }
+    config.serverInstaller = config.serverInstaller;
 
-  let resolveProxySetupCompletion: () => void = () => undefined;
-  const proxySetupCompletion = new Promise<void>(resolve => {
-    resolveProxySetupCompletion = resolve;
-  });
-  const proxySetupSpy = vi.fn().mockResolvedValue({
-    kind: 'transaction',
-    waitForCompletion: proxySetupCompletion,
-    txInfo: {
-      txResult: {
-        waitForInFirstBlock: proxySetupCompletion,
-      },
-      waitForPostProcessing: proxySetupCompletion,
-    },
-  } as any);
-  const installer = new Installer(config, walletKeys, { ensureMiningBidProxy: proxySetupSpy });
-  const runSpy = vi.spyOn(installer, 'run').mockResolvedValue(undefined);
+    const completion = createDeferred<void>();
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const proxySetupSpy = vi.fn().mockResolvedValue({
+      kind: 'transaction',
+      waitForCompletion: completion.promise,
+    });
+    const installer = new Installer(config, walletKeys, { ensureMiningBidProxy: proxySetupSpy });
+    vi.spyOn(ServerAdmin.prototype, 'downloadAccountAddress').mockResolvedValue(walletKeys.miningBotAddress);
+    vi.spyOn(ServerAdmin.prototype, 'uploadInstallManifest').mockResolvedValue(undefined);
+    vi.spyOn(ServerAdmin.prototype, 'downloadRemoteShasum').mockResolvedValue('current-sha');
+    vi.spyOn(ServerAdmin.prototype, 'isInstallerScriptRunning').mockResolvedValue(false);
+    vi.spyOn(ServerAdmin.prototype, 'downloadInstallStepStatuses').mockResolvedValue(
+      Object.fromEntries(Object.values(InstallStepKey).map(key => [key, InstallStepStatusType.Finished])),
+    );
+    // @ts-expect-error - replace the native bundled-file read
+    vi.spyOn(installer, 'getLocalShasum').mockResolvedValue('current-sha');
 
-  const loadPromise = installer.load();
+    const loadPromise = installer.load();
+    await vi.waitFor(() => expect(proxySetupSpy).toHaveBeenCalledOnce());
 
-  await vi.waitFor(() => expect(proxySetupSpy).toHaveBeenCalledOnce());
+    try {
+      expect(installer.isLoaded).toBe(true);
+      await expect(installer.isLoadedPromise).resolves.toBeUndefined();
+      expect(config.isServerInstalling).toBe(false);
+      expect(config.serverInstaller.errorType).toBeNull();
+      expect(installer.reasonToSkipInstall).toBe(ReasonsToSkipInstall.ServerUpToDate);
+      if (outcome === 'failure') {
+        completion.reject(new Error('Proxy setup failed'));
+        await vi.waitFor(() =>
+          expect(warning).toHaveBeenCalledWith(
+            '[Installer] Unable to ensure the mining bid proxy during startup',
+            expect.objectContaining({ error: expect.anything() }),
+          ),
+        );
+        expect(installer.isLoaded).toBe(true);
+        expect(config.serverInstaller.errorType).toBeNull();
+      }
+    } finally {
+      completion.resolve();
+      await loadPromise;
+    }
 
-  expect(proxySetupSpy).toHaveBeenCalledOnce();
-  expect(runSpy).not.toHaveBeenCalled();
-
-  resolveProxySetupCompletion();
-  await loadPromise;
-
-  expect(runSpy).toHaveBeenCalledOnce();
-});
+    expect(installer.isRunning).toBe(false);
+  },
+);
 
 it('does not fund the mining bid proxy while the final mining install step is still running', async () => {
   const walletKeys = createMockWalletKeys();
@@ -1095,65 +1119,62 @@ it('keeps installer failures visible when the remote installer is no longer runn
   expect(config.serverInstaller.errorType).toBe(InstallStepErrorType.ArgonInstall);
 });
 
-it('waits for mining proxy setup completion before uploading bot config files', async () => {
+it('shows automatic upgrade progress while waiting for proxy setup before uploading bot config files', async () => {
   const dbPromise = createMockedDbPromise({});
   const walletKeys = createMockWalletKeys();
   const config = new Config(dbPromise);
   await config.load();
   config.miningSetupStatus = MiningSetupStatus.Finished;
+  config.isServerInstalled = true;
+  for (const stepKey of Object.values(InstallStepKey)) {
+    config.serverInstaller[stepKey].status = InstallStepStatus.Completed;
+    config.serverInstaller[stepKey].progress = 100;
+  }
 
-  let resolveProxySetupCompletion: () => void = () => undefined;
-  const proxySetupCompletion = new Promise<void>(resolve => {
-    resolveProxySetupCompletion = resolve;
-  });
+  const completion = createDeferred<void>();
   const proxySetupSpy = vi.fn().mockResolvedValue({
     kind: 'transaction',
-    waitForCompletion: proxySetupCompletion,
-    txInfo: {
-      txResult: { waitForInFirstBlock: proxySetupCompletion },
-      waitForPostProcessing: proxySetupCompletion,
-    },
-  } as any);
+    waitForCompletion: completion.promise,
+  });
   const installer = new Installer(config, walletKeys, { ensureMiningBidProxy: proxySetupSpy });
-  await installer.load();
 
   config.serverDetails = {
     ...config.serverDetails,
     ipAddress: '127.0.0.1',
+    type: ServerType.CustomServer,
   };
 
-  const server = {
-    downloadAccountAddress: vi.fn().mockResolvedValue(walletKeys.miningBotAddress),
-    uploadInstallManifest: vi.fn().mockResolvedValue(undefined),
-    createLogsDir: vi.fn().mockResolvedValue(undefined),
-    startInstallerScript: vi.fn().mockResolvedValue(undefined),
-  };
+  vi.spyOn(ServerAdmin.prototype, 'downloadAccountAddress').mockResolvedValue(walletKeys.miningBotAddress);
+  vi.spyOn(ServerAdmin.prototype, 'uploadInstallManifest').mockResolvedValue(undefined);
+  vi.spyOn(ServerAdmin.prototype, 'downloadRemoteShasum').mockResolvedValue('old-sha server-2.8.1.tar.gz');
+  vi.spyOn(ServerAdmin.prototype, 'isInstallerScriptRunning').mockResolvedValue(false);
+  vi.spyOn(ServerAdmin.prototype, 'downloadInstallStepStatuses').mockResolvedValue(
+    Object.fromEntries(Object.values(InstallStepKey).map(key => [key, InstallStepStatusType.Finished])),
+  );
+  vi.spyOn(ServerAdmin.prototype, 'getComposeProjectName').mockResolvedValue('synthetic-server');
+  vi.spyOn(ServerAdmin.prototype, 'startInstallerScript').mockResolvedValue(undefined);
+  // @ts-expect-error - replace the native bundled-file read
+  vi.spyOn(installer, 'getLocalShasum').mockResolvedValue('new-sha server-2.9.0.tar.gz');
+  // @ts-expect-error - replace the native archive upload
+  vi.spyOn(installer, 'uploadCoreFiles').mockResolvedValue(undefined);
   const uploadBotConfigFiles = vi.spyOn(installer as any, 'uploadBotConfigFiles').mockResolvedValue(undefined);
-  // @ts-ignore - exercise the upgrade path directly
-  installer.calculateIsRunning = vi.fn().mockResolvedValue(false);
-  // @ts-ignore - exercise the upgrade path directly
-  installer.calculateIsReadyToRun = vi.fn().mockResolvedValue(true);
-  // @ts-ignore - avoid real server setup in this unit test
-  installer.getServer = vi.fn().mockResolvedValue(server);
-  // @ts-ignore - avoid port polling in this unit test
-  installer.saveLocalGatewayPortWhenReady = vi.fn().mockResolvedValue(undefined);
-  // @ts-ignore - drive the non-fresh path directly
-  installer.isFreshInstall = false;
-  // @ts-ignore - skip core file upload in this unit test
-  installer.remoteFilesNeedUpdating = false;
   // @ts-ignore - avoid background polling in this unit test
   installer.installerCheck.start = vi.fn();
   // @ts-ignore - avoid background polling in this unit test
-  installer.installerCheck.activateServer = vi.fn();
-  // @ts-ignore - avoid background polling in this unit test
   installer.installerCheck.noThrowWaitForInstallToComplete = vi.fn().mockResolvedValue(undefined);
-  const runPromise = installer.run(false);
+  const loadPromise = installer.load();
 
   await vi.waitFor(() => expect(proxySetupSpy).toHaveBeenCalledOnce());
-  expect(uploadBotConfigFiles).not.toHaveBeenCalled();
-
-  resolveProxySetupCompletion();
-  await runPromise;
+  try {
+    expect(config.isServerInstalling).toBe(true);
+    expect(installer.isRunning).toBe(true);
+    expect(config.serverInstaller.ServerConnect.status).toBe(InstallStepStatus.Completed);
+    expect(installer.fileUploadProgress).toBeGreaterThanOrEqual(90);
+    expect(uploadBotConfigFiles).not.toHaveBeenCalled();
+  } finally {
+    completion.resolve();
+    await loadPromise;
+  }
 
   expect(uploadBotConfigFiles).toHaveBeenCalledOnce();
 });
