@@ -14,6 +14,9 @@
         Help grow Argon into a full-fledged global stablecoin. You're committing to reinvest funds up to a chosen
         circulation size (but you can still withdraw funds with a notice). The higher/longer your commitment, the larger
         your potential growth.
+        <a :href="`${NetworkConfig.websiteHost}/docs/network-rules/account-commitments`" target="_blank">
+          Learn more &raquo;
+        </a>
       </p>
 
       <p v-if="snapshot.pendingChange?.requestedTerms === null" class="text-sm text-slate-600">
@@ -471,7 +474,7 @@
 <script setup lang="ts">
 import FormattedPercent from '../components/FormattedPercent.vue';
 import FormattedMoney from '../components/FormattedMoney.vue';
-import { UnitOfMeasurement } from '@argonprotocol/apps-core';
+import { NetworkConfig, UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { InformationCircleIcon } from '@heroicons/vue/24/outline';
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui';
 import * as Vue from 'vue';
