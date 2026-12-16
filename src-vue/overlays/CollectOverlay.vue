@@ -661,7 +661,7 @@ const activeCollectTxInfos = Vue.computed(() => {
         !getTransactionFailureMessage(info),
     ),
   );
-  if (props.commitmentSelection || props.commitmentSubmission) {
+  if (collect.data.submission || props.commitmentSubmission) {
     txInfos.push(
       ...transactionTracker.data.txInfos.filter(
         info =>

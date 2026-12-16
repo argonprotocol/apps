@@ -20,6 +20,7 @@ const SENSITIVE_COMMANDS = new Set([
   'cleanup_mnemonic_files',
   'write_wallet_file',
   'open_ssh_connection',
+  'ssh_upload_file',
   'ssh_access_activate',
   'ssh_access_deactivate',
 ]);
