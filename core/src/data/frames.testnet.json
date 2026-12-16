@@ -6262,5 +6262,50 @@
     "firstBlockSpecVersion": 162,
     "frameStartTick": 29947971,
     "dateStart": "2026-12-10T04:51:00.000Z"
+  },
+  {
+    "frameId": 684,
+    "firstBlockNumber": 1092711,
+    "firstBlockHash": "0xcddc1ffa584f7896c5681ce9e0ccf67990258f657f32918c9964215f28b91f6c",
+    "firstBlockTick": 29949411,
+    "firstBlockSpecVersion": 162,
+    "frameStartTick": 29949411,
+    "dateStart": "2026-12-11T04:51:00.000Z"
+  },
+  {
+    "frameId": 685,
+    "firstBlockNumber": 1094151,
+    "firstBlockHash": "0x18c057e79a8dccd607f6a89516b4dfb4d9fa2703d042ae4c6b512412acead426",
+    "firstBlockTick": 29950851,
+    "firstBlockSpecVersion": 163,
+    "frameStartTick": 29950851,
+    "dateStart": "2026-12-12T04:51:00.000Z"
+  },
+  {
+    "frameId": 686,
+    "firstBlockNumber": 1095591,
+    "firstBlockHash": "0x31390953c49389fc2163adf1314c3affad89a40a0086d592d40fa3443be2035c",
+    "firstBlockTick": 29952291,
+    "firstBlockSpecVersion": 163,
+    "frameStartTick": 29952291,
+    "dateStart": "2026-12-13T04:51:00.000Z"
+  },
+  {
+    "frameId": 687,
+    "firstBlockNumber": 1097031,
+    "firstBlockHash": "0xbd5e05eeb24d84b471d43997609c0af6b9b45147e907b0c19e6d1b7422e60ae6",
+    "firstBlockTick": 29953731,
+    "firstBlockSpecVersion": 163,
+    "frameStartTick": 29953731,
+    "dateStart": "2026-12-14T04:51:00.000Z"
+  },
+  {
+    "frameId": 688,
+    "firstBlockNumber": 1098471,
+    "firstBlockHash": "0xad5f04238076dd0e18a1d912018ec768c0146a471802e4b2ba39ce4b58bc4214",
+    "firstBlockTick": 29955171,
+    "firstBlockSpecVersion": 163,
+    "frameStartTick": 29955171,
+    "dateStart": "2026-12-15T04:51:00.000Z"
   }
 ]

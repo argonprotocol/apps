@@ -1,6 +1,7 @@
 import { OperationalFlow } from './index.ts';
 import type { IE2EFlowRuntime, IE2EOperationInspectState } from '../types.ts';
 import { calculatePositionReturn, type IFinancialAggregate } from '../types/srcVue.ts';
+import { matchesRenderedArgons, matchesRenderedReturn } from '../helpers/financialDisplay.ts';
 
 interface IAccountReviewFlowContext {
   flow: IE2EFlowRuntime;
@@ -12,14 +13,6 @@ function includesIds(actual: readonly number[], expected: readonly number[]): bo
 
 function matchesIds(actual: readonly number[], expected: readonly number[]): boolean {
   return actual.length === expected.length && includesIds(actual, expected);
-}
-
-function matchesRenderedReturn(displayed: number, expected: number): boolean {
-  const absolute = Math.abs(expected);
-  let rounding = 0.5;
-  if (absolute < 10) rounding = 0.005;
-  else if (absolute < 100) rounding = 0.05;
-  return Math.abs(displayed - expected) <= rounding + Number.EPSILON * Math.max(1, absolute);
 }
 
 type IAccountReviewFlowState = IE2EOperationInspectState<
@@ -485,13 +478,6 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
       if (!result) throw new Error(`Unable to inspect Bitcoin Liquid ${liquidId} and its rendered values`);
       return result;
     };
-    const parseRenderedCents = (text: string): bigint => {
-      if (!/\d/.test(text)) throw new Error(`Rendered amount is unavailable: ${text}`);
-      const amount = text.replace(/[^\d.-]/g, '');
-      const [whole = '0', fraction = ''] = amount.split('.');
-      return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0').slice(0, 2));
-    };
-
     for (const liquidId of ready.chainState.bitcoinLiquidIds) {
       const isArchived = ready.chainState.archivedBitcoinLiquidIds.includes(liquidId);
       if (!isArchived) {
@@ -500,8 +486,7 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
           texts: [dashboardLiquidityText],
         } = await readLiquidUi(liquidId, [`BitcoinLiquid.grantedLiquidity-${liquidId}`]);
         const grantedLiquidity = financialPosition.receivedLiquidity + financialPosition.pendingLiquidity;
-        const expectedGrantedCents = (grantedLiquidity + 5_000n) / 10_000n;
-        if (parseRenderedCents(dashboardLiquidityText) !== expectedGrantedCents) {
+        if (!matchesRenderedArgons(dashboardLiquidityText, grantedLiquidity, true)) {
           throw new Error(
             `Bitcoin Liquid ${liquidId} rendered ${dashboardLiquidityText} liquidity on the dashboard instead of its granted amount`,
           );
@@ -529,18 +514,13 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
         'BitcoinLiquid.details.disbursements',
         'BitcoinLiquidDetailOverlay',
       ]);
-      const expectedReceivedCents = (financialPosition.receivedLiquidity + 5_000n) / 10_000n;
-      if (parseRenderedCents(receivedLiquidityText) !== expectedReceivedCents) {
+      if (!matchesRenderedArgons(receivedLiquidityText, financialPosition.receivedLiquidity)) {
         throw new Error(
           `Bitcoin Liquid ${liquidId} rendered ${receivedLiquidityText} received instead of its financial position value`,
         );
       }
-      if (!/^-?[\d,.]+%$/.test(returnText)) {
-        throw new Error(`Bitcoin Liquid ${liquidId} rendered an invalid return: ${returnText}`);
-      }
       const expectedReturn = calculatePositionReturn([financialPosition], bitcoinGroup).percent;
-      const displayedReturn = Number(returnText.replaceAll(',', '').replaceAll('%', ''));
-      if (expectedReturn === undefined || !matchesRenderedReturn(displayedReturn, expectedReturn)) {
+      if (expectedReturn === undefined || !matchesRenderedReturn(returnText, expectedReturn)) {
         throw new Error(
           `Bitcoin Liquid ${liquidId} return ${returnText} does not match its financial position return (${expectedReturn}%)`,
         );
@@ -549,7 +529,7 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
       if (expectedHistoryReturns && isArchived && expectedFromHistory === undefined) {
         throw new Error(`Archived Bitcoin Liquid ${liquidId} has no independent return expectation`);
       }
-      if (expectedFromHistory !== undefined && !matchesRenderedReturn(displayedReturn, expectedFromHistory)) {
+      if (expectedFromHistory !== undefined && !matchesRenderedReturn(returnText, expectedFromHistory)) {
         throw new Error(
           `Bitcoin Liquid ${liquidId} return ${returnText} does not match the independent history expectation (${expectedFromHistory}%)`,
         );
@@ -557,8 +537,7 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
       if (financialPosition.paidIncome === undefined) {
         throw new Error(`Bitcoin Liquid ${liquidId} has unavailable collected earnings`);
       }
-      const expectedDisbursementsCents = (financialPosition.paidIncome + 5_000n) / 10_000n;
-      if (parseRenderedCents(disbursementsText) !== expectedDisbursementsCents) {
+      if (!matchesRenderedArgons(disbursementsText, financialPosition.paidIncome)) {
         throw new Error(`Bitcoin Liquid ${liquidId} rendered disbursements that do not match its collected earnings`);
       }
       if (isArchived && detailsText.toLowerCase().includes('unavailable')) {
@@ -635,16 +614,12 @@ export default new OperationalFlow<IAccountReviewFlowContext, IAccountReviewFlow
             }
           } else {
             const returnText = await flow.getText('Bond.details.return');
-            if (!/^-?[\d,.]+%$/.test(returnText.trim())) {
-              throw new Error(`${section.rowKind} lot ${bondLotId} rendered an invalid return: ${returnText.trim()}`);
-            }
             const programType = section.rowKind === 'bond' ? 'Vault' : 'Argonot';
             const financialPosition = bondPositions.find(
               position => position.bondLot?.id === bondLotId && position.bondLot.program.type === programType,
             );
             const expectedReturn = financialPosition ? calculatePositionReturn([financialPosition]).percent : undefined;
-            const displayedReturn = Number(returnText.replaceAll(',', '').replaceAll('%', ''));
-            if (expectedReturn === undefined || !matchesRenderedReturn(displayedReturn, expectedReturn)) {
+            if (expectedReturn === undefined || !matchesRenderedReturn(returnText, expectedReturn)) {
               throw new Error(
                 `${section.rowKind} lot ${bondLotId} return ${returnText.trim()} does not match distributed income and cost basis (${expectedReturn}%)`,
               );

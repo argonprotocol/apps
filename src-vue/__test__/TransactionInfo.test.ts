@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { TransactionInfo } from '../lib/TransactionInfo';
 import { ITransactionRecord } from '../lib/db/TransactionsTable';
 import { TxResult, type ArgonClient } from '@argonprotocol/apps-core';
@@ -190,6 +190,11 @@ it('keeps setup progress active across an unresolved link and its funding transa
 });
 
 it('tracks the first unfinished queued transaction and waits for every native result and post-processor', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+
   const steps = [1, 2, 3].map(id => {
     const txResult = new TxResult({
       signedHash: `0x${id}`,

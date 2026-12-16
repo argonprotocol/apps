@@ -3,6 +3,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.0] - 2026-12-15
+- Add Network Commitments to manage earnings and plan withdrawals
+- Renew Bitcoin in your own vault with a single approval
+- Fix stuck Bitcoin returns and missing bond history
+- Make Stabilizer purchase costs and minimums clearer
+- Improve server installation reliability
+
 ## [2.8.1] - 2026-12-10
 - Support Mainchain 1.8.1 and keep ordinary ARGN transfers visible in account history
 - Preserve vault Collect earnings after reopening the app and retry temporary loading failures

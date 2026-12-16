@@ -151,7 +151,7 @@ function createLocalhostCertificate(args: {
 
 function trustRootCaOnMac(rootCaPath: string): void {
   const fingerprint = certificateFingerprint(rootCaPath);
-  const markerPath = Path.join(Path.dirname(rootCaPath), 'macos-trusted-fingerprint');
+  const markerPath = Path.join(Path.dirname(rootCaPath), 'macos-user-trusted-fingerprint');
   const trustedFingerprint = readExistingFile(markerPath)?.trim();
   if (trustedFingerprint === fingerprint) return;
 
@@ -159,7 +159,7 @@ function trustRootCaOnMac(rootCaPath: string): void {
   try {
     execFileSync(
       'security',
-      ['add-trusted-cert', '-d', '-r', 'trustRoot', '-p', 'ssl', '-k', loginKeychainPath(), rootCaPath],
+      ['add-trusted-cert', '-r', 'trustRoot', '-p', 'ssl', '-k', loginKeychainPath(), rootCaPath],
       { stdio: 'inherit' },
     );
     Fs.writeFileSync(markerPath, `${fingerprint}\n`);

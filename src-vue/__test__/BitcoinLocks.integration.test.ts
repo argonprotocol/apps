@@ -375,7 +375,7 @@ describe.skipIf(skipE2E).sequential('BitcoinLocks integration', { timeout: 240e3
     }
   }, 300e3);
 
-  it('restores renewal publication after restart', { tags: ['exclusive-argon-network'], timeout: 420e3 }, async () => {
+  it('restores renewal publication after restart', { timeout: 420e3 }, async () => {
     const operator = await createHarness({
       archiveUrl: network.archiveUrl,
       esploraHost: network.networkConfigOverride.esploraHost,

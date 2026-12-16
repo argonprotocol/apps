@@ -235,6 +235,112 @@ describe('WalletsForArgon live balance tracking', () => {
     expect(wallets.data.commitmentError).toBe('');
   });
 
+  it.each([
+    ['balances', 'Argon'],
+    ['ownership', 'Argonot'],
+  ] as const)('refreshes refunded %s withdrawal funds within the same frame', async (section, asset) => {
+    const registry = getOfflineRegistry();
+    const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
+    const constants = decorateConstants(registry, metadata.asLatest, metadata.version);
+    const address = '5default';
+    let refunded = false;
+    const api = runtimeClient({
+      registry,
+      consts: constants,
+      query: {
+        accountSecurity: { managedWalletOwnerByAccount: async () => null },
+        operationalAccounts: {
+          operationalAccounts: async () => null,
+          operationalAccountBySubAccount: async () => null,
+        },
+        accountCommitments: {
+          activated: async () => true,
+          commitmentsByDefaultAccount: async () => ({
+            hasEnrolled: true,
+            commitment: {
+              initial: { noticeFrames: 30, exitCirculation: 1_000_000_000_000_000_000n },
+              changedAtFrame: 1,
+              change: { type: 'Rolling' },
+            },
+            reservedWithdrawableValueInMicrogons: 25n,
+            transferInValueInMicrogons: 25n,
+            transferOutValueInMicrogons: 0n,
+            forfeitedEarningsInMicrogons: 0n,
+            investmentHistoryBackfilledToBlock: 0,
+          }),
+          investmentHistoryBackfilledToBlock: async () => 0,
+          circulationAtFrameStart: async () => 100n,
+          withdrawableFundsByAccountAndMaturityFrame: Object.assign(async () => null, {
+            entries: async (account: string) => {
+              if (!refunded || account !== address) return [];
+              return [[{ args: [account, [{ type: asset }, 1n]] }, { amount: 25n, valueInMicrogons: 25n }]];
+            },
+          }),
+        },
+        miningSlot: { nextFrameId: async () => 2 },
+      },
+    });
+    let finalized = { ...blockHeader(10, 'before-refund'), frameId: 1 };
+    let events: RuntimeSystemEventRecord[] = [];
+    const wallets = createWallets(
+      {},
+      {
+        getEventsWithSpec: async () => ({ events, api }),
+        getLatestFinalizedSnapshot: async () => ({ block: finalized, api }),
+      },
+    );
+    wallets.data = shallowReactive(wallets.data);
+    const eligible = computed(() => {
+      const snapshot = wallets.data.commitmentSnapshots.get(address);
+      return snapshot?.status === 'ready' ? snapshot.held[asset].eligible : undefined;
+    });
+
+    try {
+      await wallets.refreshCommitment();
+      await wallets['processFinalizedBlock'](finalized);
+      expect(eligible.value).toBe(0n);
+      const hold = {
+        event: {
+          section,
+          method: 'Held' as const,
+          data: {
+            who: address,
+            amount: 25n,
+            reason: { type: 'AccountCommitments' as const, value: { type: 'WithdrawableFunds' as const } },
+          },
+        },
+        phase: { type: 'ApplyExtrinsic' as const, value: 0 },
+        topics: [],
+      };
+
+      events = [{ ...hold, event: { ...hold.event, data: { ...hold.event.data, who: '5other' } } }];
+      finalized = { ...blockHeader(11, 'other-account'), frameId: 1 };
+      await wallets['processFinalizedBlock'](finalized);
+      events = [
+        {
+          ...hold,
+          event: {
+            ...hold.event,
+            data: { ...hold.event.data, reason: { type: 'Vaults', value: { type: 'EnterVault' } } },
+          },
+        },
+      ];
+      finalized = { ...blockHeader(12, 'other-hold'), frameId: 1 };
+      await wallets['processFinalizedBlock'](finalized);
+      expect(wallets.data.commitmentObservation?.blockNumber).toBe(10);
+
+      refunded = true;
+      events = [hold];
+      finalized = { ...blockHeader(13, 'refund'), frameId: 1 };
+      await wallets['processFinalizedBlock'](finalized);
+      await vi.waitFor(() => expect(eligible.value).toBe(25n));
+      expect(wallets.data.commitmentObservation?.blockNumber).toBe(13);
+      expect(wallets.data.commitmentError).toBe('');
+    } finally {
+      await wallets.close();
+    }
+  });
+
   it('publishes an ID-only pool report that races the first membership snapshot', async () => {
     const db = await createTestDb();
     const keys = createMockWalletKeys();

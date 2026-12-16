@@ -2557,11 +2557,11 @@
   },
   {
     "date": "2026-10-05",
-    "feeInBitcoins": 0.00000302
+    "feeInBitcoins": 0.00000301
   },
   {
     "date": "2026-10-06",
-    "feeInBitcoins": 0.00000336
+    "feeInBitcoins": 0.00000337
   },
   {
     "date": "2026-10-07",
@@ -2661,11 +2661,11 @@
   },
   {
     "date": "2026-10-31",
-    "feeInBitcoins": 0.00000297
+    "feeInBitcoins": 0.00000298
   },
   {
     "date": "2026-11-01",
-    "feeInBitcoins": 0.00000296
+    "feeInBitcoins": 0.00000294
   },
   {
     "date": "2026-11-02",
@@ -2814,5 +2814,29 @@
   {
     "date": "2026-12-08",
     "feeInBitcoins": 0.00000654
+  },
+  {
+    "date": "2026-12-09",
+    "feeInBitcoins": 0.00000781
+  },
+  {
+    "date": "2026-12-10",
+    "feeInBitcoins": 0.0000051
+  },
+  {
+    "date": "2026-12-11",
+    "feeInBitcoins": 0.0000104
+  },
+  {
+    "date": "2026-12-12",
+    "feeInBitcoins": 0.00000391
+  },
+  {
+    "date": "2026-12-13",
+    "feeInBitcoins": 0.00000239
+  },
+  {
+    "date": "2026-12-14",
+    "feeInBitcoins": 0.00000414
   }
 ]

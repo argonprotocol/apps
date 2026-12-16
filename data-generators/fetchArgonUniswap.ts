@@ -265,18 +265,36 @@ export async function fetchArgonUniswap(filePath = path.join(process.cwd(), 'cor
       const snapshot = runtimeClient(api);
       for (const { event: rawEvent } of await api.query.system.events()) {
         const event = toRuntimeEvent(rawEvent);
-        if (event?.section !== 'treasury' || event.method !== 'FrameEarningsDistributed') continue;
+        if (event?.section !== 'treasury') continue;
 
-        const { frameId, bidPoolDistributed, vaultPoolDistributed, burned, treasuryReserves } = event.data;
-        if (burned === undefined || vaultPoolDistributed === undefined || treasuryReserves === undefined) continue;
+        let fullBidPool: bigint;
+        let vaultEarnings: bigint;
+        let fundingLimit: bigint;
+        if (event.method === 'FrameEarningsAllocated') {
+          fullBidPool = event.data.bidPoolAllocated + event.data.reservedFromCirculation;
+          vaultEarnings = event.data.vaultEarnings;
+          fundingLimit = event.data.reservedFromCirculation;
+        } else if (event.method === 'FrameEarningsDistributed') {
+          const { bidPoolDistributed, vaultPoolDistributed, burned, treasuryReserves } = event.data;
+          if (burned === undefined || vaultPoolDistributed === undefined || treasuryReserves === undefined) continue;
 
-        const fullPool = BigNumber(bidPoolDistributed).plus(burned).plus(treasuryReserves);
-        const vaultAllocation = fullPool
+          fullBidPool = bidPoolDistributed + burned + treasuryReserves;
+          vaultEarnings = vaultPoolDistributed;
+          fundingLimit = burned;
+        } else {
+          continue;
+        }
+
+        const vaultAllocation = BigNumber(fullBidPool)
           .times(snapshot.consts.treasury.percentForVaultPool)
           .integerValue(BigNumber.ROUND_FLOOR);
-        const unusedVaultAllocation = BigNumber.maximum(0, vaultAllocation.minus(vaultPoolDistributed));
+        const unusedVaultAllocation = BigNumber.maximum(0, vaultAllocation.minus(vaultEarnings));
 
-        funding.push({ frame: frameId, block: blockNumber, amount: BigNumber.minimum(unusedVaultAllocation, burned) });
+        funding.push({
+          frame: event.data.frameId,
+          block: blockNumber,
+          amount: BigNumber.minimum(unusedVaultAllocation, fundingLimit),
+        });
       }
       if (funding.length >= 30) break;
     }

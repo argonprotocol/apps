@@ -16,6 +16,7 @@
         </div>
 
         <section v-if="showCollectSection" class="flex flex-col gap-y-3">
+          <!-- prettier-ignore -->
           <p v-if="collectionAmounts && collectionView.potential && !collectedAmounts" class="mb-2 leading-relaxed">
             You've accrued
             <FormattedMoney
@@ -30,35 +31,34 @@
                 :fixedCurrency="UnitOfMeasurement.ARGNOT"
                 showTokenUnit
               />
-            </template>
-            .
-            <template v-if="commitmentSelection">With your selected commitment,</template>
-            <template v-else>Based on your current commitment level,</template>
-            you are eligible to collect
-            <FormattedMoney
-              :microgons="totalCollectArgons(collectionAmounts)"
-              :fixedCurrency="UnitOfMeasurement.ARGN"
-            />
-            of these ARGN
-            <template v-if="collectionView.potential.amounts.miningMicronots">
-              and
+            </template>.
+            <template v-if="collectionProjection?.rewardShareParts !== 1_000_000">
+              <template v-if="commitmentSelection">With your selected commitment,</template>
+              <template v-else>Based on your current commitment level,</template>
+              you are eligible to collect
               <FormattedMoney
-                :micronots="collectionAmounts.miningMicronots"
-                :fixedCurrency="UnitOfMeasurement.ARGNOT"
+                :microgons="totalCollectArgons(collectionAmounts)"
+                :fixedCurrency="UnitOfMeasurement.ARGN"
               />
-              of these ARGNOT
-            </template>
-            .
-            <template v-if="!commitmentSelection && commitmentSnapshot && commitmentSnapshot.rewardShareParts < 1_000_000">
-              <button
-                type="button"
-                :disabled="!!commitmentError || isCommitmentLoading || isCollectBusy"
-                class="text-argon-700 hover:text-argon-800 cursor-pointer font-bold disabled:cursor-default disabled:opacity-40"
-                @click="emit('reviewCommitment')"
-              >
-                Adjust Your Commitment
-              </button>
-              before collecting to maximize today's return.
+              of these ARGN<template v-if="collectionView.potential.amounts.miningMicronots">
+                and
+                <FormattedMoney
+                  :micronots="collectionAmounts.miningMicronots"
+                  :fixedCurrency="UnitOfMeasurement.ARGNOT"
+                />
+                of these ARGNOT</template>.
+              <!-- prettier-ignore -->
+              <template v-if="!commitmentSelection && commitmentSnapshot?.status === 'ready' && !commitmentSnapshot.hasEnrolled && commitmentSnapshot.rewardShareParts < 1_000_000">
+                <button
+                  type="button"
+                  :disabled="!!commitmentError || isCommitmentLoading || isCollectBusy"
+                  class="text-argon-600 hover:text-argon-700 cursor-pointer font-bold disabled:cursor-default disabled:opacity-40"
+                  @click="emit('reviewCommitment')"
+                >
+                  Adjust Your Commitment
+                </button>
+                before collecting to maximize today's return.
+              </template>
             </template>
           </p>
           <p v-if="myVault.data.bitcoinCosignRefreshError" class="text-argon-error">
@@ -81,6 +81,7 @@
               class="flex items-center rounded border border-yellow-400/70 bg-yellow-100 px-3 py-3 text-yellow-900"
             >
               <AlertIcon class="mr-2 h-4 shrink-0 text-yellow-700" aria-hidden="true" />
+              <!-- prettier-ignore -->
               <p>
                 <FormattedMoney :microgons="myVault.data.expiringCollectAmount" />
                 in potential vault revenue expires in
@@ -91,8 +92,7 @@
                     <span v-if="minutes">{{ minutes }} minute{{ minutes === 1 ? '' : 's' }}</span>
                   </span>
                   <span v-else-if="seconds">{{ seconds }} second{{ seconds === 1 ? '' : 's' }}</span>
-                </span>
-                .
+                </span>.
               </p>
             </div>
           </CountdownClock>
@@ -135,13 +135,18 @@
             :potential="collectedAmounts ? undefined : collectionView.potential"
           >
             <template #vaultExpiry>
-              <CountdownClock v-if="showExpiryWarning" :time="nextCollectDueDate" v-slot="{ days, hours, minutes }">
+              <CountdownClock
+                v-if="showExpiryWarning"
+                :time="nextCollectDueDate"
+                v-slot="{ days, hours, minutes, seconds }"
+              >
+                <!-- prettier-ignore -->
                 <span class="ml-1 font-normal text-gray-400">
                   (expires in
-                  <template v-if="days">{{ days }} days</template>
-                  <template v-else-if="hours">{{ hours }} hours</template>
-                  <template v-else>{{ minutes }} minutes</template>
-                  )
+                  <template v-if="days">{{ days }} day{{ days === 1 ? '' : 's' }}</template>
+                  <template v-else-if="hours">{{ hours }} hour{{ hours === 1 ? '' : 's' }}</template>
+                  <template v-else-if="minutes">{{ minutes }} minute{{ minutes === 1 ? '' : 's' }}</template>
+                  <template v-else>{{ seconds }} second{{ seconds === 1 ? '' : 's' }}</template>)
                 </span>
               </CountdownClock>
             </template>
@@ -319,7 +324,10 @@
             class="sticky bottom-0 z-10 -mx-6 mt-6 -mb-5 flex items-center justify-end gap-x-4 border-t border-[#cfcfcf] bg-white px-6 py-4"
           >
             <div
-              v-if="commitmentSelection && selectedCommitmentPreview.preview && !collectedAmounts"
+              v-if="
+                commitmentSnapshot?.status === 'ready' &&
+                (commitmentSnapshot.hasEnrolled || selectedCommitmentPreview.preview)
+              "
               class="mr-auto flex items-center gap-2 text-sm font-semibold"
             >
               <CheckIcon class="text-argon-600 size-5 shrink-0" aria-hidden="true" />
@@ -327,16 +335,16 @@
                 <template v-if="collectionProjection?.rewardShareParts !== undefined">
                   Keep
                   <FormattedPercent :value="collectionProjection.rewardShareParts / 10_000" />
-                  of eligible earnings with your
+                  of eligible earnings with
                 </template>
-                <template v-else>Collect with your</template>
+                <template v-else>Review</template>
                 <button
                   type="button"
                   :disabled="!!commitmentError || isCommitmentLoading"
-                  class="text-argon-700 hover:text-argon-800 cursor-pointer font-bold disabled:cursor-default disabled:opacity-40"
+                  class="text-argon-600 hover:text-argon-700 cursor-pointer font-bold disabled:cursor-default disabled:opacity-40"
                   @click="emit('reviewCommitment')"
                 >
-                  commitment
+                  your commitment
                 </button>
               </span>
             </div>
@@ -366,7 +374,7 @@
               v-if="!collectedAmounts || hasCollectWork || collectError"
               @click="submitCollect"
               :disabled="!hasCollectWork || myVault.data.isRefreshingBitcoinCosigns || isCommitmentDraftBlocked"
-              class="min-w-64 cursor-pointer rounded-md bg-[#af17c8] px-10 py-3 text-base font-bold text-white hover:brightness-95 disabled:cursor-default disabled:opacity-40"
+              class="min-w-64 shrink-0 cursor-pointer rounded-md bg-[#af17c8] px-10 py-3 text-base font-bold whitespace-nowrap text-white hover:brightness-95 disabled:cursor-default disabled:opacity-40"
             >
               <template v-if="earnings.failedCollections.length">Retry Updating Results</template>
               <template v-else-if="earnings.isSupported && collectionProjection?.amounts">

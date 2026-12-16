@@ -51,6 +51,12 @@ export default new Operation<IBitcoinFlowContext, IUnlockBitcoinState>(import.me
     await flow.click('BTC');
     const releaseAddress = createBitcoinAddress();
     await flow.type('WalletTransferForm.destinationAddress', releaseAddress, { clear: true });
+    const maximumBitcoin = await flow.getText('WalletViewSend.maximum');
+    await flow.type(
+      { selector: '[data-testid="WalletViewSend.amount"] [data-testid="input-number"]' },
+      maximumBitcoin.replaceAll(',', '').replace(' BTC', '').trim(),
+      { clear: true },
+    );
     await flow.waitFor('WalletViewSend.initiateTransfer()', { state: 'enabled', timeoutMs: 20_000 });
     await flow.click('WalletViewSend.initiateTransfer()', { timeoutMs: 60_000 });
 
