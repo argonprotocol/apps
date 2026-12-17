@@ -81,13 +81,7 @@
     </div>
 
     <div
-      v-if="!isCommitmentLimitedSend && unavailableToSend > 0n && tokensToMove >= sendMaxValue"
-      class="mt-4 text-sm text-slate-600"
-    >
-      {{ microgonToArgonNm(unavailableToSend).format('0,0.[00]') }} ARGN · Waiting to mint
-    </div>
-    <div
-      v-else-if="isCommitmentLimitedSend && unavailableToSend > 0n && tokensToMove >= sendMaxValue"
+      v-if="isCommitmentLimitedSend && unavailableToSend > 0n && tokensToMove >= sendMaxValue"
       class="mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800"
     >
       <div class="flex items-start gap-2">
@@ -118,15 +112,6 @@
                 </td>
               </tr>
               <template v-if="unavailableExpanded">
-                <tr
-                  v-if="selectedMoveToken === MoveToken.ARGN && props.microgonsToMint"
-                  class="border-t border-current/10 first:border-t-0"
-                >
-                  <td class="w-px py-1.5 pr-3 text-right font-mono whitespace-nowrap">
-                    {{ microgonToArgonNm(props.microgonsToMint).format('0,0.[00]') }} ARGN
-                  </td>
-                  <td>Waiting to mint</td>
-                </tr>
                 <tr
                   v-if="isInternalGroupDestination && heldReady > 0n"
                   class="border-t border-current/10 first:border-t-0"
@@ -404,7 +389,6 @@ const props = withDefaults(
     commitmentSnapshot?: AccountCommitmentReady;
     isCommitmentLoading?: boolean;
     commitmentError?: string;
-    microgonsToMint?: bigint;
     testIdPrefix?: string;
   }>(),
   { testIdPrefix: 'WalletTransferForm' },
@@ -651,10 +635,7 @@ const availableBitcoinSatoshis = Vue.computed(() =>
 );
 
 const tokenOptions = Vue.computed<IOption[]>(() => {
-  const argons =
-    props.fromWallet.data.availableMicrogons +
-    (props.microgonsToMint ?? 0n) +
-    (props.commitmentSnapshot?.held.Argon.total ?? 0n);
+  const argons = props.fromWallet.data.availableMicrogons + (props.commitmentSnapshot?.held.Argon.total ?? 0n);
   const argonots = props.fromWallet.data.availableMicronots + (props.commitmentSnapshot?.held.Argonot.total ?? 0n);
   const options: IOption[] = [
     {
@@ -685,7 +666,6 @@ const hasTokens = Vue.computed(() => {
   hasArgonTokens ||=
     (props.commitmentSnapshot?.held.Argon.total ?? 0n) > 0n ||
     (props.commitmentSnapshot?.held.Argonot.total ?? 0n) > 0n;
-  hasArgonTokens ||= (props.microgonsToMint ?? 0n) > 0n;
   if (isEthereumWallet(sourceWallet)) return hasArgonTokens;
   if (isArgonWallet(sourceWallet)) return hasArgonTokens || !!bitcoinWallet.value?.getSendableChannels().length;
 
@@ -719,11 +699,10 @@ const looseArgons = Vue.computed(() => {
 });
 const unavailableToSend = Vue.computed(() => {
   if (!withdrawalAsset.value) return 0n;
-  const waitingToMint = selectedMoveToken.value === MoveToken.ARGN ? (props.microgonsToMint ?? 0n) : 0n;
   if (isInternalGroupDestination.value && isCommitmentLimitedSend.value)
-    return waitingToMint + (props.commitmentSnapshot?.held[withdrawalAsset.value].total ?? 0n);
-  if (!isCommittedAsset.value) return waitingToMint;
-  return waitingToMint + freeAmount.value + waitingToMove.value;
+    return props.commitmentSnapshot?.held[withdrawalAsset.value].total ?? 0n;
+  if (!isCommittedAsset.value) return 0n;
+  return freeAmount.value + waitingToMove.value;
 });
 const sendMaxValue = Vue.computed(() => {
   if (isCommitmentUnresolved.value) return 0n;

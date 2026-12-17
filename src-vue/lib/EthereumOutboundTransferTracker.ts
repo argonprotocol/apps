@@ -1,11 +1,4 @@
-import {
-  JsonExt,
-  MoveToken,
-  NetworkConfig,
-  SingleFileQueue,
-  bigIntMin,
-  bridgeFeeRequiresWithdrawalNotice,
-} from '@argonprotocol/apps-core';
+import { JsonExt, MoveToken, NetworkConfig, SingleFileQueue, bigIntMin } from '@argonprotocol/apps-core';
 import { BlockWatch } from '@argonprotocol/apps-core/src/BlockWatch.ts';
 import { nanoid } from 'nanoid';
 import { formatEther } from 'viem';
@@ -1395,16 +1388,11 @@ export class EthereumOutboundTransferTracker {
 
     const availableForTransfer = availableAmount - transactionFeeInSendToken;
     let maximumAmount = calculateMaximumTransferOutAmount(availableForTransfer, tipBasisPoints, minimumBalance);
-    const feeRequiresNotice = bridgeFeeRequiresWithdrawalNotice(client);
     if (eligibleCommitmentAmount !== undefined) {
-      let noticeMaximum = eligibleCommitmentAmount;
-      if (feeRequiresNotice) {
-        noticeMaximum = calculateMaximumTransferOutAmount(eligibleCommitmentAmount, tipBasisPoints, 0n);
-      }
-      maximumAmount = bigIntMin(maximumAmount, noticeMaximum);
+      maximumAmount = bigIntMin(maximumAmount, eligibleCommitmentAmount);
     }
 
-    if (!feeRequiresNotice && heldAmount > 0n && maximumAmount >= minimumBalance) {
+    if (heldAmount > 0n && maximumAmount >= minimumBalance) {
       const tipBudget = availableAmount - heldAmount - transactionFeeInSendToken - minimumBalance;
       if (tipBudget < 0n) {
         maximumAmount = 0n;

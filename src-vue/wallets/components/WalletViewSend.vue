@@ -75,7 +75,6 @@
           :commitmentSnapshot="props.commitmentSnapshot"
           :isCommitmentLoading="props.isCommitmentLoading"
           :commitmentError="props.commitmentError"
-          :microgonsToMint="financials.bitcoinLiquidPendingMintMicrogons"
           testIdPrefix="WalletViewSend"
           ref="transferForm"
           @selectDestinationWallet="selectDestinationWallet"
@@ -120,7 +119,6 @@ import type { WalletForEthereum } from '../../lib/WalletForEthereum.ts';
 import { createNumeralHelpers } from '../../lib/numeral.ts';
 import numeral from '../../lib/numeral.ts';
 import { getCurrency } from '../../stores/currency.ts';
-import { useFinancials } from '../../stores/financials.ts';
 import { getEthereumOutboundTransferTracker } from '../../stores/moveToEthereum.ts';
 import { getBitcoinLocks, getBitcoinTransactionOperations } from '../../stores/bitcoin.ts';
 import { getTransactionTracker } from '../../stores/transactions.ts';
@@ -151,7 +149,6 @@ const emit = defineEmits<{
 }>();
 
 const currency = getCurrency();
-const financials = useFinancials();
 const wallets = useWallets();
 const outboundTracker = getEthereumOutboundTransferTracker();
 const moveCapital = getMoveCapital();

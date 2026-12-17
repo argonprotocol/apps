@@ -856,45 +856,43 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
               looseBalance = client.tx.balances.forceSetBalance(sender.address, looseAmount);
             await sudoSubmitAndFinalize(client, looseBalance);
 
-            if (expectedRuntimeSpec === 164) {
-              await expect(
-                senderTracker.quoteTransferOut({
-                  amount: heldAmount / 2n,
-                  availableAmount: heldAmount + looseAmount,
-                  eligibleCommitmentAmount: heldAmount,
-                  heldAmount,
-                  moveToken,
-                  sourceWalletType: WalletType.argon,
-                  ethereumWallet,
-                }),
-              ).rejects.toThrow(`Keep some ${moveToken} usable in app to cover transfer fees and the minimum balance.`);
+            await expect(
+              senderTracker.quoteTransferOut({
+                amount: heldAmount / 2n,
+                availableAmount: heldAmount + looseAmount,
+                eligibleCommitmentAmount: heldAmount,
+                heldAmount,
+                moveToken,
+                sourceWalletType: WalletType.argon,
+                ethereumWallet,
+              }),
+            ).rejects.toThrow(`Keep some ${moveToken} usable in app to cover transfer fees and the minimum balance.`);
 
-              const nonce = await client.query.crosschainTransfer.nextTransferOutNonceBySendingAccountId(sender.address);
-              await expect(
-                submitAndFinalize(
-                  client,
-                  client.tx.crosschainTransfer.transferOut('Ethereum', asset, ethereumWallet.address, heldAmount / 2n),
-                  sender,
-                ),
-              ).rejects.toThrow();
-              const afterRejection = await getCurrentFinalizedClient(client);
-              expect(
-                await afterRejection.query.crosschainTransfer.nextTransferOutNonceBySendingAccountId(sender.address),
-              ).toBe(nonce);
-              const unchanged = await readAccountCommitment(afterRejection, sender.address);
-              expect(unchanged).toEqual(
-                expect.objectContaining({
-                  status: 'ready',
-                  held: expect.objectContaining({ [asset]: { total: heldAmount, eligible: heldAmount } }),
-                }),
-              );
+            const nonce = await client.query.crosschainTransfer.nextTransferOutNonceBySendingAccountId(sender.address);
+            await expect(
+              submitAndFinalize(
+                client,
+                client.tx.crosschainTransfer.transferOut('Ethereum', asset, ethereumWallet.address, heldAmount / 2n),
+                sender,
+              ),
+            ).rejects.toThrow();
+            const afterRejection = await getCurrentFinalizedClient(client);
+            expect(
+              await afterRejection.query.crosschainTransfer.nextTransferOutNonceBySendingAccountId(sender.address),
+            ).toBe(nonce);
+            const unchanged = await readAccountCommitment(afterRejection, sender.address);
+            expect(unchanged).toEqual(
+              expect.objectContaining({
+                status: 'ready',
+                held: expect.objectContaining({ [asset]: { total: heldAmount, eligible: heldAmount } }),
+              }),
+            );
 
-              looseAmount = fees.mintingAuthorityTip + minimumBalance + sourceGas * 2n;
-              let feeBalance = client.tx.ownership.forceSetBalance(sender.address, looseAmount);
-              if (moveToken === MoveToken.ARGN)
-                feeBalance = client.tx.balances.forceSetBalance(sender.address, looseAmount);
-              await sudoSubmitAndFinalize(client, feeBalance);
-            }
+            looseAmount = fees.mintingAuthorityTip + minimumBalance + sourceGas * 2n;
+            let feeBalance = client.tx.ownership.forceSetBalance(sender.address, looseAmount);
+            if (moveToken === MoveToken.ARGN)
+              feeBalance = client.tx.balances.forceSetBalance(sender.address, looseAmount);
+            await sudoSubmitAndFinalize(client, feeBalance);
           }
 
           const finalizedClient = await getCurrentFinalizedClient(client);
@@ -916,11 +914,7 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
           expect(quote.amountToTransfer).toBeGreaterThan(0n);
           expect(quote.amountToSpend + minimumBalance).toBeLessThanOrEqual(availableAmount);
           if (committed) {
-            if (expectedRuntimeSpec === 164) {
-              expect(quote.amountToTransfer).toBe(heldAmount);
-            } else {
-              expect(quote.amountToTransfer + quote.mintingAuthorityTip).toBe(heldAmount);
-            }
+            expect(quote.amountToTransfer).toBe(heldAmount);
           } else {
             const tipBasisPoints = BigInt(client.consts.crosschainTransfer.transferOutMintingAuthorityTipBasisPoints);
             const aboveMaximum = quote.amountToTransfer + 1n;
@@ -968,12 +962,10 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
           expect(requestTx.txFeePlusTip).toBeDefined();
           let looseSpent = quote.amountToSpend;
           if (committed) {
-            looseSpent = 0n;
-            if (expectedRuntimeSpec === 164) looseSpent = quote.mintingAuthorityTip;
+            looseSpent = quote.mintingAuthorityTip;
             if (moveToken === MoveToken.ARGN) looseSpent += requestTx.txFeePlusTip!;
             const remaining = await readAccountCommitment(requestedClient, sender.address);
-            let expectedHeld = heldAmount - quote.amountToTransfer;
-            if (expectedRuntimeSpec === 163) expectedHeld -= quote.mintingAuthorityTip;
+            const expectedHeld = heldAmount - quote.amountToTransfer;
             expect(remaining).toEqual(
               expect.objectContaining({
                 status: 'ready',
