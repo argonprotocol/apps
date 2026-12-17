@@ -11,12 +11,18 @@ import { AppVaultOperator } from '../../e2e/actors/AppVaultOperator.ts';
 import { createLock, createBitcoinLockConfig, createStore } from './helpers/bitcoin.ts';
 
 describe('shared collection alert', () => {
-  it('values Treasury and vault earnings once, converting ARGNOT at the supplied completed-frame price', () => {
+  it('shows full earnings before commitment withholding, valuing vault revenue once and ARGNOT at the completed-frame price', () => {
     const vault = createCollectBuilder(
       vaultSource({ pendingCollectRevenue: 3n, expiringCollectAmount: 2n }),
     ).getNotice();
     const earnings = {
-      available: { ...emptyCollectAmounts(), bondEarnings: 5n, vaultEarnings: 3n, miningMicronots: 10n },
+      available: { ...emptyCollectAmounts(), bondEarnings: 1n, vaultEarnings: 1n, miningMicronots: 2n },
+      collectionEstimateBasis: {
+        settledGross: { ...emptyCollectAmounts(), bondEarnings: 5n, vaultEarnings: 3n, miningMicronots: 10n },
+        withheldToDate: emptyCollectAmounts(),
+        pendingBidCostRecovery: { ...emptyCollectAmounts(), miningEarnings: 100n },
+        partialReasons: [],
+      },
       hasPoolPositions: false,
       canSettlePoolEarnings: false,
       earningsStartFrame: 1,
@@ -67,9 +73,33 @@ describe('shared collection alert', () => {
     expect(getCollectAlertNotice({ vault, isCollecting: false })).toBeNull();
   });
 
+  it('keeps unsettled earnings visible when there is no settled gross amount yet', () => {
+    const earnings = {
+      collectionEstimateBasis: {
+        settledGross: emptyCollectAmounts(),
+        withheldToDate: emptyCollectAmounts(),
+        pendingBidCostRecovery: emptyCollectAmounts(),
+        partialReasons: ['pending-mining-rewards'] as const,
+      },
+      hasPoolPositions: false,
+      canSettlePoolEarnings: false,
+      hasMoreIndexedEarnings: false,
+    };
+    expect(getCollectAlertNotice({ vault: null, earnings, isCollecting: false })).toMatchObject({
+      earningsAmountMicrogons: 0n,
+      hasUnsettledEarnings: true,
+    });
+  });
+
   it('keeps a live alert pending through collection and clears it after completion, including accounts with a pool position', () => {
     const earnings = shallowReactive({
       available: { ...emptyCollectAmounts(), bondEarnings: 5n },
+      collectionEstimateBasis: {
+        settledGross: { ...emptyCollectAmounts(), bondEarnings: 5n },
+        withheldToDate: emptyCollectAmounts(),
+        pendingBidCostRecovery: emptyCollectAmounts(),
+        partialReasons: [],
+      },
       hasPoolPositions: true,
       canSettlePoolEarnings: false,
       earningsStartFrame: 1,
@@ -80,6 +110,7 @@ describe('shared collection alert', () => {
     expect(notice.value?.earningsAmountMicrogons).toBe(5n);
     isCollecting.value = true;
     earnings.available = emptyCollectAmounts();
+    earnings.collectionEstimateBasis = { ...earnings.collectionEstimateBasis, settledGross: emptyCollectAmounts() };
     expect(notice.value?.isCollecting).toBe(true);
     isCollecting.value = false;
     expect(notice.value).toBeNull();

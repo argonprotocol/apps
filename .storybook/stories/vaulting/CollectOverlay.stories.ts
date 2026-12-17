@@ -1,11 +1,15 @@
-import { BitcoinLock, emptyCollectAmounts, type AccountCommitmentReady } from '@argonprotocol/apps-core';
+import {
+  BitcoinLock,
+  emptyCollectAmounts,
+  type AccountCommitmentReady,
+  type IBitcoinCooperativeReleaseRequest,
+} from '@argonprotocol/apps-core';
 import { useEarnings } from '../../../src-vue/stores/earnings.ts';
 import { useFinancials } from '../../../src-vue/stores/financials.ts';
 import { getCurrency } from '../../../src-vue/stores/currency.ts';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import { within } from 'storybook/test';
 import * as Vue from 'vue';
-import type { IBitcoinCooperativeReleaseRequest } from '@argonprotocol/apps-core';
 import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
 import CollectOverlay from '../../../src-vue/overlays/CollectOverlay.vue';
 import CollectAlert from '../../../src-vue/alerts/CollectAlert.vue';
@@ -239,9 +243,9 @@ export const ReducedCommitment: Story = {
       bondEarnings: 9_000_000n,
       stakeEarnings: 6_000_000n,
       bitcoinEarnings: 12_000_000n,
-      miningEarnings: 30_000_000n,
-      vaultEarnings: 33_000_000n,
-      miningMicronots: 32_000_000n,
+      miningEarnings: 3_000_000n,
+      vaultEarnings: 3_300_000n,
+      miningMicronots: 320_000n,
     };
     earnings.available = earnings.collectionEstimateBasis.settledGross;
   },
@@ -256,7 +260,10 @@ export const ReducedCommitment: Story = {
   }),
   play: async () => {
     const dialog = await within(document.body).findByRole('dialog');
-    dialog.setAttribute('inert', '');
+    for (const button of dialog.querySelectorAll('button')) {
+      if (button.hasAttribute('tooltip')) continue;
+      button.disabled = true;
+    }
   },
 };
 

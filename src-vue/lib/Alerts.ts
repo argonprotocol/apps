@@ -1,4 +1,11 @@
-import { Currency, StabilizerBuy, bigIntMin, totalCollectArgons, type AccountEarnings } from '@argonprotocol/apps-core';
+import {
+  Currency,
+  StabilizerBuy,
+  bigIntMin,
+  totalCollectArgons,
+  type AccountEarnings,
+  type CollectionEstimateBasis,
+} from '@argonprotocol/apps-core';
 import { BITCOIN_BLOCK_MILLIS } from '../lib/Env.ts';
 import type { IBitcoinLockRecord } from '../lib/db/BitcoinLocksTable.ts';
 import { BitcoinLockStatus } from '../lib/db/BitcoinLocksTable.ts';
@@ -34,10 +41,9 @@ export function getCollectAlertNotice({
   hasFailedPostProcessing = false,
 }: {
   vault: IVaultCollectNotice | null;
-  earnings?: Pick<
-    AccountEarnings,
-    'available' | 'hasPoolPositions' | 'hasMoreIndexedEarnings' | 'canSettlePoolEarnings'
-  >;
+  earnings?: Pick<AccountEarnings, 'hasPoolPositions' | 'hasMoreIndexedEarnings' | 'canSettlePoolEarnings'> & {
+    collectionEstimateBasis?: CollectionEstimateBasis;
+  };
   isCollecting: boolean;
   argonotPriceMicrogons?: bigint;
   hasFailedPostProcessing?: boolean;
@@ -46,8 +52,9 @@ export function getCollectAlertNotice({
   const isSigning = (vault?.processing?.signatureCount ?? 0) > 0;
   const signatureCount = vault?.signatureCount ?? 0;
   let earningsAmountMicrogons = vault?.collectRevenue ?? 0n;
-  if (earnings) earningsAmountMicrogons = totalCollectArgons(earnings.available);
-  const earningsAmountMicronots = earnings?.available.miningMicronots ?? 0n;
+  const amounts = earnings?.collectionEstimateBasis?.settledGross;
+  if (amounts) earningsAmountMicrogons = totalCollectArgons(amounts);
+  const earningsAmountMicronots = amounts?.miningMicronots ?? 0n;
   let earningsValueMicrogons: bigint | undefined = earningsAmountMicrogons;
   if (earningsAmountMicronots > 0n) {
     if (argonotPriceMicrogons !== undefined && argonotPriceMicrogons > 0n) {
@@ -57,23 +64,25 @@ export function getCollectAlertNotice({
       );
     } else earningsValueMicrogons = undefined;
   }
+  const hasPendingSettlement = (earnings?.collectionEstimateBasis?.partialReasons.length ?? 0) > 0;
   const hasEarnings =
     earningsAmountMicrogons > 0n ||
     earningsAmountMicronots > 0n ||
     earnings?.hasMoreIndexedEarnings ||
-    earnings?.canSettlePoolEarnings;
+    earnings?.canSettlePoolEarnings ||
+    hasPendingSettlement;
   if (!hasEarnings && signatureCount === 0 && !isCollecting && !isSigning && !hasFailedPostProcessing) return null;
 
   const expiringCollectAmount = bigIntMin(
     vault?.expiringCollectAmount ?? 0n,
-    earnings?.available.vaultEarnings ?? vault?.collectRevenue ?? 0n,
+    amounts?.vaultEarnings ?? vault?.collectRevenue ?? 0n,
   );
   const signaturePenalty = vault?.signaturePenalty ?? 0n;
   return {
     earningsAmountMicrogons,
     earningsAmountMicronots,
     earningsValueMicrogons,
-    hasUnsettledEarnings: !!(earnings?.hasPoolPositions || earnings?.hasMoreIndexedEarnings),
+    hasUnsettledEarnings: !!(earnings?.hasPoolPositions || earnings?.hasMoreIndexedEarnings || hasPendingSettlement),
     signatureCount,
     signaturePenalty,
     expiringCollectAmount,

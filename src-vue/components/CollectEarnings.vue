@@ -3,7 +3,7 @@
     <dl class="grid grid-cols-2 items-stretch gap-4 py-2 text-center">
       <div class="border-argon-200 bg-argon-50 flex flex-col justify-center rounded-sm border px-4 py-4">
         <dt class="order-last mt-1 font-light uppercase">{{ collected ? 'Collected' : 'Ready to Collect' }}</dt>
-        <dd class="font-bold" :class="isReduced ? 'text-2xl' : 'text-4xl'">
+        <dd class="text-4xl font-bold">
           <Tooltip :asChild="true">
             <span tabindex="0" class="cursor-help">
               <FormattedMoney :microgons="getArgonValue(collectCategories)" />
@@ -31,16 +31,49 @@
             </template>
           </Tooltip>
         </dd>
-        <dd v-if="isReduced && potential" class="text-4xl font-bold line-through">
-          <FormattedMoney :microgons="getArgonValue(collectCategories, potential.amounts)" />
+        <dd v-if="isReduced && potential" class="mt-2 text-base text-slate-500">
+          <Tooltip :asChild="true">
+            <button
+              type="button"
+              aria-label="About forfeited earnings"
+              class="inline-flex cursor-help items-center gap-1 rounded-sm focus-visible:outline focus-visible:outline-offset-2"
+            >
+              <span class="line-through">
+                <FormattedMoney :microgons="getArgonValue(collectCategories, potential.amounts)" />
+              </span>
+              <InformationCircleIcon class="size-4" aria-hidden="true" />
+            </button>
+            <template #content>
+              <p class="font-semibold">Forfeited if you collect now</p>
+              <div class="mt-2">
+                <FormattedMoney
+                  :microgons="totalCollectArgons(forfeitedAmounts)"
+                  :fixedCurrency="UnitOfMeasurement.ARGN"
+                  :decimals="6"
+                  :trimDecimals="true"
+                  showTokenUnit
+                />
+              </div>
+              <div v-if="forfeitedAmounts.miningMicronots > 0n">
+                <FormattedMoney
+                  :micronots="forfeitedAmounts.miningMicronots"
+                  :fixedCurrency="UnitOfMeasurement.ARGNOT"
+                  :decimals="6"
+                  :trimDecimals="true"
+                  showTokenUnit
+                />
+              </div>
+              <p class="mt-2">
+                Your commitment determines how much you keep. The difference between your full earnings and this payout
+                is permanently forfeited when you collect.
+              </p>
+            </template>
+          </Tooltip>
         </dd>
       </div>
       <div class="border-argon-200 bg-argon-50 flex flex-col justify-center rounded-sm border px-4 py-4">
         <dt class="order-last mt-1 font-light uppercase">Average APY Return</dt>
-        <dd
-          class="font-bold"
-          :class="isReduced && potentialReturns?.total?.apy !== undefined ? 'text-2xl' : 'text-4xl'"
-        >
+        <dd class="text-4xl font-bold">
           <Returns
             :returns="collectReturns.total"
             metric="APY"
@@ -48,7 +81,10 @@
             :partial="collectReturns.total?.isPartial"
           />
         </dd>
-        <dd v-if="isReduced && potentialReturns?.total?.apy !== undefined" class="text-4xl font-bold line-through">
+        <dd
+          v-if="isReduced && potentialReturns?.total?.apy !== undefined"
+          class="mt-2 text-base text-slate-500 line-through"
+        >
           <Returns
             :returns="potentialReturns.total"
             metric="APY"
@@ -75,11 +111,23 @@
                 {{ label }}
                 <slot v-if="categories[0] === 'vaultEarnings'" name="vaultExpiry" />
               </td>
-              <td class="relative py-1 text-right">
+              <td class="relative py-2 text-right">
                 <template v-if="categories[0] === 'stabilizerPoolEarnings' && hasPoolPositions && !collected">
                   --
                 </template>
-                <FormattedMoney v-else :microgons="getArgonValue(categories)" />
+                <template v-else>
+                  <div class="font-semibold">
+                    <FormattedMoney :microgons="getArgonValue(categories)" />
+                  </div>
+                  <div
+                    v-if="
+                      isReduced && categories.some(category => amounts[category] < (potential?.amounts[category] ?? 0n))
+                    "
+                    class="text-sm text-slate-400 line-through"
+                  >
+                    <FormattedMoney :microgons="getArgonValue(categories, potential!.amounts)" />
+                  </div>
+                </template>
                 <Tooltip v-if="categories[0] === 'miningEarnings'" :asChild="true">
                   <button
                     type="button"
@@ -111,21 +159,55 @@
                   </template>
                 </Tooltip>
               </td>
-              <td class="py-1 pl-4 text-right">
-                <Returns
-                  :returns="collectReturns.rows.get(categories[0])"
-                  metric="RTD"
-                  :showLabel="false"
-                  :partial="collectReturns.rows.get(categories[0])?.isPartial"
-                />
+              <td class="py-2 pl-4 text-right">
+                <div class="font-semibold">
+                  <Returns
+                    :returns="collectReturns.rows.get(categories[0])"
+                    metric="RTD"
+                    :showLabel="false"
+                    :partial="collectReturns.rows.get(categories[0])?.isPartial"
+                  />
+                </div>
+                <div
+                  v-if="
+                    isReduced &&
+                    categories.some(category => amounts[category] < (potential?.amounts[category] ?? 0n)) &&
+                    potentialReturns?.rows.get(categories[0])?.percent !== undefined
+                  "
+                  class="text-sm text-slate-400 line-through"
+                >
+                  <Returns
+                    :returns="potentialReturns.rows.get(categories[0])"
+                    metric="RTD"
+                    :showLabel="false"
+                    :partial="potentialReturns.rows.get(categories[0])?.isPartial"
+                  />
+                </div>
               </td>
-              <td class="py-1 pl-4 text-right">
-                <Returns
-                  :returns="collectReturns.rows.get(categories[0])"
-                  metric="APY"
-                  :showLabel="false"
-                  :partial="collectReturns.rows.get(categories[0])?.isPartial"
-                />
+              <td class="py-2 pl-4 text-right">
+                <div class="font-semibold">
+                  <Returns
+                    :returns="collectReturns.rows.get(categories[0])"
+                    metric="APY"
+                    :showLabel="false"
+                    :partial="collectReturns.rows.get(categories[0])?.isPartial"
+                  />
+                </div>
+                <div
+                  v-if="
+                    isReduced &&
+                    categories.some(category => amounts[category] < (potential?.amounts[category] ?? 0n)) &&
+                    potentialReturns?.rows.get(categories[0])?.apy !== undefined
+                  "
+                  class="text-sm text-slate-400 line-through"
+                >
+                  <Returns
+                    :returns="potentialReturns.rows.get(categories[0])"
+                    metric="APY"
+                    :showLabel="false"
+                    :partial="potentialReturns.rows.get(categories[0])?.isPartial"
+                  />
+                </div>
               </td>
             </tr>
           </template>
@@ -142,6 +224,8 @@ import * as Vue from 'vue';
 import { InformationCircleIcon } from '@heroicons/vue/24/outline';
 import {
   collectCategories,
+  bigIntMax,
+  emptyCollectAmounts,
   totalCollectArgons,
   Currency,
   type CollectAmounts,
@@ -174,12 +258,15 @@ const revenueRows = [
   [['miningEarnings', 'miningMints', 'miningMicronots'], 'Mining Seats'],
   [['vaultEarnings'], 'Vaulting'],
 ] as const;
-const isReduced = Vue.computed(
-  () =>
-    !props.collected &&
-    !!props.potential &&
-    collectCategories.some(category => props.amounts[category] < props.potential!.amounts[category]),
-);
+const forfeitedAmounts = Vue.computed(() => {
+  const amounts = emptyCollectAmounts();
+  if (props.collected || !props.potential) return amounts;
+  for (const category of collectCategories) {
+    amounts[category] = bigIntMax(0n, props.potential.amounts[category] - props.amounts[category]);
+  }
+  return amounts;
+});
+const isReduced = Vue.computed(() => collectCategories.some(category => forfeitedAmounts.value[category] > 0n));
 
 const collectReturns = Vue.computed(() =>
   calculateCollectionEarnings({
