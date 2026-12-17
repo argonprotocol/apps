@@ -53,6 +53,7 @@ export function projectCollectionPayout({
   const potentialAmounts = { ...emptyCollectAmounts() };
   const shares = new Set<number>();
   let isPartial = false;
+  let hasWithholding = false;
 
   for (const payment of payments) {
     const earnings = accountEarnings.find(earnings => earnings.account === payment.account);
@@ -86,7 +87,11 @@ export function projectCollectionPayout({
       potentialAmounts[category] += gross[category];
     }
 
-    if (collectCategories.some(category => gross[category] > 0n)) shares.add(share);
+    const hasSettledEarnings = collectCategories.some(category => gross[category] > 0n);
+    if (hasSettledEarnings) shares.add(share);
+    if (hasSettledEarnings || earnings.collectionEstimateBasis.partialReasons.length > 0) {
+      hasWithholding ||= share < 1_000_000;
+    }
   }
 
   let rewardShareParts = shares.size === 1 ? shares.values().next().value : undefined;
@@ -105,6 +110,7 @@ export function projectCollectionPayout({
     amounts,
     potential: { payments: potentialPayments, amounts: potentialAmounts },
     isPartial,
+    hasWithholding,
     rewardShareParts,
   };
 }

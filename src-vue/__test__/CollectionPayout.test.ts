@@ -60,6 +60,7 @@ it('updates only the selected financial group and excludes bid recovery from the
   const current = projectCollectionPayout({ payments, accountEarnings, commitments })!;
   expect(current.amounts).toMatchObject({ bondEarnings: 6n, miningEarnings: 2n });
   expect(current.rewardShareParts).toBe(10_000);
+  expect(current.hasWithholding).toBe(true);
 
   const selected = projectCollectionPayout({
     payments,
@@ -73,6 +74,32 @@ it('updates only the selected financial group and excludes bid recovery from the
   expect(selected.potential.amounts).toMatchObject({ bondEarnings: 600n, miningEarnings: 200n });
   expect(selected.potential.payments.find(payment => payment.account === 'linked')!.amounts.miningEarnings).toBe(200n);
   expect(accountEarnings[1].available.miningEarnings).toBe(300n);
+});
+
+it('warns about forfeiting unsettled earnings even when the settled payout is zero, but not at full commitment', () => {
+  const earnings: AccountEarnings = {
+    ...accountEarnings[0],
+    available: emptyCollectAmounts(),
+    collectionEstimateBasis: {
+      ...accountEarnings[0].collectionEstimateBasis,
+      settledGross: emptyCollectAmounts(),
+      partialReasons: ['pending-pool-settlement'],
+    },
+    hasPoolPositions: true,
+    canSettlePoolEarnings: true,
+  };
+  const input = {
+    payments: [{ ...payments[0], amounts: earnings.available }],
+    accountEarnings: [earnings],
+    commitments,
+  };
+  expect(projectCollectionPayout(input)?.hasWithholding).toBe(true);
+  expect(
+    projectCollectionPayout({
+      ...input,
+      selection: { account: 'primary', terms: fullTerms },
+    })?.hasWithholding,
+  ).toBe(false);
 });
 
 it('continues displaying the effective payout while a term reduction is serving notice', () => {

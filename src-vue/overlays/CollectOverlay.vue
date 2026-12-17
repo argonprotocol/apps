@@ -373,7 +373,12 @@
             <button
               v-if="!collectedAmounts || hasCollectWork || collectError"
               @click="submitCollect"
-              :disabled="!hasCollectWork || myVault.data.isRefreshingBitcoinCosigns || isCommitmentDraftBlocked"
+              :disabled="
+                !hasCollectWork ||
+                myVault.data.isRefreshingBitcoinCosigns ||
+                isCommitmentDraftBlocked ||
+                isConfirmingCollect
+              "
               class="min-w-64 shrink-0 cursor-pointer rounded-md bg-[#af17c8] px-10 py-3 text-base font-bold whitespace-nowrap text-white hover:brightness-95 disabled:cursor-default disabled:opacity-40"
             >
               <template v-if="earnings.failedCollections.length">Retry Updating Results</template>
@@ -430,6 +435,7 @@ import FormattedPercent from '../components/FormattedPercent.vue';
 import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import { getServerApiClient } from '../stores/server.ts';
 import * as Vue from 'vue';
+import { confirm } from '@tauri-apps/plugin-dialog';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import {
@@ -537,11 +543,15 @@ const collectionProjection = Vue.computed(() => {
   const commitments = new Map(earnings.commitmentSnapshots);
   const snapshot = props.commitmentSnapshot;
   if (snapshot?.status === 'ready') commitments.set(snapshot.account, snapshot);
+  let selection: typeof props.commitmentSelection;
+  if (!earnings.failedCollections.length && selectedCommitmentPreview.value.preview) {
+    selection = props.commitmentSelection;
+  }
   return projectCollectionPayout({
     payments: previewPayments.value,
     accountEarnings: earnings.accounts.map(account => account.earnings!),
     commitments,
-    selection: selectedCommitmentPreview.value.preview ? props.commitmentSelection : undefined,
+    selection,
     argonotPriceMicrogons: earnings.argonotPriceMicrogons,
   });
 });
@@ -638,6 +648,7 @@ const collectNotice = Vue.computed(() => myVault.collectBuilder.getNotice());
 const nextCollectDueDate = Vue.computed(() => dayjs.utc(collectNotice.value?.nextCollectDueDate ?? 0));
 const nextCosignDueDate = Vue.computed(() => dayjs.utc(collectNotice.value?.nextCosignDueDate ?? 0));
 
+const isConfirmingCollect = Vue.ref(false);
 const collectProgressPct = Vue.ref(0);
 const collectProgressLabel = Vue.ref('');
 const collectError = Vue.computed({
@@ -782,26 +793,39 @@ function closeOverlay() {
 }
 
 async function submitCollect() {
-  if (isCollectBusy.value || !hasCollectWork.value || isCommitmentDraftBlocked.value) {
+  if (isConfirmingCollect.value || isCollectBusy.value || !hasCollectWork.value || isCommitmentDraftBlocked.value) {
     return;
   }
 
-  autoCloseRequested.value = !earnings.isSupported;
-  const projection = collectionProjection.value;
-  if (projection && (!earnings.failedCollections.length || !submitted.value)) {
-    submitted.value = {
-      payments: projection.payments,
-      groups: financials.financialPositionAggregate.groups,
-      accountSnapshot: financials.accountSnapshot,
-      argonotPriceMicrogons: earnings.argonotPriceMicrogons,
-      potential: projection.potential,
-    };
-  }
-  collectionIds.value = [];
-  collectError.value = '';
-  collectProgressLabel.value = 'Preparing transaction...';
-
   try {
+    const projection = collectionProjection.value;
+    if (!projection) {
+      collectError.value = 'Earnings or commitment information is unavailable. Wait for it to load before collecting.';
+      return;
+    }
+    if (projection.hasWithholding) {
+      isConfirmingCollect.value = true;
+      const accepted = await confirm(
+        'With this commitment level, part of your earnings will be permanently forfeited when you collect. You can cancel and adjust your commitment to keep more of your earnings. Continue collecting?',
+        { title: 'Forfeit part of your earnings?', kind: 'warning', okLabel: 'Collect Anyway', cancelLabel: 'Cancel' },
+      );
+      if (!accepted || !isOpen.value || isCollectBusy.value) return;
+    }
+
+    autoCloseRequested.value = !earnings.isSupported;
+    if (!earnings.failedCollections.length || !submitted.value) {
+      submitted.value = {
+        payments: projection.payments,
+        groups: financials.financialPositionAggregate.groups,
+        accountSnapshot: financials.accountSnapshot,
+        argonotPriceMicrogons: earnings.argonotPriceMicrogons,
+        potential: projection.potential,
+      };
+    }
+    collectionIds.value = [];
+    collectError.value = '';
+    collectProgressLabel.value = 'Preparing transaction...';
+
     const selection = props.commitmentSelection;
     if (earnings.failedCollections.length) {
       const transactions = await getCollect().collect(earnings.accounts);
@@ -821,6 +845,7 @@ async function submitCollect() {
   } catch (error) {
     collectError.value = error instanceof Error ? error.message : `${error}`;
   } finally {
+    isConfirmingCollect.value = false;
     // Transaction progress owns the busy state while post-processing remains active.
     if (!activeCollectTxInfos.value.length) {
       collectProgressPct.value = 0;

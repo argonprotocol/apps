@@ -66,10 +66,26 @@ it('keeps the combined collection value at the previous frame price until the ne
     [3, 4_000_000n],
   ]);
   sources.financials.accountSnapshot = {
+    observation: { observedAt: new Date('2026-01-01T00:00:00Z'), blockNumber: 50 },
     accounts: [
       {
+        address: 'primary',
+        wallet: getWalletsForArgon().defaultArgonWallet,
+        availableMicrogons: 0n,
+        availableMicronots: 0n,
+        reservedMicrogons: 0n,
+        reservedMicronots: 0n,
+        microgonHolds: [],
+        micronotHolds: [],
         earnings: {
+          account: 'primary',
           available: { ...emptyCollectAmounts(), bondEarnings: 8n, miningMicronots: 10n },
+          collectionEstimateBasis: {
+            settledGross: { ...emptyCollectAmounts(), bondEarnings: 8n, miningMicronots: 10n },
+            withheldToDate: emptyCollectAmounts(),
+            pendingBidCostRecovery: emptyCollectAmounts(),
+            partialReasons: [],
+          },
           collected: emptyCollectAmounts(),
           hasPoolPositions: false,
           earningsStartFrame: 1,
