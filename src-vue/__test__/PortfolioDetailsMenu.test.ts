@@ -24,6 +24,7 @@ const sources = vi.hoisted(() => ({
       ReturnType<typeof useEarnings>,
       | 'isSupported'
       | 'available'
+      | 'collectionEstimateBasis'
       | 'argonotPriceMicrogons'
       | 'hasPoolPositions'
       | 'hasMoreIndexedEarnings'
@@ -94,9 +95,16 @@ beforeEach(() => {
     }),
     savingsTotalValue: computed(() => sources.wallet.value?.availableMicrogons ?? 0n),
   });
+  const amounts = emptyCollectAmounts();
   sources.earnings = reactive({
     isSupported: true,
-    available: emptyCollectAmounts(),
+    available: amounts,
+    collectionEstimateBasis: {
+      settledGross: amounts,
+      withheldToDate: emptyCollectAmounts(),
+      pendingBidCostRecovery: emptyCollectAmounts(),
+      partialReasons: [],
+    },
     argonotPriceMicrogons: undefined,
     hasPoolPositions: false,
     hasMoreIndexedEarnings: false,
@@ -120,6 +128,7 @@ it('keeps unpaid earnings out of net worth and counts a collected wallet credit 
   expect(await accountValueText()).toBe('1,000.00');
 
   sources.earnings.available = emptyCollectAmounts();
+  sources.earnings.collectionEstimateBasis!.settledGross = emptyCollectAmounts();
   expect(await accountValueText()).toBe('1,000.00');
   Object.assign(sources.wallet.value!, { availableMicrogons: 1_075_000_000n, totalMicrogons: 1_075_000_000n });
   expect(await accountValueText()).toBe('1,075.00');
@@ -168,14 +177,16 @@ it('keeps deployed-runtime vault earnings separate from net worth when account e
   expect(html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ')).toContain('₳67.89 is ready to collect');
 });
 
-it('celebrates collectible earnings above the dropdown balances and removes the callout when cleared', async () => {
-  sources.earnings.available.bondEarnings = 67_890_000n;
+it('shows full collectible earnings above the dropdown balances and removes the callout when cleared', async () => {
+  sources.earnings.available = { ...emptyCollectAmounts(), bondEarnings: 6_789_000n };
+  sources.earnings.collectionEstimateBasis!.settledGross = { ...emptyCollectAmounts(), bondEarnings: 67_890_000n };
   const html = await portfolioHtml('portfolio');
   expect(html).not.toContain('You’ve earned it!');
   expect(html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ')).toContain('₳67.89 is ready to collect');
   expect(html.indexOf('aria-label="Earnings ready to collect"')).toBeLessThan(html.indexOf('Internal App Wallet'));
 
   sources.earnings.available = emptyCollectAmounts();
+  sources.earnings.collectionEstimateBasis!.settledGross = emptyCollectAmounts();
   expect(await portfolioHtml('portfolio')).not.toContain('aria-label="Earnings ready to collect"');
 });
 
