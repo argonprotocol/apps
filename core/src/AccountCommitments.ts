@@ -1,6 +1,6 @@
 import type { CurrentRuntimeQueries, RuntimeQueryResult } from '@argonprotocol/runtime-client';
 import { FIXED_U128_ONE, fixedU128Multiply, fixedU128Rational } from './FixedU128.js';
-import type { ArgonClient, ArgonCurrentQueryClient } from './MainchainClients.js';
+import type { ArgonCurrentQueryClient } from './MainchainClients.js';
 
 type CommitmentRecord = RuntimeQueryResult<CurrentRuntimeQueries['accountCommitments']['commitmentsByDefaultAccount']>;
 type Commitment = NonNullable<CommitmentRecord['commitment']>;
@@ -115,11 +115,6 @@ export async function readAccountWithdrawalNotices(
   const query = client.query.accountCommitments.withdrawableFundsByAccountAndMaturityFrame.entries(account);
   if (query === null) return null;
   return normalizeWithdrawalNotices(await query);
-}
-
-/** Spec 164 exempts bridge fees without changing the runtime's callable surface. */
-export function bridgeFeeRequiresWithdrawalNotice(client: Pick<ArgonClient, 'runtimeVersion'>): boolean {
-  return client.runtimeVersion.specVersion.toNumber() < 164;
 }
 
 /** Apply the pallet's frame transition and notice eligibility to native query values. */

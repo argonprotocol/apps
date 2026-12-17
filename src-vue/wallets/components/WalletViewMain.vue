@@ -34,6 +34,7 @@
       </div>
       <div class="relative px-4">
         <ArgonTokens
+          :microgonsToMint="financials.bitcoinLiquidPendingMintMicrogons"
           :microgons="argonTotalMicrogons"
           :micronots="argonotTotalMicronots"
           :satoshis="financials.bitcoinWalletTotalSatoshis"
@@ -56,7 +57,7 @@
           </template>
           <template #argonDetails>
             <li
-              v-if="argonDetailsAreExpanded"
+              v-if="argonHasDetails && argonDetailsAreExpanded"
               class="mb-2 ml-4 overflow-hidden rounded-bl-lg border-b border-l border-slate-300/70 pt-2 pr-2 pb-3 pl-3 text-sm text-slate-700"
             >
               <table class="w-full border-collapse">
@@ -116,13 +117,6 @@
                     <td>Withdrawable in {{ waitingArgonDays }} days</td>
                     <td class="w-px pr-2"><ChevronRightIcon class="size-3.5 text-slate-400" /></td>
                   </tr>
-                  <tr v-if="financials.bitcoinLiquidPendingMintMicrogons > 0n" class="border-t border-slate-200">
-                    <td class="w-px py-1.5 pr-3 pl-2 text-right font-mono whitespace-nowrap">
-                      {{ microgonToArgonNm(financials.bitcoinLiquidPendingMintMicrogons).format('0,0.[00]') }} ARGN
-                    </td>
-                    <td>Waiting to mint</td>
-                    <td class="w-px pr-2"></td>
-                  </tr>
                 </tbody>
               </table>
             </li>
@@ -144,7 +138,7 @@
           </template>
           <template #argonotDetails>
             <li
-              v-if="argonotDetailsAreExpanded"
+              v-if="argonotHasDetails && argonotDetailsAreExpanded"
               class="mb-2 ml-4 overflow-hidden rounded-bl-lg border-b border-l border-slate-300/70 pt-2 pr-2 pb-3 pl-3 text-sm text-slate-700"
             >
               <table class="w-full border-collapse">
@@ -618,14 +612,8 @@ let progressRefreshInterval: ReturnType<typeof setInterval> | undefined;
 
 const defaultArgonWallet = computed(() => financials.defaultWalletAccount ?? wallets.defaultArgonWallet);
 const walletValueIsLoaded = computed(() => financials.savingsIsLoaded);
-const hasActiveCommitment = computed(
-  () => !!props.commitmentSnapshot?.hasEnrolled && !!props.commitmentSnapshot.currentTerms,
-);
 const argonTotalMicrogons = computed(
-  () =>
-    defaultArgonWallet.value.availableMicrogons +
-    financials.walletWithdrawalBalances.microgons +
-    financials.bitcoinLiquidPendingMintMicrogons,
+  () => defaultArgonWallet.value.availableMicrogons + financials.walletWithdrawalBalances.microgons,
 );
 const argonotTotalMicronots = computed(
   () => defaultArgonWallet.value.availableMicronots + financials.walletWithdrawalBalances.micronots,
@@ -675,15 +663,8 @@ const argonotReadyMicronots = computed(
   () => argonotInAppMicronots.value + (props.commitmentSnapshot?.held.Argonot.eligible ?? 0n),
 );
 
-const argonHasDetails = computed(
-  () =>
-    hasActiveCommitment.value ||
-    financials.walletWithdrawalBalances.microgons > 0n ||
-    financials.bitcoinLiquidPendingMintMicrogons > 0n,
-);
-const argonotHasDetails = computed(
-  () => hasActiveCommitment.value || financials.walletWithdrawalBalances.micronots > 0n,
-);
+const argonHasDetails = computed(() => financials.walletWithdrawalBalances.microgons > 0n);
+const argonotHasDetails = computed(() => financials.walletWithdrawalBalances.micronots > 0n);
 
 const unattachedBitcoinDeposits = computed(() => wallets.bitcoinWallet.getUnattachedDeposits());
 const unattachedBitcoinSatoshis = computed(() =>
