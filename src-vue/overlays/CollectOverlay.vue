@@ -806,7 +806,7 @@ async function submitCollect() {
     if (projection.hasWithholding) {
       isConfirmingCollect.value = true;
       const accepted = await confirm(
-        'With this commitment level, part of your earnings will be permanently forfeited when you collect. You can cancel and adjust your commitment to keep more of your earnings. Continue collecting?',
+        'With this commitment level, part of your earnings will be permanently forfeited when you collect. You can cancel and adjust your commitment to keep more of your earnings.',
         { title: 'Forfeit part of your earnings?', kind: 'warning', okLabel: 'Collect Anyway', cancelLabel: 'Cancel' },
       );
       if (!accepted || !isOpen.value || isCollectBusy.value) return;

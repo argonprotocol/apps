@@ -5,15 +5,13 @@
     :showGoBack="fromCollect"
     title="Your Network Commitment"
     overflowScroll
-    class="w-11/12 max-w-5xl text-slate-700"
+    class="w-11/12 max-w-3xl text-slate-700"
     @close="emit('close')"
     @goBack="emit('close')"
   >
-    <div class="flex flex-col gap-3 px-6 py-4 text-base">
+    <div class="flex flex-col gap-4 px-6 py-4 text-base">
       <p class="text-slate-600">
-        Help grow Argon into a full-fledged global stablecoin. You're committing to reinvest funds up to a chosen
-        circulation size (but you can still withdraw funds with a notice). The higher/longer your commitment, the larger
-        your potential growth.
+        Choose your terms to see how much of your eligible earnings you can collect.
         <a :href="`${NetworkConfig.websiteHost}/docs/network-rules/account-commitments`" target="_blank">
           Learn more &raquo;
         </a>
@@ -25,32 +23,31 @@
         cancel that exit.
       </p>
 
-      <div class="grid gap-5 md:grid-cols-[1fr_auto_1fr] md:items-start">
-        <div class="flex flex-col gap-2 font-semibold">
-          <div class="flex items-center gap-1">
-            <span>Commit to hold until</span>
-            <Tooltip :asChild="true" side="top">
-              <button type="button" aria-label="About the circulation target" class="inline-flex cursor-help">
-                <InformationCircleIcon class="size-4 text-slate-400" />
-              </button>
-              <template #content>
-                Your commitment ends when ARGN circulation reaches this target. All commitments end at 1T circulation.
-              </template>
-            </Tooltip>
+      <div class="flex flex-col gap-4 rounded-lg border border-slate-200 p-4">
+        <div class="flex flex-col gap-2">
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <span id="commitment-circulation-label" class="font-semibold">
+                Hold until network circulation reaches
+              </span>
+              <p class="mt-1 text-sm text-slate-500">Total ARGN circulating across the network.</p>
+            </div>
+            <InputNumber
+              v-model="exitBillions"
+              :disabled="isBusy"
+              aria-labelledby="commitment-circulation-label"
+              :min="minimumExitBillions"
+              :max="programExitBillions"
+              :allowedValues="exitBillionsChoices"
+              :dragBy="1"
+              :dragByMin="1"
+              :maxDecimals="0"
+              :formatValue="value => (value === 1_000 ? '1T' : `${value}B`)"
+              :parseValue="parseExitBillionsInput"
+              suffix=" ARGN"
+              class="w-full font-normal sm:w-48"
+            />
           </div>
-          <InputNumber
-            v-model="exitBillions"
-            :disabled="isBusy"
-            aria-label="Circulation release in billions of ARGN"
-            :min="minimumExitBillions"
-            :max="programExitBillions"
-            :allowedValues="exitBillionsChoices"
-            :dragBy="1"
-            :dragByMin="0.01"
-            :maxDecimals="2"
-            suffix="B circulation"
-            class="w-full font-normal"
-          />
           <SliderRoot
             v-model="exitBillionsSlider"
             :disabled="isBusy"
@@ -64,43 +61,37 @@
             </SliderTrack>
             <SliderThumb
               aria-label="Circulation release slider"
-              :aria-valuetext="`${exitBillions} billion ARGN circulation`"
+              :aria-valuetext="
+                exitBillions === 1_000 ? '1 trillion ARGN circulation' : `${exitBillions} billion ARGN circulation`
+              "
               class="block h-5 w-5 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none"
             />
           </SliderRoot>
-          <span class="flex justify-between text-xs font-normal text-slate-500">
-            <span>{{ minimumExitBillions }}B</span>
+          <span class="flex justify-between text-xs text-slate-500">
+            <span>{{ minimumExitBillions === 1_000 ? '1T' : `${minimumExitBillions}B` }}</span>
             <span>1T</span>
           </span>
         </div>
 
-        <span class="pt-9 text-center text-2xl font-light text-slate-400">OR</span>
-
-        <div class="flex flex-col gap-2 font-semibold">
-          <div class="flex items-center gap-1">
-            <span>Early release with notice</span>
-            <Tooltip :asChild="true" side="top">
-              <button type="button" aria-label="About withdrawal notice" class="inline-flex cursor-help">
-                <InformationCircleIcon class="size-4 text-slate-400" />
-              </button>
-              <template #content>
-                You can request funds to move before your circulation commitment is met, but you must provide advanced
-                notice.
-              </template>
-            </Tooltip>
+        <div class="flex flex-col gap-2 border-t border-slate-200 pt-4">
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <span id="commitment-notice-label" class="font-semibold">Or to withdraw earlier, give</span>
+              <p class="mt-1 text-sm text-slate-500">The notice period starts when you request a withdrawal.</p>
+            </div>
+            <InputNumber
+              v-model="noticeDays"
+              :disabled="isBusy"
+              aria-labelledby="commitment-notice-label"
+              :min="minimumTerms?.noticeFrames ?? 30"
+              :max="snapshot.maxNoticeFrames"
+              :dragBy="1"
+              :dragByMin="1"
+              :maxDecimals="0"
+              suffix=" days' notice"
+              class="w-full font-normal sm:w-48"
+            />
           </div>
-          <InputNumber
-            v-model="noticeDays"
-            :disabled="isBusy"
-            aria-label="Withdrawal notice in financial days"
-            :min="minimumTerms?.noticeFrames ?? 30"
-            :max="snapshot.maxNoticeFrames"
-            :dragBy="1"
-            :dragByMin="1"
-            :maxDecimals="0"
-            suffix=" days"
-            class="w-full font-normal"
-          />
           <SliderRoot
             v-model="noticeSlider"
             :disabled="isBusy"
@@ -117,9 +108,9 @@
               class="block h-5 w-5 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none"
             />
           </SliderRoot>
-          <span class="flex justify-between text-xs font-normal text-slate-500">
-            <span>{{ minimumTerms?.noticeFrames ?? 30 }}</span>
-            <span>{{ snapshot.maxNoticeFrames }}</span>
+          <span class="flex justify-between text-xs text-slate-500">
+            <span>{{ minimumTerms?.noticeFrames ?? 30 }} days</span>
+            <span>{{ snapshot.maxNoticeFrames }} days</span>
           </span>
         </div>
       </div>
@@ -128,317 +119,427 @@
         {{ previewError }}
       </p>
 
-      <section class="grid gap-5 border-b border-slate-200 py-6 text-center sm:grid-cols-2">
-        <div>
-          <p class="text-sm text-slate-500">Today's Collect</p>
-          <p v-if="currentPayout" class="mt-1 text-3xl font-bold text-slate-700">
-            <FormattedMoney
-              :microgons="totalCollectArgons(currentPayout.amounts)"
-              :fixedCurrency="UnitOfMeasurement.ARGN"
-              :decimals="6"
-              :trimDecimals="true"
-            />
-          </p>
-          <p v-else class="mt-1 text-3xl font-bold text-slate-700">—</p>
-          <p v-if="currentPayout?.amounts.miningMicronots" class="text-sm text-slate-600">
-            +
-            <FormattedMoney
-              :micronots="currentPayout.amounts.miningMicronots"
-              :fixedCurrency="UnitOfMeasurement.ARGNOT"
-              :decimals="6"
-              :trimDecimals="true"
-            />
-            ARGNOT
-          </p>
-          <p class="mt-1 text-sm text-slate-600">
-            <Tooltip v-if="currentShareTimeline.length" :asChild="true">
-              <button
-                type="button"
-                aria-label="Earnings share over time"
-                class="inline-flex cursor-help items-center gap-1"
-              >
-                <FormattedPercent :value="currentEarningsShareParts / 10_000" />
-                <template v-if="currentPayout?.rewardShareParts !== undefined">of eligible earnings paid</template>
-                <template v-else>commitment earnings share</template>
-                <InformationCircleIcon class="size-4" />
-              </button>
-              <template #content>
-                <div class="font-semibold">Your earnings share during notice</div>
-                <div v-for="point in currentShareTimeline" :key="point.days" class="mt-2 flex justify-between gap-6">
-                  <span v-if="point.days === 0">Today</span>
-                  <span v-else>
-                    In {{ point.days }} days
-                    <template v-if="point === currentShareTimeline.at(-1)">· New terms</template>
-                  </span>
-                  <strong><FormattedPercent :value="point.rewardShareParts / 10_000" /></strong>
-                </div>
-                <p class="mt-3">
-                  Estimates use today's circulation and eligible earnings. Actual percentages can change with
-                  circulation.
-                </p>
-              </template>
-            </Tooltip>
-            <template v-else>
-              <FormattedPercent :value="currentEarningsShareParts / 10_000" />
-              <template v-if="currentPayout?.rewardShareParts !== undefined">of eligible earnings paid</template>
-              <template v-else>commitment earnings share</template>
-            </template>
-          </p>
-        </div>
-        <div>
-          <p class="text-sm text-slate-500">Proposed Collect</p>
-          <p v-if="proposedPayout" class="text-argon-700 mt-1 text-3xl font-bold">
-            <FormattedMoney
-              :microgons="totalCollectArgons(proposedPayout.amounts)"
-              :fixedCurrency="UnitOfMeasurement.ARGN"
-              :decimals="6"
-              :trimDecimals="true"
-            />
-          </p>
-          <p v-else class="text-argon-700 mt-1 text-3xl font-bold">—</p>
-          <p v-if="proposedPayout?.amounts.miningMicronots" class="text-sm text-slate-600">
-            +
-            <FormattedMoney
-              :micronots="proposedPayout.amounts.miningMicronots"
-              :fixedCurrency="UnitOfMeasurement.ARGNOT"
-              :decimals="6"
-              :trimDecimals="true"
-            />
-            ARGNOT
-          </p>
-          <p v-if="proposedEarningsShareParts !== undefined" class="mt-1 text-sm text-slate-600">
-            <Tooltip v-if="proposedShareTimeline.length" :asChild="true">
-              <button
-                type="button"
-                aria-label="Proposed earnings share over time"
-                class="inline-flex cursor-help items-center gap-1"
-              >
-                <FormattedPercent :value="proposedEarningsShareParts / 10_000" />
-                <template v-if="proposedPayout?.rewardShareParts !== undefined">of eligible earnings paid</template>
-                <template v-else>commitment earnings share</template>
-                <InformationCircleIcon class="size-4" />
-              </button>
-              <template #content>
-                <div class="font-semibold">Your earnings share during notice</div>
-                <div v-for="point in proposedShareTimeline" :key="point.days" class="mt-2 flex justify-between gap-6">
-                  <span v-if="point.days === 0">Today</span>
-                  <span v-else>
-                    In {{ point.days }} days
-                    <template v-if="point === proposedShareTimeline.at(-1)">· New terms</template>
-                  </span>
-                  <strong><FormattedPercent :value="point.rewardShareParts / 10_000" /></strong>
-                </div>
-                <p class="mt-3">
-                  Estimates use today's circulation and eligible earnings. Actual percentages can change with
-                  circulation.
-                </p>
-              </template>
-            </Tooltip>
-            <template v-else>
-              <FormattedPercent :value="proposedEarningsShareParts / 10_000" />
-              <template v-if="proposedPayout?.rewardShareParts !== undefined">of eligible earnings paid</template>
-              <template v-else>commitment earnings share</template>
-            </template>
-          </p>
-          <p v-if="preview?.pendingChange" class="mt-1 text-xs text-amber-800">
-            <template v-if="proposedShareTimeline.length">
-              <FormattedPercent :value="proposedShareTimeline.at(-1)!.rewardShareParts / 10_000" />
-              when reduced terms take effect in
-            </template>
-            <template v-else>Reduced terms take effect in</template>
-            {{ Math.max(0, preview.pendingChange.effectiveAtFrame - snapshot.frameId) }} days.
-          </p>
-        </div>
-        <p v-if="currentPayout?.isPartial" class="text-sm text-slate-500 sm:col-span-2">
-          Estimates cover settled earnings only. Some rewards are still pending settlement.
-        </p>
-      </section>
-
       <div class="flex flex-col gap-4">
-        <section class="px-2">
-          <div class="flex items-center justify-between gap-3">
-            <h3 class="font-semibold">Commitment choices and earnings share</h3>
-            <div class="flex flex-wrap justify-end gap-x-3 gap-y-1 text-xs text-slate-500">
-              <span v-for="(target, index) in referenceExitTargets" :key="target.toString()">
-                <span class="mr-1" :style="{ color: referenceLineColors[index % referenceLineColors.length] }">●</span>
-                <button type="button" class="cursor-pointer hover:underline" @click="selectExitTarget(target)">
-                  {{ target === snapshot.programExitCirculation ? '1T' : `${formatUnits(target, 15)}B` }} target
-                </button>
-              </span>
-              <span v-if="selectedTerms">
-                <span class="text-argon-800 mr-1">●</span>
-                <template v-if="selectedTerms.exitCirculation === snapshot.programExitCirculation">1T</template>
-                <template v-else>{{ formatUnits(selectedTerms.exitCirculation, 15) }}B</template>
-                selected
+        <section class="rounded-lg border border-slate-200">
+          <button
+            type="button"
+            :aria-expanded="showChart"
+            aria-controls="commitment-comparison"
+            class="flex w-full cursor-pointer items-center gap-3 rounded-lg px-4 py-3 text-left font-semibold hover:bg-slate-50"
+            @click="showChart = !showChart"
+          >
+            <ChartBarIcon class="text-argon-600 size-5 shrink-0" />
+            <span>Compare commitment options</span>
+            <ChevronRightIcon
+              class="ml-auto size-4 shrink-0 transition-transform"
+              :class="{ 'rotate-90': showChart }"
+            />
+          </button>
+          <div v-if="showChart" id="commitment-comparison" ref="chartContainer" class="border-t border-slate-200 p-4">
+            <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-sm">
+              <span>Eligible earnings</span>
+              <span v-if="selectedTerms && selectedChartPoint" class="text-slate-500">
+                {{
+                  selectedTerms.exitCirculation === snapshot.programExitCirculation
+                    ? '1T'
+                    : `${formatUnits(selectedTerms.exitCirculation, 15)}B`
+                }}
+                target &middot; {{ selectedTerms.noticeFrames }} days &middot;
+                <FormattedPercent :value="selectedChartPoint.rewardShareParts / 10_000" />
               </span>
             </div>
-          </div>
-          <svg
-            viewBox="0 0 640 180"
-            role="img"
-            aria-label="Today's earnings share by notice days for hold-until circulation targets, with the selected terms marked"
-            class="mt-2 w-full"
-          >
-            <line x1="36" y1="148" x2="628" y2="148" stroke="#cbd5e1" />
-            <line x1="36" y1="16" x2="36" y2="148" stroke="#cbd5e1" />
-            <line x1="36" y1="115" x2="628" y2="115" stroke="#e2e8f0" />
-            <line x1="36" y1="82" x2="628" y2="82" stroke="#e2e8f0" />
-            <line x1="36" y1="49" x2="628" y2="49" stroke="#e2e8f0" />
-            <g
-              v-for="(target, index) in referenceExitTargets"
-              :key="target.toString()"
-              class="cursor-pointer hover:opacity-75"
-              @click="selectExitTarget(target)"
-            >
-              <path
-                :d="chartPath(target)"
-                fill="none"
-                :stroke="referenceLineColors[index % referenceLineColors.length]"
-                stroke-width="2"
-              />
-              <path :d="chartPath(target)" fill="none" stroke="transparent" stroke-width="14" />
-            </g>
-            <path
-              v-if="selectedTerms"
-              :d="chartPath(selectedTerms.exitCirculation)"
-              fill="none"
-              stroke="var(--color-argon-800)"
-              stroke-width="3"
-            />
-            <circle
-              v-if="selectedChartPoint"
-              :cx="selectedChartPoint.x"
-              :cy="selectedChartPoint.y"
-              r="5"
-              fill="var(--color-argon-800)"
-            />
-            <circle
-              v-if="selectedChartPoint"
-              :cx="selectedChartPoint.x"
-              :cy="selectedChartPoint.y"
-              r="14"
-              fill="transparent"
-              class="cursor-ew-resize touch-none"
-              aria-hidden="true"
-              @pointerdown="startChartPointDrag"
+            <svg
+              :viewBox="`0 0 ${chartLayout.width} ${chartLayout.height}`"
+              role="img"
+              aria-label="Eligible earnings from 0% to 100% by notice days, for the selected circulation target"
+              class="h-48 w-full select-none"
+              @pointerdown.prevent="startChartPointDrag"
               @pointermove="moveChartPoint"
               @pointerup="stopChartPointDrag"
               @pointercancel="stopChartPointDrag"
-            />
-            <text x="36" y="171" class="fill-slate-500 text-xs">{{ minimumTerms?.noticeFrames ?? 30 }} days</text>
-            <text x="314" y="171" class="fill-slate-500 text-xs">
-              {{ Math.round(((minimumTerms?.noticeFrames ?? 30) + snapshot.maxNoticeFrames) / 2) }} days
-            </text>
-            <text x="575" y="171" class="fill-slate-500 text-xs">{{ snapshot.maxNoticeFrames }} days</text>
-            <text x="2" y="25" class="fill-slate-500 text-xs">100%</text>
-            <text x="8" y="53" class="fill-slate-500 text-xs">75%</text>
-            <text x="8" y="86" class="fill-slate-500 text-xs">50%</text>
-            <text x="8" y="119" class="fill-slate-500 text-xs">25%</text>
-          </svg>
-          <p class="text-xs text-slate-500">
-            Each curve shows a hold-until circulation target. Drag the dot along its curve to change notice days; it
-            marks your selected combination at today's frame-opening circulation.
-          </p>
-          <p v-if="preview?.pendingChange" class="text-xs text-slate-500">
-            The dot shows the requested terms. Proposed Collect shows today's payout; your earnings share changes as the
-            notice counts down.
-          </p>
+              @lostpointercapture="stopChartPointDrag"
+            >
+              <g v-for="percent in [0, 25, 50, 75, 100]" :key="percent" aria-hidden="true">
+                <line
+                  :x1="chartLayout.left"
+                  :x2="chartLayout.right"
+                  :y1="chartLayout.bottom - ((chartLayout.bottom - chartLayout.top) * percent) / 100"
+                  :y2="chartLayout.bottom - ((chartLayout.bottom - chartLayout.top) * percent) / 100"
+                  class="stroke-slate-200"
+                />
+                <text
+                  :x="chartLayout.left - 6"
+                  :y="chartLayout.bottom - ((chartLayout.bottom - chartLayout.top) * percent) / 100 + 4"
+                  text-anchor="end"
+                  class="fill-slate-500 text-xs"
+                >
+                  {{ percent }}%
+                </text>
+              </g>
+              <path
+                v-if="selectedTerms"
+                :d="chartPath(minimumTerms?.noticeFrames ?? 30, selectedTerms.noticeFrames)"
+                fill="none"
+                stroke="var(--color-argon-700)"
+                stroke-width="3"
+                stroke-linecap="round"
+                class="pointer-events-none"
+              />
+              <path
+                v-if="selectedTerms"
+                :d="chartPath(selectedTerms.noticeFrames, snapshot.maxNoticeFrames)"
+                fill="none"
+                stroke="var(--color-argon-700)"
+                stroke-width="3"
+                stroke-dasharray="1 7"
+                stroke-linecap="round"
+                class="pointer-events-none"
+              />
+              <path
+                v-if="selectedTerms"
+                :d="chartPath(minimumTerms?.noticeFrames ?? 30, snapshot.maxNoticeFrames)"
+                fill="none"
+                stroke="transparent"
+                stroke-width="28"
+                data-commitment-curve
+                class="cursor-grab touch-none"
+              />
+              <circle
+                v-if="selectedChartPoint"
+                :cx="selectedChartPoint.x"
+                :cy="selectedChartPoint.y"
+                r="5"
+                fill="var(--color-argon-700)"
+                class="pointer-events-none"
+              />
+              <circle
+                v-if="selectedChartPoint"
+                :cx="selectedChartPoint.x"
+                :cy="selectedChartPoint.y"
+                r="22"
+                fill="transparent"
+                data-commitment-nib
+                class="cursor-grab touch-none"
+                aria-hidden="true"
+              />
+              <text :x="chartLayout.left" :y="chartLayout.height - 7" class="fill-slate-500 text-xs">
+                {{ minimumTerms?.noticeFrames ?? 30 }} days
+              </text>
+              <text
+                v-if="chartLayout.width >= 360"
+                :x="(chartLayout.left + chartLayout.right) / 2"
+                :y="chartLayout.height - 7"
+                text-anchor="middle"
+                class="fill-slate-500 text-xs"
+              >
+                {{ Math.round(((minimumTerms?.noticeFrames ?? 30) + snapshot.maxNoticeFrames) / 2) }} days
+              </text>
+              <text :x="chartLayout.right" :y="chartLayout.height - 7" text-anchor="end" class="fill-slate-500 text-xs">
+                {{ snapshot.maxNoticeFrames }} days
+              </text>
+            </svg>
+            <p class="mt-2 text-xs text-slate-500">
+              Drag sideways for notice days, vertically for the circulation target. Each setting remains independent.
+              Estimates use today's circulation.
+            </p>
+            <p v-if="preview?.pendingChange" class="mt-1 text-xs text-slate-500">
+              The nib shows requested terms. Today's collection uses the effective commitment while the reduction serves
+              notice.
+            </p>
+          </div>
         </section>
 
-        <section v-if="!snapshot.hasEnrolled" class="border-t border-slate-200 pt-4">
-          <h3 class="font-semibold">Exclude starting capital</h3>
-          <p class="mt-1 text-sm text-slate-600">
-            Keep these tokens ready to send when you first enroll. Add them to your commitment when you want to invest
-            them.
+        <section class="bg-argon-50 rounded-lg px-4 py-4">
+          <h3 class="font-semibold">Your Release Terms</h3>
+          <p v-if="selectedTerms" class="mt-1 text-sm">
+            When network circulation reaches
+            {{
+              selectedTerms.exitCirculation === snapshot.programExitCirculation
+                ? '1T'
+                : `${formatUnits(selectedTerms.exitCirculation, 15)}B`
+            }}
+            ARGN. To withdraw sooner, give {{ selectedTerms.noticeFrames }} days' notice.
           </p>
-          <div class="mt-3 grid gap-3 sm:grid-cols-2">
-            <div class="flex flex-col gap-1 text-sm font-semibold">
-              <label for="commitment-set-aside-argn">ARGN to keep available</label>
-              <span class="focus-within:outline-argon-button flex items-center rounded-md border border-slate-700/50 bg-white font-mono text-sm font-normal focus-within:outline-2 focus-within:-outline-offset-2">
-                <input
-                  id="commitment-set-aside-argn"
-                  v-model="withdrawableArgonsInput"
-                  type="text"
-                  inputmode="decimal"
-                  :disabled="isBusy || freeBalance.availableMicrogons === 0n"
-                  class="w-full rounded-md bg-transparent px-2 py-1 outline-none disabled:bg-slate-100"
-                />
-                <span class="pr-2 text-slate-500">ARGN</span>
-              </span>
-              <SliderRoot
-                v-model="argonSetAsideSlider"
-                :min="0"
-                :max="10000"
-                :step="1"
-                :disabled="isBusy || freeBalance.availableMicrogons === 0n"
-                class="relative mt-1 flex h-5 w-full touch-none items-center select-none"
-              >
-                <SliderTrack class="relative h-2 grow rounded-full bg-gray-500/30">
-                  <SliderRange class="bg-argon-600/50 absolute h-full rounded-full" />
-                </SliderTrack>
-                <SliderThumb
-                  aria-label="ARGN to keep available slider"
-                  class="block h-5 w-5 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none"
-                />
-              </SliderRoot>
-              <span class="flex justify-between text-xs font-normal text-slate-500">
-                <span>0</span>
-                <span>
+          <p v-if="preview?.pendingChange" class="mt-2 text-sm text-amber-800">
+            Reduced terms take effect in
+            {{ Math.max(0, preview.pendingChange.effectiveAtFrame - snapshot.frameId) }} days. Today's collection uses
+            the effective commitment.
+            <template v-if="proposedShareTimeline.length">
+              Your estimated earnings share then is
+              <FormattedPercent :value="proposedShareTimeline.at(-1)!.rewardShareParts / 10_000" />
+            </template>
+          </p>
+          <dl class="mt-4">
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-6">
+              <dt class="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm font-semibold sm:w-40 sm:shrink-0 sm:pt-2">
+                <span>Collect today</span>
+                <button
+                  type="button"
+                  :aria-expanded="showDetails"
+                  aria-controls="commitment-details"
+                  class="text-argon-700 cursor-pointer text-xs font-normal underline underline-offset-2"
+                  @click="showDetails = !showDetails"
+                >
+                  {{ showDetails ? 'Hide details' : 'View details' }}
+                </button>
+              </dt>
+              <dd aria-live="polite" aria-atomic="true">
+                <p v-if="proposedPayout" class="text-argon-700 text-3xl font-bold">
                   <FormattedMoney
-                    symbol=""
-                    :microgons="freeBalance.availableMicrogons"
+                    :microgons="totalCollectArgons(proposedPayout.amounts)"
                     :fixedCurrency="UnitOfMeasurement.ARGN"
                     :decimals="6"
                     :trimDecimals="true"
                   />
-                  ARGN free
-                </span>
-              </span>
-            </div>
-            <div class="flex flex-col gap-1 text-sm font-semibold">
-              <label for="commitment-set-aside-argnot">ARGNOT to keep available</label>
-              <span class="focus-within:outline-argon-button flex items-center rounded-md border border-slate-700/50 bg-white font-mono text-sm font-normal focus-within:outline-2 focus-within:-outline-offset-2">
-                <input
-                  id="commitment-set-aside-argnot"
-                  v-model="withdrawableArgonotsInput"
-                  type="text"
-                  inputmode="decimal"
-                  :disabled="isBusy || freeBalance.availableMicronots === 0n"
-                  class="w-full rounded-md bg-transparent px-2 py-1 outline-none disabled:bg-slate-100"
-                />
-                <span class="pr-2 text-slate-500">ARGNOT</span>
-              </span>
-              <SliderRoot
-                v-model="argonotSetAsideSlider"
-                :min="0"
-                :max="10000"
-                :step="1"
-                :disabled="isBusy || freeBalance.availableMicronots === 0n"
-                class="relative mt-1 flex h-5 w-full touch-none items-center select-none"
-              >
-                <SliderTrack class="relative h-2 grow rounded-full bg-gray-500/30">
-                  <SliderRange class="bg-argon-600/50 absolute h-full rounded-full" />
-                </SliderTrack>
-                <SliderThumb
-                  aria-label="ARGNOT to keep available slider"
-                  class="block h-5 w-5 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none"
-                />
-              </SliderRoot>
-              <span class="flex justify-between text-xs font-normal text-slate-500">
-                <span>0</span>
-                <span>
+                </p>
+                <p v-else class="text-argon-700 text-3xl font-bold">—</p>
+                <p v-if="proposedPayout?.amounts.miningMicronots" class="mt-1 text-sm">
+                  +
                   <FormattedMoney
-                    :micronots="freeBalance.availableMicronots"
+                    :micronots="proposedPayout.amounts.miningMicronots"
                     :fixedCurrency="UnitOfMeasurement.ARGNOT"
                     :decimals="6"
                     :trimDecimals="true"
                   />
-                  ARGNOT free
-                </span>
-              </span>
+                  ARGNOT
+                </p>
+                <p v-if="proposedEarningsShareParts !== undefined" class="mt-1 text-sm">
+                  <FormattedPercent :value="proposedEarningsShareParts / 10_000" />
+                  <template v-if="proposedPayout?.rewardShareParts !== undefined">&nbsp;of eligible earnings</template>
+                  <template v-else>&nbsp;commitment earnings share</template>
+                </p>
+              </dd>
             </div>
+          </dl>
+          <p v-if="currentPayout?.isPartial" class="mt-3 text-sm text-slate-600">
+            Estimates cover settled earnings only. Some rewards are still pending settlement.
+          </p>
+          <div v-if="showDetails" id="commitment-details" class="border-argon-200 mt-4 border-t pt-4">
+            <section class="grid gap-4 text-center sm:grid-cols-2">
+              <div>
+                <p class="text-sm text-slate-500">Current commitment</p>
+                <p v-if="currentPayout" class="mt-1 text-3xl font-bold text-slate-700">
+                  <FormattedMoney
+                    :microgons="totalCollectArgons(currentPayout.amounts)"
+                    :fixedCurrency="UnitOfMeasurement.ARGN"
+                    :decimals="6"
+                    :trimDecimals="true"
+                  />
+                </p>
+                <p v-else class="mt-1 text-3xl font-bold text-slate-700">—</p>
+                <p v-if="currentPayout?.amounts.miningMicronots" class="text-sm text-slate-600">
+                  +
+                  <FormattedMoney
+                    :micronots="currentPayout.amounts.miningMicronots"
+                    :fixedCurrency="UnitOfMeasurement.ARGNOT"
+                    :decimals="6"
+                    :trimDecimals="true"
+                  />
+                  ARGNOT
+                </p>
+                <p class="mt-1 text-sm text-slate-600">
+                  <Tooltip v-if="currentShareTimeline.length" :asChild="true">
+                    <button
+                      type="button"
+                      aria-label="Earnings share over time"
+                      class="inline-flex cursor-help items-center gap-1"
+                    >
+                      <FormattedPercent :value="currentEarningsShareParts / 10_000" />
+                      <template v-if="currentPayout?.rewardShareParts !== undefined">
+                        &nbsp;of eligible earnings
+                      </template>
+                      <template v-else>&nbsp;commitment earnings share</template>
+                      <InformationCircleIcon class="size-4" />
+                    </button>
+                    <template #content>
+                      <div class="font-semibold">Your earnings share during notice</div>
+                      <div
+                        v-for="point in currentShareTimeline"
+                        :key="point.days"
+                        class="mt-2 flex justify-between gap-6"
+                      >
+                        <span v-if="point.days === 0">Today</span>
+                        <span v-else>
+                          In {{ point.days }} days
+                          <template v-if="point === currentShareTimeline.at(-1)">· New terms</template>
+                        </span>
+                        <strong><FormattedPercent :value="point.rewardShareParts / 10_000" /></strong>
+                      </div>
+                      <p class="mt-3">
+                        Estimates use today's circulation and eligible earnings. Actual percentages can change with
+                        circulation.
+                      </p>
+                    </template>
+                  </Tooltip>
+                  <template v-else>
+                    <FormattedPercent :value="currentEarningsShareParts / 10_000" />
+                    <template v-if="currentPayout?.rewardShareParts !== undefined">&nbsp;of eligible earnings</template>
+                    <template v-else>&nbsp;commitment earnings share</template>
+                  </template>
+                </p>
+              </div>
+              <div>
+                <p class="text-sm text-slate-500">Selected commitment</p>
+                <p v-if="proposedPayout" class="text-argon-700 mt-1 text-3xl font-bold">
+                  <FormattedMoney
+                    :microgons="totalCollectArgons(proposedPayout.amounts)"
+                    :fixedCurrency="UnitOfMeasurement.ARGN"
+                    :decimals="6"
+                    :trimDecimals="true"
+                  />
+                </p>
+                <p v-else class="text-argon-700 mt-1 text-3xl font-bold">—</p>
+                <p v-if="proposedPayout?.amounts.miningMicronots" class="text-sm text-slate-600">
+                  +
+                  <FormattedMoney
+                    :micronots="proposedPayout.amounts.miningMicronots"
+                    :fixedCurrency="UnitOfMeasurement.ARGNOT"
+                    :decimals="6"
+                    :trimDecimals="true"
+                  />
+                  ARGNOT
+                </p>
+                <p v-if="proposedEarningsShareParts !== undefined" class="mt-1 text-sm text-slate-600">
+                  <Tooltip v-if="proposedShareTimeline.length" :asChild="true">
+                    <button
+                      type="button"
+                      aria-label="Proposed earnings share over time"
+                      class="inline-flex cursor-help items-center gap-1"
+                    >
+                      <FormattedPercent :value="proposedEarningsShareParts / 10_000" />
+                      <template v-if="proposedPayout?.rewardShareParts !== undefined">
+                        &nbsp;of eligible earnings
+                      </template>
+                      <template v-else>&nbsp;commitment earnings share</template>
+                      <InformationCircleIcon class="size-4" />
+                    </button>
+                    <template #content>
+                      <div class="font-semibold">Your earnings share during notice</div>
+                      <div
+                        v-for="point in proposedShareTimeline"
+                        :key="point.days"
+                        class="mt-2 flex justify-between gap-6"
+                      >
+                        <span v-if="point.days === 0">Today</span>
+                        <span v-else>
+                          In {{ point.days }} days
+                          <template v-if="point === proposedShareTimeline.at(-1)">· New terms</template>
+                        </span>
+                        <strong><FormattedPercent :value="point.rewardShareParts / 10_000" /></strong>
+                      </div>
+                      <p class="mt-3">
+                        Estimates use today's circulation and eligible earnings. Actual percentages can change with
+                        circulation.
+                      </p>
+                    </template>
+                  </Tooltip>
+                  <template v-else>
+                    <FormattedPercent :value="proposedEarningsShareParts / 10_000" />
+                    <template v-if="proposedPayout?.rewardShareParts !== undefined">
+                      &nbsp;of eligible earnings
+                    </template>
+                    <template v-else>&nbsp;commitment earnings share</template>
+                  </template>
+                </p>
+              </div>
+            </section>
           </div>
         </section>
+
+        <!--        <section v-if="!snapshot.hasEnrolled" class="border-t border-slate-200 pt-4">-->
+        <!--          <h3 class="font-semibold">Exclude starting capital</h3>-->
+        <!--          <p class="mt-1 text-sm text-slate-600">-->
+        <!--            Keep these tokens ready to send when you first enroll. Add them to your commitment when you want to invest-->
+        <!--            them.-->
+        <!--          </p>-->
+        <!--          <div class="mt-3 grid gap-3 sm:grid-cols-2">-->
+        <!--            <div class="flex flex-col gap-1 text-sm font-semibold">-->
+        <!--              <label for="commitment-set-aside-argn">ARGN to keep available</label>-->
+        <!--              <span class="focus-within:outline-argon-button flex items-center rounded-md border border-slate-700/50 bg-white font-mono text-sm font-normal focus-within:outline-2 focus-within:-outline-offset-2">-->
+        <!--                <input-->
+        <!--                  id="commitment-set-aside-argn"-->
+        <!--                  v-model="withdrawableArgonsInput"-->
+        <!--                  type="text"-->
+        <!--                  inputmode="decimal"-->
+        <!--                  :disabled="isBusy || freeBalance.availableMicrogons === 0n"-->
+        <!--                  class="w-full rounded-md bg-transparent px-2 py-1 outline-none disabled:bg-slate-100"-->
+        <!--                />-->
+        <!--                <span class="pr-2 text-slate-500">ARGN</span>-->
+        <!--              </span>-->
+        <!--              <SliderRoot-->
+        <!--                v-model="argonSetAsideSlider"-->
+        <!--                :min="0"-->
+        <!--                :max="10000"-->
+        <!--                :step="1"-->
+        <!--                :disabled="isBusy || freeBalance.availableMicrogons === 0n"-->
+        <!--                class="relative mt-1 flex h-5 w-full touch-none items-center select-none"-->
+        <!--              >-->
+        <!--                <SliderTrack class="relative h-2 grow rounded-full bg-gray-500/30">-->
+        <!--                  <SliderRange class="bg-argon-600/50 absolute h-full rounded-full" />-->
+        <!--                </SliderTrack>-->
+        <!--                <SliderThumb-->
+        <!--                  aria-label="ARGN to keep available slider"-->
+        <!--                  class="block h-5 w-5 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none"-->
+        <!--                />-->
+        <!--              </SliderRoot>-->
+        <!--              <span class="flex justify-between text-xs font-normal text-slate-500">-->
+        <!--                <span>0</span>-->
+        <!--                <span>-->
+        <!--                  <FormattedMoney-->
+        <!--                    symbol=""-->
+        <!--                    :microgons="freeBalance.availableMicrogons"-->
+        <!--                    :fixedCurrency="UnitOfMeasurement.ARGN"-->
+        <!--                    :decimals="6"-->
+        <!--                    :trimDecimals="true"-->
+        <!--                  />-->
+        <!--                  ARGN free-->
+        <!--                </span>-->
+        <!--              </span>-->
+        <!--            </div>-->
+        <!--            <div class="flex flex-col gap-1 text-sm font-semibold">-->
+        <!--              <label for="commitment-set-aside-argnot">ARGNOT to keep available</label>-->
+        <!--              <span class="focus-within:outline-argon-button flex items-center rounded-md border border-slate-700/50 bg-white font-mono text-sm font-normal focus-within:outline-2 focus-within:-outline-offset-2">-->
+        <!--                <input-->
+        <!--                  id="commitment-set-aside-argnot"-->
+        <!--                  v-model="withdrawableArgonotsInput"-->
+        <!--                  type="text"-->
+        <!--                  inputmode="decimal"-->
+        <!--                  :disabled="isBusy || freeBalance.availableMicronots === 0n"-->
+        <!--                  class="w-full rounded-md bg-transparent px-2 py-1 outline-none disabled:bg-slate-100"-->
+        <!--                />-->
+        <!--                <span class="pr-2 text-slate-500">ARGNOT</span>-->
+        <!--              </span>-->
+        <!--              <SliderRoot-->
+        <!--                v-model="argonotSetAsideSlider"-->
+        <!--                :min="0"-->
+        <!--                :max="10000"-->
+        <!--                :step="1"-->
+        <!--                :disabled="isBusy || freeBalance.availableMicronots === 0n"-->
+        <!--                class="relative mt-1 flex h-5 w-full touch-none items-center select-none"-->
+        <!--              >-->
+        <!--                <SliderTrack class="relative h-2 grow rounded-full bg-gray-500/30">-->
+        <!--                  <SliderRange class="bg-argon-600/50 absolute h-full rounded-full" />-->
+        <!--                </SliderTrack>-->
+        <!--                <SliderThumb-->
+        <!--                  aria-label="ARGNOT to keep available slider"-->
+        <!--                  class="block h-5 w-5 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none"-->
+        <!--                />-->
+        <!--              </SliderRoot>-->
+        <!--              <span class="flex justify-between text-xs font-normal text-slate-500">-->
+        <!--                <span>0</span>-->
+        <!--                <span>-->
+        <!--                  <FormattedMoney-->
+        <!--                    :micronots="freeBalance.availableMicronots"-->
+        <!--                    :fixedCurrency="UnitOfMeasurement.ARGNOT"-->
+        <!--                    :decimals="6"-->
+        <!--                    :trimDecimals="true"-->
+        <!--                  />-->
+        <!--                  ARGNOT free-->
+        <!--                </span>-->
+        <!--              </span>-->
+        <!--            </div>-->
+        <!--          </div>-->
+        <!--        </section>-->
       </div>
 
       <p v-if="submissionError || transactionError" role="alert" class="text-argon-error">
@@ -464,7 +565,7 @@
           class="bg-argon-600 cursor-pointer rounded-md px-6 py-2 font-semibold text-white hover:brightness-95 disabled:cursor-default disabled:opacity-40"
           @click="submitSelection"
         >
-          {{ fromCollect ? 'Continue to Collect' : 'Submit Commitment' }}
+          Save Commitment
         </button>
       </div>
     </div>
@@ -475,7 +576,8 @@
 import FormattedPercent from '../components/FormattedPercent.vue';
 import FormattedMoney from '../components/FormattedMoney.vue';
 import { NetworkConfig, UnitOfMeasurement } from '@argonprotocol/apps-core';
-import { InformationCircleIcon } from '@heroicons/vue/24/outline';
+import { ChartBarIcon, ChevronRightIcon, InformationCircleIcon } from '@heroicons/vue/24/outline';
+import { useElementSize, useEventListener } from '@vueuse/core';
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui';
 import * as Vue from 'vue';
 import { formatUnits, parseUnits } from 'viem';
@@ -568,7 +670,6 @@ Vue.watch(
   },
   { immediate: true },
 );
-const referenceLineColors = ['var(--color-argon-300)', 'var(--color-argon-400)', 'var(--color-argon-500)'];
 const minimumTerms = Vue.computed<CommitmentTerms | null>(() => {
   const supply = props.snapshot.circulationAtFrameStart ?? 0n;
   if (supply >= props.snapshot.programExitCirculation || props.snapshot.maxNoticeFrames < 30) return null;
@@ -578,13 +679,8 @@ const minimumTerms = Vue.computed<CommitmentTerms | null>(() => {
   const increase = fivePercentOfSupply > minimumIncrease ? fivePercentOfSupply : minimumIncrease;
   const minimumSupply = supply + increase;
 
-  let milestone = 10_000_000n * 1_000_000n;
-  while (milestone * 10n <= minimumSupply) milestone *= 10n;
-
-  let exitCirculation = milestone;
-  if (exitCirculation < minimumSupply) exitCirculation = milestone * 2n;
-  if (exitCirculation < minimumSupply) exitCirculation = milestone * 5n;
-  if (exitCirculation < minimumSupply) exitCirculation = milestone * 10n;
+  const billionMicrogons = 1_000_000_000n * 1_000_000n;
+  let exitCirculation = ((minimumSupply + billionMicrogons - 1n) / billionMicrogons) * billionMicrogons;
   if (exitCirculation > props.snapshot.programExitCirculation) exitCirculation = props.snapshot.programExitCirculation;
 
   return { noticeFrames: 30, exitCirculation };
@@ -607,7 +703,6 @@ const exitBillions = Vue.ref(
     ),
   ),
 );
-
 const withdrawableArgonsInput = Vue.ref(formatUnits(props.initialSelection?.withdrawableArgons ?? 0n, 6));
 const withdrawableArgonotsInput = Vue.ref(formatUnits(props.initialSelection?.withdrawableArgonots ?? 0n, 6));
 const withdrawableArgons = Vue.computed(() =>
@@ -647,22 +742,17 @@ const argonotSetAsideSlider = Vue.computed({
   },
 });
 
-const minimumExitBillions = Vue.computed(() => Number(formatUnits(minimumTerms.value?.exitCirculation ?? 0n, 15)));
+const minimumExitBillions = Vue.computed(() =>
+  Math.max(1, Number(formatUnits(minimumTerms.value?.exitCirculation ?? 0n, 15))),
+);
 const programExitBillions = Vue.computed(() => Number(formatUnits(props.snapshot.programExitCirculation, 15)));
 const exitBillionsChoices = Vue.computed(() => {
-  const minimum = minimumTerms.value?.exitCirculation;
-  if (minimum === undefined) return [programExitBillions.value];
+  if (!minimumTerms.value) return [programExitBillions.value];
 
-  const choices: bigint[] = [];
-  for (let magnitude = 10_000_000n * 1_000_000n; magnitude < props.snapshot.programExitCirculation; magnitude *= 10n) {
-    for (const multiplier of [1n, 2n, 5n]) {
-      const circulation = magnitude * multiplier;
-      if (circulation >= minimum && circulation < props.snapshot.programExitCirculation) choices.push(circulation);
-    }
-  }
-  choices.push(props.snapshot.programExitCirculation);
-
-  return choices.map(circulation => Number(formatUnits(circulation, 15)));
+  return Array.from(
+    { length: programExitBillions.value - minimumExitBillions.value + 1 },
+    (_, index) => minimumExitBillions.value + index,
+  );
 });
 const exitBillionsSlider = Vue.computed({
   get: () => [exitBillionsChoices.value.findIndex(circulation => circulation >= exitBillions.value)],
@@ -731,41 +821,185 @@ const proposedShareTimeline = Vue.computed(() =>
 );
 
 const selectedTerms = Vue.computed(() => (preview.value ? previewState.value.terms : undefined));
-const referenceExitTargets = Vue.computed(() => {
-  const minimum = minimumTerms.value?.exitCirculation;
-  if (minimum === undefined) return [];
-
-  return [
-    ...new Set([
-      minimum,
-      props.snapshot.programExitCirculation / 10n,
-      props.snapshot.programExitCirculation,
-      props.snapshot.currentTerms?.exitCirculation,
-    ]),
-  ]
-    .filter(
-      (target): target is bigint =>
-        target !== undefined && target >= minimum && target !== selectedTerms.value?.exitCirculation,
-    )
-    .sort((left, right) => (left < right ? -1 : 1));
+const showChart = Vue.ref(true);
+const showDetails = Vue.ref(false);
+const chartContainer = Vue.ref<HTMLElement | null>(null);
+const { width: chartWidth } = useElementSize(chartContainer, { width: 640, height: 192 });
+const chartLayout = Vue.computed(() => {
+  const width = Math.max(160, Math.round(chartWidth.value || 640));
+  return { width, height: 192, left: 40, right: width - 12, top: 12, bottom: 156 };
 });
 const selectedChartPoint = Vue.computed(() => {
   const terms = selectedTerms.value;
-  if (!terms || !minimumTerms.value) return null;
-
-  const noticeRange = Math.max(1, props.snapshot.maxNoticeFrames - minimumTerms.value.noticeFrames);
-  const share = commitmentRewardShareParts({
-    terms,
-    circulationAtFrameStart: props.snapshot.circulationAtFrameStart,
-    maxNoticeFrames: props.snapshot.maxNoticeFrames,
-    programExitCirculation: props.snapshot.programExitCirculation,
-    baseRewardShareParts: props.snapshot.baseRewardShareParts,
-  });
-  return {
-    x: 36 + (592 * (terms.noticeFrames - minimumTerms.value.noticeFrames)) / noticeRange,
-    y: 148 - (132 * share) / 1_000_000,
-  };
+  return terms && minimumTerms.value ? chartPoint(terms) : null;
 });
+const chartDrag = Vue.shallowRef<{
+  svg: SVGSVGElement;
+  pointerId: number;
+  pointerType: string;
+  startX: number;
+  startY: number;
+  startNotice: number;
+  startExitBillions: number;
+  anchorNotice: number;
+}>();
+
+useEventListener('pointerup', stopChartPointDrag, { capture: true });
+useEventListener('pointercancel', stopChartPointDrag, { capture: true });
+useEventListener('blur', releaseChartDrag);
+Vue.onBeforeUnmount(releaseChartDrag);
+Vue.watch(showChart, isShown => {
+  if (!isShown) releaseChartDrag();
+});
+Vue.watch(isBusy, busy => {
+  if (busy) releaseChartDrag();
+});
+
+function submitSelection(): void {
+  const terms = previewState.value.terms;
+  const argons = withdrawableArgons.value;
+  const argonots = withdrawableArgonots.value;
+  if (isBusy.value || !terms || argons === undefined || argonots === undefined || setAsideError.value) return;
+
+  releaseChartDrag();
+  const selection = { terms, withdrawableArgons: argons, withdrawableArgonots: argonots };
+  if (props.fromCollect) emit('continueToCollect', selection);
+  else emit('submit', selection);
+}
+
+function startChartPointDrag(event: PointerEvent): void {
+  const { button, pointerId, pointerType, target, currentTarget } = event;
+  if (button !== 0 || isBusy.value || chartDrag.value || !selectedTerms.value) return;
+  const element = target as SVGElement;
+  const isNib = element.hasAttribute('data-commitment-nib');
+  if (!isNib && !element.hasAttribute('data-commitment-curve')) return;
+
+  const svg = currentTarget as SVGSVGElement;
+  const { x, y } = chartPosition(event, svg);
+  const { left, right } = chartLayout.value;
+  const minimumNotice = minimumTerms.value?.noticeFrames ?? 30;
+  const fraction = Math.max(0, Math.min(1, (x - left) / (right - left)));
+  chartDrag.value = {
+    svg,
+    pointerId,
+    pointerType,
+    startX: x,
+    startY: y,
+    startNotice: noticeDays.value,
+    startExitBillions: exitBillions.value,
+    anchorNotice: isNib
+      ? noticeDays.value
+      : minimumNotice + Math.round(fraction * (props.snapshot.maxNoticeFrames - minimumNotice)),
+  };
+  svg.setPointerCapture(pointerId);
+}
+
+function moveChartPoint(event: PointerEvent): void {
+  const drag = chartDrag.value;
+  if (!drag || event.pointerId !== drag.pointerId || isBusy.value) return;
+  if (event.type === 'pointermove' && drag.pointerType === 'mouse' && event.buttons === 0) {
+    releaseChartDrag();
+    return;
+  }
+
+  const { x, y } = chartPosition(event, drag.svg);
+  const { left, right, top, bottom } = chartLayout.value;
+  const minimumNotice = minimumTerms.value?.noticeFrames ?? 30;
+  const maximumNotice = props.snapshot.maxNoticeFrames;
+  const deltaNotice = Math.round(((x - drag.startX) * (maximumNotice - minimumNotice)) / (right - left));
+  const noticeFrames = Math.max(minimumNotice, Math.min(maximumNotice, drag.startNotice + deltaNotice));
+  const anchorNotice = Math.max(minimumNotice, Math.min(maximumNotice, drag.anchorNotice + deltaNotice));
+  const deltaY = y - drag.startY;
+  let circulation = drag.startExitBillions;
+  if (Math.abs(deltaY) > 2) {
+    const share = commitmentRewardShareParts({
+      ...props.snapshot,
+      terms: { noticeFrames: anchorNotice, exitCirculation: parseUnits(drag.startExitBillions.toString(), 15) },
+    });
+    circulation = exitBillionsForShare({
+      rewardShareParts: share - (deltaY * 1_000_000) / (bottom - top),
+      noticeFrames: anchorNotice,
+      preferredExitBillions: drag.startExitBillions,
+    });
+  }
+  noticeDays.value = noticeFrames;
+  exitBillions.value = circulation;
+}
+
+function stopChartPointDrag(event: PointerEvent): void {
+  const drag = chartDrag.value;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  if (event.type === 'pointerup') moveChartPoint(event);
+  releaseChartDrag();
+}
+
+function releaseChartDrag(): void {
+  const drag = chartDrag.value;
+  if (!drag) return;
+  chartDrag.value = undefined;
+  if (drag.svg.hasPointerCapture(drag.pointerId)) drag.svg.releasePointerCapture(drag.pointerId);
+}
+
+function chartPosition(event: PointerEvent, svg: SVGSVGElement) {
+  const { left, top, width, height } = svg.getBoundingClientRect();
+  return {
+    x: ((event.clientX - left) * chartLayout.value.width) / width,
+    y: ((event.clientY - top) * chartLayout.value.height) / height,
+  };
+}
+
+function chartPoint(terms: CommitmentTerms) {
+  const { left, right, top, bottom } = chartLayout.value;
+  const minimumNotice = minimumTerms.value?.noticeFrames ?? 30;
+  const noticeRange = Math.max(1, props.snapshot.maxNoticeFrames - minimumNotice);
+  const rewardShareParts = commitmentRewardShareParts({ ...props.snapshot, terms });
+  return {
+    x: left + ((right - left) * (terms.noticeFrames - minimumNotice)) / noticeRange,
+    y: bottom - ((bottom - top) * rewardShareParts) / 1_000_000,
+    rewardShareParts,
+  };
+}
+
+function chartPath(firstNotice: number, lastNotice: number): string {
+  const terms = selectedTerms.value;
+  if (!terms) return '';
+  const points: string[] = [];
+  for (let noticeFrames = firstNotice; noticeFrames <= lastNotice; noticeFrames += 1) {
+    const point = chartPoint({ ...terms, noticeFrames });
+    points.push((points.length ? 'L' : 'M') + ' ' + point.x + ' ' + point.y);
+  }
+  return points.join(' ');
+}
+
+function exitBillionsForShare({
+  rewardShareParts,
+  noticeFrames,
+  preferredExitBillions,
+}: {
+  rewardShareParts: number;
+  noticeFrames: number;
+  preferredExitBillions: number;
+}): number {
+  const choices = exitBillionsChoices.value;
+  const rewardAt = (circulation: number) =>
+    commitmentRewardShareParts({
+      ...props.snapshot,
+      terms: { noticeFrames, exitCirculation: parseUnits(circulation.toString(), 15) },
+    });
+  const requested = Math.max(rewardAt(choices[0]), Math.min(rewardAt(choices[choices.length - 1]), rewardShareParts));
+  let low = 0;
+  let high = choices.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (rewardAt(choices[middle]) < requested) low = middle + 1;
+    else high = middle;
+  }
+  let closest = preferredExitBillions;
+  for (const choice of [choices[low], choices[Math.max(0, low - 1)]]) {
+    if (Math.abs(rewardAt(choice) - requested) < Math.abs(rewardAt(closest) - requested)) closest = choice;
+  }
+  return closest;
+}
 
 function collectShareTimeline(pending: AccountCommitmentReady['pendingChange'], terms?: CommitmentTerms) {
   if (!pending) return [];
@@ -795,65 +1029,14 @@ function parseTokenAmount(value: string): bigint | undefined {
   return parseUnits(value, 6);
 }
 
-function selectExitTarget(target: bigint): void {
-  if (isBusy.value) return;
+function parseExitBillionsInput(value: string): number {
+  const match = value
+    .trim()
+    .replace(/,/g, '')
+    .match(/^(\d+(?:\.\d*)?|\.\d+)\s*([BT])?$/i);
+  if (!match) return Number.NaN;
 
-  const requested = Number(formatUnits(target, 15));
-  exitBillions.value =
-    exitBillionsChoices.value.find(circulation => circulation >= requested) ?? programExitBillions.value;
-}
-
-function startChartPointDrag(event: PointerEvent): void {
-  if (isBusy.value) return;
-  (event.currentTarget as SVGCircleElement).setPointerCapture(event.pointerId);
-}
-
-function moveChartPoint(event: PointerEvent): void {
-  if (isBusy.value) return;
-  const handle = event.currentTarget as SVGCircleElement;
-  if (!handle.hasPointerCapture(event.pointerId)) return;
-
-  const chart = handle.ownerSVGElement?.getBoundingClientRect();
-  if (!chart) return;
-
-  const x = ((event.clientX - chart.left) * 640) / chart.width;
-  const fraction = Math.max(0, Math.min(1, (x - 36) / 592));
-  const minimumNotice = minimumTerms.value?.noticeFrames ?? 30;
-  noticeDays.value = minimumNotice + Math.round(fraction * (props.snapshot.maxNoticeFrames - minimumNotice));
-}
-
-function stopChartPointDrag(event: PointerEvent): void {
-  const handle = event.currentTarget as SVGCircleElement;
-  if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
-}
-
-function chartPath(exitCirculation: bigint): string {
-  const points: string[] = [];
-  const minimumNotice = minimumTerms.value?.noticeFrames ?? 30;
-  const noticeRange = props.snapshot.maxNoticeFrames - minimumNotice;
-
-  for (let index = 0; index <= 24; index += 1) {
-    const noticeFrames = minimumNotice + Math.round((noticeRange * index) / 24);
-    const share = commitmentRewardShareParts({
-      terms: { noticeFrames, exitCirculation },
-      circulationAtFrameStart: props.snapshot.circulationAtFrameStart,
-      maxNoticeFrames: props.snapshot.maxNoticeFrames,
-      programExitCirculation: props.snapshot.programExitCirculation,
-      baseRewardShareParts: props.snapshot.baseRewardShareParts,
-    });
-    points.push(`${index === 0 ? 'M' : 'L'} ${36 + (592 * index) / 24} ${148 - (132 * share) / 1_000_000}`);
-  }
-  return points.join(' ');
-}
-
-function submitSelection(): void {
-  const terms = previewState.value.terms;
-  const argons = withdrawableArgons.value;
-  const argonots = withdrawableArgonots.value;
-  if (isBusy.value || !terms || argons === undefined || argonots === undefined || setAsideError.value) return;
-
-  const selection = { terms, withdrawableArgons: argons, withdrawableArgonots: argonots };
-  if (props.fromCollect) emit('continueToCollect', selection);
-  else emit('submit', selection);
+  const [, amount, unit] = match;
+  return Number(amount) * (unit?.toUpperCase() === 'T' ? 1_000 : 1);
 }
 </script>
