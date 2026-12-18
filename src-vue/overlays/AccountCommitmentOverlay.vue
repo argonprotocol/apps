@@ -238,10 +238,7 @@
                 {{ snapshot.maxNoticeFrames }} days
               </text>
             </svg>
-            <p class="mt-2 text-xs text-slate-500">
-              Drag sideways for notice days, vertically for the circulation target. Each setting remains independent.
-              Estimates use today's circulation.
-            </p>
+            <p class="mt-2 text-xs text-slate-500">Drag the line to change your commitments settings.</p>
             <p v-if="preview?.pendingChange" class="mt-1 text-xs text-slate-500">
               The nib shows requested terms. Today's collection uses the effective commitment while the reduction serves
               notice.
@@ -269,39 +266,76 @@
               <FormattedPercent :value="proposedShareTimeline.at(-1)!.rewardShareParts / 10_000" />
             </template>
           </p>
-          <dl class="mt-4">
-            <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:gap-6">
-              <dt class="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm font-semibold sm:w-40 sm:shrink-0 sm:pt-2">
-                <span>Collect today</span>
-                <button
-                  type="button"
-                  :aria-expanded="showDetails"
-                  aria-controls="commitment-details"
-                  class="text-argon-700 cursor-pointer text-xs font-normal underline underline-offset-2"
-                  @click="showDetails = !showDetails"
+          <dl class="mt-4 grid gap-4 md:grid-cols-2 md:gap-6">
+            <div class="flex min-w-0 flex-col gap-2">
+              <dt class="text-sm font-semibold">Today's Collect</dt>
+              <dd aria-live="polite" aria-atomic="true" class="min-w-0">
+                <p
+                  v-if="proposedPayout"
+                  class="text-argon-700 flex flex-wrap items-baseline gap-x-2 text-3xl font-bold"
                 >
-                  {{ showDetails ? 'Hide details' : 'View details' }}
-                </button>
-              </dt>
-              <dd aria-live="polite" aria-atomic="true">
-                <p v-if="proposedPayout" class="text-argon-700 text-3xl font-bold">
-                  <FormattedMoney
-                    :microgons="totalCollectArgons(proposedPayout.amounts)"
-                    :fixedCurrency="UnitOfMeasurement.ARGN"
-                    :decimals="6"
-                    :trimDecimals="true"
-                  />
+                  <span
+                    v-if="
+                      totalCollectArgons(proposedPayout.amounts) < totalCollectArgons(proposedPayout.potential.amounts)
+                    "
+                    class="text-2xl whitespace-nowrap text-slate-500"
+                  >
+                    <span class="sr-only">Full eligible ARGN earnings at 100%:</span>
+                    <s class="line-through">
+                      <FormattedMoney
+                        :microgons="totalCollectArgons(proposedPayout.potential.amounts)"
+                        :fixedCurrency="UnitOfMeasurement.ARGN"
+                        :decimals="collectionAmountDecimals(totalCollectArgons(proposedPayout.potential.amounts))"
+                        :trimDecimals="
+                          collectionAmountDecimals(totalCollectArgons(proposedPayout.potential.amounts)) === 6
+                        "
+                      />
+                    </s>
+                  </span>
+                  <span class="whitespace-nowrap">
+                    <span class="sr-only">Actual collection:</span>
+                    <FormattedMoney
+                      :microgons="totalCollectArgons(proposedPayout.amounts)"
+                      :fixedCurrency="UnitOfMeasurement.ARGN"
+                      :decimals="collectionAmountDecimals(totalCollectArgons(proposedPayout.amounts))"
+                      :trimDecimals="collectionAmountDecimals(totalCollectArgons(proposedPayout.amounts)) === 6"
+                    />
+                  </span>
                 </p>
                 <p v-else class="text-argon-700 text-3xl font-bold">—</p>
-                <p v-if="proposedPayout?.amounts.miningMicronots" class="mt-1 text-sm">
+                <p
+                  v-if="
+                    proposedPayout &&
+                    (proposedPayout.amounts.miningMicronots > 0n ||
+                      proposedPayout.potential.amounts.miningMicronots > 0n)
+                  "
+                  class="mt-1 flex flex-wrap items-baseline gap-x-2 text-sm"
+                >
                   +
-                  <FormattedMoney
-                    :micronots="proposedPayout.amounts.miningMicronots"
-                    :fixedCurrency="UnitOfMeasurement.ARGNOT"
-                    :decimals="6"
-                    :trimDecimals="true"
-                  />
-                  ARGNOT
+                  <span
+                    v-if="proposedPayout.amounts.miningMicronots < proposedPayout.potential.amounts.miningMicronots"
+                    class="whitespace-nowrap text-slate-500"
+                  >
+                    <span class="sr-only">Full eligible ARGNOT earnings at 100%:</span>
+                    <s class="line-through">
+                      <FormattedMoney
+                        :micronots="proposedPayout.potential.amounts.miningMicronots"
+                        :fixedCurrency="UnitOfMeasurement.ARGNOT"
+                        :decimals="collectionAmountDecimals(proposedPayout.potential.amounts.miningMicronots)"
+                        :trimDecimals="collectionAmountDecimals(proposedPayout.potential.amounts.miningMicronots) === 6"
+                      />
+                    </s>
+                  </span>
+                  <span class="whitespace-nowrap">
+                    <span class="sr-only">Actual collection:</span>
+                    <FormattedMoney
+                      :micronots="proposedPayout.amounts.miningMicronots"
+                      :fixedCurrency="UnitOfMeasurement.ARGNOT"
+                      :decimals="collectionAmountDecimals(proposedPayout.amounts.miningMicronots)"
+                      :trimDecimals="collectionAmountDecimals(proposedPayout.amounts.miningMicronots) === 6"
+                    />
+                    ARGNOT
+                  </span>
                 </p>
                 <p v-if="proposedEarningsShareParts !== undefined" class="mt-1 text-sm">
                   <FormattedPercent :value="proposedEarningsShareParts / 10_000" />
@@ -310,140 +344,46 @@
                 </p>
               </dd>
             </div>
+            <div class="flex min-w-0 flex-col md:pt-7">
+              <dt class="order-last mt-1 text-sm">APY Returns</dt>
+              <dd
+                aria-live="polite"
+                aria-atomic="true"
+                class="text-argon-700 flex flex-wrap items-baseline gap-x-2 text-3xl font-bold"
+              >
+                <span
+                  v-if="
+                    proposedCollectReturns?.potential?.apy !== undefined &&
+                    proposedCollectReturns.actual?.apy !== undefined &&
+                    proposedCollectReturns.actual.apy < proposedCollectReturns.potential.apy
+                  "
+                  class="text-2xl whitespace-nowrap text-slate-500"
+                >
+                  <span class="sr-only">Full eligible APY at 100%:</span>
+                  <s class="line-through">
+                    <Returns
+                      :returns="proposedCollectReturns.potential"
+                      metric="APY"
+                      :showLabel="false"
+                      :partial="proposedCollectReturns.potential.isPartial"
+                    />
+                  </s>
+                </span>
+                <span class="whitespace-nowrap">
+                  <span class="sr-only">Actual collection APY:</span>
+                  <Returns
+                    :returns="proposedCollectReturns?.actual"
+                    metric="APY"
+                    :showLabel="false"
+                    :partial="proposedCollectReturns?.actual?.isPartial"
+                  />
+                </span>
+              </dd>
+            </div>
           </dl>
-          <p v-if="currentPayout?.isPartial" class="mt-3 text-sm text-slate-600">
+          <p v-if="proposedPayout?.isPartial" class="mt-3 text-sm text-slate-600">
             Estimates cover settled earnings only. Some rewards are still pending settlement.
           </p>
-          <div v-if="showDetails" id="commitment-details" class="border-argon-200 mt-4 border-t pt-4">
-            <section class="grid gap-4 text-center sm:grid-cols-2">
-              <div>
-                <p class="text-sm text-slate-500">Current commitment</p>
-                <p v-if="currentPayout" class="mt-1 text-3xl font-bold text-slate-700">
-                  <FormattedMoney
-                    :microgons="totalCollectArgons(currentPayout.amounts)"
-                    :fixedCurrency="UnitOfMeasurement.ARGN"
-                    :decimals="6"
-                    :trimDecimals="true"
-                  />
-                </p>
-                <p v-else class="mt-1 text-3xl font-bold text-slate-700">—</p>
-                <p v-if="currentPayout?.amounts.miningMicronots" class="text-sm text-slate-600">
-                  +
-                  <FormattedMoney
-                    :micronots="currentPayout.amounts.miningMicronots"
-                    :fixedCurrency="UnitOfMeasurement.ARGNOT"
-                    :decimals="6"
-                    :trimDecimals="true"
-                  />
-                  ARGNOT
-                </p>
-                <p class="mt-1 text-sm text-slate-600">
-                  <Tooltip v-if="currentShareTimeline.length" :asChild="true">
-                    <button
-                      type="button"
-                      aria-label="Earnings share over time"
-                      class="inline-flex cursor-help items-center gap-1"
-                    >
-                      <FormattedPercent :value="currentEarningsShareParts / 10_000" />
-                      <template v-if="currentPayout?.rewardShareParts !== undefined">
-                        &nbsp;of eligible earnings
-                      </template>
-                      <template v-else>&nbsp;commitment earnings share</template>
-                      <InformationCircleIcon class="size-4" />
-                    </button>
-                    <template #content>
-                      <div class="font-semibold">Your earnings share during notice</div>
-                      <div
-                        v-for="point in currentShareTimeline"
-                        :key="point.days"
-                        class="mt-2 flex justify-between gap-6"
-                      >
-                        <span v-if="point.days === 0">Today</span>
-                        <span v-else>
-                          In {{ point.days }} days
-                          <template v-if="point === currentShareTimeline.at(-1)">· New terms</template>
-                        </span>
-                        <strong><FormattedPercent :value="point.rewardShareParts / 10_000" /></strong>
-                      </div>
-                      <p class="mt-3">
-                        Estimates use today's circulation and eligible earnings. Actual percentages can change with
-                        circulation.
-                      </p>
-                    </template>
-                  </Tooltip>
-                  <template v-else>
-                    <FormattedPercent :value="currentEarningsShareParts / 10_000" />
-                    <template v-if="currentPayout?.rewardShareParts !== undefined">&nbsp;of eligible earnings</template>
-                    <template v-else>&nbsp;commitment earnings share</template>
-                  </template>
-                </p>
-              </div>
-              <div>
-                <p class="text-sm text-slate-500">Selected commitment</p>
-                <p v-if="proposedPayout" class="text-argon-700 mt-1 text-3xl font-bold">
-                  <FormattedMoney
-                    :microgons="totalCollectArgons(proposedPayout.amounts)"
-                    :fixedCurrency="UnitOfMeasurement.ARGN"
-                    :decimals="6"
-                    :trimDecimals="true"
-                  />
-                </p>
-                <p v-else class="text-argon-700 mt-1 text-3xl font-bold">—</p>
-                <p v-if="proposedPayout?.amounts.miningMicronots" class="text-sm text-slate-600">
-                  +
-                  <FormattedMoney
-                    :micronots="proposedPayout.amounts.miningMicronots"
-                    :fixedCurrency="UnitOfMeasurement.ARGNOT"
-                    :decimals="6"
-                    :trimDecimals="true"
-                  />
-                  ARGNOT
-                </p>
-                <p v-if="proposedEarningsShareParts !== undefined" class="mt-1 text-sm text-slate-600">
-                  <Tooltip v-if="proposedShareTimeline.length" :asChild="true">
-                    <button
-                      type="button"
-                      aria-label="Proposed earnings share over time"
-                      class="inline-flex cursor-help items-center gap-1"
-                    >
-                      <FormattedPercent :value="proposedEarningsShareParts / 10_000" />
-                      <template v-if="proposedPayout?.rewardShareParts !== undefined">
-                        &nbsp;of eligible earnings
-                      </template>
-                      <template v-else>&nbsp;commitment earnings share</template>
-                      <InformationCircleIcon class="size-4" />
-                    </button>
-                    <template #content>
-                      <div class="font-semibold">Your earnings share during notice</div>
-                      <div
-                        v-for="point in proposedShareTimeline"
-                        :key="point.days"
-                        class="mt-2 flex justify-between gap-6"
-                      >
-                        <span v-if="point.days === 0">Today</span>
-                        <span v-else>
-                          In {{ point.days }} days
-                          <template v-if="point === proposedShareTimeline.at(-1)">· New terms</template>
-                        </span>
-                        <strong><FormattedPercent :value="point.rewardShareParts / 10_000" /></strong>
-                      </div>
-                      <p class="mt-3">
-                        Estimates use today's circulation and eligible earnings. Actual percentages can change with
-                        circulation.
-                      </p>
-                    </template>
-                  </Tooltip>
-                  <template v-else>
-                    <FormattedPercent :value="proposedEarningsShareParts / 10_000" />
-                    <template v-if="proposedPayout?.rewardShareParts !== undefined">
-                      &nbsp;of eligible earnings
-                    </template>
-                    <template v-else>&nbsp;commitment earnings share</template>
-                  </template>
-                </p>
-              </div>
-            </section>
-          </div>
         </section>
 
         <!--        <section v-if="!snapshot.hasEnrolled" class="border-t border-slate-200 pt-4">-->
@@ -575,8 +515,9 @@
 <script setup lang="ts">
 import FormattedPercent from '../components/FormattedPercent.vue';
 import FormattedMoney from '../components/FormattedMoney.vue';
+import Returns from '../components/Returns.vue';
 import { NetworkConfig, UnitOfMeasurement } from '@argonprotocol/apps-core';
-import { ChartBarIcon, ChevronRightIcon, InformationCircleIcon } from '@heroicons/vue/24/outline';
+import { ChartBarIcon, ChevronRightIcon } from '@heroicons/vue/24/outline';
 import { useElementSize, useEventListener } from '@vueuse/core';
 import { SliderRange, SliderRoot, SliderThumb, SliderTrack } from 'reka-ui';
 import * as Vue from 'vue';
@@ -592,15 +533,16 @@ import {
 import type { IArgonAccountBalance } from '../lib/WalletsForArgon.ts';
 
 import InputNumber from '../components/InputNumber.vue';
-import Tooltip from '../components/Tooltip.vue';
 import OverlayBase from './OverlayBase.vue';
 import ProgressBar from '../components/ProgressBar.vue';
 import { useEarnings } from '../stores/earnings.ts';
+import { useFinancials } from '../stores/financials.ts';
+import { getArgonBonds } from '../stores/argonBonds.ts';
 import { getTransactionTracker } from '../stores/transactions.ts';
 import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
 import { getTransactionFailureMessage } from '../lib/TransactionInfo.ts';
 import { trackTransactionProgress } from '../lib/TransactionProgress.ts';
-import { projectCollectionPayout } from '../lib/financials/CollectionEarnings.ts';
+import { calculateCollectionEarnings, projectCollectionPayout } from '../lib/financials/CollectionEarnings.ts';
 
 const props = withDefaults(
   defineProps<{
@@ -620,6 +562,8 @@ const emit = defineEmits<{
 }>();
 
 const earnings = useEarnings();
+const financials = useFinancials();
+const { miningFrames } = getArgonBonds();
 const tracker = getTransactionTracker();
 
 const progressPct = Vue.ref(0);
@@ -791,11 +735,22 @@ const previewError = Vue.computed(() => previewState.value.error ?? setAsideErro
 const payoutInputs = Vue.computed(() => {
   const commitments = new Map(earnings.commitmentSnapshots);
   commitments.set(props.snapshot.account, props.snapshot);
+  const observation = earnings.observation;
+  const blockNumber = observation?.blockNumber;
+  let frameId: number | undefined;
+  if (blockNumber !== undefined) {
+    frameId = miningFrames.frames.findLast(
+      frame => frame.firstBlockNumber !== null && frame.firstBlockNumber <= blockNumber,
+    )?.frameId;
+  }
   return {
     payments: earnings.accounts.map(account => ({
       account: account.address,
       amounts: account.earnings!.available,
-      blockTime: earnings.observation?.observedAt ?? new Date(0),
+      blockTime: observation?.observedAt ?? new Date(0),
+      frameId,
+      hasMoreIndexedEarnings: account.earnings!.hasMoreIndexedEarnings,
+      canSettlePoolEarnings: account.earnings!.canSettlePoolEarnings,
     })),
     accountEarnings: earnings.accounts.map(account => account.earnings!),
     commitments,
@@ -803,26 +758,35 @@ const payoutInputs = Vue.computed(() => {
   };
 });
 
-const currentPayout = Vue.computed(() => projectCollectionPayout(payoutInputs.value));
 const proposedPayout = Vue.computed(() => {
   const terms = previewState.value.terms;
   if (!terms) return;
   return projectCollectionPayout({ ...payoutInputs.value, selection: { account: props.snapshot.account, terms } });
 });
-const currentEarningsShareParts = Vue.computed(
-  () => currentPayout.value?.rewardShareParts ?? props.snapshot.rewardShareParts,
-);
+const proposedCollectReturns = Vue.computed(() => {
+  const payout = proposedPayout.value;
+  if (!payout) return;
+  const inputs = {
+    groups: financials.financialPositionAggregate.groups,
+    collections: earnings.collectionHistory,
+    miningFrames,
+    argonotPriceMicrogons: earnings.argonotPriceMicrogons,
+    accountEarnings: payoutInputs.value.accountEarnings,
+  };
+  return {
+    actual: calculateCollectionEarnings({ ...inputs, payments: payout.payments }).total,
+    potential: calculateCollectionEarnings({ ...inputs, payments: payout.potential.payments }).total,
+  };
+});
 const proposedEarningsShareParts = Vue.computed(
   () => proposedPayout.value?.rewardShareParts ?? preview.value?.effectiveRewardShareParts,
 );
-const currentShareTimeline = Vue.computed(() => collectShareTimeline(props.snapshot.pendingChange));
 const proposedShareTimeline = Vue.computed(() =>
   collectShareTimeline(preview.value?.pendingChange, previewState.value.terms),
 );
 
 const selectedTerms = Vue.computed(() => (preview.value ? previewState.value.terms : undefined));
 const showChart = Vue.ref(true);
-const showDetails = Vue.ref(false);
 const chartContainer = Vue.ref<HTMLElement | null>(null);
 const { width: chartWidth } = useElementSize(chartContainer, { width: 640, height: 192 });
 const chartLayout = Vue.computed(() => {
@@ -1022,6 +986,10 @@ function collectShareTimeline(pending: AccountCommitmentReady['pendingChange'], 
   }
 
   return points;
+}
+
+function collectionAmountDecimals(nativeAmount: bigint): 2 | 6 {
+  return nativeAmount > 0n && nativeAmount < 10_000n ? 6 : 2;
 }
 
 function parseTokenAmount(value: string): bigint | undefined {
