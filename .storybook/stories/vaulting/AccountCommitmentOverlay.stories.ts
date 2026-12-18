@@ -95,21 +95,23 @@ export const ReducingCommitment: Story = {
   },
   play: async () => {
     const dialog = await within(document.body).findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'View details' }));
     await userEvent.hover(within(dialog).getByRole('button', { name: 'Proposed earnings share over time' }));
   },
 };
 
-export const ExcludeStartingCapital: Story = {
+export const CollectionDetails: Story = {
   args: {
     snapshot: enrollment,
     initialSelection: {
-      terms: { noticeFrames: 30, exitCirculation: 5_000_000_000n * 1_000_000n },
-      withdrawableArgons: 100_000_000n,
-      withdrawableArgonots: 12_500_000n,
+      terms: { noticeFrames: 137, exitCirculation: 334_000_000_000n * 1_000_000n },
+      withdrawableArgons: 0n,
+      withdrawableArgonots: 0n,
     },
   },
   play: async () => {
     const dialog = await within(document.body).findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'View details' }));
     const scrollArea = dialog.querySelector('.overflow-y-auto');
     if (scrollArea) scrollArea.scrollTop = scrollArea.scrollHeight;
   },

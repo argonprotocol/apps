@@ -1,7 +1,7 @@
 <template>
   <div class="flex flex-col gap-y-4 text-[#505050]">
     <dl class="grid grid-cols-2 items-stretch gap-4 py-2 text-center">
-      <div class="border-argon-200 bg-argon-50 flex flex-col justify-center rounded-sm border px-4 py-4">
+      <div class="border-argon-100 bg-argon-50/50 flex flex-col justify-center rounded-sm border px-4 py-4">
         <dt class="order-last mt-1 font-light uppercase">{{ collected ? 'Collected' : 'Ready to Collect' }}</dt>
         <dd class="text-4xl font-bold">
           <Tooltip :asChild="true">
@@ -31,7 +31,7 @@
             </template>
           </Tooltip>
         </dd>
-        <dd v-if="isReduced && potential" class="mt-2 text-base text-slate-500">
+        <dd v-if="isReduced && potential" class="mt-2 text-2xl font-bold text-slate-500">
           <Tooltip :asChild="true">
             <button
               type="button"
@@ -71,7 +71,7 @@
           </Tooltip>
         </dd>
       </div>
-      <div class="border-argon-200 bg-argon-50 flex flex-col justify-center rounded-sm border px-4 py-4">
+      <div class="border-argon-100 bg-argon-50/50 flex flex-col justify-center rounded-sm border px-4 py-4">
         <dt class="order-last mt-1 font-light uppercase">Average APY Return</dt>
         <dd class="text-4xl font-bold">
           <Returns
@@ -83,7 +83,7 @@
         </dd>
         <dd
           v-if="isReduced && potentialReturns?.total?.apy !== undefined"
-          class="mt-2 text-base text-slate-500 line-through"
+          class="mt-2 text-2xl font-bold text-slate-500 line-through"
         >
           <Returns
             :returns="potentialReturns.total"
@@ -116,17 +116,17 @@
                   --
                 </template>
                 <template v-else>
-                  <div class="font-semibold">
-                    <FormattedMoney :microgons="getArgonValue(categories)" />
-                  </div>
-                  <div
+                  <span
                     v-if="
                       isReduced && categories.some(category => amounts[category] < (potential?.amounts[category] ?? 0n))
                     "
-                    class="text-sm text-slate-400 line-through"
+                    class="mr-1.5 text-slate-400 line-through"
                   >
                     <FormattedMoney :microgons="getArgonValue(categories, potential!.amounts)" />
-                  </div>
+                  </span>
+                  <span>
+                    <FormattedMoney :microgons="getArgonValue(categories)" />
+                  </span>
                 </template>
                 <Tooltip v-if="categories[0] === 'miningEarnings'" :asChild="true">
                   <button
@@ -160,21 +160,13 @@
                 </Tooltip>
               </td>
               <td class="py-2 pl-4 text-right">
-                <div class="font-semibold">
-                  <Returns
-                    :returns="collectReturns.rows.get(categories[0])"
-                    metric="RTD"
-                    :showLabel="false"
-                    :partial="collectReturns.rows.get(categories[0])?.isPartial"
-                  />
-                </div>
-                <div
+                <span
                   v-if="
                     isReduced &&
                     categories.some(category => amounts[category] < (potential?.amounts[category] ?? 0n)) &&
                     potentialReturns?.rows.get(categories[0])?.percent !== undefined
                   "
-                  class="text-sm text-slate-400 line-through"
+                  class="mr-1.5 text-slate-400 line-through"
                 >
                   <Returns
                     :returns="potentialReturns.rows.get(categories[0])"
@@ -182,24 +174,24 @@
                     :showLabel="false"
                     :partial="potentialReturns.rows.get(categories[0])?.isPartial"
                   />
-                </div>
-              </td>
-              <td class="py-2 pl-4 text-right">
-                <div class="font-semibold">
+                </span>
+                <span>
                   <Returns
                     :returns="collectReturns.rows.get(categories[0])"
-                    metric="APY"
+                    metric="RTD"
                     :showLabel="false"
                     :partial="collectReturns.rows.get(categories[0])?.isPartial"
                   />
-                </div>
-                <div
+                </span>
+              </td>
+              <td class="py-2 pl-4 text-right">
+                <span
                   v-if="
                     isReduced &&
                     categories.some(category => amounts[category] < (potential?.amounts[category] ?? 0n)) &&
                     potentialReturns?.rows.get(categories[0])?.apy !== undefined
                   "
-                  class="text-sm text-slate-400 line-through"
+                  class="mr-1.5 text-slate-400 line-through"
                 >
                   <Returns
                     :returns="potentialReturns.rows.get(categories[0])"
@@ -207,7 +199,15 @@
                     :showLabel="false"
                     :partial="potentialReturns.rows.get(categories[0])?.isPartial"
                   />
-                </div>
+                </span>
+                <span>
+                  <Returns
+                    :returns="collectReturns.rows.get(categories[0])"
+                    metric="APY"
+                    :showLabel="false"
+                    :partial="collectReturns.rows.get(categories[0])?.isPartial"
+                  />
+                </span>
               </td>
             </tr>
           </template>

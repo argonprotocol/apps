@@ -30,6 +30,7 @@
           :aria-valuemin="props.min"
           :aria-valuemax="props.max"
           :aria-valuenow="props.modelValue"
+          :aria-valuetext="props.formatValue?.(props.modelValue)"
           ref="inputElem"
           @focus="handleFocus"
           @blur="handleBlur"
@@ -107,6 +108,8 @@ const props = withDefaults(
     roundUp?: boolean;
     allowedValues?: readonly number[];
     format?: 'percent' | 'number' | 'minutes';
+    formatValue?: (value: number) => string;
+    parseValue?: (value: string) => number;
     class?: string;
   }>(),
   {
@@ -288,12 +291,18 @@ function calculateAdjustedCaretPosition(oldText: string, newText: string, oldPos
 }
 
 function formatFn(value: number) {
+  if (props.formatValue) return props.formatValue(value);
+
   let decimalCount = value.toString().split('.')[1]?.length || 0;
   decimalCount = Math.min(decimalCount, props.maxDecimals);
   decimalCount = Math.max(decimalCount, props.minDecimals);
   const decimals = ''.padEnd(decimalCount, '0');
   const format = decimals ? `0,0.${decimals}` : '0,0';
   return numeral(value).format(format, props.roundUp ? Math.ceil : Math.round);
+}
+
+function parseFn(value: string): number {
+  return props.parseValue?.(value) ?? Number(value.replace(/,/g, ''));
 }
 
 function moveCursorToEnd() {
@@ -528,7 +537,7 @@ function handlePointerUp(event: PointerEvent) {
 function handlePaste(event: ClipboardEvent) {
   event.preventDefault();
   const pastedText = event.clipboardData?.getData('text') || '';
-  const sanitizedText = pastedText.replace(/[^\d,.]/g, '');
+  const sanitizedText = props.parseValue ? pastedText : pastedText.replace(/[^\d,.]/g, '');
 
   const target = event.target as HTMLElement;
   if (!target) return;
@@ -566,7 +575,9 @@ function handlePaste(event: ClipboardEvent) {
 
   // Set the pending caret position to after the pasted text (in terms of numeric chars)
   // We'll use this in insertIntoInputElem after formatting
-  const numericValue = Number(finalValue.replace(/,/g, ''));
+  const numericValue = parseFn(finalValue);
+  if (isNaN(numericValue)) return;
+
   const formatted = formatFn(numericValue);
 
   // Calculate the caret position
@@ -597,12 +608,12 @@ function handlePaste(event: ClipboardEvent) {
 
   pendingCaretPosition = calculatedCaretPosition;
 
-  if (!isNaN(numericValue)) {
-    updateInputValue(numericValue, true, true);
-  }
+  updateInputValue(numericValue, true, true);
 }
 
 function handleBeforeInput(event: InputEvent) {
+  if (props.parseValue) return;
+
   if (event.inputType === 'insertText') {
     const caretPosition = getCaretPosition().start;
 
@@ -617,7 +628,7 @@ function handleBeforeInput(event: InputEvent) {
 
 function handleInput() {
   const currentText = inputElem.value?.textContent || '';
-  const inputValue = Number(currentText.replace(/,/g, ''));
+  const inputValue = parseFn(currentText);
   if (isNaN(inputValue)) return;
 
   const boundedInputValue = calculateBoundedInputValue(inputValue);
