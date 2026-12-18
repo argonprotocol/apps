@@ -913,6 +913,67 @@ describe('account commitment command across deployed and next runtimes', { tags:
           withdrawableArgonots: 0n,
         };
 
+        const recordsBeforeBudgetCheck = await harness.db.transactionsTable.fetchAll();
+        for (const withdrawableArgons of [0n, 100_000n]) {
+          const budgetInput = { ...input, withdrawableArgons };
+          let followOn = await operation.prepare(budgetInput);
+          if (entry === 'collect') {
+            followOn = await combined.prepare({
+              ...budgetInput,
+              accounts: [txSigner.address],
+            });
+          }
+          const linking = await link.prepare({
+            client: chain,
+            account: txSigner,
+            txSigner,
+            feeWallets: [delegate, proxy],
+          });
+          const existentialDeposit = chain.consts.balances.existentialDeposit;
+          const insufficientBalance =
+            linking.txFeePlusTip + followOn.txFeePlusTip + withdrawableArgons + existentialDeposit - 1n;
+          expect(insufficientBalance).toBeGreaterThan(linking.txFeePlusTip + existentialDeposit);
+          expect(insufficientBalance).toBeGreaterThan(followOn.txFeePlusTip + withdrawableArgons + existentialDeposit);
+          const reduced = await sudoSubmitAndFinalize(
+            chain,
+            chain.tx.balances.forceSetBalance(txSigner.address, insufficientBalance),
+          );
+          if (reduced.extrinsicError) throw reduced.extrinsicError;
+
+          let submission: Promise<TransactionInfo>;
+          if (entry === 'collect') {
+            submission = collect.collectWithCommitment(budgetInput, () => accountSnapshot.accounts);
+          } else {
+            submission = wallets.setCommitment(budgetInput, {
+              linkFeeWallets: link,
+              setAccountCommitment: operation,
+            });
+          }
+          const [outcome] = await Promise.allSettled([submission]);
+          expect(await harness.db.transactionsTable.fetchAll()).toEqual(recordsBeforeBudgetCheck);
+
+          const afterBudgetCheck = await getFinalizedClient(chain);
+          expect((await afterBudgetCheck.query.system.account(txSigner.address)).data.free).toBe(insufficientBalance);
+          expect(await afterBudgetCheck.query.accountSecurity.managedWalletOwnerByAccount(delegate.address)).toBeNull();
+          expect(await afterBudgetCheck.query.accountSecurity.managedWalletOwnerByAccount(proxy.address)).toBeNull();
+          expect(await readAccountCommitment(afterBudgetCheck, txSigner.address)).toEqual(
+            expect.objectContaining({ status: 'ready', hasEnrolled: false }),
+          );
+          expect(
+            (await afterBudgetCheck.query.treasuryPositions.positionsByAccount(txSigner.address))?.collectAccrued
+              .bondEarnings,
+          ).toBe(10_000_000n);
+          expect(await wallets.readCollectionHistory()).toEqual([]);
+          expect(outcome).toMatchObject({ status: 'rejected', reason: expect.any(Error) });
+          expect((outcome as PromiseRejectedResult).reason.message).toContain('Internal App Wallet');
+        }
+
+        const toppedUp = await sudoSubmitAndFinalize(
+          chain,
+          chain.tx.balances.forceSetBalance(txSigner.address, 100_000_000n),
+        );
+        if (toppedUp.extrinsicError) throw toppedUp.extrinsicError;
+
         // There is no ARGNOT to reserve. The chain must reject enrollment without paying any earnings.
         const invalid = { ...input, withdrawableArgonots: 1_000_000n };
         let failed: TransactionInfo;

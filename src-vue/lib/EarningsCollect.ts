@@ -73,7 +73,9 @@ export class EarningsCollect {
   }
 
   public async collectWithCommitment(
-    input: Omit<AccountCommitmentCollectInput, 'accounts' | 'txSigner'> & { txSigner: TxSigner | Promise<TxSigner> },
+    input: Omit<AccountCommitmentCollectInput, 'accounts' | 'txSigner' | 'authentication'> & {
+      txSigner: TxSigner | Promise<TxSigner>;
+    },
     getAccounts: () => readonly IArgonAccountBalance[],
   ): Promise<TransactionInfo> {
     if (this.data.submission) throw new Error('A Collect is already being submitted.');
@@ -89,15 +91,32 @@ export class EarningsCollect {
       await this.load();
       this.ensureNoPendingCollect();
 
-      const link = await this.linkFeeWallets?.ensure({ client: input.client, requireHistory: true });
+      const request = {
+        ...commitment,
+        txSigner,
+        authentication: this.myVault.globalCouncil.createApprovalAuthentication(),
+        accounts: getAccounts()
+          .filter(hasAccountCollectWork)
+          .map(account => account.address),
+      };
+      let prepared = await commitmentCollect.prepare(request);
+      const link = await this.linkFeeWallets?.ensure({
+        client: prepared.client,
+        txSigner: prepared.txSigner,
+        unavailableBalance: prepared.txFeePlusTip + (prepared.unavailableBalance ?? 0n),
+        requireHistory: true,
+      });
       link?.registerDeferredFollowOnTx();
       try {
-        const accounts = getAccounts()
-          .filter(hasAccountCollectWork)
-          .map(account => account.address);
-        const request = { ...commitment, txSigner, accounts, followOnFrom: link };
-        const prepared = await commitmentCollect.prepare(request);
-        const info = await this.myVault.cosignQueue.add(() => commitmentCollect.submit(request, prepared)).promise;
+        const linkedRequest = { ...request, followOnFrom: link };
+        if (link) {
+          linkedRequest.accounts = getAccounts()
+            .filter(hasAccountCollectWork)
+            .map(account => account.address);
+          prepared = await commitmentCollect.prepare(linkedRequest);
+        }
+        const info = await this.myVault.cosignQueue.add(() => commitmentCollect.submit(linkedRequest, prepared))
+          .promise;
         return [info];
       } catch (error) {
         link?.registerDeferredFollowOnTx().reject(error);
