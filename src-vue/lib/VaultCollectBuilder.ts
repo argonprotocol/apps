@@ -16,6 +16,7 @@ import type { IBitcoinLockRolloverTransaction } from '../interfaces/IBitcoinLock
 import { TxAttemptState } from './TransactionTracker.ts';
 import type { BitcoinCooperativeReleases } from './BitcoinCooperativeReleases.ts';
 import type { AccountCommitmentCollectMetadata } from './txs/AccountCommitment.collect.ts';
+import type { AccountSecurityBatch } from './AccountSecurity.ts';
 
 // Read-only display projection over the current chain and mailbox requests.
 export interface IVaultBitcoinSigningRequest {
@@ -238,13 +239,14 @@ export class VaultCollectBuilder {
     client: ArgonClient;
     finalizedClient: ArgonCurrentQueryClient;
     moveTo: MoveTo;
+    authentication?: AccountSecurityBatch;
   }): Promise<IVaultCollectSubmission | undefined> {
     const { myVault } = this;
     if (!myVault.createdVault) {
       throw new Error('No vault created to collect revenue');
     }
 
-    const { client, finalizedClient, moveTo } = args;
+    const { client, finalizedClient, moveTo, authentication } = args;
     const vaultId = myVault.createdVault.vaultId;
     const { bitcoinTxs, cosignedReleases, cosignedRollovers, cosignedOrphanUtxos, pendingOrphanCosignCount } =
       await buildCollectBitcoinTxs({
@@ -275,7 +277,11 @@ export class VaultCollectBuilder {
 
     if (hasCollectWork) {
       const txs = [
-        ...(await myVault.globalCouncil.buildApprovePendingGatewayUpdateTxs(client, pendingCouncilApprovals)),
+        ...(await myVault.globalCouncil.buildApprovePendingGatewayUpdateTxs(
+          client,
+          pendingCouncilApprovals,
+          authentication,
+        )),
         ...bitcoinTxs,
       ];
       if (shouldCollectRevenue) {
@@ -292,7 +298,11 @@ export class VaultCollectBuilder {
     }
 
     if (pendingCouncilApprovals.length > 0) {
-      const txs = await myVault.globalCouncil.buildApprovePendingGatewayUpdateTxs(client, pendingCouncilApprovals);
+      const txs = await myVault.globalCouncil.buildApprovePendingGatewayUpdateTxs(
+        client,
+        pendingCouncilApprovals,
+        authentication,
+      );
       return {
         txs,
         metadata: {

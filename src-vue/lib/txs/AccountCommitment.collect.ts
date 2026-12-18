@@ -13,6 +13,7 @@ import { getTransactionFailureMessage } from '../TransactionInfo.ts';
 import type { TransactionTracker } from '../TransactionTracker.ts';
 import type { WalletsForArgon } from '../WalletsForArgon.ts';
 import type { MyVault } from '../MyVault.ts';
+import type { AccountSecurityBatch } from '../AccountSecurity.ts';
 import type { IVaultCollectMetadata, IVaultCollectSubmission } from '../VaultCollectBuilder.ts';
 import { ExtrinsicType } from '../db/TransactionsTable.ts';
 import { getMainchainClient, getFinalizedClient } from '../../stores/mainchain.ts';
@@ -36,6 +37,7 @@ export interface AccountCommitmentCollectInput {
   accounts: readonly string[];
   client?: ArgonClient;
   followOnFrom?: TransactionInfo;
+  authentication?: AccountSecurityBatch;
 }
 
 export interface AccountCommitmentCollectMetadata {
@@ -102,6 +104,7 @@ export class AccountCommitmentCollect extends TransactionOperation<
     txSigner,
     client: _client,
     followOnFrom: _parent,
+    authentication: _authentication,
     accounts,
     ...commitment
   }: AccountCommitmentCollectInput): string {
@@ -116,7 +119,14 @@ export class AccountCommitmentCollect extends TransactionOperation<
     input: AccountCommitmentCollectInput,
     info: TransactionInfo<AccountCommitmentCollectMetadata>,
   ): boolean {
-    const { txSigner, client: _client, followOnFrom: _parent, accounts, ...commitment } = input;
+    const {
+      txSigner,
+      client: _client,
+      followOnFrom: _parent,
+      authentication: _authentication,
+      accounts,
+      ...commitment
+    } = input;
     const { vault: _vault, ...metadata } = info.tx.metadataJson;
     return (
       info.tx.accountAddress === txSigner.address &&
@@ -137,6 +147,7 @@ export class AccountCommitmentCollect extends TransactionOperation<
     accounts,
     client: providedClient,
     followOnFrom,
+    authentication,
   }: AccountCommitmentCollectInput): Promise<AccountCommitmentCollectBuild> {
     const client = providedClient ?? (await getMainchainClient(false));
     const commitment = await this.setCommitment.prepare({
@@ -156,6 +167,7 @@ export class AccountCommitmentCollect extends TransactionOperation<
         client,
         finalizedClient: await getFinalizedClient(client),
         moveTo: MoveTo.DefaultArgon,
+        authentication,
       });
     }
 

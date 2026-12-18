@@ -276,7 +276,13 @@ export class WalletsForArgon {
     this.data.commitmentSubmission = (async () => {
       const { txSigner: signer, ...selection } = input;
       const txSigner = await signer;
-      const link = await linkFeeWallets.ensure({ client: selection.client, requireHistory: true });
+      const prepared = await setAccountCommitment.prepare({ txSigner, ...selection });
+      const link = await linkFeeWallets.ensure({
+        client: prepared.client,
+        txSigner: prepared.txSigner,
+        unavailableBalance: prepared.txFeePlusTip + (prepared.unavailableBalance ?? 0n),
+        requireHistory: true,
+      });
       link?.registerDeferredFollowOnTx();
 
       let info: TransactionInfo<SetAccountCommitmentMetadata>;

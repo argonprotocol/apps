@@ -243,10 +243,14 @@ export class GlobalCouncil {
     );
   }
 
+  public createApprovalAuthentication(): AccountSecurityBatch {
+    return new AccountSecurityBatch(() => this.authenticate('approve the selected council changes'));
+  }
+
   public async buildApprovePendingGatewayUpdateTxs(
     client: ArgonClient,
     pendingApprovals: IGlobalCouncilApproval[] = this.data.pendingApprovals,
-    authentication = new AccountSecurityBatch(() => this.authenticate('approve the selected council changes')),
+    authentication = this.createApprovalAuthentication(),
   ): Promise<SubmittableExtrinsic[]> {
     const txs: SubmittableExtrinsic[] = [];
     if (!pendingApprovals.length) return txs;
