@@ -24,6 +24,7 @@ afterEach(() => {
   process.argv = originalArgv;
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
@@ -31,6 +32,14 @@ describe('local mainnet baseline transfer', () => {
   it('selects the published app and finalized mainnet state', async () => {
     const directory = mkdtempSync(Path.join(tmpdir(), 'qualification-inputs-'));
     directories.push(directory);
+    const { resolutions } = JSON.parse(readFileSync('package.json', 'utf8'));
+    const mainchainVersion = resolutions['@argonprotocol/mainchain'];
+    const mainchainHead = '34'.repeat(20);
+    const metadataUrl = `https://registry.npmjs.org/@argonprotocol/mainchain/${encodeURIComponent(mainchainVersion)}`;
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url !== metadataUrl) throw new Error(`Unexpected package metadata request: ${url}`);
+      return Response.json({ gitHead: mainchainHead });
+    });
     const blockHash = `0x${'ab'.repeat(32)}`;
     const disconnect = vi.fn();
     vi.mocked(getClient).mockResolvedValue({
@@ -52,6 +61,7 @@ describe('local mainnet baseline transfer', () => {
     const environment = readFileSync(environmentPath, 'utf8');
     expect(environment).toContain(`PREVIOUS_APPS_REF=v${releasedVersion}\n`);
     expect(environment).toContain(`EXPECTED_PREVIOUS_APPS_HEAD=${'12'.repeat(20)}\n`);
+    expect(environment).toContain(`MAINCHAIN_REF=${mainchainHead}\n`);
     expect(environment).toContain(`QUALIFICATION_BLOCK_HASH=${blockHash}\n`);
     expect(disconnect).toHaveBeenCalledOnce();
 
@@ -87,16 +97,32 @@ describe('local mainnet baseline transfer', () => {
     const tagged = spawnSync('git', ['tag', `v${releasedVersion}`], { cwd: buildWorkspace, encoding: 'utf8' });
     expect(tagged.status, tagged.stderr).toBe(0);
     writeFileSync(environmentPath, '');
-    const build = spawnSync(process.execPath, ['e2e/local-mainnet/qualificationInputs.ts', '--build-inputs'], {
-      cwd: buildWorkspace,
-      env: { ...process.env, RUNNER_TEMP: directory, GITHUB_WORKSPACE: buildWorkspace, GITHUB_ENV: environmentPath },
-      encoding: 'utf8',
-    });
+    const metadataMock = `
+      globalThis.fetch = async url => {
+        if (url !== ${JSON.stringify(metadataUrl)}) throw new Error('Unexpected package metadata request: ' + url);
+        return Response.json({ gitHead: ${JSON.stringify(mainchainHead)} });
+      };
+    `;
+    const build = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        `data:text/javascript,${encodeURIComponent(metadataMock)}`,
+        'e2e/local-mainnet/qualificationInputs.ts',
+        '--build-inputs',
+      ],
+      {
+        cwd: buildWorkspace,
+        env: { ...process.env, RUNNER_TEMP: directory, GITHUB_WORKSPACE: buildWorkspace, GITHUB_ENV: environmentPath },
+        encoding: 'utf8',
+      },
+    );
     expect(build.status, build.stderr).toBe(0);
     const buildEnvironment = readFileSync(environmentPath, 'utf8');
     const previousAppsDirectory = Path.join(directory, 'qualification-build/previous-apps');
     expect(buildEnvironment).toContain(`PREVIOUS_APPS_DIRECTORY=${previousAppsDirectory}\n`);
     expect(buildEnvironment).toContain(`MAINCHAIN_DIRECTORY=${buildWorkspace}/.qualification-build/mainchain\n`);
+    expect(buildEnvironment).toContain(`MAINCHAIN_REF=${mainchainHead}\n`);
     expect(buildEnvironment).toContain(`PREVIOUS_APPS_REF=v${releasedVersion}\n`);
     expect(buildEnvironment).not.toContain('QUALIFICATION_BLOCK_HASH');
 
