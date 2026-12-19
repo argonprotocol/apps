@@ -98,6 +98,9 @@ class OutboundTransferBlockedError extends Error {
 
 export class EthereumOutboundTransferTracker {
   public data = {
+    readiness: 'loading' as 'loading' | 'ready' | 'error',
+    loadError: '',
+    recordsById: {} as Record<string, ICrosschainOutboundTransferRecord>,
     transfersById: {} as Record<string, IEthereumOutboundActiveTransfer>,
     latestTransferIdByToken: {} as Partial<Record<IEthereumMoveToken, string>>,
   };
@@ -141,10 +144,18 @@ export class EthereumOutboundTransferTracker {
   public async load(): Promise<void> {
     if (this.#loadPromise) return this.#loadPromise;
 
-    const loadPromise = this.loadPendingTransfers().catch(error => {
-      if (this.#loadPromise === loadPromise) this.#loadPromise = undefined;
-      throw error;
-    });
+    this.data.readiness = 'loading';
+    this.data.loadError = '';
+    const loadPromise = this.loadPendingTransfers()
+      .then(() => {
+        this.data.readiness = 'ready';
+      })
+      .catch(error => {
+        this.data.readiness = 'error';
+        this.data.loadError = error instanceof Error ? error.message : String(error);
+        if (this.#loadPromise === loadPromise) this.#loadPromise = undefined;
+        throw error;
+      });
     this.#loadPromise = loadPromise;
     return loadPromise;
   }
@@ -322,6 +333,7 @@ export class EthereumOutboundTransferTracker {
         if (currentRequest && currentRequest.tx.id !== txInfo.tx.id) return;
         const pendingSubmission = record.status === CrosschainOutboundTransferStatus.RequestPendingSubmission;
         if (record.argonRequestTransactionId === txInfo.tx.id && !duplicatesRequest && !pendingSubmission) {
+          this.data.recordsById[id] = record;
           if (this.data.transfersById[id]) this.publishRecord(record);
           return;
         }
@@ -345,8 +357,12 @@ export class EthereumOutboundTransferTracker {
           if (duplicatesRequest) await transaction.crosschainOutboundTransfersTable.delete(provisionalId);
           return canonicalRecord;
         });
+        this.data.recordsById[id] = record;
         if (this.data.transfersById[id]) this.publishRecord(record);
-        if (duplicatesRequest) this.discardTransfer(provisionalId, record.token);
+        if (duplicatesRequest) {
+          delete this.data.recordsById[provisionalId];
+          this.discardTransfer(provisionalId, record.token);
+        }
         return;
       }
 
@@ -461,6 +477,9 @@ export class EthereumOutboundTransferTracker {
     this.subscribeToFinalizedBlocks();
     const db = await this.dbPromise;
     const records = await db.crosschainOutboundTransfersTable.fetchAll();
+    this.data.recordsById = Object.fromEntries(
+      records.filter(record => record.destinationChain === NETWORK).map(record => [record.id, record]),
+    );
     for (const record of [...records].reverse()) {
       if (record.destinationChain !== NETWORK || hasSettledFunds(record)) continue;
       if (isAcknowledgedFailure(record) && record.status === CrosschainOutboundTransferStatus.RequestPendingSubmission)
@@ -1580,7 +1599,8 @@ export class EthereumOutboundTransferTracker {
         progressJson: transfer.transferState.progress,
       });
       if (persistedRecord) {
-        transfer.persistedRecord = persistedRecord;
+        this.data.recordsById[persistedRecord.id] = persistedRecord;
+        transfer.persistedRecord = this.data.recordsById[persistedRecord.id];
       }
     }
 
@@ -1649,6 +1669,7 @@ export class EthereumOutboundTransferTracker {
   }
 
   private publishRecord(record: ICrosschainOutboundTransferRecord): IEthereumOutboundActiveTransfer {
+    this.data.recordsById[record.id] = record;
     const transfer = this.trackTransfer(record.id, record.token);
     const previousRecord = transfer.persistedRecord;
     const complete = hasSettledFunds(record);
@@ -1677,7 +1698,7 @@ export class EthereumOutboundTransferTracker {
       progress = completeOutboundTransferProgress(progress, detail);
     }
 
-    transfer.persistedRecord = record;
+    transfer.persistedRecord = this.data.recordsById[record.id];
     transfer.startedAt = record.createdAt.getTime();
     transfer.argonSourceAddress = record.argonSourceAddress;
     transfer.destinationAddress = record.destinationAddress;

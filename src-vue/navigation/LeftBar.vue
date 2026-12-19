@@ -491,6 +491,7 @@
                   </span>
                 </Tooltip>
                 <div class="grow" />
+                <TransactionStatePopover />
                 <CopyToClipboard
                   NotDraggable
                   :content="selectedWallet.address"
@@ -559,6 +560,7 @@ import type { IWallet } from '../lib/Wallet.ts';
 import ArrowCalloutButton from '../components/ArrowCalloutButton.vue';
 import AlertIcon from '../assets/alert.svg?component';
 import Tooltip from '../components/Tooltip.vue';
+import TransactionStatePopover from '../wallets/components/TransactionStatePopover.vue';
 import { useWallets } from '../stores/wallets.ts';
 import { getCurrency } from '../stores/currency.ts';
 import numeral, { createNumeralHelpers } from '../lib/numeral.ts';

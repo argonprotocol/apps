@@ -398,6 +398,11 @@ export function setupWalletScenario(state: WalletScenario): WalletScenarioState 
     },
     releases,
     utxoTracking: Object.assign(Object.create(BitcoinUtxoTracking.prototype) as BitcoinUtxoTracking, {
+      data: Vue.reactive({
+        utxosById: Object.fromEntries(bitcoinUtxos.map(utxo => [utxo.id, utxo])),
+        utxosByKey: {},
+        utxoIdsByLockId: {},
+      }),
       load: fn((records: IBitcoinUtxoRecord[]) => bitcoinUtxos.splice(0, bitcoinUtxos.length, ...records)),
       refreshDepositSpend: fn(async () => undefined),
       getAllOrphanLifecycleUtxos: fn(() => bitcoinUtxos.filter(utxo => utxo.status === BitcoinUtxoStatus.Orphaned)),
@@ -1128,7 +1133,10 @@ function createInboundTransferTracker(
 ): EthereumInboundTransferTracker {
   const tracker = Object.create(EthereumInboundTransferTracker.prototype) as EthereumInboundTransferTracker;
   tracker.data = Vue.reactive({
+    readiness: 'ready',
+    loadError: '',
     transfersById: initialTransfer ? { [initialTransfer.id]: initialTransfer } : {},
+    recordsById: initialTransfer?.persistedRecord ? { [initialTransfer.id]: initialTransfer.persistedRecord } : {},
     latestTransferIdByToken: initialTransfer ? { [initialTransfer.moveToken]: initialTransfer.id } : {},
   });
   tracker.load = fn(async () => undefined);
@@ -1136,6 +1144,8 @@ function createInboundTransferTracker(
   tracker.startMove = fn(async args => {
     if (submittedTransfer) {
       tracker.data.transfersById[submittedTransfer.id] = submittedTransfer;
+      if (submittedTransfer.persistedRecord)
+        tracker.data.recordsById[submittedTransfer.id] = submittedTransfer.persistedRecord;
       tracker.data.latestTransferIdByToken[submittedTransfer.moveToken] = submittedTransfer.id;
       return submittedTransfer;
     }
@@ -1180,6 +1190,9 @@ function createOutboundTransferTracker(
 ): { tracker: EthereumOutboundTransferTracker; cleanup?: () => void } {
   const tracker = Object.create(EthereumOutboundTransferTracker.prototype) as EthereumOutboundTransferTracker;
   tracker.data = Vue.reactive({
+    readiness: 'ready',
+    loadError: '',
+    recordsById: initialTransfer?.persistedRecord ? { [initialTransfer.id]: initialTransfer.persistedRecord } : {},
     transfersById: initialTransfer ? { [initialTransfer.id]: initialTransfer } : {},
     latestTransferIdByToken: initialTransfer ? { [initialTransfer.moveToken]: initialTransfer.id } : {},
   });

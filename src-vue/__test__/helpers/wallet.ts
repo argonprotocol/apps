@@ -1,9 +1,25 @@
-import { Keyring, mnemonicGenerate } from '@argonprotocol/mainchain';
+import { Keyring, mnemonicGenerate, getOfflineRegistry } from '@argonprotocol/mainchain';
 import { bip39 } from '@argonprotocol/bitcoin';
 import { wordlist as englishWordlist } from '@scure/bip39/wordlists/english';
 import { WalletKeys } from '../../lib/WalletKeys.ts';
 
 const DEFAULT_TEST_MNEMONIC = 'test test test test test test test test test test test junk';
+
+export function createTestCall(
+  registry: ReturnType<typeof getOfflineRegistry>,
+  palletName: string,
+  method: string,
+  args: Record<string, unknown>,
+) {
+  const pallet = registry.metadata.pallets.find(pallet => pallet.name.eq(palletName))!;
+  const variant = registry.lookup
+    .getSiType(pallet.calls.unwrap().type)
+    .def.asVariant.variants.find(variant => variant.name.eq(method))!;
+  return registry.createType('Call', {
+    callIndex: Uint8Array.of(pallet.index.toNumber(), variant.index.toNumber()),
+    args,
+  });
+}
 
 function resolveTestSecrets(mnemonicOrUri?: string) {
   const substrateSuri = mnemonicOrUri ?? DEFAULT_TEST_MNEMONIC;

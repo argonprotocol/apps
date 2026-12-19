@@ -26,8 +26,10 @@ import { BitcoinNetwork } from '@argonprotocol/bitcoin';
 import { BitcoinCooperativeReleases } from '../../src-vue/lib/BitcoinCooperativeReleases.ts';
 import { VaultCollectBuilder } from '../../src-vue/lib/VaultCollectBuilder.ts';
 import { MyVault } from '../../src-vue/lib/MyVault.ts';
+import BitcoinLocks from '../../src-vue/lib/BitcoinLocks.ts';
+import { BitcoinLockStatus } from '../../src-vue/interfaces/IBitcoinLockRecord.ts';
 import { BitcoinFissions } from '../../src-vue/lib/BitcoinFissions.ts';
-import { createPinia, setActivePinia } from 'pinia';
+import { createPinia, disposePinia, getActivePinia, setActivePinia } from 'pinia';
 import { fn, mocked } from 'storybook/test';
 import {
   MiningSetupStatus,
@@ -50,10 +52,16 @@ import { defaultWalletData, type IWalletData, WalletType } from '../../src-vue/l
 import { WalletForArgon } from '../../src-vue/lib/WalletForArgon.ts';
 import { WalletsForArgon, type IWalletEvents } from '../../src-vue/lib/WalletsForArgon.ts';
 import { WalletForBitcoin } from '../../src-vue/lib/WalletForBitcoin.ts';
+import { BitcoinLockRelease } from '../../src-vue/lib/txs/BitcoinLock.release.ts';
 import { BitcoinLockCreate } from '../../src-vue/lib/txs/BitcoinLock.create.ts';
 import { getArgonBonds, getBondTransactionOperations } from '../../src-vue/stores/argonBonds.ts';
 import { useBasics } from '../../src-vue/stores/basics.ts';
-import { getBitcoinFissions, getBitcoinLockCoupons, getBitcoinLocks } from '../../src-vue/stores/bitcoin.ts';
+import {
+  getBitcoinFissions,
+  getBitcoinLockCoupons,
+  getBitcoinLocks,
+  getBitcoinTransactionOperations,
+} from '../../src-vue/stores/bitcoin.ts';
 import { getBot, getAppStartup, getInstaller, useStartupStore } from '../../src-vue/stores/startup.ts';
 import { useCertificationController } from '../../src-vue/stores/certificationController.ts';
 import { getConfig } from '../../src-vue/stores/config.ts';
@@ -73,6 +81,8 @@ import { useMiningAssetBreakdown } from '../../src-vue/stores/miningAssetBreakdo
 import { useMiningStats } from '../../src-vue/stores/miningStats.ts';
 import { getMyMiningSeats } from '../../src-vue/stores/myMiningSeats.ts';
 import { useTour } from '../../src-vue/stores/tour.ts';
+import { getEthereumMoveTracker } from '../../src-vue/stores/moveFromEthereum.ts';
+import { getEthereumOutboundTransferTracker } from '../../src-vue/stores/moveToEthereum.ts';
 import { getTransactionTracker } from '../../src-vue/stores/transactions.ts';
 import { useVaultingAssetBreakdown } from '../../src-vue/stores/vaultingAssetBreakdown.ts';
 import { useVaultingStats } from '../../src-vue/stores/vaultingStats.ts';
@@ -106,6 +116,8 @@ export function setupAppScenario({
   myVaultId,
 }: ScenarioOptions) {
   mocked(subscribeOperationalAccount).mockImplementation(() => new Promise(() => undefined));
+  const previousPinia = getActivePinia();
+  if (previousPinia) disposePinia(previousPinia);
   setActivePinia(createPinia());
   const contacts: IContactRecord[] = [];
   mocked(getDbPromise, { partial: true }).mockReturnValue(
@@ -131,7 +143,14 @@ export function setupAppScenario({
         }),
       },
       bitcoinFissionsTable: { fetchAll: fn(async () => []) },
-      walletTransfersTable: { fetchByWalletAddress: fn(async () => []) },
+      walletTransfersTable: { fetchByWalletAddress: fn(async () => []), fetchAll: fn(async () => []) },
+      observedTransactionsTable: { fetchAll: fn(async () => []) },
+      transactionsTable: {
+        fetchAll: fn(async () => []),
+        terminalStatusRevision: 0,
+        fetchStatusHistory: fn(async () => []),
+      },
+      vaultRevenueEventsTable: { fetchAll: fn(async () => []), revision: 0 },
     }) as unknown as ReturnType<typeof getDbPromise>,
   );
 
@@ -210,6 +229,9 @@ export function setupAppScenario({
   Object.assign(argonWallets, {
     data: Vue.shallowReactive({ commitmentSnapshots: new Map(), isCommitmentLoading: false, commitmentError: '' }),
     refreshCommitment: fn(async () => undefined),
+    readReceiptHistory: fn(async () => []),
+    readCollectionHistory: fn(async () => []),
+    blockWatch: {},
     defaultArgonWallet: Vue.markRaw(defaultArgonDomainWallet),
     miningBotWallet: Vue.markRaw(miningBotDomainWallet),
     operationalWallet: Vue.markRaw(new WalletForArgon('operational', '', getDbPromise())),
@@ -245,6 +267,7 @@ export function setupAppScenario({
   bitcoinWallet.data = Vue.reactive(bitcoinWallet.data);
   const wallets = Vue.reactive({
     isLoaded: true,
+    on: argonWallets.events.on.bind(argonWallets.events),
     ethereumWallets: {
       persistedWallets: [],
       length: 0,
@@ -324,7 +347,7 @@ export function setupAppScenario({
   mocked(getMainchainClient).mockReturnValue(new Promise(() => undefined));
   mocked(getMiningBotSubaccountCount).mockResolvedValue(144);
   mocked(getOperationalRewardConfig).mockReturnValue(new Promise(() => undefined));
-  mocked(getBitcoinLocks, { partial: true }).mockReturnValue({
+  const bitcoinLocks = Object.assign(Object.create(BitcoinLocks.prototype) as BitcoinLocks, {
     data: Vue.reactive({
       readiness: 'ready' as const,
       pendingLocks: [],
@@ -336,11 +359,21 @@ export function setupAppScenario({
       isReconciliationPending: false,
     }),
     getAllLocks: fn(() => []),
+    getLockProcessingDetails: fn(() => ({ progressPct: 0, confirmations: -1, expectedConfirmations: 4 })),
+    getLockProcessingError: fn(() => ''),
+    getRequestReleaseByVaultProgress: fn(() => 0),
+    isLockFunded: fn(lock => lock.status === BitcoinLockStatus.LockFunded),
+    releases: {
+      data: { releasesById: {} },
+      getUnacknowledgedFailedLockReleases: fn(() => []),
+      getActiveDepositReleases: fn(() => []),
+      getActiveForLock: fn(() => undefined),
+      getLatestForLock: fn(() => undefined),
+    } as never,
     isCurrentLockStateUnavailable: fn(() => false),
     getLockById: fn(() => undefined),
     findMissingDeposits: fn(async () => undefined),
     load: fn(async () => undefined),
-    currentLoadPromise: Promise.resolve(),
     cooperativeReleases: Object.assign(Object.create(BitcoinCooperativeReleases.prototype), {
       refresh: fn(async () => undefined),
       data: Vue.reactive({
@@ -352,10 +385,20 @@ export function setupAppScenario({
       } satisfies BitcoinCooperativeReleases['data']),
     }),
     utxoTracking: {
+      data: Vue.reactive({ utxosById: {}, utxosByKey: {}, utxoIdsByLockId: {} }),
+      getFundingUtxos: fn(() => []),
+      getFundingUtxoProcessingDetails: fn(() => ({ progressPct: 0, confirmations: -1, expectedConfirmations: 6 })),
+      getUtxosForLock: fn(() => []),
       getAllOrphanLifecycleUtxos: fn(() => []),
       getUnresolvedOrphanRecords: fn(() => []),
     } as never,
   });
+  Object.defineProperty(bitcoinLocks, 'currentLoadPromise', {
+    configurable: true,
+    writable: true,
+    value: Promise.resolve(),
+  });
+  mocked(getBitcoinLocks, { partial: true }).mockReturnValue(bitcoinLocks);
   const bitcoinFissions = Object.create(BitcoinFissions.prototype) as BitcoinFissions;
   bitcoinFissions.data = Vue.reactive({
     fissionsById: {},
@@ -448,11 +491,34 @@ export function setupAppScenario({
       hasMoreIndexedEarnings: false,
     }) as unknown as ReturnType<typeof useEarnings>,
   );
+  mocked(getEthereumMoveTracker, { partial: true }).mockReturnValue({
+    data: Vue.reactive({
+      readiness: 'ready' as const,
+      loadError: '',
+      transfersById: {},
+      recordsById: {},
+      latestTransferIdByToken: {},
+    }),
+    load: fn(async () => undefined),
+  });
+  mocked(getEthereumOutboundTransferTracker, { partial: true }).mockReturnValue({
+    data: Vue.reactive({
+      readiness: 'ready' as const,
+      loadError: '',
+      recordsById: {},
+      transfersById: {},
+      latestTransferIdByToken: {},
+    }),
+    load: fn(async () => undefined),
+  });
   mocked(getTransactionTracker, { partial: true }).mockReturnValue({
-    data: Vue.reactive({ txInfos: [], txInfosByType: {} }),
+    data: Vue.reactive({ txInfos: [], txInfosByType: {}, readiness: 'ready' as const }),
     load: fn(async () => undefined),
     pendingBlockTxInfosAtLoad: [],
     findLatestTxInfo: fn(() => undefined) as ReturnType<typeof getTransactionTracker>['findLatestTxInfo'],
+  });
+  mocked(getBitcoinTransactionOperations, { partial: true }).mockReturnValue({
+    bitcoinLockRelease: new BitcoinLockRelease(getBitcoinLocks(), getTransactionTracker()),
   });
   const walletKeys = {
     canSign: true,

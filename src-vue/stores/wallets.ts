@@ -142,6 +142,7 @@ export function getWalletsForArgon() {
       currency: getCurrency(),
       getFeeWalletLink: getLinkFeeWallets,
       getHistoryRecovery: getWalletHistoryRecovery,
+      getTransactionTracker,
       runtimeEvents: getMainchainClients().events,
     });
     walletsForArgon.data = Vue.shallowReactive(walletsForArgon.data);
@@ -200,6 +201,7 @@ export function getWalletHistoryRecovery() {
     recoveryWallets,
     ownedAddresses: wallets.ownedAddresses,
     onRecovered: revision => wallets.events.emit('history:recovered', revision),
+    walletReceiptsOwner: wallets,
   });
   return walletHistoryRecoveryInstance;
 }

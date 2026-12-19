@@ -36,6 +36,9 @@ import MiningCapitalInvestedOverlay from '../../../src-vue/overlays/mining/Minin
 import CapitalCollectedOverlay from '../../../src-vue/overlays/mining/CapitalCollectedOverlay.vue';
 import AlertBars from '../../../src-vue/navigation/AlertBars.vue';
 import { getMainchainClients } from '../../../src-vue/stores/mainchain.ts';
+import { getTransactionTracker } from '../../../src-vue/stores/transactions.ts';
+import { createScenarioTransactionInfo } from '../../scenarios/setupBitcoinOverlayScenario.ts';
+import { ExtrinsicType } from '../../../src-vue/interfaces/ITransactionRecord.ts';
 import { getBitcoinLocks } from '../../../src-vue/stores/bitcoin.ts';
 import BotEditOverlay from '../../../src-vue/overlays/BotEditOverlay.vue';
 import basicEmitter from '../../../src-vue/emitters/basicEmitter.ts';
@@ -840,5 +843,15 @@ export const FirstMiningSeatGuide: Story = {
   beforeEach: () => {
     setupAppScenario({ selectedTab: TopTab.Mining });
     setCertificationGuide(OperationalStepId.FirstMiningSeat);
+  },
+};
+
+export const TransactionsPending: Story = {
+  beforeEach: () => {
+    setupAppScenario({ selectedTab: TopTab.Mining });
+    const pending = createScenarioTransactionInfo({ extrinsicType: ExtrinsicType.TreasuryBuyBonds, metadata: {} });
+    getTransactionTracker().data.txInfos = Vue.reactive([pending]) as ReturnType<
+      typeof getTransactionTracker
+    >['data']['txInfos'];
   },
 };

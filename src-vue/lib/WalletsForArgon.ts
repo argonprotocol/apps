@@ -35,7 +35,11 @@ import type {
   SetAccountCommitmentMetadata,
 } from './txs/AccountCommitment.set.ts';
 import type { TransactionInfo } from './TransactionInfo.ts';
-import type { WalletHistoryRecovery } from './recovery/WalletHistory.ts';
+import type { TransactionTracker } from './TransactionTracker.ts';
+import { readObservedTransactions, type WalletHistoryRecovery } from './recovery/WalletHistory.ts';
+import type { IObservedTransactionRecord } from './db/ObservedTransactionsTable.ts';
+import { readWalletReceipts } from './recovery/WalletReceipts.ts';
+import type { IWalletReceipt } from './db/WalletReceiptsTable.ts';
 
 export type IWalletHistoryRevisions = {
   transfers: number;
@@ -52,6 +56,8 @@ export interface IWalletEvents {
   'sync:best': (block: IBlockHeaderInfo) => void;
   'sync:finalized': (block: IBlockHeaderInfo) => void;
   'collections:changed': () => void;
+  'receipts:changed': () => void;
+  'transactions:observed': () => void;
   'earnings:changed': (block: IBlockHeaderInfo) => void;
 }
 
@@ -109,6 +115,8 @@ export class WalletsForArgon {
     'sync:best': [],
     'sync:finalized': [],
     'collections:changed': [],
+    'receipts:changed': [],
+    'transactions:observed': [],
     'earnings:changed': [],
   };
   private isClosed = false;
@@ -136,6 +144,7 @@ export class WalletsForArgon {
   private readonly getFeeWalletLink?: () => LinkFeeWallets;
   private readonly runtimeEvents?: MainchainClients['events'];
   private readonly getHistoryRecovery?: () => WalletHistoryRecovery;
+  private readonly getTransactionTracker?: () => TransactionTracker;
 
   public get wallets(): WalletForArgon[] {
     return [this.defaultArgonWallet, this.miningBotWallet, this.operationalWallet].filter(wallet => wallet.address);
@@ -167,6 +176,7 @@ export class WalletsForArgon {
     getFeeWalletLink,
     runtimeEvents,
     getHistoryRecovery,
+    getTransactionTracker,
   }: {
     walletKeys: WalletKeys;
     dbPromise: Promise<Db>;
@@ -175,6 +185,7 @@ export class WalletsForArgon {
     getFeeWalletLink?: () => LinkFeeWallets;
     runtimeEvents?: MainchainClients['events'];
     getHistoryRecovery?: () => WalletHistoryRecovery;
+    getTransactionTracker?: () => TransactionTracker;
   }) {
     this.dbPromise = dbPromise;
     this.blockWatch = blockWatch;
@@ -182,6 +193,7 @@ export class WalletsForArgon {
     this.getFeeWalletLink = getFeeWalletLink;
     this.runtimeEvents = runtimeEvents;
     this.getHistoryRecovery = getHistoryRecovery;
+    this.getTransactionTracker = getTransactionTracker;
     this.legacyMiningHoldAddress = walletKeys.legacyMiningHoldAddress;
     this.defaultArgonWallet = new WalletForArgon('argon', walletKeys.defaultArgonAddress, dbPromise);
     this.miningBotWallet = new WalletForArgon('miningBot', walletKeys.miningBotAddress, dbPromise);
@@ -394,6 +406,38 @@ export class WalletsForArgon {
       await this.readCollectionHistory();
       this.events.emit('collections:changed');
     }
+  }
+
+  public async recordFinalizedReceipts(receipts: readonly IWalletReceipt[]): Promise<void> {
+    if (!receipts.length) return;
+    const db = await this.dbPromise;
+    const revision = db.walletReceiptsTable.state.revision;
+    await db.transaction(async transaction => {
+      for (const receipt of receipts) await transaction.walletReceiptsTable.insert(receipt);
+    });
+    if (db.walletReceiptsTable.state.revision !== revision) this.events.emit('receipts:changed');
+  }
+
+  public async recordObservedTransactions(
+    records: readonly Omit<IObservedTransactionRecord, 'id'>[],
+    api: Pick<ArgonQueryClient, 'registry'>,
+  ): Promise<void> {
+    if (!records.length) return;
+    const tracker = this.getTransactionTracker?.();
+    if (tracker) {
+      for (const record of records) await tracker.reconcileFinalizedTransaction(record, api);
+    }
+    const db = await this.dbPromise;
+    const revision = db.observedTransactionsTable.state.revision;
+    await db.transaction(async transaction => {
+      for (const record of records) await transaction.observedTransactionsTable.insert(record);
+    });
+    if (db.observedTransactionsTable.state.revision !== revision) this.events.emit('transactions:observed');
+  }
+
+  public async readReceiptHistory(): Promise<IWalletReceipt[]> {
+    const records = await (await this.dbPromise).walletReceiptsTable.fetchAll();
+    return records.filter(record => this.ownedAddresses.includes(record.recipient));
   }
 
   public async readCollectionHistory(): Promise<IAccountCollectionRecord[]> {
@@ -654,9 +698,20 @@ export class WalletsForArgon {
   private async processFinalizedBlock(block: IBlockHeaderInfo): Promise<void> {
     const wallets = this.wallets;
     const addresses = this.addresses;
-    const { events, api } = await this.blockWatch.getEventsWithSpec(block);
+    const eventSnapshot = await this.blockWatch.getEventsWithSpec(block);
+    const { events, api } = eventSnapshot;
 
+    await this.recordObservedTransactions(
+      await readObservedTransactions({
+        blockWatch: this.blockWatch,
+        block,
+        eventSnapshot,
+        ownedAddresses: this.ownedAddresses,
+      }),
+      api,
+    );
     await this.recordCollections(block, events);
+    await this.recordFinalizedReceipts(readWalletReceipts(block, events, this.ownedAddresses));
 
     const relevantAccounts = new Set([...this.ownedAddresses, ...(await this.feeWalletAddresses)]);
     let shouldRefreshCommitment = this.commitmentFrameId !== undefined && block.frameId !== this.commitmentFrameId;
@@ -726,11 +781,22 @@ export class WalletsForArgon {
     if (!transfersByWallet.some(transfers => transfers.length)) return;
 
     const prices = await this.currency.fetchMainchainRatesAtBlock({ api, block });
+    const db = await this.dbPromise;
+    await db.transaction(async transaction => {
+      for (let index = 0; index < wallets.length; index += 1) {
+        const transfers = transfersByWallet[index];
+        if (!transfers.length) continue;
+        await wallets[index].saveFinalizedTransfers(
+          { block: { ...block, isFinalized: true }, transfers },
+          prices,
+          transaction,
+        );
+      }
+    });
     for (let index = 0; index < wallets.length; index += 1) {
       const transfers = transfersByWallet[index];
       if (!transfers.length) continue;
 
-      await wallets[index].saveFinalizedTransfers({ block: { ...block, isFinalized: true }, transfers }, prices);
       this.emitTransferEvents(wallets[index], transfers);
     }
   }

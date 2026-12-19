@@ -71,6 +71,13 @@
             </DropdownMenuItem>
             <template v-if="props.wallet.type === WalletType.argon">
               <DropdownMenuSeparator divider class="my-1 h-[1px] w-full bg-slate-400/30" />
+              <DropdownMenuItem MenuItem @select="isOpen = false; basicEmitter.emit('openTransactionsOverlay')">
+                <div ItemWrapper>
+                  <header>Transactions</header>
+                  <ListBulletIcon class="w-4 h-4" />
+                </div>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator divider class="my-1 h-[1px] w-full bg-slate-400/30" />
               <DropdownMenuItem MenuItem @click="viewPrivateKey">
                 <div ItemWrapper>
                   <header>View Private Key</header>
@@ -100,7 +107,7 @@ import {
 import type { PointerDownOutsideEvent } from 'reka-ui';
 import basicEmitter from '../../emitters/basicEmitter.ts';
 import { type IWallet, WalletType } from '../../lib/Wallet.ts';
-import { ShieldCheckIcon, WindowIcon } from '@heroicons/vue/24/outline';
+import { ListBulletIcon, ShieldCheckIcon, WindowIcon } from '@heroicons/vue/24/outline';
 import { useFloatingZIndex } from '../../overlays/helpers/OverlayZIndex.ts';
 import { useWallets } from '../../stores/wallets.ts';
 import CopyToClipboard from '../../components/CopyToClipboard.vue';

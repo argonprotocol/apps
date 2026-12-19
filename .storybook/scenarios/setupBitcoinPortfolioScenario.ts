@@ -390,6 +390,8 @@ export function setupBitcoinPortfolioScenario(
     recovery: Vue.reactive({ hasPendingHistoryRecovery: false }),
     releases: bitcoinReleases,
     utxoTracking: {
+      ...getBitcoinLocks().utxoTracking,
+      getUtxoRecordById: fn((id: number) => allUtxos.find(record => record.id === id)),
       getAllOrphanLifecycleUtxos: fn(() => orphans),
       getUnresolvedOrphanRecords: fn(() => orphans),
       getUtxosForLock: fn((lockId: number) => allUtxos.filter(utxo => utxo.lockId === lockId)),
@@ -434,6 +436,7 @@ export function setupBitcoinPortfolioScenario(
     value: Promise.resolve(),
   });
 
+  Object.assign(bitcoinReleases, { utxoTracking: bitcoinLocks.utxoTracking });
   mocked(getBitcoinLocks).mockReturnValue(bitcoinLocks as unknown as ReturnType<typeof getBitcoinLocks>);
   const displayedFissions = options.archivedOnly ? closedLiquidFissions : fissions;
   const fissionState = Vue.reactive<BitcoinFissions['data']>({
@@ -600,6 +603,7 @@ export function setupBitcoinPortfolioScenario(
     })),
   });
   mocked(getBitcoinTransactionOperations, { partial: true }).mockReturnValue({
+    ...getBitcoinTransactionOperations(),
     bitcoinLiquidCreate,
     bitcoinLiquidClose: Object.assign(Object.create(BitcoinLiquidClose.prototype), {
       getPendingLiquidTxInfo: fn(() => undefined),
@@ -829,6 +833,7 @@ export function setupBitcoinEmptyScenario(
     data: bitcoinLocksData,
     recovery: Vue.reactive({ hasPendingHistoryRecovery: false }),
     utxoTracking: {
+      ...getBitcoinLocks().utxoTracking,
       getAllOrphanLifecycleUtxos: fn(() => []),
       getUnresolvedOrphanRecords: fn(() => []),
       getUtxosForLock: fn(() => []),
@@ -874,6 +879,7 @@ export function setupBitcoinEmptyScenario(
     activeBitcoinLockCount: 0,
   });
   mocked(getBitcoinTransactionOperations, { partial: true }).mockReturnValue({
+    ...getBitcoinTransactionOperations(),
     bitcoinLiquidCreate: {
       getPendingLiquidTxInfos: fn(() => []),
     } as unknown as BitcoinLiquidCreate,

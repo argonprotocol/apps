@@ -15,8 +15,26 @@
 
     <div class="relative pt-1">
       <div class="mb-2 flex flex-row gap-x-2 px-4">
-        <button class="border-argon-600 cursor-pointer border-b-3 font-bold">Tokens</button>
-        <!--        <button class="text-argon-900/50 cursor-pointer">Transactions</button>-->
+        <div class="grid grid-cols-2 gap-x-2">
+          <button
+            type="button"
+            :aria-pressed="activeTab === 'tokens'"
+            :class="activeTab === 'tokens' ? 'border-argon-600 border-b-3 font-bold' : 'text-argon-900/50'"
+            class="cursor-pointer"
+            @click="activeTab = 'tokens'"
+          >
+            Tokens
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer"
+            :aria-pressed="activeTab === 'transactions'"
+            :class="activeTab === 'transactions' ? 'border-argon-600 border-b-3 font-bold' : 'text-argon-900/50'"
+            @click="activeTab = 'transactions'"
+          >
+            Transactions
+          </button>
+        </div>
         <div class="grow" />
         <button
           data-testid="WalletViewMain.openSend()"
@@ -32,7 +50,7 @@
           Receive
         </button>
       </div>
-      <div class="relative px-4">
+      <div v-if="activeTab === 'tokens'" class="relative px-4">
         <ArgonTokens
           :microgonsToMint="financials.bitcoinLiquidPendingMintMicrogons"
           :microgons="argonTotalMicrogons"
@@ -440,9 +458,10 @@
           </template>
         </ArgonTokens>
       </div>
+      <WalletTransactionHistory v-else compact class="px-4" />
     </div>
 
-    <div class="flex grow flex-col px-4">
+    <div v-if="activeTab === 'tokens'" class="flex grow flex-col px-4">
       <ArgonBottom
         mode="chooser"
         :showGuidance="props.showGuidance"
@@ -535,6 +554,7 @@ import ProgressBar from '../../components/ProgressBar.vue';
 import CountdownClock from '../../components/CountdownClock.vue';
 import ArgonBottom from './ArgonBottom.vue';
 import ArgonTokens from './ArgonTokens.vue';
+import WalletTransactionHistory from './WalletTransactionHistory.vue';
 import ConnectorChannel from './ConnectorChannel.vue';
 import WalletHeader from './WalletHeader.vue';
 import WalletTokenMenu from './WalletTokenMenu.vue';
@@ -572,6 +592,8 @@ const props = defineProps<{
   commitmentSnapshot?: AccountCommitmentReady;
   withdrawalNotices?: readonly AccountWithdrawalNotice[];
 }>();
+
+const activeTab = ref<'tokens' | 'transactions'>('tokens');
 
 const emit = defineEmits<{
   (event: 'dragStart', mouseEvent: MouseEvent): void;

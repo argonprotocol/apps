@@ -110,7 +110,7 @@ export class TxResult {
     this.waitForInFirstBlock.catch(() => null);
   }
 
-  public async setSeenInBlock(client: ArgonClient, block: IBlockInclusion): Promise<void> {
+  public async setSeenInBlock(client: Pick<ArgonClient, 'registry'>, block: IBlockInclusion): Promise<void> {
     if (block.blockNumber === undefined) {
       this.pendingInBlock = {
         blockHash: block.blockHash,
@@ -319,7 +319,7 @@ export class TxResult {
     this.txProgressCallback?.(this.txProgress);
   }
 
-  private parseEvents(client: ArgonClient, events: RuntimeEventInput[]) {
+  private parseEvents(client: Pick<ArgonClient, 'registry'>, events: RuntimeEventInput[]) {
     const runtimeEvents = events.flatMap(event => toRuntimeEvent(event) ?? []);
     let encounteredError: RuntimeDispatchError | undefined;
     for (const event of runtimeEvents) {

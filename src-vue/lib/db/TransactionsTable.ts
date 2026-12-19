@@ -29,7 +29,7 @@ export class TransactionsTable extends BaseTable {
     'blockExtrinsicErrorJson',
     'blockExtrinsicEventsJson',
   ];
-  private booleanFields: ITransactionRecordKey[] = ['isFinalized'];
+  private booleanFields: ITransactionRecordKey[] = ['isFinalized', 'isFailureAcknowledged'];
 
   private get fields(): IFieldTypes {
     return {
@@ -55,12 +55,25 @@ export class TransactionsTable extends BaseTable {
     return record;
   }
 
+  public async recordActionId(records: readonly ITransactionRecord[], actionId: string): Promise<void> {
+    if (!records.length) return;
+    await this.db.execute(`UPDATE Transactions SET actionId = ? WHERE id IN (${records.map(() => '?').join(', ')})`, [
+      actionId,
+      ...records.map(record => record.id),
+    ]);
+    this.db.afterCommit(() => {
+      for (const record of records) record.actionId = actionId;
+    });
+  }
+
   public async fetchAll(): Promise<ITransactionRecord[]> {
     const records = await this.db.select<any[]>(
       `SELECT
          id,
          status,
          followOnTxId,
+         actionId,
+         replacesTxId,
          extrinsicHash,
          extrinsicMethodJson,
          extrinsicType,
@@ -82,6 +95,7 @@ export class TransactionsTable extends BaseTable {
          lastFinalizedBlockHeight AS finalizedHeadHeight,
          lastFinalizedBlockTime AS finalizedHeadTime,
          isFinalized,
+         isFailureAcknowledged,
          createdAt,
          updatedAt
        FROM Transactions
@@ -96,6 +110,8 @@ export class TransactionsTable extends BaseTable {
          id,
          status,
          followOnTxId,
+         actionId,
+         replacesTxId,
          extrinsicHash,
          extrinsicMethodJson,
          extrinsicType,
@@ -117,6 +133,7 @@ export class TransactionsTable extends BaseTable {
          lastFinalizedBlockHeight AS finalizedHeadHeight,
          lastFinalizedBlockTime AS finalizedHeadTime,
          isFinalized,
+         isFailureAcknowledged,
          createdAt,
          updatedAt
        FROM Transactions
@@ -131,14 +148,18 @@ export class TransactionsTable extends BaseTable {
     return await this.db.transactionStatusHistoryTable.fetchByTransactionId(transactionId);
   }
 
+  public async acknowledgeFailure(id: number): Promise<void> {
+    await this.db.execute('UPDATE Transactions SET isFailureAcknowledged = 1 WHERE id = ?', [id]);
+  }
+
   public async recordInBlock(
     record: ITransactionRecord,
     block: {
       blockNumber: number;
       blockHash: string;
       blockTime: Date;
-      tip: bigint;
-      feePlusTip: bigint;
+      tip?: bigint;
+      feePlusTip?: bigint;
       extrinsicError?: ExtrinsicError;
       extrinsicIndex: number;
       transactionEvents: RuntimeEvent[];
@@ -161,6 +182,7 @@ export class TransactionsTable extends BaseTable {
     });
     await this.db.execute(
       `UPDATE Transactions SET 
+          isFailureAcknowledged = ?,
           blockHeight = ?,
           blockHash = ?,
           blockTime = ?, 
@@ -173,6 +195,7 @@ export class TransactionsTable extends BaseTable {
         WHERE id = ?
       `,
       toSqlParams([
+        record.isFailureAcknowledged ?? false,
         blockNumber,
         blockHash,
         blockTime,
@@ -275,6 +298,8 @@ export class TransactionsTable extends BaseTable {
       | 'submittedAtTime'
       | 'txNonce'
       | 'mortalityPeriod'
+      | 'actionId'
+      | 'replacesTxId'
     >,
   ): Promise<ITransactionRecord> {
     const {
@@ -287,16 +312,20 @@ export class TransactionsTable extends BaseTable {
       submittedAtTime,
       txNonce,
       mortalityPeriod,
+      actionId,
+      replacesTxId,
     } = args;
     const records = await this.db.select<ITransactionRecord[]>(
       `INSERT INTO Transactions (
-          extrinsicHash, extrinsicMethodJson, metadataJson, extrinsicType, accountAddress, submittedAtBlockHeight, submittedAtTime, txNonce, mortalityPeriod, status
+          extrinsicHash, extrinsicMethodJson, metadataJson, extrinsicType, accountAddress, submittedAtBlockHeight, submittedAtTime, txNonce, mortalityPeriod, actionId, replacesTxId, status
         ) VALUES (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         ) RETURNING
           id,
           status,
           followOnTxId,
+          actionId,
+         replacesTxId,
           extrinsicHash,
           extrinsicMethodJson,
           extrinsicType,
@@ -318,6 +347,7 @@ export class TransactionsTable extends BaseTable {
           lastFinalizedBlockHeight AS finalizedHeadHeight,
           lastFinalizedBlockTime AS finalizedHeadTime,
           isFinalized,
+         isFailureAcknowledged,
           createdAt,
           updatedAt`,
       toSqlParams([
@@ -330,6 +360,8 @@ export class TransactionsTable extends BaseTable {
         submittedAtTime,
         txNonce,
         mortalityPeriod,
+        actionId,
+        replacesTxId,
         TransactionStatus.Submitted,
       ]),
     );

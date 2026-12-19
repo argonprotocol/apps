@@ -38,6 +38,8 @@ it.each([
   [999_500_000n, '999.50'],
   [1_000_200_000n, '1,000'],
   [-1_234_560_000n, '-1,235'],
+  [-12_345_000n, '-12.34'],
+  [12_345_000n, '12.35'],
 ])('uses the summary amount precision for %s microgons', async (value, expected) => {
   const html = await renderToString(h(FormattedMoney, { microgons: value }));
   expect(html.replace(/<[^>]*>/g, '').trim()).toBe('₳' + expected);
@@ -165,4 +167,45 @@ it.each([
 it('preserves all six native decimals on large balances', async () => {
   const html = await renderToString(h(FormattedMoney, { microgons: 10_000_000_000_123_456n, decimals: 6 }));
   expect(html.replace(/<[^>]*>/g, '').trim()).toBe('₳10,000,000,000.123456');
+});
+
+it.each([
+  [1n, '0.000000000000000001 ETH'],
+  [34_650_000_000_000_000n, '0.035 ETH'],
+  [46_789_123_456_789n, '0.000047 ETH'],
+  [1_234_567n, '0.0000000000012 ETH'],
+  [1_000_000_000_000_000_000n, '1.00 ETH'],
+])('uses shared money precision for Ethereum fees of %s wei', async (wei, expected) => {
+  sources.currency._key = UnitOfMeasurement.USD;
+  sources.currency.symbol = '$';
+  const html = await renderToString(h(FormattedMoney, { wei, fixedCurrency: 'ETH', showTokenUnit: true }));
+  expect(
+    html
+      .replace(/<[^>]*>/g, '')
+      .replaceAll('&lt;', '<')
+      .trim(),
+  ).toBe(expected);
+});
+
+it.each([
+  [1n, '₳0.000001', undefined],
+  [2_445n, '₳0.0024', '0.002445 ARGN'],
+  [999n, '₳0.001', '0.000999 ARGN'],
+  [12_345_678n, '₳12.35', '12.345678 ARGN'],
+  [1_000_123_456n, '₳1,000', '1,000.123456 ARGN'],
+])('shows useful small amounts and the full value on hover for %s microgons', async (microgons, expected, title) => {
+  const html = await renderToString(h(FormattedMoney, { microgons }));
+  expect(html.replace(/<[^>]*>/g, '').trim()).toBe(expected);
+  if (title) expect(html).toContain(`title="${title}"`);
+  else expect(html).not.toContain('title=');
+});
+
+it('trims Bitcoin padding and exposes a rounded Ethereum fee on hover', async () => {
+  const bitcoin = await renderToString(h(FormattedMoney, { satoshis: 5_000_000n, fixedCurrency: 'BTC' }));
+  expect(bitcoin.replace(/<[^>]*>/g, '').trim()).toBe('₿0.05');
+  expect(bitcoin).not.toContain('title=');
+
+  const ethereum = await renderToString(h(FormattedMoney, { wei: 46_789_123_456_789n, fixedCurrency: 'ETH' }));
+  expect(ethereum.replace(/<[^>]*>/g, '').trim()).toBe('0.000047');
+  expect(ethereum).toContain('title="0.000046789123456789 ETH"');
 });

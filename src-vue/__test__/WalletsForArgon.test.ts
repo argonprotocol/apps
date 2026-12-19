@@ -19,7 +19,7 @@ import { runtimeClient } from '@argonprotocol/runtime-client';
 import { toHistoricalEvent } from '@argonprotocol/runtime-client/events';
 import { computed, shallowRef, shallowReactive } from 'vue';
 import { getCollectAlertNotice } from '../lib/Alerts.ts';
-import { createMockWalletKeys } from './helpers/wallet.ts';
+import { createMockWalletKeys, createTestCall } from './helpers/wallet.ts';
 import { createHistoricalEventData } from '../../indexer/__test__/helpers/historicalEvents.ts';
 
 vi.mock('../stores/mainchain.ts', () => ({
@@ -1174,51 +1174,47 @@ describe('WalletsForArgon live balance tracking', () => {
   });
 
   it('persists a cross-chain send when only account holds changed', async () => {
+    const db = await createTestDb();
+    const registry = getOfflineRegistry();
+    const call = registry.createType('Extrinsic', {
+      method: createTestCall(registry, 'System', 'remark', { remark: '0x' }),
+    });
     const api = {
-      query: {
-        system: {
-          account: {
-            multi: async (addresses: string[]) => addresses.map(() => ({ data: { free: 0n, reserved: 0n } })),
-          },
-        },
-        ownership: {
-          account: {
-            multi: async (addresses: string[]) => addresses.map(() => ({ free: 0n, reserved: 0n })),
-          },
-        },
-      },
+      registry,
+      runtimeVersion: registry.createType('RuntimeVersion', { specVersion: 164, transactionVersion: 1 }),
     };
     const blockWatch = {
       getApi: vi.fn(async () => api),
-      getEventsWithSpec: vi.fn(async () => ({ api, events: [] })),
+      getBlock: async () => ({ block: { extrinsics: [call] } }),
+      getEventsWithSpec: vi.fn(async () => ({
+        api,
+        specVersion: 164,
+        events: [
+          {
+            phase: { type: 'ApplyExtrinsic', value: 0 },
+            topics: [],
+            event: {
+              section: 'crosschainTransfer',
+              method: 'TransferOutStarted',
+              data: {
+                destinationChain: { type: 'Ethereum' },
+                transferId: '0xtransfer',
+                accountId: '5default',
+                asset: { type: 'Argonot' },
+                amount: 10n,
+                mintingAuthorityTip: 0n,
+              },
+            },
+          },
+        ],
+      })),
     };
-    const insert = vi.fn(async () => undefined);
-    const upsert = vi.fn(async () => undefined);
-    const wallets = createWallets({ walletTransfersTable: { insert }, syncStateTable: { upsert } }, blockWatch, {
-      fetchMainchainRatesAtBlock: vi.fn(async () => ({ USD: 1n, ARGNOT: 2n })),
+    const wallets = createWallets(db, blockWatch, {
+      fetchMainchainRatesAtBlock: async () => ({ USD: 1n, ARGNOT: 2n }),
     });
     const initialBlock = blockHeader(0, 'initial');
     for (const wallet of wallets.wallets) wallet.balanceHistory = [walletBalance(initialBlock, 0n)];
-    (wallets as any).finalizedHistoryBlock = initialBlock;
-
-    const processEvents = vi
-      .spyOn(AccountEventsFilter.prototype, 'process')
-      .mockImplementation(() => undefined)
-      .mockImplementationOnce(function (this: AccountEventsFilter) {
-        this.transfers = [
-          {
-            to: 'Ethereum',
-            from: '5default',
-            transferType: 'ethereum',
-            currency: 'argonot',
-            isInternal: false,
-            isInbound: false,
-            amount: 10n,
-            extrinsicIndex: 1,
-          },
-        ];
-      });
-
+    wallets['finalizedHistoryBlock'] = initialBlock;
     const finalizedBlock = {
       blockNumber: 1,
       blockHash: '0x1',
@@ -1228,20 +1224,16 @@ describe('WalletsForArgon live balance tracking', () => {
       author: '5author',
       tick: 1,
     } satisfies IBlockHeaderInfo;
-    await (
-      wallets as unknown as { processFinalizedBlocks(headers: IBlockHeaderInfo[]): Promise<void> }
-    ).processFinalizedBlocks([finalizedBlock]);
-
-    expect(blockWatch.getEventsWithSpec).toHaveBeenCalledOnce();
-    expect(blockWatch.getApi).not.toHaveBeenCalled();
-    expect(insert).toHaveBeenCalledWith(
-      expect.objectContaining({ walletAddress: '5default', amount: -10n, currency: 'argonot' }),
-    );
-    expect(upsert).toHaveBeenCalledWith(
-      SyncStateKeys.Wallet,
-      expect.objectContaining({ blockHash: finalizedBlock.blockHash }),
-    );
-    processEvents.mockRestore();
+    try {
+      await wallets['processFinalizedBlocks']([finalizedBlock]);
+      expect(await db.walletTransfersTable.fetchAll()).toMatchObject([
+        { walletAddress: '5default', amount: -10n, currency: 'argonot', transferType: 'ethereum' },
+      ]);
+      expect((await db.syncStateTable.get(SyncStateKeys.Wallet))?.blockHash).toBe(finalizedBlock.blockHash);
+      expect(blockWatch.getApi).not.toHaveBeenCalled();
+    } finally {
+      await db.close();
+    }
   });
 
   it('reports a recovery gap instead of replaying missing finalized blocks', async () => {

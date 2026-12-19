@@ -22,6 +22,7 @@ import {
 import basicEmitter, { type IWalletOverlayOptions } from '../../../src-vue/emitters/basicEmitter.ts';
 import { WalletType } from '../../../src-vue/lib/Wallet.ts';
 import WalletOverlay from '../../../src-vue/wallets/WalletOverlay.vue';
+import TransactionsOverlay from '../../../src-vue/overlays/TransactionsOverlay.vue';
 import UpgradeToTreasuryOverlay from '../../../src-vue/overlays/UpgradeToTreasuryOverlay.vue';
 import ConnectorDisconnectOverlay from '../../../src-vue/wallets/components/ConnectorDisconnectOverlay.vue';
 import { WalletForEthereum } from '../../../src-vue/lib/WalletForEthereum.ts';
@@ -50,6 +51,8 @@ import type { IBitcoinLockExpiryNotice } from '../../../src-vue/lib/Alerts.ts';
 import { BitcoinLockRenew } from '../../../src-vue/lib/txs/BitcoinLock.renew.ts';
 import type { IBitcoinRenewalProgress } from '../../../src-vue/wallets/walletOverlayState.ts';
 import { createBitcoinRenewalNotices, setPendingBitcoinRenewal } from '../../scenarios/createBitcoinRenewalNotices.ts';
+import { createMiningBidHistory } from '../../scenarios/createMiningBidHistory.ts';
+import { getDbPromise } from '../../../src-vue/stores/helpers/dbPromise.ts';
 
 let request: IWalletOverlayOptions;
 let showTreasuryUpgrade = false;
@@ -86,7 +89,7 @@ const meta = {
     bitcoinRenewals = [];
   },
   render: () => ({
-    components: { WalletOverlay, UpgradeToTreasuryOverlay },
+    components: { WalletOverlay, TransactionsOverlay, UpgradeToTreasuryOverlay },
     setup() {
       Vue.onMounted(() => {
         document.addEventListener('keydown', preventFixedPreviewKeyboard, true);
@@ -114,6 +117,7 @@ const meta = {
           :bitcoinExpiryNotices="bitcoinExpiryNotices"
           :bitcoinRenewals="bitcoinRenewals"
         />
+        <TransactionsOverlay />
         <UpgradeToTreasuryOverlay v-if="showTreasuryUpgrade" />
         <div
           v-if="!isInteractive"
@@ -218,10 +222,6 @@ function useBitcoinWalletGuaranteeErrorScenario() {
   useScenario(WalletType.argon, undefined, 'bitcoinWalletGuaranteeError', true);
 }
 
-function usePendingBitcoinFundingScenario() {
-  useScenario(WalletType.argon, undefined, 'pendingBitcoinFunding', true);
-}
-
 function useBitcoinReleaseWaitingScenario() {
   useScenario(WalletType.argon, undefined, 'bitcoinWalletReleaseWaiting', true);
 }
@@ -242,6 +242,86 @@ export const MainWallet: Story = {
   beforeEach: () => useScenario(WalletType.argon),
   play: waitForWalletOverlay,
 };
+
+export const RecentTransactions: Story = {
+  beforeEach: () => {
+    useScenario(WalletType.argon, undefined, 'pendingBitcoinFunding', true);
+    const funding = Object.values(getBitcoinLocks().utxoTracking.data.utxosById)[0];
+    funding.satoshis = 12_345_678n;
+    const bond = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.TreasuryBuyBonds,
+      metadata: { bondPurchaseMicrogons: 125_000_000n },
+      status: TransactionStatus.Finalized,
+    });
+    const anotherBond = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.TreasuryBuyBonds,
+      metadata: { bondPurchaseMicrogons: 175_000_000n },
+      status: TransactionStatus.Finalized,
+    });
+    anotherBond.tx.id = 994;
+    anotherBond.tx.extrinsicHash = '0xsynthetic-second-bond';
+    const failed = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.Transfer,
+      metadata: {
+        moveFrom: 'DefaultArgon',
+        moveTo: 'External',
+        externalAddress: '5SyntheticRecipient',
+        assetsToMove: { ARGN: 25_000_000n, ARGNOT: 1_234_567_890_000_000n },
+      },
+      error: new Error('Synthetic insufficient funds.'),
+    });
+    failed.tx.id = 992;
+    const claim = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.OperationalActivateAndClaim,
+      metadata: { claimedMicrogons: 75_000_000n },
+      status: TransactionStatus.Finalized,
+    });
+    claim.tx.id = 993;
+    getTransactionTracker().data.txInfos = Vue.reactive([bond, anotherBond, failed, claim]) as ReturnType<
+      typeof getTransactionTracker
+    >['data']['txInfos'];
+  },
+  play: async () => {
+    await openRecentTransactions();
+    isInteractive.value = false;
+  },
+};
+
+export const RecentTransactionDetails: Story = {
+  beforeEach: RecentTransactions.beforeEach,
+  play: async () => {
+    await openRecentTransactions();
+    await userEvent.click(
+      await within(document.body).findByRole('row', {
+        name: 'View details for Certification activated and rewards claimed',
+      }),
+    );
+    isInteractive.value = false;
+  },
+};
+
+export const ExpandedMiningBids: Story = {
+  beforeEach: async () => {
+    useScenario(WalletType.argon, undefined, 'defaultArgon', true);
+    const { client, records } = createMiningBidHistory(40);
+    useWallets().argonWallets.blockWatch.subscriptionClient = client;
+    const db = await getDbPromise();
+    db.transactionsTable.fetchAll = fn(async () => []);
+    db.observedTransactionsTable.fetchAll = fn(async () => records);
+  },
+  play: async () => {
+    await openRecentTransactions();
+    await userEvent.click(
+      await within(document.body).findByRole('row', { name: 'Expand 40 transactions: Mining bid' }),
+    );
+    isInteractive.value = false;
+  },
+};
+
+async function openRecentTransactions() {
+  await waitForWalletOverlay();
+  await userEvent.click(await within(document.body).findByRole('button', { name: 'Transactions' }));
+}
 
 export const MainWalletWithCommitment: Story = {
   beforeEach: () => {
@@ -698,12 +778,32 @@ export const BitcoinConnector: Story = {
   },
 };
 
+export const TransactionsPending: Story = {
+  beforeEach: () => {
+    useScenario(WalletType.argon, undefined, 'pendingBitcoinFunding', true);
+    const pending = createScenarioTransactionInfo({ extrinsicType: ExtrinsicType.TreasuryBuyBonds, metadata: {} });
+    const failed = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.Transfer,
+      metadata: {},
+      error: new Error('Synthetic insufficient funds.'),
+    });
+    failed.tx.id = 992;
+    getTransactionTracker().data.txInfos = Vue.reactive([pending, failed]) as ReturnType<
+      typeof getTransactionTracker
+    >['data']['txInfos'];
+  },
+  play: async () => {
+    await userEvent.click(await within(document.body).findByRole('button', { name: /Open transaction tracker:/ }));
+    isInteractive.value = false;
+  },
+};
+
 export const BitcoinChannelFundingPending: Story = {
-  beforeEach: usePendingBitcoinFundingScenario,
+  beforeEach: () => useScenario(WalletType.argon, undefined, 'pendingBitcoinFunding', true),
   play: async () => {
     const canvas = within(document.body);
 
-    await userEvent.click(await canvas.findByRole('button', { name: '1 Transfer Pending' }));
+    await userEvent.click(await canvas.findByRole('button', { name: /Open transaction tracker:/ }));
   },
 };
 

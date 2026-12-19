@@ -213,6 +213,10 @@ describe('EthereumInboundTransferTracker integration', { tags: ['no-argon-networ
     await vi.waitFor(async () => {
       const persisted = await db.crosschainInboundTransfersTable.get(activeTransfer!.id);
       expect(persisted?.status).toBe(CrosschainInboundTransferStatus.ArgonFinalized);
+      expect(tracker.data.recordsById[activeTransfer!.id]).toMatchObject({
+        status: CrosschainInboundTransferStatus.ArgonFinalized,
+        gatewayActivityNonce: 7n,
+      });
     });
   });
 
@@ -1264,6 +1268,9 @@ describe('EthereumInboundTransferTracker integration', { tags: ['no-argon-networ
 
     expect(restoredTracker.getTransfer(persistedRecord.id)).toBeUndefined();
     expect(restoredStatusTransfers.value).toEqual([]);
+    expect(restoredTracker.data.recordsById[persistedRecord.id]).toMatchObject({
+      isFailureAcknowledged: true,
+    });
     await expect(db.crosschainInboundTransfersTable.get(persistedRecord.id)).resolves.toMatchObject({
       isFailureAcknowledged: true,
     });
@@ -1285,6 +1292,9 @@ describe('EthereumInboundTransferTracker integration', { tags: ['no-argon-networ
     );
     await restartedTracker.load();
     expect(restartedTracker.getTransfer(persistedRecord.id)).toBeUndefined();
+    expect(restartedTracker.data.recordsById[persistedRecord.id]).toMatchObject({
+      isFailureAcknowledged: true,
+    });
     expect(restartedTracker.getTransferStateForToken(MoveToken.ARGNOT)).toMatchObject({
       isSubmitting: false,
       hasPersistedTransfer: false,

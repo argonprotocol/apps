@@ -23,7 +23,13 @@ import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
 import { WalletForArgon } from '../lib/WalletForArgon.ts';
 
 const skipE2E = Boolean(JSON.parse(process.env.SKIP_E2E ?? '0'));
-const custodyFlowActivityMask = AccountActivityKind.Transfer | AccountActivityKind.Crosschain;
+const custodyFlowActivityMask =
+  AccountActivityKind.Transfer |
+  AccountActivityKind.Crosschain |
+  AccountActivityKind.BitcoinMint |
+  AccountActivityKind.MiningSeat |
+  AccountActivityKind.AccountBalance |
+  AccountActivityKind.Fee;
 
 async function addIndexedBlocks(
   blockWatch: BlockWatch,
@@ -137,6 +143,7 @@ describe
       );
       const onRecovered = vi.fn();
       const walletHistoryRecovery = new WalletHistoryRecovery({
+        walletReceiptsOwner: walletsForArgon,
         dbPromise: Promise.resolve(db),
         blockWatch,
         currency,
@@ -168,6 +175,7 @@ describe
 
         expect(spy).toHaveBeenCalledTimes(3);
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
+          recoveryVersion: 1,
           asOfBlock: recoveryTarget,
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {
@@ -222,6 +230,7 @@ describe
         Promise.resolve(db),
       );
       const walletHistoryRecovery = new WalletHistoryRecovery({
+        walletReceiptsOwner: walletsForArgon,
         dbPromise: Promise.resolve(db),
         blockWatch,
         currency,
@@ -295,6 +304,7 @@ describe
         Promise.resolve(db),
       );
       const walletHistoryRecovery = new WalletHistoryRecovery({
+        walletReceiptsOwner: walletsForArgon,
         dbPromise: Promise.resolve(db),
         blockWatch,
         currency,
@@ -324,6 +334,7 @@ describe
           [0, targetBlock],
         ]);
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
+          recoveryVersion: 1,
           asOfBlock: 0,
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {
@@ -342,6 +353,7 @@ describe
           [0, targetBlock],
         ]);
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
+          recoveryVersion: 1,
           asOfBlock: targetBlock,
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {
@@ -375,6 +387,7 @@ describe
         Promise.resolve(db),
       );
       const walletHistoryRecovery = new WalletHistoryRecovery({
+        walletReceiptsOwner: walletsForArgon,
         dbPromise: Promise.resolve(db),
         blockWatch,
         currency,
@@ -402,6 +415,7 @@ describe
 
         expect(lookup).toHaveBeenCalledTimes(3);
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
+          recoveryVersion: 1,
           asOfBlock: targetBlock - 2,
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {

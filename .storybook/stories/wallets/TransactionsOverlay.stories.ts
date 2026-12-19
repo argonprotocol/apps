@@ -1,13 +1,21 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import * as Vue from 'vue';
-import { fn, mocked, within } from 'storybook/test';
+import { fn, mocked, userEvent, within } from 'storybook/test';
 import { MotionGlobalConfig } from 'motion-v';
 import { setupAppScenario } from '../../scenarios/setupAppScenario.ts';
 import basicEmitter from '../../../src-vue/emitters/basicEmitter.ts';
-import { ExtrinsicType, TransactionStatus } from '../../../src-vue/interfaces/ITransactionRecord.ts';
+import {
+  ExtrinsicType,
+  TransactionStatus,
+  type ITransactionRecord,
+} from '../../../src-vue/interfaces/ITransactionRecord.ts';
 import TransactionsOverlay from '../../../src-vue/overlays/TransactionsOverlay.vue';
 import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
 import { getDbPromise } from '../../../src-vue/stores/helpers/dbPromise.ts';
+import { createMiningBidHistory } from '../../scenarios/createMiningBidHistory.ts';
+import { useWallets } from '../../../src-vue/stores/wallets.ts';
+import { getMyMiningSeats } from '../../../src-vue/stores/myMiningSeats.ts';
+import { activeMiningCohorts } from '../../scenarios/miningOverlayFixtures.ts';
 
 const pendingCapitalTransaction = {
   id: 47,
@@ -89,7 +97,13 @@ const meta = {
     mocked(getDbPromise).mockReturnValue(
       Promise.resolve({
         walletTransfersTable: { fetchAll: fn(async () => []) },
-        transactionsTable: { fetchAll: fn(async () => [pendingExternalTransaction, pendingCapitalTransaction]) },
+        observedTransactionsTable: { fetchAll: fn(async () => []) },
+        transactionsTable: {
+          fetchAll: fn(async () => [pendingExternalTransaction, pendingCapitalTransaction]),
+          terminalStatusRevision: 0,
+          fetchStatusHistory: fn(async () => []),
+        },
+        vaultRevenueEventsTable: { fetchAll: fn(async () => []), revision: 0 },
       }) as unknown as ReturnType<typeof getDbPromise>,
     );
   },
@@ -110,3 +124,166 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const MoveTransactions: Story = {};
+
+export const VaultSetup: Story = {
+  beforeEach: async () => {
+    const db = await getDbPromise();
+    const records: ITransactionRecord[] = [
+      {
+        ...pendingCapitalTransaction,
+        id: 61,
+        actionId: 'synthetic-vault-setup',
+        followOnTxId: 62,
+        extrinsicType: ExtrinsicType.VaultCreate,
+        metadataJson: {},
+        blockExtrinsicEventsJson: [
+          { event: { section: 'vaults', method: 'VaultCreated', data: { vaultId: 4, securitization: 100_000_000n } } },
+        ],
+      },
+      {
+        ...pendingCapitalTransaction,
+        id: 62,
+        actionId: 'synthetic-vault-setup',
+        followOnTxId: 63,
+        extrinsicType: ExtrinsicType.AccountSecurityLinkFeeWallets,
+        metadataJson: {},
+      },
+      {
+        ...pendingCapitalTransaction,
+        id: 63,
+        actionId: 'synthetic-vault-setup',
+        extrinsicType: ExtrinsicType.VaultTopUpBitcoinLockDelegate,
+        metadataJson: {},
+        extrinsicMethodJson: {
+          section: 'balances',
+          method: 'transferKeepAlive',
+          args: { dest: '5SyntheticDelegate', value: '10,000,000' },
+        },
+        blockExtrinsicEventsJson: [
+          {
+            event: {
+              section: 'balances',
+              method: 'Transfer',
+              data: { from: '5SyntheticInternalWallet', to: '5SyntheticDelegate', amount: 10_000_000n },
+            },
+          },
+        ],
+      },
+    ].map((record, index) => ({
+      ...record,
+      extrinsicHash: `0xsynthetic-vault-step-${index}`,
+      blockExtrinsicIndex: index + 1,
+      status: TransactionStatus.Finalized,
+      isFinalized: true,
+      txFeePlusTip: BigInt(index + 1) * 3_000n,
+    }));
+    db.transactionsTable.fetchAll = fn(async () => records);
+  },
+};
+
+export const VaultSetupTransactions: Story = {
+  beforeEach: VaultSetup.beforeEach,
+  play: async () => {
+    const canvas = within(document.body);
+    await userEvent.click(await canvas.findByRole('row', { name: 'Expand 3 transactions: Vault created' }));
+    await userEvent.hover(await canvas.findByRole('row', { name: 'View details for Vault background signer funded' }));
+    await canvas.findByRole('table', { name: 'Transaction breakdown' });
+  },
+};
+
+export const ConsecutiveMiningBids: Story = {
+  beforeEach: async () => {
+    const db = await getDbPromise();
+    const { client, records } = createMiningBidHistory(6);
+    useWallets().argonWallets.blockWatch.subscriptionClient = client;
+    getMyMiningSeats().miningCohorts = [404, 405, 406].map(id => ({
+      ...activeMiningCohorts[0],
+      id,
+      seatCountWon: 1,
+      microgonsBidPerSeat: 400_000n,
+    }));
+    db.transactionsTable.fetchAll = fn(async () => []);
+    db.observedTransactionsTable.fetchAll = fn(async () => records);
+  },
+};
+
+export const MiningBidDetails: Story = {
+  beforeEach: ConsecutiveMiningBids.beforeEach,
+  play: async () => {
+    const canvas = within(document.body);
+    await canvas.findByRole('heading', { name: 'Transactions' });
+    await userEvent.click(await canvas.findByRole('row', { name: 'Expand 6 transactions: Mining bid' }));
+    const bids = await canvas.findAllByRole('row', { name: 'View details for Mining bid' });
+    await userEvent.hover(bids.at(-1)!);
+    await canvas.findByRole('table', { name: 'Transaction breakdown' });
+  },
+};
+
+export const RepeatedBitcoinMints: Story = {
+  beforeEach: () => {
+    useWallets().argonWallets.readReceiptHistory = fn(async () =>
+      [12_500_000n, 7_250_000n].map((amount, index) => ({
+        blockHash: `0xsynthetic-mint-${index}`,
+        blockNumber: 2_000_000 + index,
+        blockTime: new Date(Date.UTC(2026, 8, 3, 12, index)),
+        eventIndex: index,
+        entryIndex: 0,
+        recipient: '5SyntheticInternalWallet',
+        currency: 'argon' as const,
+        amount,
+        source: 'bitcoinMint' as const,
+      })),
+    );
+  },
+};
+
+export const BitcoinLiquidDetails: Story = {
+  beforeEach: async () => {
+    const db = await getDbPromise();
+    db.transactionsTable.fetchAll = fn(async () => [
+      {
+        ...pendingCapitalTransaction,
+        id: 70,
+        extrinsicType: ExtrinsicType.BitcoinLiquidCreate,
+        metadataJson: {},
+        isFinalized: true,
+        status: TransactionStatus.Finalized,
+        txFeePlusTip: 5_000n,
+        blockExtrinsicEventsJson: [
+          {
+            event: {
+              section: 'balances',
+              method: 'TransferAndHold',
+              data: {
+                source: '5SyntheticInternalWallet',
+                dest: '5SyntheticVault',
+                transferred: 600_000n,
+                reason: { type: 'Vaults', value: { type: 'PendingCollect' } },
+              },
+            },
+          },
+          {
+            event: {
+              section: 'bitcoinFissions',
+              method: 'FissionCreated',
+              data: {
+                accountId: '5SyntheticInternalWallet',
+                fissionId: 3,
+                liquidId: 4,
+                lockId: 2,
+                satoshis: 1_500_000n,
+                microgonsAtTargetPerBtc: 20_000_000_000n,
+                liquidityPromised: 300_000_000n,
+              },
+            },
+          },
+        ],
+      },
+    ]);
+  },
+  play: async () => {
+    const canvas = within(document.body);
+    await userEvent.hover(await canvas.findByRole('row', { name: 'View details for Bitcoin Liquid opened' }));
+    await canvas.findByRole('table', { name: 'Transaction breakdown' });
+  },
+};

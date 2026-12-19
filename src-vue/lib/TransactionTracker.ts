@@ -26,7 +26,13 @@ import {
 } from '@argonprotocol/apps-core';
 import { ExtrinsicType, ITransactionRecord, TransactionsTable, TransactionStatus } from './db/TransactionsTable.ts';
 import { LRU } from 'tiny-lru';
-import { getTransactionFailureMessage, TransactionInfo } from './TransactionInfo.ts';
+import type { IObservedTransactionRecord } from './db/ObservedTransactionsTable.ts';
+import { getRelatedTransactions } from './WalletActivity.ts';
+import {
+  getTransactionFailureMessage,
+  getTransactionRecordFailureMessage,
+  TransactionInfo,
+} from './TransactionInfo.ts';
 import {
   TransactionHistorySource,
   TransactionHistoryStatus,
@@ -62,6 +68,8 @@ enum TxReconciliationState {
 
 export class TransactionTracker {
   public data: {
+    readiness: 'loading' | 'ready' | 'error';
+    loadError?: string;
     txInfos: TransactionInfo[];
     txInfosByType: Partial<Record<ExtrinsicType, TransactionInfo>>;
   };
@@ -83,9 +91,93 @@ export class TransactionTracker {
     private blockWatch: BlockWatch,
   ) {
     this.data = {
+      readiness: 'loading',
       txInfos: [],
       txInfosByType: {},
     };
+  }
+
+  public async acknowledgeFailure(id: number): Promise<void> {
+    if (this.#waitForLoad?.isRunning) await this.#waitForLoad.promise.catch(() => undefined);
+    await this.runInTransactionStatusLane(id, async () => {
+      const txInfo = this.data.txInfos.find(info => info.tx.id === id);
+      const table = await this.getTable();
+      const record = txInfo?.tx ?? (await table.fetchAll()).find(record => record.id === id);
+      if (!record) return;
+      if (!getTransactionRecordFailureMessage(record) && !txInfo?.getStatus({ includeFollowOn: false }).error) return;
+      await table.acknowledgeFailure(id);
+      if (txInfo) txInfo.tx.isFailureAcknowledged = true;
+    });
+  }
+
+  /** Finalized history can resolve a local timeout without creating another submission. */
+  public async reconcileFinalizedTransaction(
+    observed: Omit<IObservedTransactionRecord, 'id'>,
+    api: Pick<ArgonClient, 'registry'>,
+  ): Promise<void> {
+    const db = await this.dbPromise;
+    const matching = (await db.transactionsTable.fetchAll()).filter(
+      record => record.extrinsicHash === observed.extrinsicHash,
+    );
+    for (const record of matching) {
+      await this.runInTransactionStatusLane(record.id, async () => {
+        const current = (await db.transactionsTable.fetchAll()).find(candidate => candidate.id === record.id);
+        if (!current || current.isFinalized) return;
+
+        const info = this.data.txInfos.find(candidate => candidate.tx.id === current.id);
+        const inclusion = {
+          blockHash: hexToU8a(observed.blockHash),
+          blockNumber: observed.blockHeight,
+          extrinsicIndex: observed.blockExtrinsicIndex,
+          events: observed.blockExtrinsicEventsJson.map(entry => entry.event),
+        };
+        let client: ArgonClient | undefined;
+        let result: TxResult | undefined;
+        if (info) {
+          client = await getMainchainClient(false);
+          result = new TxResult(info.txResult.extrinsic);
+          await result.setSeenInBlock(api, inclusion);
+          await result.setFinalized(client);
+        }
+
+        const finalized = { ...current, isFailureAcknowledged: false };
+        await db.transaction(async transaction => {
+          await transaction.transactionsTable.recordInBlock(finalized, {
+            blockNumber: observed.blockHeight,
+            blockHash: observed.blockHash,
+            blockTime: observed.blockTime,
+            feePlusTip: observed.txFeePlusTip,
+            tip: observed.txTip,
+            extrinsicIndex: observed.blockExtrinsicIndex,
+            extrinsicError: observed.blockExtrinsicErrorJson
+              ? createRuntimeExtrinsicError(api, observed.blockExtrinsicErrorJson)
+              : undefined,
+            transactionEvents: inclusion.events,
+          });
+          await transaction.transactionsTable.markFinalized(finalized, {
+            blockNumber: Math.max(observed.blockHeight, this.blockWatch.finalizedBlockHeader.blockNumber),
+            blockTime:
+              this.blockWatch.finalizedBlockHeader.blockNumber >= observed.blockHeight
+                ? new Date(this.blockWatch.finalizedBlockHeader.blockTime)
+                : observed.blockTime,
+          });
+        });
+        if (info) {
+          const previous = info.txResult;
+          Object.assign(info.tx, finalized);
+          if (result && client) {
+            info.txResult = result;
+            // Wake existing operations after commit; rejected results already settled their waiters.
+            if (!previous.isFinalized && !previous.submissionError) {
+              await previous.setSeenInBlock(api, inclusion);
+              previous.extrinsicError = result.extrinsicError;
+              await previous.setFinalized(client);
+            }
+          }
+          await this.updateCanonicalInclusion(info);
+        }
+      });
+    }
   }
 
   public get pendingBlockTxInfosAtLoad(): TransactionInfo<any>[] {
@@ -102,6 +194,8 @@ export class TransactionTracker {
     } else {
       this.#waitForLoad ??= createDeferred();
     }
+    this.data.readiness = 'loading';
+    this.data.loadError = undefined;
     try {
       const table = await this.getTable();
       const txs = await table.fetchAll();
@@ -186,8 +280,11 @@ export class TransactionTracker {
       } else {
         this.stopWatching();
       }
+      this.data.readiness = 'ready';
       this.#waitForLoad.resolve();
     } catch (error) {
+      this.data.readiness = 'error';
+      this.data.loadError = error instanceof Error ? error.message : String(error);
       console.error('[TransactionTracker] Error restoring transactions', error);
       this.#waitForLoad.reject(error as Error);
     }
@@ -268,12 +365,13 @@ export class TransactionTracker {
       extrinsicType: ExtrinsicType;
       metadata?: T;
       followOnFrom?: TransactionInfo;
+      replaces?: TransactionInfo;
     } & ISubmittableOptions,
   ): Promise<TransactionInfo<T>> {
     args.followOnFrom?.registerDeferredFollowOnTx();
     try {
       await this.load();
-      const txInfo = await this.submitAttempt(args);
+      const txInfo = await this.submitAttempt({ ...args, actionId: crypto.randomUUID() });
       void this.watchForUpdates().catch(error => {
         console.error('[TransactionTracker] Error starting transaction status watch:', error);
       });
@@ -292,6 +390,8 @@ export class TransactionTracker {
       extrinsicType: ExtrinsicType;
       metadata?: T;
       followOnFrom?: TransactionInfo;
+      replaces?: TransactionInfo;
+      actionId: string;
     } & ISubmittableOptions,
     outdatedNonceAttempt = 1,
   ): Promise<TransactionInfo<T>> {
@@ -302,6 +402,8 @@ export class TransactionTracker {
       extrinsicType,
       metadata,
       followOnFrom,
+      replaces,
+      actionId,
       useLatestNonce,
       ...providedOptions
     } = args;
@@ -345,6 +447,8 @@ export class TransactionTracker {
         extrinsicType,
         metadata,
         followOnFrom,
+        replaces,
+        actionId,
       });
 
       let shouldRetryOutdatedNonce = false;
@@ -369,7 +473,7 @@ export class TransactionTracker {
       if (shouldRetryOutdatedNonce && retryArgs) {
         releaseNonceReservation?.();
         releaseNonceReservation = undefined;
-        return await this.submitAttempt(retryArgs, outdatedNonceAttempt + 1);
+        return await this.submitAttempt({ ...retryArgs, replaces: txInfo }, outdatedNonceAttempt + 1);
       }
     } finally {
       releaseNonceReservation?.();
@@ -394,8 +498,12 @@ export class TransactionTracker {
       .then(async child => {
         if (child?.tx.id === txInfo.tx.id) throw new Error('A transaction cannot continue with itself.');
 
-        const table = await this.getTable();
-        await table.recordFollowOnTxId(txInfo.tx, child?.tx.id);
+        const db = await this.dbPromise;
+        if (child) {
+          await db.transaction(transaction => this.associateAction(transaction, txInfo.tx.id, child.tx.id));
+        } else {
+          await db.transactionsTable.recordFollowOnTxId(txInfo.tx);
+        }
         published.resolve(child);
       })
       .catch(error => published.reject(error));
@@ -603,7 +711,7 @@ export class TransactionTracker {
     } & ISubmittableOptions,
   ): Promise<TransactionInfo<T>> {
     await this.load();
-    const txInfo = await this.registerTxResult(args);
+    const txInfo = await this.registerTxResult({ ...args, actionId: crypto.randomUUID() });
     await this.watchForUpdates();
 
     return txInfo;
@@ -614,14 +722,18 @@ export class TransactionTracker {
     extrinsicType: ExtrinsicType;
     metadata?: T;
     followOnFrom?: TransactionInfo;
+    replaces?: TransactionInfo;
+    actionId: string;
   }): Promise<TransactionInfo<T>> {
-    const { txResult, extrinsicType, metadata, followOnFrom } = args;
+    const { txResult, extrinsicType, metadata, followOnFrom, replaces, actionId } = args;
     const table = await this.getTable();
     const txNonce = txResult.extrinsic.nonce;
 
     const extrinsicHash = txResult.extrinsic.signedHash;
     const insert = {
       extrinsicHash,
+      actionId,
+      replacesTxId: replaces?.tx.id,
       extrinsicMethodJson: txResult.extrinsic.method,
       metadataJson: metadata ?? {},
       extrinsicType,
@@ -637,10 +749,13 @@ export class TransactionTracker {
       if (existing && !getTransactionFailureMessage(existing) && !existing.hasFailedPostProcessing) {
         throw new Error('Resume the existing follow-on transaction before submitting another.');
       }
+    }
+    const parent = followOnFrom ?? replaces;
+    if (parent) {
       const db = await this.dbPromise;
       record = await db.transaction(async transaction => {
         const child = await transaction.transactionsTable.insert(insert);
-        await transaction.transactionsTable.recordFollowOnTxId(followOnFrom.tx, child.id);
+        child.actionId = await this.associateAction(transaction, parent.tx.id, child.id);
         return child;
       });
     } else {
@@ -657,6 +772,28 @@ export class TransactionTracker {
     }
 
     return txInfo;
+  }
+
+  private async associateAction(transaction: Db, parentId: number, childId: number): Promise<string> {
+    const records = await transaction.transactionsTable.fetchAll();
+    const parent = records.find(record => record.id === parentId);
+    const child = records.find(record => record.id === childId);
+    if (!parent || !child) throw new Error('Cannot link a transaction that has not been saved.');
+
+    const parents = getRelatedTransactions(parent, records);
+    const children = getRelatedTransactions(child, records);
+    const members = [...new Map([...parents, ...children].map(record => [record.id, record])).values()];
+    const actionId = parent.actionId ?? `transaction:${parents[0].id}`;
+    await transaction.transactionsTable.recordActionId(members, actionId);
+    await transaction.transactionsTable.recordFollowOnTxId(parent, childId);
+    transaction.afterCommit(() => {
+      const ids = new Set(members.map(record => record.id));
+      for (const info of this.data.txInfos) {
+        if (ids.has(info.tx.id)) info.tx.actionId = actionId;
+        if (info.tx.id === parentId) info.tx.followOnTxId = childId;
+      }
+    });
+    return actionId;
   }
 
   private async watchForUpdates() {
@@ -830,7 +967,8 @@ export class TransactionTracker {
         } else {
           const { blockHash, blockNumber, blockTime, fee, tip, error, extrinsicEvents, extrinsicIndex } =
             findTransactionResult;
-          await table.recordInBlock(tx, {
+          const included = { ...tx, isFailureAcknowledged: false };
+          await table.recordInBlock(included, {
             blockNumber,
             blockHash,
             blockTime: new Date(blockTime),
@@ -840,6 +978,7 @@ export class TransactionTracker {
             transactionEvents: extrinsicEvents,
             extrinsicIndex,
           });
+          Object.assign(tx, included);
           await txResult.setSeenInBlock(client, {
             blockHash: hexToU8a(blockHash),
             blockNumber,
@@ -1169,7 +1308,11 @@ export class TransactionTracker {
           extrinsicIndex,
         } = findTransactionResult;
 
-        await table.recordInBlock(record, {
+        const included = { ...record };
+        if (record.blockHash !== blockHash || record.blockExtrinsicIndex !== extrinsicIndex) {
+          included.isFailureAcknowledged = false;
+        }
+        await table.recordInBlock(included, {
           blockNumber: includedBlockNumber,
           blockHash,
           blockTime: new Date(blockTime),
@@ -1179,6 +1322,8 @@ export class TransactionTracker {
           transactionEvents: extrinsicEvents,
           extrinsicIndex,
         });
+
+        Object.assign(record, included);
 
         if (isFinalized) {
           const finalizedHeadBlockNumber = Math.max(

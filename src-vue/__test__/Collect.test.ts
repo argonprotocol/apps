@@ -230,6 +230,7 @@ it('retries a linked collection publication without another payment and retains 
       }),
     }) as BlockWatch;
     const recovery = new WalletHistoryRecovery({
+      walletReceiptsOwner: wallets,
       dbPromise: Promise.resolve(recoveryDb),
       blockWatch: recoveryWatch,
       currency,
@@ -316,6 +317,7 @@ it('retries a linked collection publication without another payment and retains 
       },
     });
     const receiptRecovery = new WalletHistoryRecovery({
+      walletReceiptsOwner: wallets,
       dbPromise: Promise.resolve(db),
       blockWatch,
       currency,
@@ -540,6 +542,7 @@ it.each([
     currency: new Currency({ events: { on: vi.fn() } } as unknown as MainchainClients),
   });
   const receiptRecovery = new WalletHistoryRecovery({
+    walletReceiptsOwner: wallets,
     dbPromise: Promise.resolve(db),
     blockWatch: chain,
     currency: new Currency({ events: { on: vi.fn() } } as unknown as MainchainClients),

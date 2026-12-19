@@ -49,6 +49,7 @@ export interface ISyncSchemas {
     addresses: string[];
     activityMasks: Record<string, number>;
     definitionVersion?: number;
+    recoveryVersion?: number;
   };
   [SyncStateKeys.FinancialHistory]: {
     accountId: string;
