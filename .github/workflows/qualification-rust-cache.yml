@@ -6,7 +6,7 @@ on:
     paths:
       - .github/workflows/qualification-rust-cache.yml
       - e2e/local-mainnet/qualificationInputs.ts
-      - server/.env.mainnet
+      - package.json
       - release-channels/desktop-stable.json
       - src-tauri/**
   workflow_dispatch:
@@ -46,14 +46,14 @@ jobs:
         uses: actions/checkout@v5.0.1
         with:
           repository: argonprotocol/mainchain
-          ref: refs/tags/${{ env.MAINCHAIN_REF }}
+          ref: ${{ env.MAINCHAIN_REF }}
           path: .qualification-build/mainchain
           persist-credentials: false
 
       - name: Verify release source checkouts
         run: |
           test "$(git -C "$PREVIOUS_APPS_DIRECTORY" rev-parse HEAD)" = "$EXPECTED_PREVIOUS_APPS_HEAD"
-          test "$(git -C "$MAINCHAIN_DIRECTORY" rev-parse HEAD)" = "$(git -C "$MAINCHAIN_DIRECTORY" rev-parse "refs/tags/$MAINCHAIN_REF^{commit}")"
+          test "$(git -C "$MAINCHAIN_DIRECTORY" rev-parse HEAD)" = "$MAINCHAIN_REF"
 
       - name: Install build and desktop dependencies
         run: |

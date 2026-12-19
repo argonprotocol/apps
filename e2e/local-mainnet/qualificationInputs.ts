@@ -72,7 +72,10 @@ if (values['verify-baseline']) {
   }
   process.chdir(Path.resolve(import.meta.dirname, '../..'));
 
-  const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
+  const { version, resolutions } = JSON.parse(readFileSync('package.json', 'utf8')) as {
+    version: string;
+    resolutions: Record<string, string>;
+  };
   const { version: releasedVersion } = JSON.parse(readFileSync('release-channels/desktop-stable.json', 'utf8')) as {
     version: string;
   };
@@ -87,8 +90,19 @@ if (values['verify-baseline']) {
   const previousAppsHead = execFileSync('git', ['rev-parse', `refs/tags/${previousAppsRef}^{commit}`], {
     encoding: 'utf8',
   }).trim();
-  const mainchainRef = readFileSync('server/.env.mainnet', 'utf8').match(/^ARGON_VERSION=(v[^\s]+)$/m)?.[1];
-  if (!mainchainRef) throw new Error('server/.env.mainnet has no pinned Mainchain tag');
+  const mainchainVersion = resolutions['@argonprotocol/mainchain'];
+  const metadata = await fetch(
+    `https://registry.npmjs.org/@argonprotocol/mainchain/${encodeURIComponent(mainchainVersion)}`,
+    { signal: AbortSignal.timeout(30_000) },
+  );
+  if (!metadata.ok) {
+    throw new Error(`Unable to resolve @argonprotocol/mainchain@${mainchainVersion}: HTTP ${metadata.status}`);
+  }
+  const { gitHead } = (await metadata.json()) as { gitHead?: string };
+  if (typeof gitHead !== 'string' || !/^[a-f0-9]{40}$/i.test(gitHead)) {
+    throw new Error(`@argonprotocol/mainchain@${mainchainVersion} has no valid source commit`);
+  }
+  const mainchainRef = gitHead.toLowerCase();
   const buildEnvironment =
     [
       `PREVIOUS_APPS_DIRECTORY=${previousAppsDirectory}`,
@@ -121,7 +135,7 @@ if (values['verify-baseline']) {
       ].join('\n') + '\n';
     if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, environment);
     else console.log(environment);
-    const summary = `Apps baseline: ${previousAppsRef}\nMainchain pin: ${mainchainRef}\nBaseline runtime: ${deployedSpecVersion} at ${blockHash}\n`;
+    const summary = `Apps baseline: ${previousAppsRef}\nMainchain pin: ${mainchainVersion} (${mainchainRef})\nBaseline runtime: ${deployedSpecVersion} at ${blockHash}\n`;
     console.log(summary);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
   }
