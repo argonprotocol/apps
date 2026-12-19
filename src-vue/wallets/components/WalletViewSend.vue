@@ -32,34 +32,25 @@
         <strong>{{ activeDestination }}</strong>
         .
       </p>
-      <p class="text-argon-700 text-center text-4xl font-bold">
-        {{ numeral(progressView.progressPct).format('0.00') }}%
-      </p>
-      <ProgressBar
+      <TransactionProgress
         :progress="progressView.progressPct"
-        :hasError="!!progressView.error"
-        :showLabel="false"
-        class="h-4"
-      />
-      <div class="text-center font-medium">{{ progressView.stepLabel }}</div>
-      <div class="text-center font-light text-slate-500">{{ progressView.detail }}</div>
-      <div v-if="progressView.hint" class="text-center text-xs font-light text-slate-500">
-        {{ progressView.hint }}
-      </div>
-      <div
-        v-if="progressView.error"
-        class="rounded-md border border-red-200 bg-red-50 px-3 py-2 [overflow-wrap:anywhere] whitespace-pre-wrap text-red-700"
+        :label="progressView.stepLabel"
+        :detail="progressView.detail"
+        :hint="progressView.hint"
+        :error="progressView.error"
+        showPercentage
       >
-        {{ progressView.error }}
-      </div>
-      <button
-        type="button"
-        :disabled="isInitiatingTransfer"
-        class="border-argon-700 bg-argon-600 hover:bg-argon-700 mt-2 w-full rounded border px-3 py-2 font-semibold text-white disabled:cursor-default disabled:border-gray-400 disabled:bg-gray-300 disabled:text-gray-500"
-        @click="createAnotherTransaction"
-      >
-        Create Another Transaction
-      </button>
+        <template #actions>
+          <button
+            type="button"
+            :disabled="isInitiatingTransfer"
+            class="border-argon-700 bg-argon-600 hover:bg-argon-700 mt-2 w-full rounded border px-3 py-2 font-semibold text-white disabled:cursor-default disabled:border-gray-400 disabled:bg-gray-300 disabled:text-gray-500"
+            @click="createAnotherTransaction"
+          >
+            Create Another Transaction
+          </button>
+        </template>
+      </TransactionProgress>
     </div>
 
     <!-- Retain the approved form so channel progress can return to the same inputs on failure. -->
@@ -117,7 +108,6 @@ import type { TransactionInfo } from '../../lib/TransactionInfo.ts';
 import { WalletType } from '../../lib/Wallet.ts';
 import type { WalletForEthereum } from '../../lib/WalletForEthereum.ts';
 import { createNumeralHelpers } from '../../lib/numeral.ts';
-import numeral from '../../lib/numeral.ts';
 import { getCurrency } from '../../stores/currency.ts';
 import { getEthereumOutboundTransferTracker } from '../../stores/moveToEthereum.ts';
 import { getBitcoinLocks, getBitcoinTransactionOperations } from '../../stores/bitcoin.ts';
@@ -125,7 +115,7 @@ import { getTransactionTracker } from '../../stores/transactions.ts';
 import type { IBitcoinRequestLockMetadata } from '../../lib/BitcoinLocks.ts';
 import { BitcoinLockStatus } from '../../interfaces/IBitcoinLockRecord.ts';
 import { getAccountSecurity, getMoveCapital, getWalletKeys, useWallets } from '../../stores/wallets.ts';
-import ProgressBar from '../../components/ProgressBar.vue';
+import TransactionProgress from '../../components/TransactionProgress.vue';
 import WalletHeader from './WalletHeader.vue';
 import WalletTransferForm, { type ITransferWallet } from './WalletTransferForm.vue';
 import { getCrosschainTransferProgressView } from './crosschainTransferView.ts';

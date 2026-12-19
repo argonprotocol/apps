@@ -51,6 +51,7 @@ import {
   historyEvent,
 } from './helpers/bitcoin.ts';
 import { nextTick, reactive, watch, watchEffect } from 'vue';
+import { getTransactionActivityDate } from '../lib/TransactionDetails.ts';
 import { BitcoinNetwork, CosignScript, HDKey, bip39 } from '@argonprotocol/bitcoin';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -77,6 +78,71 @@ async function publishRecoveredHistory(store: BitcoinLocks, asOfBlock = 0) {
 }
 
 describe('BitcoinLocks recovery', () => {
+  it('recovers a detected deposit at its historical observation without creating mint history', async () => {
+    const db = await createTestDb();
+    const keys = createMockWalletKeys('//Alice', { canSign: false });
+    const block = historyBlock(200);
+    const blockWatch = { getApi: async () => ({}), finalizedBlockHeader: block } as unknown as BlockWatch;
+    const store = createStore({ db, walletKeys: keys, blockWatch });
+    const current = createCurrentLock({
+      lockId: 7,
+      ownerAccount: keys.defaultArgonAddress,
+      fundedSatoshis: 75_000n,
+      fundingUtxos: [],
+    });
+    const pending = await db.bitcoinLocksTable.insertPending(
+      createLock({
+        uuid: 'synthetic-detected-funding',
+        utxoId: 7,
+        status: BitcoinLockStatus.LockPendingFunding,
+        createdAt: '2026-01-01T00:00:00Z',
+      }),
+    );
+    const record = await db.bitcoinLocksTable.finalizePending({ uuid: pending.uuid, lock: current });
+    await db.bitcoinLocksTable.updateFromCurrentLock(record, current);
+    store.data.locksByLockId[7] = record;
+    const txid = `0x${'cd'.repeat(32)}`;
+    await store.utxoTracking.syncFundingUtxos(record, {
+      ...current,
+      fundingUtxos: [{ utxoRef: { txid, vout: 0 }, satoshis: 50_000n }],
+    });
+    const [observedBeforeRecovery] = await db.bitcoinUtxosTable.fetchByLockId(7);
+    expect(observedBeforeRecovery.firstSeenOnArgonAt!.getTime()).toBeGreaterThan(block.blockTime);
+    vi.mocked(BitcoinHistory.getHistoricalBitcoinFundingUtxos).mockResolvedValue([
+      { utxoRef: { txid, vout: 0 }, satoshis: 50_000n },
+    ]);
+    try {
+      await store.recovery.beginHistoryReplay({ lockScope: 'all' });
+      await store.recovery.recoverBlock(block, [
+        historyEvent(164, 'bitcoinUtxos', 'UtxoDetected', {
+          lockId: 7,
+          utxoRef: { txid, outputIndex: 0 },
+          satoshisReceived: 50_000n,
+          bitcoinHeight: 300n,
+        }),
+      ]);
+      expect(store.getLockById(7)?.fundedSatoshis).toBe(75_000n);
+      await publishRecoveredHistory(store, 200);
+      const [funding] = await db.bitcoinUtxosTable.fetchByLockId(7);
+      expect(funding).toMatchObject({
+        txid,
+        vout: 0,
+        satoshis: 50_000n,
+        status: BitcoinUtxoStatus.FundingUtxo,
+        firstSeenOnArgonAt: new Date(block.blockTime),
+      });
+      expect(getTransactionActivityDate(funding)).toEqual(new Date(block.blockTime));
+      expect(store.getLockById(7)).toMatchObject({
+        fundedSatoshis: 75_000n,
+        securitizedSatoshis: record.securitizedSatoshis,
+      });
+      expect(await db.bitcoinFissionsTable.fetchAll(keys.defaultArgonAddress)).toEqual([]);
+    } finally {
+      vi.mocked(BitcoinHistory.getHistoricalBitcoinFundingUtxos).mockReset();
+      await db.close();
+    }
+  });
+
   it('commits a confirmed renewal together and retains valid funding after a failed write or replay', async () => {
     const db = await createTestDb();
     const walletKeys = createMockWalletKeys('//RenewalSettlement');

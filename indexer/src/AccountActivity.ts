@@ -43,7 +43,7 @@ type IDecodedAccountActivityEvent = {
   poolReplacement?: PoolPosition;
 };
 type IAccountActivityEvent = Pick<GenericEvent, 'data' | 'method' | 'section'>;
-type IAccountActivityEventGroup = Omit<ReturnType<typeof groupEventsByExtrinsic>[number], 'extrinsicEvents'> & {
+type IAccountActivityEventGroup = Pick<ReturnType<typeof groupEventsByExtrinsic>[number], 'extrinsicIndex'> & {
   extrinsicEvents: readonly IAccountActivityEvent[];
   sourceAccount?: string;
 };

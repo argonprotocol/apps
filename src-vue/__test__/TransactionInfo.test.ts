@@ -117,38 +117,42 @@ it('reports an included transaction as on chain before the finalized head catche
   expect(progressMessage).toBe('Included in Block #100 · Waiting for Finalization...');
 });
 
-it('rejects waitForPostProcessing when post-processing fails', async () => {
-  const txInfo = new TransactionInfo({
-    tx: {
-      blockHeight: 100,
-      isFinalized: true,
-    } as ITransactionRecord,
-    txResult: {
-      isFinalized: true,
-      waitForFinalizedBlock: Promise.resolve(undefined),
-    } as unknown as TxResult,
-  });
-  expect(txInfo.hasPendingPostProcessing).toBe(false);
+it.each([new Error('vault setup failed'), 'Synthetic SQL failure', new Error('')])(
+  'keeps a visible failure when post-processing rejects with %s',
+  async error => {
+    const txInfo = new TransactionInfo({
+      tx: {
+        blockHeight: 100,
+        isFinalized: true,
+      } as ITransactionRecord,
+      txResult: {
+        isFinalized: true,
+        waitForFinalizedBlock: Promise.resolve(undefined),
+      } as unknown as TxResult,
+    });
+    expect(txInfo.hasPendingPostProcessing).toBe(false);
 
-  const postProcessor = txInfo.createPostProcessor();
-  const error = new Error('vault setup failed');
-  const waitForPostProcessing = txInfo.waitForPostProcessing;
-  expect(txInfo.hasPendingPostProcessing).toBe(true);
+    const postProcessor = txInfo.createPostProcessor();
+    const waitForPostProcessing = txInfo.waitForPostProcessing;
+    expect(txInfo.hasPendingPostProcessing).toBe(true);
 
-  postProcessor.reject(error);
+    postProcessor.reject(error);
 
-  await expect(waitForPostProcessing).rejects.toThrow('vault setup failed');
-  expect(txInfo.hasPendingPostProcessing).toBe(false);
-  expect(txInfo.hasFailedPostProcessing).toBe(true);
+    await expect(waitForPostProcessing).rejects.toBe(error);
+    expect(txInfo.postProcessingError).toBeInstanceOf(Error);
+    expect(txInfo.postProcessingError?.message).toBeTruthy();
+    expect(txInfo.hasPendingPostProcessing).toBe(false);
+    expect(txInfo.hasFailedPostProcessing).toBe(true);
 
-  const retry = txInfo.createPostProcessor();
-  expect(txInfo.hasPendingPostProcessing).toBe(true);
-  expect(txInfo.hasFailedPostProcessing).toBe(false);
+    const retry = txInfo.createPostProcessor();
+    expect(txInfo.hasPendingPostProcessing).toBe(true);
+    expect(txInfo.hasFailedPostProcessing).toBe(false);
 
-  retry.resolve();
-  await txInfo.waitForPostProcessing;
-  expect(txInfo.isPostProcessed).toBe(true);
-});
+    retry.resolve();
+    await txInfo.waitForPostProcessing;
+    expect(txInfo.isPostProcessed).toBe(true);
+  },
+);
 
 it('keeps setup progress active across an unresolved link and its funding transaction', async () => {
   const registration = new TransactionInfo({

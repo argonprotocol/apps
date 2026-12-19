@@ -32,43 +32,9 @@
           </Tooltip>
         </dd>
         <dd v-if="isReduced && potential" class="mt-2 text-2xl font-bold text-slate-500">
-          <Tooltip :asChild="true">
-            <button
-              type="button"
-              aria-label="About forfeited earnings"
-              class="inline-flex cursor-help items-center gap-1 rounded-sm focus-visible:outline focus-visible:outline-offset-2"
-            >
-              <span class="line-through">
-                <FormattedMoney :microgons="getArgonValue(collectCategories, potential.amounts)" />
-              </span>
-              <InformationCircleIcon class="size-4" aria-hidden="true" />
-            </button>
-            <template #content>
-              <p class="font-semibold">Forfeited if you collect now</p>
-              <div class="mt-2">
-                <FormattedMoney
-                  :microgons="totalCollectArgons(forfeitedAmounts)"
-                  :fixedCurrency="UnitOfMeasurement.ARGN"
-                  :decimals="6"
-                  :trimDecimals="true"
-                  showTokenUnit
-                />
-              </div>
-              <div v-if="forfeitedAmounts.miningMicronots > 0n">
-                <FormattedMoney
-                  :micronots="forfeitedAmounts.miningMicronots"
-                  :fixedCurrency="UnitOfMeasurement.ARGNOT"
-                  :decimals="6"
-                  :trimDecimals="true"
-                  showTokenUnit
-                />
-              </div>
-              <p class="mt-2">
-                Your commitment determines how much you keep. The difference between your full earnings and this payout
-                is permanently forfeited when you collect.
-              </p>
-            </template>
-          </Tooltip>
+          <span class="line-through">
+            <FormattedMoney :microgons="getArgonValue(collectCategories, potential.amounts)" />
+          </span>
         </dd>
       </div>
       <div class="border-argon-100 bg-argon-50/50 flex flex-col justify-center rounded-sm border px-4 py-4">

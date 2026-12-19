@@ -2,11 +2,13 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { cryptoWaitReady } from '@polkadot/util-crypto';
 import { type BlockWatch, Currency, type IBlockHeaderInfo } from '@argonprotocol/apps-core';
+import { getOfflineRegistry } from '@argonprotocol/mainchain';
 import { WalletKeys } from '../lib/WalletKeys.ts';
 import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
 import { useWallets } from '../stores/wallets.ts';
 import { useMiningCapital } from '../stores/miningCapital.ts';
 import { createTestDb } from './helpers/db.ts';
+import { createTestCall } from './helpers/wallet.ts';
 
 vi.mock('../stores/wallets.ts', () => ({ useWallets: vi.fn() }));
 
@@ -17,11 +19,18 @@ describe('recorded mining wallet capital', () => {
   it('keeps deposits and withdrawals separate across live collection and older recovered transfers', async () => {
     const db = await createTestDb();
     const getEventsWithSpec = vi.fn<BlockWatch['getEventsWithSpec']>();
+    const registry = getOfflineRegistry();
+    const extrinsic = registry.createType('Extrinsic', {
+      method: createTestCall(registry, 'System', 'remark', { remark: '0x' }),
+    });
     const prices = { USD: 1_000_000n, ARGNOT: 14_000_000n, BTC: 100_000_000_000n };
     const wallets = new WalletsForArgon({
       walletKeys: WalletKeys.fromMnemonic('test test test test test test test test test test test junk'),
       dbPromise: Promise.resolve(db),
-      blockWatch: { getEventsWithSpec } as unknown as BlockWatch,
+      blockWatch: {
+        getEventsWithSpec,
+        getBlock: async () => ({ block: { extrinsics: [extrinsic, extrinsic, extrinsic] } }),
+      } as unknown as BlockWatch,
       currency: { fetchMainchainRatesAtBlock: async () => prices } as unknown as Currency,
     });
     vi.mocked(useWallets, { partial: true }).mockReturnValue({
@@ -130,7 +139,10 @@ describe('recorded mining wallet capital', () => {
       await wallets['processFinalizedBlocks']([header]);
       getEventsWithSpec.mockResolvedValueOnce({
         specVersion: 148,
-        api: {} as Awaited<ReturnType<BlockWatch['getEventsWithSpec']>>['api'],
+        api: {
+          registry,
+          runtimeVersion: registry.createType('RuntimeVersion', { specVersion: 148, transactionVersion: 1 }),
+        } as Awaited<ReturnType<BlockWatch['getEventsWithSpec']>>['api'],
         events: [
           {
             phase: { type: 'ApplyExtrinsic', value: 2 },

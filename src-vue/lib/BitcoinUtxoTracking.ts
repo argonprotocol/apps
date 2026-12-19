@@ -63,7 +63,6 @@ export default class BitcoinUtxoTracking {
   public mergeRecovered(current: IBitcoinUtxoRecord, recovered: IBitcoinUtxoRecord): IBitcoinUtxoRecord {
     assignIfUnset(current, recovered, [
       'mempoolObservation',
-      'firstSeenOnArgonAt',
       'firstSeenOracleHeight',
       'lastConfirmationCheckAt',
       'lastConfirmationCheckOracleHeight',
@@ -77,6 +76,12 @@ export default class BitcoinUtxoTracking {
       current.spentByReleaseId ??= recovered.spentByReleaseId;
     }
     if (recovered.firstSeenAt < current.firstSeenAt) current.firstSeenAt = recovered.firstSeenAt;
+    if (
+      recovered.firstSeenOnArgonAt &&
+      (!current.firstSeenOnArgonAt || recovered.firstSeenOnArgonAt < current.firstSeenOnArgonAt)
+    ) {
+      current.firstSeenOnArgonAt = recovered.firstSeenOnArgonAt;
+    }
     return current;
   }
 

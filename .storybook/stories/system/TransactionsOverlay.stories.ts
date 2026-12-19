@@ -1,7 +1,7 @@
 import { emptyCollectAmounts } from '@argonprotocol/apps-core';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import * as Vue from 'vue';
-import { fn, mocked, within } from 'storybook/test';
+import { fn, mocked, userEvent, within } from 'storybook/test';
 import { setupAppScenario } from '../../scenarios/setupAppScenario.ts';
 import basicEmitter from '../../../src-vue/emitters/basicEmitter.ts';
 import {
@@ -9,10 +9,18 @@ import {
   type ITransactionRecord,
   TransactionStatus,
 } from '../../../src-vue/interfaces/ITransactionRecord.ts';
+import {
+  TransactionHistorySource,
+  TransactionHistoryStatus,
+} from '../../../src-vue/lib/db/TransactionStatusHistoryTable.ts';
 import TransactionsOverlay from '../../../src-vue/overlays/TransactionsOverlay.vue';
 import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
 import { getDbPromise } from '../../../src-vue/stores/helpers/dbPromise.ts';
 import { useWallets } from '../../../src-vue/stores/wallets.ts';
+import type { IWalletReceipt } from '../../../src-vue/lib/db/WalletReceiptsTable.ts';
+import { setupWalletScenario } from '../../scenarios/setupWalletScenario.ts';
+import { createScenarioTransactionInfo } from '../../scenarios/setupBitcoinOverlayScenario.ts';
+import { getTransactionTracker } from '../../../src-vue/stores/transactions.ts';
 
 const meta = {
   title: 'System/Transactions',
@@ -42,91 +50,229 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const CurrentAndPriorRecords: Story = {
-  beforeEach: () => {
-    setupAppScenario({ selectedTab: TopTab.Home });
-    const wallets = useWallets();
-    wallets.on = fn(() => fn());
+function setupTransactionHistoryScenario() {
+  setupAppScenario({ selectedTab: TopTab.Home });
+  const wallets = useWallets();
+  wallets.on = fn(() => fn());
 
-    const transactions = [
-      createTransaction(1, ExtrinsicType.BitcoinResecuritize, {
-        bitcoin: {
-          lockId: 2,
-          vaultId: 1,
-          securitizedSatoshis: 709_140n,
-          microgonsAtTargetPerBtc: 113_207_547_169n,
-          securityFee: 29_193_414n,
-        },
-      }),
-      createTransaction(2, ExtrinsicType.BitcoinRequestRelease, {
+  const transactions = [
+    createTransaction(1, ExtrinsicType.BitcoinResecuritize, {
+      bitcoin: {
         lockId: 2,
-        toScriptPubkey: '0014prior',
-        bitcoinNetworkFee: 1_000n,
-      }),
-      createTransaction(3, ExtrinsicType.BitcoinRequestRelease, {
-        lockId: 3,
-        toScriptPubkey: '0014current',
-        bitcoinNetworkFee: 1_000n,
-        redemptionAmount: 16_500_000n,
-      }),
-      createTransaction(4, ExtrinsicType.BitcoinRatchet, {
-        lockId: 4,
-        addedSecuritizationMicrogons: 12_500_000n,
-      }),
-      createTransaction(5, ExtrinsicType.BitcoinRatchet, {
-        liquidId: 5,
-        fissionIds: [10],
-        resecuritizedLockIds: [],
-      }),
-      createTransaction(6, ExtrinsicType.TreasuryReleaseBondLot, {
-        bondLotId: 6,
-        releasedBondMicrogons: 45_000_000n,
-      }),
-      createTransaction(7, ExtrinsicType.OperationalSetProfileName, { operatorName: 'Atlas' }),
-      createTransaction(8, ExtrinsicType.OperationalClaimRewards, {
-        amount: 12_000_000n,
-        claimAccount: 'argon',
-      }),
-      createTransaction(9, ExtrinsicType.OperationalActivateAndClaim, {
-        rewardAccount: 'argon',
-        vaultLockMicrogons: 100_000_000n,
-        rewardMicrogons: 50_000_000n,
-        claimedMicrogons: 50_000_000n,
-      }),
-      createTransaction(10, ExtrinsicType.CrosschainTransferRegisterMintingAuthority, {
-        actionType: 'registerMintingAuthority',
-        authorityIndex: 1,
-        destinationSigningKey: '0x01',
-        microgonCollateral: 10_000_000n,
-        micronotCollateral: 2_000_000n,
-      }),
-    ];
+        vaultId: 1,
+        securitizedSatoshis: 709_140n,
+        microgonsAtTargetPerBtc: 113_207_547_169n,
+        securityFee: 29_193_414n,
+      },
+    }),
+    createTransaction(2, ExtrinsicType.BitcoinRequestRelease, {
+      lockId: 2,
+      toScriptPubkey: '0014prior',
+      bitcoinNetworkFee: 1_000n,
+    }),
+    createTransaction(3, ExtrinsicType.BitcoinRequestRelease, {
+      lockId: 3,
+      toScriptPubkey: '0014current',
+      bitcoinNetworkFee: 1_000n,
+      redemptionAmount: 16_500_000n,
+    }),
+    createTransaction(4, ExtrinsicType.BitcoinRatchet, {
+      lockId: 4,
+      addedSecuritizationMicrogons: 12_500_000n,
+    }),
+    createTransaction(5, ExtrinsicType.BitcoinRatchet, {
+      liquidId: 5,
+      fissionIds: [10],
+      resecuritizedLockIds: [],
+    }),
+    createTransaction(6, ExtrinsicType.TreasuryReleaseBondLot, {
+      bondLotId: 6,
+      releasedBondMicrogons: 45_000_000n,
+    }),
+    createTransaction(7, ExtrinsicType.OperationalSetProfileName, { operatorName: 'Atlas' }),
+    createTransaction(8, ExtrinsicType.OperationalClaimRewards, {
+      amount: 12_000_000n,
+      claimAccount: 'argon',
+    }),
+    createTransaction(9, ExtrinsicType.OperationalActivateAndClaim, {
+      rewardAccount: 'argon',
+      vaultLockMicrogons: 100_000_000n,
+      rewardMicrogons: 50_000_000n,
+      claimedMicrogons: 50_000_000n,
+    }),
+    createTransaction(10, ExtrinsicType.CrosschainTransferRegisterMintingAuthority, {
+      actionType: 'registerMintingAuthority',
+      authorityIndex: 1,
+      destinationSigningKey: '0x01',
+      microgonCollateral: 10_000_000n,
+      micronotCollateral: 2_000_000n,
+    }),
+  ];
 
-    const collected = createTransaction(11, ExtrinsicType.EarningsCollect, {});
-    collected.blockExtrinsicEventsJson = [
-      {
-        section: 'treasuryPositions',
-        method: 'Collected',
-        data: {
-          account: collected.accountAddress,
-          recipient: collected.accountAddress,
-          amounts: {
-            ...emptyCollectAmounts(),
-            bondEarnings: 12_000_000n,
-            miningEarnings: 6_000_000n,
-            miningMicronots: 125_000n,
-          },
+  const collected = createTransaction(11, ExtrinsicType.EarningsCollect, {});
+  collected.blockExtrinsicEventsJson = [
+    {
+      section: 'treasuryPositions',
+      method: 'Collected',
+      data: {
+        account: collected.accountAddress,
+        recipient: collected.accountAddress,
+        amounts: {
+          ...emptyCollectAmounts(),
+          bondEarnings: 12_000_000n,
+          miningEarnings: 6_000_000n,
+          miningMicronots: 125_000n,
         },
       },
-    ];
-    transactions.push(collected);
+    },
+  ];
+  transactions.push(collected);
 
-    mocked(getDbPromise).mockReturnValue(
-      Promise.resolve({
-        walletTransfersTable: { fetchAll: fn(async () => []) },
-        transactionsTable: { fetchAll: fn(async () => transactions) },
-      }) as unknown as ReturnType<typeof getDbPromise>,
+  mocked(getDbPromise).mockReturnValue(
+    Promise.resolve({
+      walletTransfersTable: { fetchAll: fn(async () => []) },
+      observedTransactionsTable: { fetchAll: fn(async () => []) },
+      transactionsTable: {
+        fetchAll: fn(async () => transactions),
+        terminalStatusRevision: 0,
+        fetchStatusHistory: fn(async () => []),
+      },
+      vaultRevenueEventsTable: { fetchAll: fn(async () => []), revision: 0 },
+    }) as unknown as ReturnType<typeof getDbPromise>,
+  );
+}
+
+export const CurrentAndPriorRecords: Story = { beforeEach: setupTransactionHistoryScenario };
+
+export const GroupedMiningSetup: Story = {
+  beforeEach: async () => {
+    setupAppScenario({ selectedTab: TopTab.Home });
+    const db = await getDbPromise();
+    const registration = createTransaction(1, ExtrinsicType.MiningBidProxySetup, { phase: 'register' });
+    const link = createTransaction(2, ExtrinsicType.AccountSecurityLinkFeeWallets, {
+      group: '5SyntheticDefault',
+      feeWallets: ['5SyntheticFeeWallet'],
+    });
+    const funding = createTransaction(3, ExtrinsicType.MiningBidProxySetup, { phase: 'fund' });
+    registration.followOnTxId = link.id;
+    link.followOnTxId = funding.id;
+    db.transactionsTable.fetchAll = fn(async () => [registration, link, funding]);
+  },
+  play: async () => {
+    const canvas = within(document.body);
+    const guard = canvas.getByTestId('TransactionsOverlay.fixedPreviewGuard');
+    guard.style.pointerEvents = 'none';
+    await userEvent.click(await canvas.findByRole('row', { name: 'Expand 3 transactions: Mining set up' }));
+    guard.style.pointerEvents = '';
+  },
+};
+
+export const PendingAndAttention: Story = {
+  beforeEach: () => {
+    setupWalletScenario('pendingBitcoinFunding');
+    const pending = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.TreasuryBuyBonds,
+      metadata: { bondPurchaseMicrogons: 75_123_456n },
+    });
+    const preparation = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.MiningBidProxySetup,
+      metadata: { phase: 'register' },
+      status: TransactionStatus.Finalized,
+    });
+    preparation.tx.id = 992;
+    const failed = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.MiningBidProxySetup,
+      metadata: { phase: 'fund' },
+      error: new Error('Synthetic insufficient funds.'),
+    });
+    failed.tx.id = 993;
+    preparation.tx.followOnTxId = failed.tx.id;
+    getTransactionTracker().data.txInfos = Vue.reactive([pending, preparation, failed]) as ReturnType<
+      typeof getTransactionTracker
+    >['data']['txInfos'];
+  },
+  play: async () => {
+    const canvas = within(document.body);
+    const guard = canvas.getByTestId('TransactionsOverlay.fixedPreviewGuard');
+    guard.style.pointerEvents = 'none';
+    await userEvent.hover(await canvas.findByRole('row', { name: 'Expand 2 transactions: Set up mining' }));
+    await canvas.findByRole('button', { name: 'Mark Seen' });
+    guard.style.pointerEvents = '';
+  },
+};
+
+export const FailedAndReplacedDetails: Story = {
+  beforeEach: async () => {
+    setupTransactionHistoryScenario();
+    const db = await getDbPromise();
+    const records = await db.transactionsTable.fetchAll();
+    const failed = createTransaction(12, ExtrinsicType.Transfer, {
+      moveFrom: 'DefaultArgon',
+      moveTo: 'External',
+      externalAddress: '5SyntheticRecipient',
+      assetsToMove: { ARGN: 25_000_000n },
+    });
+    failed.isFinalized = false;
+    failed.status = TransactionStatus.TimedOutWaitingForBlock;
+    failed.submissionErrorJson = { message: 'The first attempt expired before inclusion.' };
+    failed.followOnTxId = 13;
+    delete failed.blockHash;
+    delete failed.blockHeight;
+    delete failed.blockExtrinsicIndex;
+    delete failed.txFeePlusTip;
+    const replacement = createTransaction(13, ExtrinsicType.Transfer, failed.metadataJson);
+    records.push(failed, replacement);
+    db.transactionsTable.fetchStatusHistory = fn(async transactionId => [
+      {
+        id: transactionId,
+        transactionId,
+        status: TransactionHistoryStatus.Submitted,
+        source: TransactionHistorySource.Local,
+        createdAt: failed.submittedAtTime,
+      },
+    ]);
+  },
+  play: async () => {
+    const canvas = within(document.body);
+    const guard = canvas.getByTestId('TransactionsOverlay.fixedPreviewGuard');
+    guard.style.pointerEvents = 'none';
+    await userEvent.click(await canvas.findByRole('row', { name: /Expand 2 transactions: Sent to/ }));
+    guard.style.pointerEvents = '';
+  },
+};
+
+export const AutomaticPayments: Story = {
+  beforeEach: () => {
+    setupTransactionHistoryScenario();
+    const owner = useWallets().argonWallets;
+    owner.readReceiptHistory = fn(
+      async (): Promise<IWalletReceipt[]> => [
+        {
+          blockHash: '0xsynthetic-mint',
+          blockNumber: 2300,
+          blockTime: new Date('2026-09-02T12:00:00Z'),
+          eventIndex: 4,
+          entryIndex: 0,
+          recipient: owner.defaultArgonWallet.address,
+          currency: 'argon',
+          amount: 8_000_000n,
+          source: 'bitcoinMint',
+          sourceJson: { lockId: 8, fissionId: 9 },
+        },
+      ],
     );
+    owner.readCollectionHistory = fn(async () => [
+      {
+        account: owner.miningBotWallet.address,
+        recipient: owner.defaultArgonWallet.address,
+        amounts: { ...emptyCollectAmounts(), miningEarnings: 6_000_000n, miningMints: 2_000_000n },
+        blockNumber: 2301,
+        blockHash: '0xsynthetic-collect',
+        blockTime: new Date('2026-09-02T12:01:00Z'),
+        extrinsicIndex: 1,
+        collectionIndex: 0,
+      },
+    ]);
   },
 };
 

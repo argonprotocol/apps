@@ -4,19 +4,30 @@ import {
   type BlockWatch,
   Currency,
   type IIndexerSpec,
+  TransactionEvents,
+  type IBlockHeaderInfo,
 } from '@argonprotocol/apps-core';
 import type { Db } from '../Db.ts';
 import { FinalizedHistoryScheduler } from './Scheduler.ts';
 import { findAddressActivity } from '../IndexerClient.ts';
 import { WalletForArgon } from '../WalletForArgon.ts';
-import { readCollectionReceipts, type IWalletHistoryRevisions } from '../WalletsForArgon.ts';
+import { readCollectionReceipts, type IWalletHistoryRevisions, WalletsForArgon } from '../WalletsForArgon.ts';
 import { type ISyncSchemas, SyncStateKeys } from '../db/SyncStateTable.ts';
 import type { IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
+import { readWalletReceipts } from './WalletReceipts.ts';
+import type { IObservedTransactionRecord } from '../db/ObservedTransactionsTable.ts';
 
 export type IIndexedWalletActivityBlock = IIndexerSpec['/v2/activity/:address']['responseType']['blocks'][number];
 
-const custodyFlowActivityMask = AccountActivityKind.Transfer | AccountActivityKind.Crosschain;
+const custodyFlowActivityMask =
+  AccountActivityKind.Transfer |
+  AccountActivityKind.Crosschain |
+  AccountActivityKind.BitcoinMint |
+  AccountActivityKind.MiningSeat |
+  AccountActivityKind.AccountBalance |
+  AccountActivityKind.Fee;
 const archivePrefetchSize = 10;
+const walletHistoryRecoveryVersion = 1;
 
 export class WalletHistoryRecovery {
   private readonly scheduler: FinalizedHistoryScheduler;
@@ -26,6 +37,7 @@ export class WalletHistoryRecovery {
   private readonly recoveryWallets: readonly WalletForArgon[];
   private readonly ownedAddresses: readonly string[];
   private readonly onRecovered?: (revisions: IWalletHistoryRevisions) => void;
+  private readonly walletReceiptsOwner: Pick<WalletsForArgon, 'recordFinalizedReceipts' | 'recordObservedTransactions'>;
   private liveCoverageThroughBlock = 0;
   private pendingLiveGapThroughBlock = 0;
 
@@ -36,6 +48,7 @@ export class WalletHistoryRecovery {
     recoveryWallets,
     ownedAddresses,
     onRecovered,
+    walletReceiptsOwner,
   }: {
     dbPromise: Promise<Db>;
     blockWatch: BlockWatch;
@@ -43,6 +56,7 @@ export class WalletHistoryRecovery {
     recoveryWallets: readonly WalletForArgon[];
     ownedAddresses: readonly string[];
     onRecovered?: (revisions: IWalletHistoryRevisions) => void;
+    walletReceiptsOwner: Pick<WalletsForArgon, 'recordFinalizedReceipts' | 'recordObservedTransactions'>;
   }) {
     this.dbPromise = dbPromise;
     this.blockWatch = blockWatch;
@@ -50,22 +64,23 @@ export class WalletHistoryRecovery {
     this.recoveryWallets = recoveryWallets;
     this.ownedAddresses = ownedAddresses;
     this.onRecovered = onRecovered;
+    this.walletReceiptsOwner = walletReceiptsOwner;
     this.scheduler = new FinalizedHistoryScheduler(async (targetBlock, force) => {
+      const db = await this.dbPromise;
       try {
-        const db = await this.dbPromise;
         const recoveredBlock = await this.recover(targetBlock, force);
         this.liveCoverageThroughBlock = Math.max(this.liveCoverageThroughBlock, recoveredBlock);
         if (recoveredBlock >= this.pendingLiveGapThroughBlock) this.pendingLiveGapThroughBlock = 0;
-        const revisions: IWalletHistoryRevisions = {
-          transfers: db.walletTransfersTable.revision,
-          argonotCustody: db.walletTransfersTable.argonotCustodyRevision ?? 0,
-          asOfBlock: recoveredBlock,
-        };
-        this.onRecovered?.(revisions);
         return recoveredBlock;
       } catch (error) {
         console.warn(`Wallet history recovery failed through block ${targetBlock.toLocaleString()}`, error);
         throw error;
+      } finally {
+        this.onRecovered?.({
+          transfers: db.walletTransfersTable.revision,
+          argonotCustody: db.walletTransfersTable.argonotCustodyRevision ?? 0,
+          asOfBlock: this.liveCoverageThroughBlock,
+        });
       }
     });
   }
@@ -84,6 +99,7 @@ export class WalletHistoryRecovery {
       asOfBlock: 0,
       addresses,
       activityMasks,
+      recoveryVersion: walletHistoryRecoveryVersion,
     });
     return true;
   }
@@ -211,6 +227,7 @@ export class WalletHistoryRecovery {
       .filter(indexedBlock => indexedBlock.blockNumber <= recoveredThroughBlock)
       .sort((left, right) => left.blockNumber - right.blockNumber);
     const checkpoint = {
+      recoveryVersion: walletHistoryRecoveryVersion,
       addresses: [...new Set(this.ownedAddresses)].sort(),
       activityMasks: this.getActivityMasks(),
       definitionVersion,
@@ -242,34 +259,49 @@ export class WalletHistoryRecovery {
               );
             }
 
-            return { block, eventSnapshot };
+            const observed = await readObservedTransactions({
+              blockWatch: this.blockWatch,
+              block,
+              eventSnapshot,
+              ownedAddresses: this.ownedAddresses,
+            });
+            return { block, eventSnapshot, observed };
           }),
         ),
       );
 
       // Archive reads are parallel within a small window, while database writes
       // remain ordered exactly as they occurred on chain.
-      for (const { block, eventSnapshot } of prefetchedBlocks) {
+      for (const { block, eventSnapshot, observed } of prefetchedBlocks) {
+        await this.walletReceiptsOwner.recordObservedTransactions(observed, eventSnapshot.api);
+        await this.walletReceiptsOwner.recordFinalizedReceipts(
+          readWalletReceipts(block, eventSnapshot.events, this.ownedAddresses),
+        );
         const collections = readCollectionReceipts(block, eventSnapshot.events, this.ownedAddresses);
         if (collections.length) {
           await db.transaction(async transaction => {
             for (const record of collections) await transaction.accountCollectionsTable.insert(record);
           });
         }
-        let prices: { USD: bigint; ARGNOT: bigint } | undefined;
-        for (const wallet of this.recoveryWallets) {
+        const transfersByWallet = this.recoveryWallets.map(wallet => {
           const filter = new AccountEventsFilter(wallet.address, this.ownedAddresses);
           filter.process(eventSnapshot.events);
-          if (!filter.transfers.length) continue;
-
-          prices ??= await this.currency.fetchMainchainRatesAtBlock({
+          return filter.transfers;
+        });
+        if (transfersByWallet.some(transfers => transfers.length)) {
+          const prices = await this.currency.fetchMainchainRatesAtBlock({
             api: eventSnapshot.api,
             block,
           });
-          await wallet.saveFinalizedTransfers(
-            { block: { ...block, isFinalized: true }, transfers: filter.transfers },
-            prices,
-          );
+          await db.transaction(async transaction => {
+            for (const [index, wallet] of this.recoveryWallets.entries()) {
+              await wallet.saveFinalizedTransfers(
+                { block: { ...block, isFinalized: true }, transfers: transfersByWallet[index] },
+                prices,
+                transaction,
+              );
+            }
+          });
         }
       }
 
@@ -296,6 +328,7 @@ export class WalletHistoryRecovery {
 
   private hasMatchingScope(walletHistory: ISyncSchemas[SyncStateKeys.WalletHistory] | null): boolean {
     if (!walletHistory) return false;
+    if (walletHistory.recoveryVersion !== walletHistoryRecoveryVersion) return false;
 
     const activityMasks = this.getActivityMasks();
     const storedActivityMasks = walletHistory.activityMasks ?? {};
@@ -309,4 +342,70 @@ export class WalletHistoryRecovery {
       addresses.every((address, index) => address === storedAddresses[index])
     );
   }
+}
+
+/** Retain exact executed calls; ambient payments use WalletReceipts instead. */
+export async function readObservedTransactions({
+  blockWatch,
+  block,
+  eventSnapshot,
+  ownedAddresses,
+}: {
+  blockWatch: BlockWatch;
+  block: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash' | 'blockTime'>;
+  eventSnapshot: Awaited<ReturnType<BlockWatch['getEventsWithSpec']>>;
+  ownedAddresses: readonly string[];
+}): Promise<Omit<IObservedTransactionRecord, 'id'>[]> {
+  const indexes = new Set<number>();
+  for (const address of ownedAddresses) {
+    const filter = new AccountEventsFilter(address, ownedAddresses);
+    filter.process(eventSnapshot.events);
+    for (const [index] of filter.eventsByExtrinsic) {
+      if (index !== null) indexes.add(index);
+    }
+  }
+  if (!indexes.size) return [];
+
+  const { api, events } = eventSnapshot;
+  const signedBlock = await blockWatch.getBlock(block);
+  const records: Omit<IObservedTransactionRecord, 'id'>[] = [];
+  for (const index of indexes) {
+    const encoded = signedBlock.block.extrinsics[index];
+    if (!encoded) throw new Error(`Missing extrinsic ${index} in block ${block.blockNumber}`);
+    const extrinsic = api.registry.createType('Extrinsic', encoded.toHex());
+    const { error, extrinsicEvents } = await TransactionEvents.getErrorAndFeeForTransaction({
+      client: api,
+      extrinsicIndex: index,
+      events,
+    });
+    const feePaid = extrinsicEvents.find(
+      event => event.section === 'transactionPayment' && event.method === 'TransactionFeePaid',
+    );
+    const record: Omit<IObservedTransactionRecord, 'id'> = {
+      extrinsicHash: extrinsic.hash.toHex(),
+      extrinsicHex: extrinsic.toHex(),
+      extrinsicMethodJson: extrinsic.method.toHuman(),
+      runtimeVersionJson: api.runtimeVersion.toJSON(),
+      blockHeight: block.blockNumber,
+      blockHash: block.blockHash,
+      blockTime: new Date(block.blockTime),
+      blockExtrinsicIndex: index,
+      blockExtrinsicEventsJson: events.flatMap(({ event, phase }, eventIndex) => {
+        if (phase.type !== 'ApplyExtrinsic' || phase.value !== index) return [];
+        return [{ event, eventIndex }];
+      }),
+    };
+    if (error) record.blockExtrinsicErrorJson = { ...error, message: error.message };
+    if (extrinsic.isSigned) {
+      record.accountAddress = extrinsic.signer.toString();
+      record.txNonce = extrinsic.nonce.toNumber();
+    }
+    if (feePaid) {
+      record.feePayerAddress = feePaid.data.who;
+      record.txFeePlusTip = feePaid.data.actualFee;
+      record.txTip = feePaid.data.tip;
+    }
+    records.push(record);
+  }
+  return records;
 }

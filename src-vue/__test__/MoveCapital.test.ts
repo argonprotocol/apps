@@ -764,6 +764,7 @@ describe('MoveCapital', () => {
         expect(authenticate).not.toHaveBeenCalled();
         expect(signatures).toHaveLength(1);
         expect(signatureVerify(payload, signatures[0].signature, keys.miningBotAddress).isValid).toBe(true);
+        await tracker.data.txInfos.find(info => info.tx.id === first.id)!.followOnTxInfo;
         const rows = await db.transactionsTable.fetchAll();
         expect(rows).toHaveLength(2);
         expect(rows.find(row => row.id === first.id)?.followOnTxId).toBe(rows.find(row => row.id !== first.id)?.id);

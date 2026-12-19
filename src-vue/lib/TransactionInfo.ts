@@ -6,6 +6,15 @@ import { TICK_MILLIS } from './Env.ts';
 import { BlockProgress } from './BlockProgress.ts';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import type { IObservedTransactionRecord } from './db/ObservedTransactionsTable.ts';
+
+export function getObservedTransactionFailureMessage(record: IObservedTransactionRecord): string | undefined {
+  if (record.blockExtrinsicErrorJson?.message) return record.blockExtrinsicErrorJson.message;
+  for (const { event } of record.blockExtrinsicEventsJson) {
+    if (event.section === 'proxy' && event.method === 'ProxyExecuted' && event.data.result.type === 'Err')
+      return 'Proxy execution failed.';
+  }
+}
 
 dayjs.extend(utc);
 
@@ -148,9 +157,10 @@ export class TransactionInfo<MetadataType = unknown> {
           this.postProcessingStatus = 'complete';
           this.updateProgress();
         },
-        (error: Error) => {
+        (error: unknown) => {
           this.postProcessingStatus = 'failed';
-          this.postProcessingError = error;
+          this.postProcessingError = error instanceof Error ? error : new Error(String(error));
+          if (!this.postProcessingError.message) this.postProcessingError = new Error('Transaction processing failed.');
           this.updateProgress();
         },
       );
@@ -251,7 +261,7 @@ export class TransactionInfo<MetadataType = unknown> {
     }
   }
 
-  public getStatus(): IProgressCallbackArgs & { error?: Error; isFinalized: boolean } {
+  public getStatus({ includeFollowOn = true } = {}): IProgressCallbackArgs & { error?: Error; isFinalized: boolean } {
     const isFinalized = this.tx.isFinalized || this.txResult.isFinalized;
 
     this.blockProgress.setIsFinalized(isFinalized);
@@ -277,7 +287,7 @@ export class TransactionInfo<MetadataType = unknown> {
       isMaxed: progress.isMaxed,
     };
     let progressMessage = this.getWaitingForFinalizationMessage(status);
-    if (status.error) return { ...status, progressMessage };
+    if (status.error || !includeFollowOn) return { ...status, progressMessage };
 
     if (this.followOnTxInfoDeferred && !this.followOnTxInfoDeferred.isSettled) {
       status.progressPct = Math.min(status.progressPct, 99);
@@ -340,4 +350,13 @@ export function getTransactionFailureMessage(txInfo?: TransactionInfo): string |
   }
 
   return undefined;
+}
+
+export function getTransactionRecordFailureMessage(tx: ITransactionRecord): string | undefined {
+  if (tx.isFinalized) return tx.blockExtrinsicErrorJson?.message;
+  if (tx.submissionErrorJson) return String(tx.submissionErrorJson.message ?? 'Transaction submission failed.');
+  if (tx.blockExtrinsicErrorJson) return tx.blockExtrinsicErrorJson.message;
+  if ([TransactionStatus.Error, TransactionStatus.TimedOutWaitingForBlock].includes(tx.status)) {
+    return `Transaction ended with status ${tx.status}.`;
+  }
 }

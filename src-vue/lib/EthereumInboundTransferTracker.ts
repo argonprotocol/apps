@@ -72,7 +72,10 @@ class InboundTransferInvariantError extends Error {}
 
 export class EthereumInboundTransferTracker {
   public data = {
+    readiness: 'loading' as 'loading' | 'ready' | 'error',
+    loadError: '',
     transfersById: {} as Record<string, IEthereumInboundActiveTransfer>,
+    recordsById: {} as Record<string, ICrosschainInboundTransferRecord>,
     latestTransferIdByToken: {} as Partial<Record<IEthereumMoveToken, string>>,
   };
 
@@ -101,10 +104,18 @@ export class EthereumInboundTransferTracker {
   public async load(): Promise<void> {
     if (this.#loadPromise) return this.#loadPromise;
 
-    const loadPromise = this.loadTransfers().catch(error => {
-      if (this.#loadPromise === loadPromise) this.#loadPromise = undefined;
-      throw error;
-    });
+    this.data.readiness = 'loading';
+    this.data.loadError = '';
+    const loadPromise = this.loadTransfers()
+      .then(() => {
+        this.data.readiness = 'ready';
+      })
+      .catch(error => {
+        this.data.readiness = 'error';
+        this.data.loadError = error instanceof Error ? error.message : String(error);
+        if (this.#loadPromise === loadPromise) this.#loadPromise = undefined;
+        throw error;
+      });
     this.#loadPromise = loadPromise;
     return loadPromise;
   }
@@ -263,6 +274,7 @@ export class EthereumInboundTransferTracker {
     if (hasUnacknowledgedFailure(transfer.persistedRecord)) {
       const db = await this.dbPromise;
       transfer.persistedRecord = await db.crosschainInboundTransfersTable.acknowledgeFailed(id);
+      if (transfer.persistedRecord) this.publishRecord(transfer, transfer.persistedRecord);
     }
 
     this.discardTransfer(id, transfer.moveToken);
@@ -306,6 +318,7 @@ export class EthereumInboundTransferTracker {
           if (!transfer.persistedRecord) {
             throw new Error(`Transfer ${id} could not be persisted before Ethereum submission.`);
           }
+          this.publishRecord(transfer, transfer.persistedRecord);
           transferState.hasPersistedTransfer = true;
         },
       });
@@ -361,6 +374,7 @@ export class EthereumInboundTransferTracker {
 
     const db = await this.dbPromise;
     const records = await db.crosschainInboundTransfersTable.fetchAll();
+    this.data.recordsById = Object.fromEntries(records.map(record => [record.id, record]));
 
     for (const record of records) {
       // A dismissed failure stays dismissed even without an Ethereum client.
@@ -374,7 +388,7 @@ export class EthereumInboundTransferTracker {
       const transfer = this.trackTransfer(record.id, moveToken);
       transfer.startedAt = record.createdAt.getTime();
       transfer.sourceAddress = record.sourceAddress;
-      transfer.persistedRecord = record;
+      this.publishRecord(transfer, record);
       this.data.latestTransferIdByToken[moveToken] ??= record.id;
       void this.resumeTransfer(record);
     }
@@ -405,7 +419,7 @@ export class EthereumInboundTransferTracker {
 
   private async restoreTransfer(record: ICrosschainInboundTransferRecord, moveToken: IEthereumMoveToken) {
     const transfer = this.trackTransfer(record.id, moveToken);
-    transfer.persistedRecord = record;
+    this.publishRecord(transfer, record);
     transfer.startedAt = record.createdAt.getTime();
     transfer.sourceAddress = record.sourceAddress;
 
@@ -465,7 +479,7 @@ export class EthereumInboundTransferTracker {
             nextRecord.gatewayActivityNonce == null
           ) {
             nextRecord = await this.confirmSourceTransfer(nextRecord);
-            transfer.persistedRecord = nextRecord;
+            this.publishRecord(transfer, nextRecord);
           }
 
           const isComplete = await this.advanceArgonFinalization(transfer);
@@ -589,7 +603,7 @@ export class EthereumInboundTransferTracker {
           `Transfer ${persistedRecord.id} could not record its Argon finalization.`,
         );
       }
-
+      this.publishRecord(transfer, transfer.persistedRecord);
       transferState.progress = completeInboundTransferProgress(transferState.progress, 'Confirmed on Argon.');
       transferState.error = '';
       transferState.isSubmitting = false;
@@ -824,7 +838,7 @@ export class EthereumInboundTransferTracker {
         progressJson: transfer.transferState.progress,
       });
       if (failedRecord) {
-        transfer.persistedRecord = failedRecord;
+        this.publishRecord(transfer, failedRecord);
       }
     }
 
@@ -833,6 +847,13 @@ export class EthereumInboundTransferTracker {
     transfer.transferState.hasPersistedTransfer = !!transfer.persistedRecord;
     transfer.transferState.needsAttention = true;
     transfer.transferState.isComplete = false;
+  }
+
+  private publishRecord(transfer: IEthereumInboundActiveTransfer, record: ICrosschainInboundTransferRecord): void {
+    const current = this.data.recordsById[record.id];
+    if (current) Object.assign(current, record);
+    else this.data.recordsById[record.id] = record;
+    transfer.persistedRecord = this.data.recordsById[record.id];
   }
 
   private trackTransfer(id: string, moveToken: IEthereumMoveToken): IEthereumInboundActiveTransfer {

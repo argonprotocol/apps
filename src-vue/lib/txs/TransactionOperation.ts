@@ -165,7 +165,7 @@ export abstract class TransactionOperation<Input, Metadata, Build extends Transa
     let txInfo: TransactionInfo<Metadata>;
     try {
       await this.beforeSubmit?.(prepared);
-      if (existing?.txAttemptState === TxAttemptState.Replace && !existing.txInfo.tx.followOnTxId) {
+      if (existing?.txAttemptState === TxAttemptState.Replace) {
         followOnTx = this.transactionTracker.createIntentForFollowOnTx<Metadata>(existing.txInfo);
       }
       txInfo = await this.transactionTracker.submitAndWatch({
@@ -178,6 +178,7 @@ export abstract class TransactionOperation<Input, Metadata, Build extends Transa
         era: prepared.era,
         useLatestNonce: true,
         followOnFrom: prepared.followOnFrom,
+        replaces: existing?.txAttemptState === TxAttemptState.Replace ? existing.txInfo : undefined,
       });
       followOnTx?.resolve(txInfo);
     } catch (error) {

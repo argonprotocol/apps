@@ -1,19 +1,15 @@
-import { bigIntMax, MICROGONS_PER_ARGON, type IBlockHeaderInfo, type IExtrinsicEvent } from '@argonprotocol/apps-core';
+import {
+  bigIntMax,
+  MICROGONS_PER_ARGON,
+  type IBlockHeaderInfo,
+  type IExtrinsicEvent,
+  type IBalanceTransfer,
+} from '@argonprotocol/apps-core';
 import { Db } from './Db.ts';
 import { WalletForChain, WalletType } from './Wallet.ts';
 import type { IWalletRecord } from './db/WalletsTable.ts';
 
-export type IWalletBalanceTransfer = {
-  to: string;
-  from?: string;
-  transferType: 'transfer' | 'faucet' | 'tokenGateway' | 'ethereum';
-  currency: 'argon' | 'argonot';
-  isInternal: boolean;
-  isInbound: boolean;
-  amount: bigint;
-  extrinsicIndex: number;
-  tokenGatewayCommitmentHash?: string;
-};
+export type { IBalanceTransfer as IWalletBalanceTransfer } from '@argonprotocol/apps-core';
 
 export type IBalanceChange = {
   block: Pick<IBlockHeaderInfo, 'blockNumber' | 'blockHash' | 'blockTime' | 'isFinalized'>;
@@ -24,7 +20,7 @@ export type IBalanceChange = {
   reservedMicrogons: bigint;
   reservedMicronots: bigint;
   extrinsicEvents: IExtrinsicEvent[];
-  transfers: IWalletBalanceTransfer[];
+  transfers: IBalanceTransfer[];
 };
 
 export const existentialDepositMicrogons = 10_000n;
@@ -127,11 +123,16 @@ export class WalletForArgon<TType extends IArgonWalletType = IArgonWalletType> e
   public async saveFinalizedTransfers(
     historyEntry: Pick<IBalanceChange, 'block' | 'transfers'>,
     prices: { USD: bigint; ARGNOT: bigint },
+    database?: Db,
   ): Promise<void> {
     if (!historyEntry.block.isFinalized) throw new Error('Cannot persist transfers from an unfinalized block');
     if (!historyEntry.transfers.length) return;
 
-    const database = await this.db;
+    if (!database) {
+      const db = await this.db;
+      await db.transaction(transaction => this.saveFinalizedTransfers(historyEntry, prices, transaction));
+      return;
+    }
     for (const transfer of historyEntry.transfers) {
       await database.walletTransfersTable.insert({
         walletAddress: this.address,
@@ -142,13 +143,20 @@ export class WalletForArgon<TType extends IArgonWalletType = IArgonWalletType> e
         microgonsForArgonot: prices.ARGNOT,
         microgonsForUsd: prices.USD,
         extrinsicIndex: transfer.extrinsicIndex,
+        eventIndex: transfer.eventIndex,
         otherParty: transfer.isInbound ? transfer.from : transfer.to,
         transferType: transfer.transferType,
         tokenGatewayCommitmentHash: transfer.tokenGatewayCommitmentHash,
+        gatewayActivityNonce: transfer.gatewayActivityNonce,
         blockNumber: historyEntry.block.blockNumber,
         blockHash: historyEntry.block.blockHash,
         blockTime: new Date(historyEntry.block.blockTime),
       });
+    }
+    // Live collection and backfill both decode the complete block before this call.
+    // Keep older aggregate rows until every identified replacement has been saved.
+    if (historyEntry.transfers.every(transfer => transfer.eventIndex !== undefined)) {
+      await database.walletTransfersTable.removeUnidentifiedBlock(this.address, historyEntry.block.blockHash);
     }
   }
 }

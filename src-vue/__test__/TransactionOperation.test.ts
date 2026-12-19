@@ -1,15 +1,19 @@
-import { TxResult, type ArgonClient } from '@argonprotocol/apps-core';
+import { TxResult, TxSubmitter, type ArgonClient, type BlockWatch } from '@argonprotocol/apps-core';
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
 import { expect, it, vi } from 'vitest';
 
 import { TransactionInfo } from '../lib/TransactionInfo.ts';
-import type { TransactionTracker } from '../lib/TransactionTracker.ts';
+import { TransactionTracker } from '../lib/TransactionTracker.ts';
 import type BitcoinLocks from '../lib/BitcoinLocks.ts';
 import type { Currency } from '../lib/Currency.ts';
 import type { UpstreamOperatorClient } from '../lib/UpstreamOperatorClient.ts';
 import { ExtrinsicType, type ITransactionRecord, TransactionStatus } from '../lib/db/TransactionsTable.ts';
 import { BitcoinLockResecuritize, type IBitcoinResecuritizationMetadata } from '../lib/txs/BitcoinLock.resecuritize.ts';
 import { TransactionOperation, type TransactionOperationBuild } from '../lib/txs/TransactionOperation.ts';
+import { getPendingArgonTransactions } from '../lib/TransactionProgress.ts';
+import { getMainchainClient } from '../stores/mainchain.ts';
+import { createTestDb } from './helpers/db.ts';
+import { createMockWalletKeys, createTestCall } from './helpers/wallet.ts';
 
 vi.mock('../stores/mainchain.ts', () => ({
   getMainchainClient: vi.fn(),
@@ -72,6 +76,163 @@ it('resumes restored transactions at load without restarting them when pending s
   operation.readPendingTransactions();
   await Promise.resolve();
   expect(operation.finalizationCount).toBe(1);
+});
+
+it('persists an operation replacement with the earlier action and retains its other submitted steps', async () => {
+  const db = await createTestDb();
+  const keys = createMockWalletKeys('//Alice', { canSign: false });
+  const registry = getOfflineRegistry();
+  const encoded = registry.createType('Extrinsic', {
+    method: createTestCall(registry, 'System', 'remark', { remark: '0x' }),
+  });
+  const signed = Object.assign(encoded, { send: async () => () => undefined });
+  const sign = vi
+    .spyOn(TxSubmitter.prototype, 'sign')
+    .mockResolvedValue(signed as unknown as Awaited<ReturnType<TxSubmitter['sign']>>);
+  const client = {
+    registry,
+    tx: (tx: unknown) => tx,
+    rpc: {
+      chain: { getHeader: async () => ({ number: registry.createType('u32', 100) }) },
+      system: { accountNextIndex: async () => registry.createType('u32', 0) },
+    },
+  } as unknown as ArgonClient;
+  vi.mocked(getMainchainClient).mockResolvedValue(client);
+  const block = { blockNumber: 100, blockHash: '0x64', blockTime: 100_000 };
+  const watch = {
+    start: async () => undefined,
+    bestBlockHeader: block,
+    finalizedBlockHeader: block,
+    events: { on: () => () => undefined },
+    getHeader: async () => block,
+    getRpcClient: async () => client,
+    getBlock: async () => ({ block: { header: registry.createType('Header', { number: 100 }), extrinsics: [] } }),
+    getApi: async () => ({ query: { system: { account: async () => ({ nonce: 0 }) } } }),
+  } as unknown as BlockWatch;
+  const tracker = new TransactionTracker(Promise.resolve(db), watch);
+  const operation = new TestTransactionOperation(tracker);
+  try {
+    const first = await db.transactionsTable.insert({
+      extrinsicHash: '0x01',
+      extrinsicMethodJson: {},
+      extrinsicType: ExtrinsicType.Transfer,
+      metadataJson: {},
+      accountAddress: keys.defaultArgonAddress,
+      submittedAtTime: new Date(99_000),
+      submittedAtBlockHeight: 99,
+      actionId: 'synthetic-action',
+    });
+    await db.transactionsTable.recordSubmissionError(first, new Error('Synthetic rejected first attempt'));
+    const later = await db.transactionsTable.insert({
+      ...first,
+      extrinsicHash: '0x02',
+      extrinsicType: ExtrinsicType.AccountSecurityLinkFeeWallets,
+    });
+    await db.transactionsTable.markFinalized(later, {
+      blockNumber: block.blockNumber,
+      blockTime: new Date(block.blockTime),
+    });
+    await db.transactionsTable.recordFollowOnTxId(first, later.id);
+    await tracker.load();
+    const replacement = await operation.submit(undefined, {
+      client,
+      txs: [],
+      tx: encoded as unknown as Parameters<TransactionTracker['submitAndWatch']>[0]['tx'],
+      txSigner: { address: keys.defaultArgonAddress } as Parameters<
+        TransactionTracker['submitAndWatch']
+      >[0]['txSigner'],
+      metadata: {},
+      operationKey: 'test',
+      txFeePlusTip: 1n,
+      availableBalance: 100n,
+      canAfford: true,
+    });
+    const records = await db.transactionsTable.fetchAll();
+    expect(records).toHaveLength(3);
+    expect(records.find(record => record.id === replacement.tx.id)).toMatchObject({
+      replacesTxId: first.id,
+      actionId: 'synthetic-action',
+    });
+    expect(records.find(record => record.id === first.id)?.followOnTxId).toBe(replacement.tx.id);
+    expect(records.find(record => record.id === later.id)?.isFinalized).toBe(true);
+    expect(getPendingArgonTransactions(tracker.data.txInfos).map(info => info.tx.id)).toEqual([replacement.tx.id]);
+    const restarted = new TransactionTracker(Promise.resolve(db), watch);
+    await restarted.load();
+    expect(getPendingArgonTransactions(restarted.data.txInfos).map(info => info.tx.id)).toEqual([replacement.tx.id]);
+    await restarted.shutdown();
+  } finally {
+    sign.mockRestore();
+    await tracker.shutdown();
+    await db.close();
+  }
+});
+
+it('wakes an already-waiting operation only after recovered finalization commits', async () => {
+  const db = await createTestDb();
+  const client = { registry: getOfflineRegistry() } as unknown as ArgonClient;
+  vi.mocked(getMainchainClient).mockResolvedValue(client);
+  const block = { blockNumber: 100, blockHash: `0x${'11'.repeat(32)}`, blockTime: 100_000 };
+  const blockWatch = { bestBlockHeader: block, finalizedBlockHeader: block } as unknown as BlockWatch;
+  const tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+  const tx = await db.transactionsTable.insert({
+    extrinsicHash: `0x${'22'.repeat(32)}`,
+    extrinsicMethodJson: {},
+    extrinsicType: ExtrinsicType.Transfer,
+    metadataJson: {},
+    accountAddress: '5synthetic',
+    submittedAtTime: new Date(99_000),
+    submittedAtBlockHeight: 99,
+  });
+  const originalResult = new TxResult({
+    signedHash: tx.extrinsicHash,
+    method: tx.extrinsicMethodJson,
+    accountAddress: tx.accountAddress,
+    nonce: 0,
+    submittedTime: tx.submittedAtTime,
+    submittedAtBlockNumber: tx.submittedAtBlockHeight,
+  });
+  const info = new TransactionInfo({ tx, txResult: originalResult });
+  tracker.data.txInfos.push(info);
+  const operation = new TestTransactionOperation(tracker);
+  operation.resume(info);
+  let committedAtWake = false;
+  const originalWaiter = originalResult.waitForFinalizedBlock.then(async () => {
+    committedAtWake = (await db.transactionsTable.fetchAll())[0].isFinalized;
+  });
+  const observed = {
+    extrinsicHash: tx.extrinsicHash,
+    extrinsicHex: '0x00',
+    extrinsicMethodJson: {},
+    runtimeVersionJson: {},
+    blockHeight: block.blockNumber,
+    blockHash: block.blockHash,
+    blockTime: new Date(block.blockTime),
+    blockExtrinsicIndex: 0,
+    blockExtrinsicEventsJson: [],
+  };
+  try {
+    await db.execute(`CREATE TRIGGER reject_recovered_finalization BEFORE UPDATE ON Transactions WHEN NEW.isFinalized = 1
+      BEGIN SELECT RAISE(ABORT, 'temporary finalization failure'); END`);
+    await expect(tracker.reconcileFinalizedTransaction(observed, client)).rejects.toThrow(
+      'temporary finalization failure',
+    );
+    expect((await db.transactionsTable.fetchAll())[0].isFinalized).toBe(false);
+    expect(info.tx.isFinalized).toBe(false);
+    expect(info.txResult).toBe(originalResult);
+    expect(committedAtWake).toBe(false);
+    expect(getPendingArgonTransactions(tracker.data.txInfos)).toEqual([info]);
+    await db.execute('DROP TRIGGER reject_recovered_finalization');
+    await tracker.reconcileFinalizedTransaction(observed, client);
+    await vi.waitFor(() => expect(info.hasPendingPostProcessing).toBe(false), { timeout: 500 });
+    await originalWaiter;
+    await info.waitForPostProcessing;
+    expect(committedAtWake).toBe(true);
+    expect(info.hasFailedPostProcessing).toBe(false);
+    expect(getPendingArgonTransactions(tracker.data.txInfos)).toEqual([]);
+  } finally {
+    await tracker.shutdown();
+    await db.close();
+  }
 });
 
 it('retries failed post-processing on the finalized transaction', async () => {

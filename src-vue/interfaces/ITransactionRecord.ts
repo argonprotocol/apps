@@ -59,6 +59,8 @@ export interface ITransactionRecord<MetadataType = any> {
   id: number; // Auto-incrementing primary key since extrinsic hash isn't implicitly unique and can overlap
   status: TransactionStatus;
   followOnTxId?: number;
+  actionId?: string;
+  replacesTxId?: number;
   extrinsicHash: string;
   extrinsicMethodJson: any;
   extrinsicType: ExtrinsicType;
@@ -82,6 +84,7 @@ export interface ITransactionRecord<MetadataType = any> {
   finalizedHeadHeight: number | undefined;
   finalizedHeadTime: Date | undefined;
   isFinalized: boolean;
+  isFailureAcknowledged?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
