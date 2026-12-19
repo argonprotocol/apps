@@ -819,9 +819,28 @@ export class BitcoinLockRecovery {
         event.method === 'UtxoFundedFromCandidate' ||
         (isUnknownBitcoinLockEvent && record.status === BitcoinLockStatus.LockPendingFunding);
       if (isBitcoinUtxoDetected) {
-        const fundingUtxos = await getHistoricalBitcoinFundingUtxos(api, utxoId, 0n);
+        const { utxoRef, satoshisReceived } = event.data;
+        const detected = await this.upsertRecoveredUtxo(record, {
+          txid: utxoRef.txid,
+          vout: utxoRef.outputIndex,
+          satoshis: satoshisReceived,
+        });
+        const observedAt = new Date(block.blockTime);
+        if (!detected.firstSeenOnArgonAt || observedAt < detected.firstSeenOnArgonAt) {
+          detected.firstSeenOnArgonAt = observedAt;
+        }
+        // The Lock consumer emits OrphanedUtxoReceived before this detection event.
+        if (detected.status === BitcoinUtxoStatus.Orphaned) continue;
+
+        detected.status = BitcoinUtxoStatus.FundingUtxo;
+        const funding = this.getRecoveredFundingUtxos(record).filter(
+          utxo => utxo.txid !== detected.txid || utxo.vout !== detected.vout,
+        );
+        funding.push(detected);
+
         const recovered = this.createDetachedRecord(record);
-        await this.syncRecoveredFundingUtxos(recovered, fundingUtxos, new Date(block.blockTime));
+        recovered.fundingUtxoIds = funding.map(utxo => utxo.id);
+        recovered.fundedSatoshis = funding.reduce((total, utxo) => total + utxo.satoshis, 0n);
         if (recovered.fundedSatoshis > 0n && recovered.status === BitcoinLockStatus.LockPendingFunding) {
           recovered.status = BitcoinLockStatus.LockFunded;
         }
