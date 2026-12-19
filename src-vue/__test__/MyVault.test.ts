@@ -1,6 +1,7 @@
 import BitcoinMempool from '../lib/BitcoinMempool.ts';
 import { VaultsTable } from '../lib/db/VaultsTable.ts';
 import { EarningsCollect } from '../lib/EarningsCollect.ts';
+import { GlobalCouncil } from '../lib/GlobalCouncil.ts';
 import { AccountCommitmentCollect } from '../lib/txs/AccountCommitment.collect.ts';
 import { SetAccountCommitment } from '../lib/txs/AccountCommitment.set.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
@@ -1999,10 +2000,6 @@ describe('MyVault cosign recovery', () => {
       moveTo: 'VaultingHold' as any,
     });
 
-    expect(buildApprovePendingGatewayUpdateTxs).toHaveBeenCalledWith(client, [
-      { approvalHash: '0x' + '11'.repeat(32) },
-      { approvalHash: '0x' + '22'.repeat(32) },
-    ]);
     expect(collect).toHaveBeenCalledWith();
     expect(submission?.txs).toEqual([{ kind: 'queue-approval' }, { kind: 'collect' }]);
     expect(submission).toEqual({
@@ -2070,7 +2067,6 @@ describe('MyVault cosign recovery', () => {
       moveTo: 'VaultingHold' as any,
     });
 
-    expect(buildApprovePendingGatewayUpdateTxs).toHaveBeenCalledWith(client, []);
     expect(batchAll).not.toHaveBeenCalled();
     expect(collect).toHaveBeenCalledWith();
     expect(submission).toEqual({
@@ -3071,13 +3067,27 @@ it('retains Collect preparation and its error while the signer is still pending'
 it('prepares commitment before vault approvals, Bitcoin cosign, revenue, and linked earnings in one batch', async () => {
   const db = await createTestDb();
   const keys = createMockWalletKeys();
-  const { myVault, blockWatch, globalCouncil } = createVault({ db, walletKeys: keys });
+  const { myVault, blockWatch } = createVault({ db, walletKeys: keys });
+  const authenticate = vi.fn(async () => undefined);
+  const globalCouncil = new GlobalCouncil(Promise.resolve(db), keys, {} as MiningFrames, authenticate);
+  Object.assign(myVault, { globalCouncil });
+  const approvals = vi.spyOn(globalCouncil, 'refresh').mockResolvedValue([
+    {
+      approvalHash: `0x${'12'.repeat(32)}`,
+      queueNonce: 1n,
+      targetKind: 'globalIssuanceCouncilRotation',
+      targetCouncilHash: `0x${'34'.repeat(32)}`,
+    },
+  ]);
+  const councilSignature = vi.spyOn(keys, 'signEthereumPersonalMessage').mockResolvedValue(`0x${'56'.repeat(65)}`);
   const registry = getOfflineRegistry();
   const commitmentTx = { kind: 'commitment' } as unknown as SubmittableExtrinsic;
-  const councilTx = { kind: 'council approval', approval: 1 } as unknown as SubmittableExtrinsic;
+  let councilTx = { kind: 'council approval', approval: 1 } as unknown as SubmittableExtrinsic;
   const cosignTx = { kind: 'Bitcoin cosign' } as unknown as SubmittableExtrinsic;
   const client = {
     registry,
+    consts: { crosschainTransfer: { maxQueueApprovalsPerCall: 32 } },
+    createType: registry.createType.bind(registry),
     query: {
       operationalAccounts: {
         operationalAccounts: { multi: async () => [null, null] },
@@ -3091,6 +3101,7 @@ it('prepares commitment before vault approvals, Bitcoin cosign, revenue, and lin
       },
     },
     tx: {
+      crosschainTransfer: { approveQueueEntries: () => councilTx },
       treasuryPositions: {
         collect: () => ({ kind: 'vault revenue' }),
         collectFor: () => ({ kind: 'linked earnings' }),
@@ -3135,9 +3146,6 @@ it('prepares commitment before vault approvals, Bitcoin cosign, revenue, and lin
       operatorAccountId: keys.defaultArgonAddress,
       delegateAccountId: null,
     });
-    globalCouncil.refresh.mockResolvedValue([{ approvalHash: 'synthetic-approval' }]);
-    globalCouncil.buildApprovePendingGatewayUpdateTxs.mockResolvedValue([councilTx]);
-
     const signer = await keys.getDefaultArgonSigner();
     const terms = { noticeFrames: 180, exitCirculation: 100_000_000_000n * 1_000_000n };
     const snapshot: AppsCore.AccountCommitmentReady = {
@@ -3177,8 +3185,10 @@ it('prepares commitment before vault approvals, Bitcoin cosign, revenue, and lin
       withdrawableArgons: 20n,
       withdrawableArgonots: 0n,
       accounts: [keys.defaultArgonAddress, keys.miningBotAddress],
+      authentication: globalCouncil.createApprovalAuthentication(),
     };
     const prepared = await combined.prepare(input);
+    await combined.prepare(input);
 
     const calls = (prepared.tx as unknown as { calls: Array<{ kind: string }> }).calls;
     expect(calls.map(call => call.kind)).toEqual([
@@ -3195,11 +3205,25 @@ it('prepares commitment before vault approvals, Bitcoin cosign, revenue, and lin
       unavailableBalance: 20n,
       includeExistentialDeposit: undefined,
     });
-    globalCouncil.buildApprovePendingGatewayUpdateTxs.mockResolvedValue([
-      { kind: 'council approval', approval: 2 } as unknown as SubmittableExtrinsic,
-    ]);
+    councilTx = { kind: 'council approval', approval: 2 } as unknown as SubmittableExtrinsic;
     await expect(combined.submit(input, prepared)).rejects.toThrow('Review the updated preview');
+    expect(authenticate).toHaveBeenCalledOnce();
+
+    const nextAction = await combined.prepare({
+      ...input,
+      authentication: globalCouncil.createApprovalAuthentication(),
+    });
+    expect(authenticate).toHaveBeenCalledTimes(2);
+    expect(nextAction.operationKey).toBe(prepared.operationKey);
+    expect(nextAction.metadata).toEqual(prepared.metadata);
+
+    authenticate.mockRejectedValueOnce(new Error('Authentication cancelled'));
+    await expect(
+      combined.prepare({ ...input, authentication: globalCouncil.createApprovalAuthentication() }),
+    ).rejects.toThrow('Authentication cancelled');
   } finally {
+    approvals.mockRestore();
+    councilSignature.mockRestore();
     affordability.mockRestore();
     finalizedClient.mockRestore();
     pendingCosigns.mockRestore();

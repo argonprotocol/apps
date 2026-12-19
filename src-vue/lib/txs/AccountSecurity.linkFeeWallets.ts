@@ -1,5 +1,6 @@
 import {
   buildFeeWalletLink,
+  formatArgons,
   getVaultByOperator,
   readAccountCommitment,
   resolveAccountCommitmentDefaultAccount,
@@ -12,13 +13,18 @@ import type { TransactionTracker } from '../TransactionTracker.ts';
 import type { WalletKeys } from '../WalletKeys.ts';
 import { ExtrinsicType } from '../db/TransactionsTable.ts';
 import { getFinalizedClient, getMainchainClient } from '../../stores/mainchain.ts';
-import { TransactionOperation, type TransactionOperationBuild } from './TransactionOperation.ts';
+import {
+  TransactionOperation,
+  type PreparedTransactionOperation,
+  type TransactionOperationBuild,
+} from './TransactionOperation.ts';
 
 interface LinkInput {
   client: ArgonClient;
   account: TxSigner;
   txSigner: TxSigner;
   feeWallets: readonly TxSigner[];
+  unavailableBalance?: bigint;
   followOnFrom?: TransactionInfo;
 }
 export interface FeeWalletLinkMetadata {
@@ -46,12 +52,14 @@ export class LinkFeeWallets extends TransactionOperation<
     requireHistory = false,
     txSigner: providedSigner,
     feeWallets: plannedWallets,
+    unavailableBalance,
     followOnFrom,
   }: {
     client?: ArgonClient;
     requireHistory?: boolean;
     txSigner?: TxSigner;
     feeWallets?: readonly TxSigner[];
+    unavailableBalance?: bigint;
     followOnFrom?: TransactionInfo;
   } = {}): Promise<TransactionInfo<FeeWalletLinkMetadata> | undefined> {
     return await this.ensureQueue.add(async () => {
@@ -109,7 +117,7 @@ export class LinkFeeWallets extends TransactionOperation<
         return;
       }
 
-      return await this.submit({ client, account, txSigner, feeWallets: missing, followOnFrom });
+      return await this.submit({ client, account, txSigner, feeWallets: missing, unavailableBalance, followOnFrom });
     }).promise;
   }
 
@@ -144,6 +152,7 @@ export class LinkFeeWallets extends TransactionOperation<
     account,
     txSigner,
     feeWallets,
+    unavailableBalance,
     followOnFrom,
   }: LinkInput): Promise<TransactionOperationBuild<FeeWalletLinkMetadata>> {
     const header = await client.rpc.chain.getHeader();
@@ -159,8 +168,23 @@ export class LinkFeeWallets extends TransactionOperation<
       client,
       txSigner,
       txs: [tx],
+      unavailableBalance,
+      includeExistentialDeposit: unavailableBalance !== undefined,
       metadata: { group: account.address, feeWallets: feeWallets.map(wallet => wallet.address) },
       followOnFrom,
     };
+  }
+
+  protected createInsufficientFundsError(
+    prepared: PreparedTransactionOperation<FeeWalletLinkMetadata, TransactionOperationBuild<FeeWalletLinkMetadata>>,
+  ): Error {
+    if (prepared.unavailableBalance === undefined) return super.createInsufficientFundsError(prepared);
+
+    const requiredBalance =
+      prepared.unavailableBalance + prepared.txFeePlusTip + prepared.client.consts.balances.existentialDeposit;
+    const shortfall = requiredBalance - prepared.availableBalance;
+    return new Error(
+      `Add at least ${formatArgons(((shortfall + 9_999n) / 10_000n) * 10_000n)} to your Internal App Wallet to cover fee-wallet linking and the following transaction.`,
+    );
   }
 }
