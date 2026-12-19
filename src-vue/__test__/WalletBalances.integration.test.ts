@@ -28,7 +28,8 @@ const custodyFlowActivityMask =
   AccountActivityKind.Crosschain |
   AccountActivityKind.BitcoinMint |
   AccountActivityKind.MiningSeat |
-  AccountActivityKind.AccountBalance;
+  AccountActivityKind.AccountBalance |
+  AccountActivityKind.Fee;
 
 async function addIndexedBlocks(
   blockWatch: BlockWatch,
@@ -174,6 +175,7 @@ describe
 
         expect(spy).toHaveBeenCalledTimes(3);
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
+          recoveryVersion: 1,
           asOfBlock: recoveryTarget,
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {
@@ -332,6 +334,7 @@ describe
           [0, targetBlock],
         ]);
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
+          recoveryVersion: 1,
           asOfBlock: 0,
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {
@@ -350,6 +353,7 @@ describe
           [0, targetBlock],
         ]);
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
+          recoveryVersion: 1,
           asOfBlock: targetBlock,
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {
@@ -411,6 +415,7 @@ describe
 
         expect(lookup).toHaveBeenCalledTimes(3);
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
+          recoveryVersion: 1,
           asOfBlock: targetBlock - 2,
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {
