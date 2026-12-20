@@ -16,6 +16,7 @@ function createMockBot(overrides: Record<string, any> = {}): Bot {
     isReady: true,
     errorMessage: '',
     currentFrameId: 123,
+    miningFeePayerAddresses: ['5SyntheticFunding', '5SyntheticProxy'],
     state: async (startupError: string) => ({ startupError, ok: true }),
     ethereumGatewayProverService: {
       getRelayStatus: async () => ({ isReady: true }),

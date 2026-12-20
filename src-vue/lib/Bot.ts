@@ -7,6 +7,7 @@ import {
   createDeferred,
   type IBotActivity,
   type IBotActivityBidReceived,
+  type IBotApiResponse,
   type IHistoryFile,
   type IBiddingRules,
   IBotState,
@@ -26,12 +27,14 @@ import { MiningSetupStatus } from '../interfaces/IConfig.ts';
 import type { ServerApiClient } from './ServerApiClient.ts';
 import type { BlockWatch } from '@argonprotocol/apps-core/src/BlockWatch.ts';
 import type { MoveCapital } from './MoveCapital.ts';
+import type { ICohortRecord } from '../interfaces/db/ICohortRecord.ts';
 
 export type IBotEmitter = {
   'updated-mining-state': number;
   'updated-current-bids': number;
   /** Earliest earnings frame changed by a committed import. */
   'updated-cohort-history': number;
+  'updated-mining-bids': Pick<ICohortRecord, 'id' | 'seatCountWon' | 'microgonsBidPerSeat' | 'transactionFeesTotal'>;
   'updated-server-state': void;
   'status-changed': BotStatus;
 };
@@ -114,6 +117,7 @@ export class Bot {
         setStatus: x => {
           if (this.status === x) return;
           this.status = x;
+          console.log('BotSyncer status:', x);
           botEmitter.emit('status-changed', x);
         },
         setBotState: x => this.updateState(x),
@@ -142,6 +146,29 @@ export class Bot {
     await this.loadDeferred.promise;
     if (!this.serverApiClient.canAccessServer) throw new Error('Server access is unavailable');
     await this.botSyncer.refresh();
+  }
+
+  public async readMiningBidSnapshot(cohortId: number): IBotApiResponse<'/bids'> {
+    const bids = await raceWithTimeout(
+      (async () => {
+        const client = await this.getClient();
+        return await client.fetch('/bids', cohortId - 1);
+      })(),
+      10_000,
+      () => {
+        throw new Error('Reconnect your mining server to retrieve these transaction details.');
+      },
+    );
+    if (bids.cohortActivationFrameId !== cohortId || bids.cohortBiddingFrameId !== cohortId - 1)
+      throw new Error('The mining server returned a different auction.');
+    if (!bids.lastBlockNumber || bids.biddingFrameRewardTicksRemaining > 0)
+      throw new Error('The mining server has not finished recording this auction.');
+    const finalizedHeight = this.blockWatch.finalizedBlockHeader?.blockNumber ?? 0;
+    if (bids.lastBlockNumber > finalizedHeight)
+      throw new Error('Wait for the recorded mining auction to finalize, then retry.');
+    if (Object.keys(bids.transactionFeesByBlock).some(number => Number(number) > finalizedHeight))
+      throw new Error('Wait for the recorded mining bids to finalize, then retry.');
+    return bids;
   }
 
   public updateState(state: IBotState): void {

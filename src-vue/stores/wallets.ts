@@ -203,6 +203,7 @@ export function getWalletHistoryRecovery() {
     onRecovered: revision => wallets.events.emit('history:recovered', revision),
     walletReceiptsOwner: wallets,
   });
+  walletHistoryRecoveryInstance.data = Vue.reactive(walletHistoryRecoveryInstance.data);
   return walletHistoryRecoveryInstance;
 }
 

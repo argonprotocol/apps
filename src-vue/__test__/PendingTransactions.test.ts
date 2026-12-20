@@ -55,7 +55,13 @@ vi.mock('../stores/transactions.ts', () => ({ getTransactionTracker: vi.fn() }))
 vi.mock('../stores/moveFromEthereum.ts', () => ({ getEthereumMoveTracker: vi.fn() }));
 vi.mock('../stores/moveToEthereum.ts', () => ({ getEthereumOutboundTransferTracker: vi.fn() }));
 vi.mock('../stores/bitcoin.ts', () => ({ getBitcoinLocks: vi.fn(), getBitcoinTransactionOperations: vi.fn() }));
-vi.mock('../stores/wallets.ts', () => ({ useWallets: vi.fn() }));
+vi.mock('../stores/wallets.ts', () => ({
+  useWallets: vi.fn(),
+  getWalletHistoryRecovery: () => ({
+    data: { state: 'ready', completedCount: 0, totalCount: 0, throughBlock: 0, targetBlock: 0, error: '' },
+    retry: async () => undefined,
+  }),
+}));
 vi.mock('../stores/config.ts', () => ({ getConfig: vi.fn() }));
 vi.mock('../stores/mainchain.ts', () => ({ getMiningFrames: vi.fn(), getMainchainClient: vi.fn() }));
 vi.mock('../stores/vaults.ts', () => ({ getMyVault: vi.fn(), getVaults: vi.fn() }));

@@ -4,6 +4,10 @@ import { convertSqliteBigInts, fromSqliteBigInt, toSqlParams } from '../Utils';
 import BigNumber from 'bignumber.js';
 import { bigNumberToBigInt, NetworkConfig } from '@argonprotocol/apps-core';
 import type { IMiningCohortFinancialRecord } from '../../interfaces/db/ICohortFrameRecord.ts';
+import type { IFrameRecord } from '../../interfaces/db/IFrameRecord.ts';
+
+export type IMiningBidHistoryRecord = ICohortRecord &
+  Partial<Pick<IFrameRecord, 'firstTick' | 'firstBlockNumber' | 'lastBlockNumber'>>;
 
 export interface ICohortsTableState {
   storedCohorts: { [id: number]: boolean };
@@ -171,6 +175,16 @@ export class CohortsTable extends BaseTable {
       'microgonsMintedTotal',
       'microgonFeesCollectedTotal',
     ]);
+  }
+
+  public async fetchBidHistory(): Promise<IMiningBidHistoryRecord[]> {
+    const records = await this.db.select<IMiningBidHistoryRecord[]>(
+      `SELECT c.*, f.firstTick, f.firstBlockNumber, f.lastBlockNumber
+       FROM Cohorts c LEFT JOIN Frames f ON f.id = c.id - 1
+       WHERE c.seatCountWon > 0 OR c.transactionFeesTotal != '0'
+       ORDER BY c.id DESC`,
+    );
+    return convertSqliteBigInts(records, this.bigIntFields);
   }
 
   public async fetchByIds(ids: number[]): Promise<ICohortRecord[]> {

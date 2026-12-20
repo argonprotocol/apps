@@ -6,10 +6,12 @@ export class FinalizedHistoryScheduler {
   private runningPromise?: Promise<void>;
   private isClosed = false;
   private retryAttempts = 0;
+  private isPaused = false;
 
   constructor(
     private readonly refresh: (finalizedBlockNumber: number, force: boolean) => Promise<number>,
     private readonly delayMs = 30_000,
+    private readonly options: { pauseOnNonRetryableError?: boolean } = {},
   ) {}
 
   public get processedThroughBlock(): number {
@@ -21,7 +23,7 @@ export class FinalizedHistoryScheduler {
 
     this.queuedBlockNumber = Math.max(this.queuedBlockNumber, finalizedBlockNumber);
     this.forceQueued ||= force;
-    if (this.retryAttempts > 3 && !force) return;
+    if (this.isPaused) return;
 
     const shouldInterruptRetry = this.retryAttempts > 0;
     if (shouldInterruptRetry && this.timer) {
@@ -32,6 +34,7 @@ export class FinalizedHistoryScheduler {
   }
 
   public async runNow(finalizedBlockNumber: number, force = false): Promise<void> {
+    this.isPaused = false;
     this.queue(finalizedBlockNumber, force);
     if (this.runningPromise) {
       await this.runningPromise;
@@ -58,6 +61,7 @@ export class FinalizedHistoryScheduler {
       this.isClosed ||
       this.timer ||
       this.runningPromise ||
+      this.isPaused ||
       (this.retryAttempts > 3 && !this.forceQueued) ||
       (!this.forceQueued && this.queuedBlockNumber <= this.processedBlockNumber)
     ) {
@@ -71,11 +75,12 @@ export class FinalizedHistoryScheduler {
   }
 
   private async run(surfaceError = false): Promise<void> {
-    if (this.isClosed) return;
+    if (this.isClosed || this.isPaused) return;
     if (this.runningPromise) return this.runningPromise;
 
     const finalizedBlockNumber = this.queuedBlockNumber;
     const force = this.forceQueued;
+    if (force) this.processedBlockNumber = 0;
     let nextDelayMs: number | undefined;
     this.forceQueued = false;
     this.runningPromise = (async () => {
@@ -92,8 +97,8 @@ export class FinalizedHistoryScheduler {
           this.retryAttempts += 1;
           if (this.retryAttempts <= 3) {
             nextDelayMs = this.delayMs * 2 ** Math.min(this.retryAttempts - 1, 2);
-          }
-        }
+          } else this.isPaused = true;
+        } else this.isPaused = this.options.pauseOnNonRetryableError ?? false;
         if (surfaceError) throw error;
       } finally {
         this.runningPromise = undefined;

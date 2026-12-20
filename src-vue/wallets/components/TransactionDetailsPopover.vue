@@ -201,7 +201,7 @@
                   </td>
                 </tr>
 
-                <tr v-if="miningResult && change.amount !== undefined">
+                <tr v-if="miningResult && change.key === MoveToken.ARGN && change.amount !== undefined">
                   <td />
                   <th scope="row" class="pr-3 text-left font-normal">Seats won in auction</th>
                   <td class="text-right">{{ miningResult.seatCountWon }}</td>
@@ -284,15 +284,42 @@
           <footer
             v-if="
               !stack &&
-              (bitcoinVaultName ||
+              (activity?.miningAuction ||
+                ethereumAddress ||
+                bitcoinVaultName ||
                 details.recipientAddress ||
                 error ||
                 (failure && !isTransactionStep && (canAcknowledge || activity?.transaction)))
             "
             class="space-y-3 border-t border-slate-200 px-5 py-3 text-slate-500"
           >
+            <div v-if="activity?.miningAuction" class="space-y-3">
+              <div v-if="bidSnapshot" class="flex items-baseline justify-between gap-5">
+                <span>Winning bid spend</span>
+                <span class="whitespace-nowrap">
+                  <FormattedMoney :microgons="bidSnapshot.microgonsBidTotal" fixedCurrency="ARGN" symbol="" />
+                  ARGN
+                </span>
+              </div>
+              <button
+                v-if="!bidSnapshot"
+                type="button"
+                :disabled="isRetrievingDetails"
+                class="text-argon-600 cursor-pointer underline disabled:cursor-wait disabled:opacity-50"
+                @click="retrieveMiningDetails"
+              >
+                <template v-if="isRetrievingDetails">Retrieving details...</template>
+                <template v-else>Retrieve transaction details</template>
+              </button>
+            </div>
+            <div v-if="ethereumAddress" class="space-y-1">
+              <p v-if="ethereumWallet">Ethereum wallet: {{ getEthereumWalletDisplayName(ethereumWallet.name) }}</p>
+              <p class="font-mono text-xs break-all">Address: {{ ethereumAddress }}</p>
+            </div>
             <p v-if="bitcoinVaultName">Vault: {{ bitcoinVaultName }}</p>
-            <p v-if="details.recipientAddress" class="break-words">Recipient: {{ details.recipientAddress }}</p>
+            <p v-if="details.recipientAddress && details.recipientAddress !== ethereumAddress" class="break-words">
+              Recipient: {{ details.recipientAddress }}
+            </p>
             <p v-if="error" role="alert" class="text-amber-800">{{ error }}</p>
             <div v-if="failure && !isTransactionStep && (canAcknowledge || activity?.transaction)" class="text-right">
               <button
@@ -317,7 +344,7 @@
 import { computed, nextTick, ref, shallowRef, watch } from 'vue';
 import { useTimeoutFn } from '@vueuse/core';
 import { ArrowTopRightOnSquareIcon } from '@heroicons/vue/20/solid';
-import { bigIntAbs, MoveToken, UnitOfMeasurement } from '@argonprotocol/apps-core';
+import { bigIntAbs, MoveToken, UnitOfMeasurement, type IBidsFile } from '@argonprotocol/apps-core';
 import { PopoverAnchor, PopoverArrow, PopoverContent, PopoverPortal, PopoverRoot } from 'reka-ui';
 import { open as openUrl } from '@tauri-apps/plugin-shell';
 import { getTransactionRecordFailureMessage, getObservedTransactionFailureMessage } from '../../lib/TransactionInfo.ts';
@@ -338,6 +365,8 @@ import { usePendingTransactions } from '../../stores/pendingTransactions.ts';
 import { useWalletActivity } from '../../stores/walletActivity.ts';
 import { getBitcoinLocks } from '../../stores/bitcoin.ts';
 import { getVaults } from '../../stores/vaults.ts';
+import { useWallets } from '../../stores/wallets.ts';
+import { getEthereumWalletDisplayName } from '../../lib/Wallet.ts';
 import { useFloatingZIndex } from '../../overlays/helpers/OverlayZIndex.ts';
 import type { IMiningCohortFinancialRecord } from '../../interfaces/db/ICohortFrameRecord.ts';
 
@@ -355,8 +384,22 @@ const history = useWalletActivity();
 const pending = usePendingTransactions();
 const bitcoinLocks = getBitcoinLocks();
 const vaults = getVaults();
+const wallets = useWallets();
 const activity = computed(() => ('activityType' in props.activity ? props.activity : undefined));
 const transfer = computed(() => ('progress' in props.activity ? props.activity : undefined));
+const ethereumAddress = computed(() => {
+  const inbound = activity.value?.inboundTransfer ?? transfer.value?.inboundTransfer;
+  if (inbound) return inbound.sourceAddress;
+  const outbound = activity.value?.outboundTransfer ?? transfer.value?.outboundTransfer;
+  if (outbound) return outbound.destinationAddress;
+  if (activity.value?.activityType !== 'ethereum' && activity.value?.activityType !== 'tokenGateway') return;
+  const address = activity.value.otherParty;
+  if (address?.startsWith('0x')) return address;
+});
+const ethereumWallet = computed(() => {
+  if (!ethereumAddress.value) return;
+  return wallets.ethereumWallets.findByAddress(ethereumAddress.value);
+});
 const bitcoinVaultName = computed(() => {
   if (activity.value?.bitcoinReleases) {
     const ids = new Set(
@@ -429,6 +472,8 @@ const hoverClose = useTimeoutFn(
   { immediate: false },
 );
 const error = ref('');
+const isRetrievingDetails = ref(false);
+const bidSnapshot = shallowRef<IBidsFile>();
 const networkDetails = shallowRef<ITransactionNetworkDetails>();
 const networkIsLoading = ref(false);
 const networkError = ref('');
@@ -550,6 +595,7 @@ function onInteractOutside(event: Event): void {
 }
 
 async function loadNetworkDetails(force = false): Promise<void> {
+  if (activity.value?.miningAuction) return;
   if (!isOpen.value || props.stack || props.isTransactionStep) return;
   const identity = networkIdentity.value;
   const previous = loadedIdentity === identity ? networkDetails.value : undefined;
@@ -573,6 +619,20 @@ async function loadNetworkDetails(force = false): Promise<void> {
   } finally {
     if (networkRead === read) networkRead = undefined;
     if (request === networkRequest) networkIsLoading.value = false;
+  }
+}
+
+async function retrieveMiningDetails(): Promise<void> {
+  if (!activity.value?.miningAuction || isRetrievingDetails.value) return;
+  isPinned.value = true;
+  isRetrievingDetails.value = true;
+  error.value = '';
+  try {
+    bidSnapshot.value = await history.retrieveMiningDetails(activity.value);
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    isRetrievingDetails.value = false;
   }
 }
 

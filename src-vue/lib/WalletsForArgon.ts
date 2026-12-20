@@ -137,7 +137,7 @@ export class WalletsForArgon {
   private collectionRepair?: Promise<void>;
   private collectionRepairAttempts = 0;
   public readonly legacyMiningHoldAddress: string;
-  private readonly feeWalletAddresses: Promise<readonly string[]>;
+  public readonly feeWalletAddresses: Promise<readonly string[]>;
   private commitmentFrameId?: number;
   private commitmentRead = 0;
   private commitmentRefresh?: Promise<void>;

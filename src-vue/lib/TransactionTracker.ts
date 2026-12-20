@@ -140,7 +140,8 @@ export class TransactionTracker {
           await result.setFinalized(client);
         }
 
-        const finalized = { ...current, isFailureAcknowledged: false };
+        const finalized = { ...current };
+        if (!this.hasSameIncludedOutcome(current, observed)) finalized.isFailureAcknowledged = false;
         await db.transaction(async transaction => {
           await transaction.transactionsTable.recordInBlock(finalized, {
             blockNumber: observed.blockHeight,
@@ -1309,7 +1310,13 @@ export class TransactionTracker {
         } = findTransactionResult;
 
         const included = { ...record };
-        if (record.blockHash !== blockHash || record.blockExtrinsicIndex !== extrinsicIndex) {
+        if (
+          !this.hasSameIncludedOutcome(record, {
+            blockHash,
+            blockExtrinsicIndex: extrinsicIndex,
+            blockExtrinsicErrorJson: error,
+          })
+        ) {
           included.isFailureAcknowledged = false;
         }
         await table.recordInBlock(included, {
@@ -1425,5 +1432,20 @@ export class TransactionTracker {
 
   private shouldRestoreStoredEventsAtLoad(txInfo: TransactionInfo) {
     return !!txInfo.tx.blockExtrinsicEventsJson?.length && this.isPendingTxInfoAtLoad(txInfo);
+  }
+
+  private hasSameIncludedOutcome(
+    record: ITransactionRecord,
+    observed: Pick<IObservedTransactionRecord, 'blockHash' | 'blockExtrinsicIndex' | 'blockExtrinsicErrorJson'>,
+  ): boolean {
+    if (record.blockHash !== observed.blockHash || record.blockExtrinsicIndex !== observed.blockExtrinsicIndex)
+      return false;
+
+    const previousError = record.blockExtrinsicErrorJson;
+    const observedError = observed.blockExtrinsicErrorJson;
+    if (!previousError || !observedError) return !previousError && !observedError;
+    if (previousError.batchInterruptedIndex !== observedError.batchInterruptedIndex) return false;
+    if (previousError.errorCode && observedError.errorCode) return previousError.errorCode === observedError.errorCode;
+    return previousError.message === observedError.message;
   }
 }

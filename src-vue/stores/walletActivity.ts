@@ -1,6 +1,11 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import { defineStore } from 'pinia';
-import { MoveToken, SingleFileQueue, type ArgonClient } from '@argonprotocol/apps-core';
+import {
+  MoveToken,
+  SingleFileQueue,
+  type ArgonClient,
+  type MiningBidProxySetupMetadata,
+} from '@argonprotocol/apps-core';
 import {
   buildWalletActivity,
   getRelatedTransactions,
@@ -23,7 +28,7 @@ import {
   type ITransactionNetworkDetails,
   type TransactionActivity,
 } from '../lib/TransactionDetails.ts';
-import { useWallets } from './wallets.ts';
+import { getWalletHistoryRecovery, useWallets } from './wallets.ts';
 import { usePendingTransactions } from './pendingTransactions.ts';
 import { getBitcoinLocks } from './bitcoin.ts';
 import type { IBitcoinUtxoRecord } from '../interfaces/IBitcoinUtxoRecord.ts';
@@ -34,10 +39,13 @@ import { CrosschainInboundTransferStatus } from '../lib/db/CrosschainInboundTran
 import { CrosschainOutboundTransferStatus } from '../lib/db/CrosschainOutboundTransfersTable.ts';
 import { BitcoinReleaseStatus, type IBitcoinReleaseRecord } from '../interfaces/IBitcoinReleaseRecord.ts';
 import type { IBitcoinRequestLockMetadata } from '../lib/BitcoinLocks.ts';
+import { botEmitter, type IBotEmitter } from '../lib/Bot.ts';
+import { getBot } from './startup.ts';
 
 /** Selection only: transaction and wallet domains remain the durable authorities. */
 export const useWalletActivity = defineStore('walletActivity', () => {
   const wallets = useWallets();
+  const recovery = getWalletHistoryRecovery();
   const tracker = getTransactionTracker();
   const pending = usePendingTransactions();
   const bitcoinLocks = getBitcoinLocks();
@@ -45,22 +53,31 @@ export const useWalletActivity = defineStore('walletActivity', () => {
   const outboundTracker = getEthereumOutboundTransferTracker();
   const blockWatch = wallets.argonWallets.blockWatch;
   const miningBidClient = shallowRef<ArgonClient | undefined>(blockWatch.subscriptionClient);
+  const finalizedMiningFrameId = ref(blockWatch.finalizedBlockHeader?.frameId);
   const history = shallowRef<Parameters<typeof buildWalletActivity>[0]>({ transfers: [] });
   const isLoading = ref(true);
   const error = ref('');
   const queue = new SingleFileQueue();
   let disposed = false;
+  let refreshRequested = false;
+  const miningAuctionsById = computed(
+    () => new Map(history.value.miningAuctions?.map(auction => [auction.id, auction])),
+  );
 
   const transactions = computed(() => {
     const records = new Map(history.value.transactions?.map(record => [record.id, record]));
     for (const info of tracker.data.txInfos) records.set(info.tx.id, info.tx);
     return [...records.values()];
   });
+  const transactionInfosById = computed(
+    () => new Map(tracker.data.txInfos.map((info, position) => [info.tx.id, { info, position }])),
+  );
   const items = computed(() =>
     buildWalletActivity({
       ...history.value,
       transactions: transactions.value,
       miningBidClient: miningBidClient.value,
+      finalizedMiningFrameId: finalizedMiningFrameId.value,
     }),
   );
   const recentItems = computed(() => items.value.slice(0, 5));
@@ -245,8 +262,57 @@ export const useWalletActivity = defineStore('walletActivity', () => {
     );
   }
 
+  function transactionSteps(activity: IWalletActivityRecord): IWalletActivityRecord[] {
+    if (activity.miningAuction) {
+      return buildWalletActivity({
+        transfers: [],
+        observedTransactions: [...(activity.observedTransactions ?? [])],
+        miningBidClient: miningBidClient.value,
+      });
+    }
+    return (
+      activity.transactions?.flatMap(transaction =>
+        buildWalletActivity({ transfers: [], transactions: [transaction] }),
+      ) ?? []
+    );
+  }
+
+  async function retrieveMiningDetails(activity: IWalletActivityRecord) {
+    if (!activity.miningAuction) throw new Error('Select a recorded mining auction.');
+    const bids = await getBot().readMiningBidSnapshot(activity.miningAuction.id);
+    const fundingAccount = wallets.argonWallets.miningBotWallet.address;
+    const feePayers = new Set(wallets.argonWallets.ownedAddresses);
+    if (bids.feePayerAddresses?.length) {
+      if (!bids.feePayerAddresses.includes(fundingAccount))
+        throw new Error('Connect the mining server for this wallet to retrieve its transaction details.');
+      for (const address of bids.feePayerAddresses) feePayers.add(address);
+    } else {
+      const establishedFees = await wallets.argonWallets.feeWalletAddresses;
+      let hasProxyIdentity = establishedFees.length > 0;
+      for (const address of establishedFees) feePayers.add(address);
+      for (const transaction of transactions.value) {
+        if (transaction.extrinsicType !== ExtrinsicType.MiningBidProxySetup) continue;
+        const metadata = transaction.metadataJson as MiningBidProxySetupMetadata;
+        if (metadata.fundingAccountId !== fundingAccount) continue;
+        feePayers.add(metadata.proxyAccountId);
+        hasProxyIdentity = true;
+      }
+      if (!hasProxyIdentity)
+        throw new Error('Update your mining server to retrieve transaction details for this read-only wallet.');
+    }
+    try {
+      await recovery.retrieveMiningBidDetails(bids, [...feePayers]);
+      return bids;
+    } finally {
+      await refresh();
+    }
+  }
+
   async function refresh(): Promise<void> {
+    refreshRequested = true;
     await queue.add(async () => {
+      if (!refreshRequested || disposed) return;
+      refreshRequested = false;
       try {
         const db = await getDbPromise();
         const snapshot = {
@@ -256,6 +322,7 @@ export const useWalletActivity = defineStore('walletActivity', () => {
           vaultRevenueEvents: await db.vaultRevenueEventsTable.fetchAll(),
           receipts: await wallets.argonWallets.readReceiptHistory(),
           collections: await wallets.argonWallets.readCollectionHistory(),
+          miningAuctions: await db.cohortsTable.fetchBidHistory(),
         };
         if (disposed) return;
         history.value = snapshot;
@@ -269,7 +336,7 @@ export const useWalletActivity = defineStore('walletActivity', () => {
   }
 
   async function retry(): Promise<void> {
-    await tracker.load().catch(() => undefined);
+    await Promise.allSettled([tracker.load(), recovery.retry()]);
     await refresh();
   }
 
@@ -285,8 +352,12 @@ export const useWalletActivity = defineStore('walletActivity', () => {
     const current = getCurrentTransactionAttempts(
       activity.transactions ?? (activity.transaction ? [activity.transaction] : []),
     );
-    const ids = new Set(current.map(record => record.id));
-    const infos = tracker.data.txInfos.filter(info => ids.has(info.tx.id));
+    const indexedInfos = current.flatMap(record => {
+      const info = transactionInfosById.value.get(record.id);
+      return info ? [info] : [];
+    });
+    indexedInfos.sort((left, right) => left.position - right.position);
+    const infos = indexedInfos.map(entry => entry.info);
     return getPendingArgonTransactions(infos)[0] ?? infos.find(info => info.tx.id === current.at(-1)?.id);
   }
 
@@ -349,6 +420,7 @@ export const useWalletActivity = defineStore('walletActivity', () => {
     }),
     wallets.on('sync:finalized', () => {
       if (!miningBidClient.value) miningBidClient.value = blockWatch.subscriptionClient;
+      finalizedMiningFrameId.value = blockWatch.finalizedBlockHeader?.frameId;
     }),
     wallets.on('transfers:updated', () => void refresh()),
     wallets.on('collections:changed', () => void refresh()),
@@ -356,6 +428,21 @@ export const useWalletActivity = defineStore('walletActivity', () => {
     wallets.on('transactions:observed', () => void refresh()),
     wallets.on('history:recovered', () => void refresh()),
   ];
+  const onMiningBids = (cohort: IBotEmitter['updated-mining-bids']) => {
+    const current = miningAuctionsById.value.get(cohort.id);
+    if (!current && !cohort.seatCountWon && cohort.transactionFeesTotal === 0n) return;
+    if (
+      !current ||
+      current.seatCountWon !== cohort.seatCountWon ||
+      current.microgonsBidPerSeat !== cohort.microgonsBidPerSeat ||
+      current.transactionFeesTotal !== cohort.transactionFeesTotal
+    ) {
+      void refresh();
+    }
+  };
+  const onMiningHistory = () => void refresh();
+  botEmitter.on('updated-mining-bids', onMiningBids);
+  botEmitter.on('updated-cohort-history', onMiningHistory);
   void getDbPromise().then(db => {
     if (disposed) return;
     unsubscribes.push(
@@ -372,6 +459,8 @@ export const useWalletActivity = defineStore('walletActivity', () => {
   void refresh();
   onScopeDispose(() => {
     disposed = true;
+    botEmitter.off('updated-mining-bids', onMiningBids);
+    botEmitter.off('updated-cohort-history', onMiningHistory);
     for (const unsubscribe of unsubscribes) unsubscribe();
   });
 
@@ -381,9 +470,12 @@ export const useWalletActivity = defineStore('walletActivity', () => {
     entries,
     recentEntries,
     isLoading,
+    recovery: recovery.data,
     error,
     refresh,
     readNetworkDetails,
+    retrieveMiningDetails,
+    transactionSteps,
     retry,
     relatedTransactions,
     statusHistory,

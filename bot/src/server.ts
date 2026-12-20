@@ -48,7 +48,8 @@ export class BotServer {
       '/mining-frame': async frameId => await bot.getMiningFrameDetail(frameId),
       '/bids': async cohortBiddingFrameId => {
         const startingFrameId = cohortBiddingFrameId ?? bot.currentFrameId;
-        return await bot.storage.bidsFile(startingFrameId, startingFrameId + 1).get();
+        const bids = await bot.storage.bidsFile(startingFrameId, startingFrameId + 1).get();
+        return { ...bids, feePayerAddresses: bot.miningFeePayerAddresses };
       },
       '/earnings': async frameId => await bot.storage.earningsFile(frameId).get(),
       '/heartbeat': async () => null,

@@ -26,7 +26,7 @@ import {
 } from '../lib/db/TransactionsTable.ts';
 import { TransactionHistorySource, TransactionHistoryStatus } from '../lib/db/TransactionStatusHistoryTable.ts';
 import { getMainchainClient } from '../stores/mainchain.ts';
-import { createTestDb } from './helpers/db.ts';
+import { createTestDb, createTestDbAtMigration } from './helpers/db.ts';
 import { createMockWalletKeys } from './helpers/wallet.ts';
 import { EthereumOutboundTransferTracker } from '../lib/EthereumOutboundTransferTracker.ts';
 import { EthereumClient } from '../lib/EthereumClient.ts';
@@ -52,6 +52,127 @@ describe('TransactionTracker', () => {
       });
       return signed;
     });
+  });
+
+  it('keeps upgrade-era failures in history while new failures remain actionable after restart', async () => {
+    const { db, migrateToLatest } = await createTestDbAtMigration(53);
+    const keys = createMockWalletKeys('//Alice', { canSign: false });
+    const records: ITransactionRecord[] = [];
+    for (let index = 0; index < 5; index++) {
+      records.push(
+        await db.transactionsTable.insert({
+          extrinsicHash: '0xupgrade' + index,
+          extrinsicMethodJson: {},
+          metadataJson: {},
+          extrinsicType: ExtrinsicType.Transfer,
+          accountAddress: keys.defaultArgonAddress,
+          submittedAtBlockHeight: 10,
+          submittedAtTime: new Date('2026-09-01T12:00:00Z'),
+        }),
+      );
+    }
+    await db.transactionsTable.recordSubmissionError(records[0], new Error('Synthetic old submission failure'));
+    await db.transactionsTable.markExpiredWaitingForBlock(records[1]);
+    await db.transactionsTable.recordInBlock(records[2], {
+      blockHash: '0xold',
+      blockNumber: 11,
+      blockTime: new Date('2026-09-01T12:01:00Z'),
+      extrinsicIndex: 2,
+      transactionEvents: [],
+      extrinsicError: new ExtrinsicError('Synthetic old dispatch failure'),
+    });
+    await db.transactionsTable.markFinalized(records[2]);
+    await db.transactionsTable.recordSubmissionError(records[3], new Error('Synthetic stale submission failure'));
+    await db.transactionsTable.recordInBlock(records[3], {
+      blockHash: '0xsuccess',
+      blockNumber: 11,
+      blockTime: new Date('2026-09-01T12:01:00Z'),
+      extrinsicIndex: 3,
+      transactionEvents: [],
+    });
+    await db.transactionsTable.markFinalized(records[3]);
+    const before = await db.transactionsTable.fetchAll();
+    await migrateToLatest();
+    const after = await db.transactionsTable.fetchAll();
+    expect(
+      after
+        .filter(record => record.isFailureAcknowledged)
+        .map(record => record.id)
+        .sort(),
+    ).toEqual([records[0].id, records[1].id, records[2].id]);
+    expect(after.map(({ isFailureAcknowledged: _, ...record }) => record)).toEqual(
+      before.map(({ isFailureAcknowledged: _, ...record }) => record),
+    );
+    await db.transactionsTable.recordSubmissionError(records[4], new Error('Synthetic newly detected failure'));
+    const block = { blockNumber: 20, blockHash: '0x20', blockTime: 1_000 };
+    const watch = {
+      start: async () => undefined,
+      bestBlockHeader: block,
+      finalizedBlockHeader: block,
+    } as unknown as BlockWatch;
+    const tracker = new TransactionTracker(Promise.resolve(db), watch);
+    vi.mocked(getMainchainClient).mockResolvedValue({ registry: getOfflineRegistry() } as unknown as ArgonClient);
+    try {
+      await tracker.load();
+      expect(getPendingArgonTransactions(tracker.data.txInfos).map(info => info.tx.id)).toEqual([records[4].id]);
+      expect(tracker.data.txInfos.find(info => info.tx.id === records[0].id)?.getStatus().error?.message).toBe(
+        'Synthetic old submission failure',
+      );
+      expect(tracker.data.txInfos.find(info => info.tx.id === records[3].id)?.getStatus().error).toBeUndefined();
+    } finally {
+      await tracker.shutdown();
+      await db.close();
+    }
+  });
+
+  it('does not reopen acknowledgement when recovery finalizes the same included failure', async () => {
+    const db = await createTestDb();
+    const record = await db.transactionsTable.insert({
+      extrinsicHash: '0xsame-failure',
+      extrinsicMethodJson: {},
+      metadataJson: {},
+      extrinsicType: ExtrinsicType.Transfer,
+      accountAddress: createMockWalletKeys('//Alice', { canSign: false }).defaultArgonAddress,
+      submittedAtBlockHeight: 10,
+      submittedAtTime: new Date('2026-09-01T12:00:00Z'),
+    });
+    await db.transactionsTable.recordInBlock(record, {
+      blockHash: '0x11',
+      blockNumber: 11,
+      blockTime: new Date('2026-09-01T12:01:00Z'),
+      extrinsicIndex: 0,
+      transactionEvents: [],
+      extrinsicError: new ExtrinsicError('Synthetic dispatch failure'),
+    });
+    await db.transactionsTable.acknowledgeFailure(record.id);
+    const tracker = new TransactionTracker(Promise.resolve(db), {
+      finalizedBlockHeader: { blockNumber: 20, blockTime: 1_000 },
+    } as BlockWatch);
+    try {
+      await tracker.reconcileFinalizedTransaction(
+        {
+          extrinsicHash: record.extrinsicHash,
+          extrinsicHex: '0x00',
+          extrinsicMethodJson: {},
+          runtimeVersionJson: {},
+          blockHash: record.blockHash!,
+          blockHeight: record.blockHeight!,
+          blockTime: record.blockTime!,
+          blockExtrinsicIndex: record.blockExtrinsicIndex!,
+          blockExtrinsicEventsJson: [],
+          blockExtrinsicErrorJson: record.blockExtrinsicErrorJson,
+        },
+        { registry: getOfflineRegistry() } as unknown as ArgonClient,
+      );
+      expect((await db.transactionsTable.fetchAll())[0]).toMatchObject({
+        isFinalized: true,
+        isFailureAcknowledged: true,
+        blockExtrinsicErrorJson: { errorCode: record.blockExtrinsicErrorJson!.errorCode },
+      });
+    } finally {
+      await tracker.shutdown();
+      await db.close();
+    }
   });
 
   it('retries a failed load and clears stale tx type entries on reload', async () => {

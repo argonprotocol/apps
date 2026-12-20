@@ -1,6 +1,6 @@
 // @vitest-environment vue-client
 import { describe, expect, it, vi } from 'vitest';
-import { h, shallowReactive } from 'vue';
+import { h, shallowReactive, watch } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import {
   MoveFrom,
@@ -14,6 +14,8 @@ import {
   type RuntimeEvent,
   type RuntimeSystemEventRecord,
   TxResult,
+  Currency,
+  type IBotApiResponse,
 } from '@argonprotocol/apps-core';
 import { buildWalletActivity, getRelatedTransactions } from '../lib/WalletActivity.ts';
 import {
@@ -21,6 +23,7 @@ import {
   decodeWalletActivity,
   getTransactionReceiptChanges,
   groupConsecutiveTransactionRows,
+  getTransactionActivityKey,
   readTransactionNetworkDetails,
   type ITransactionActivityRow,
 } from '../lib/TransactionDetails.ts';
@@ -45,7 +48,12 @@ import basicEmitter from '../emitters/basicEmitter.ts';
 import { setDbPromise } from '../stores/helpers/dbPromise.ts';
 import { useWalletActivity } from '../stores/walletActivity.ts';
 import { createTestDb } from './helpers/db.ts';
-import { readCollectionReceipts } from '../lib/WalletsForArgon.ts';
+import { readCollectionReceipts, WalletsForArgon } from '../lib/WalletsForArgon.ts';
+import { createMockWalletKeys } from './helpers/wallet.ts';
+import * as walletStores from '../stores/wallets.ts';
+import { botEmitter } from '../lib/Bot.ts';
+import { WalletHistoryRecovery } from '../lib/recovery/WalletHistory.ts';
+import { getBot } from '../stores/startup.ts';
 import { readWalletReceipts } from '../lib/recovery/WalletReceipts.ts';
 import {
   BitcoinReleaseKind,
@@ -77,6 +85,7 @@ vi.mock('../components/Tooltip.vue', () => ({
   },
 }));
 vi.mock('../stores/mainchain.ts', () => ({ getBlockWatch: vi.fn() }));
+vi.mock('../stores/startup.ts', () => ({ getBot: vi.fn() }));
 vi.mock('../stores/myMiningSeats.ts', () => ({ getMyMiningSeats: () => ({ miningCohorts: [] }) }));
 vi.mock('../stores/ethereum.ts', () => ({ createEthereumClient: vi.fn() }));
 vi.mock('../stores/bitcoin.ts', () => ({
@@ -93,6 +102,10 @@ vi.mock('../stores/currency.ts', async () => {
   return { getCurrency: () => currency };
 });
 vi.mock('../stores/wallets.ts', () => ({
+  getWalletHistoryRecovery: () => ({
+    data: { state: 'ready', completedCount: 0, totalCount: 0, throughBlock: 0, targetBlock: 0, error: '' },
+    retry: async () => undefined,
+  }),
   getWalletKeys: () => ({}),
   useWallets: () => ({
     on: () => () => undefined,
@@ -802,6 +815,16 @@ describe('WalletActivity', () => {
     const items = buildWalletActivity({ transfers: [], transactions });
     expect(decodeWalletActivity(items.find(item => item.transaction?.id === 1)!).amounts).toEqual({ ARGN: 25n });
     expect(decodeWalletActivity(items.find(item => item.transaction?.id === 2)!).amounts).toEqual({ ARGNOT: 50n });
+    const primary = items.find(item => item.transaction?.id === 1)!;
+    const action = { ...primary, transactions, amount: 25n, currency: 'argon' as const };
+    expect(decodeWalletActivity(action).amounts).toEqual({ ARGN: 25n, ARGNOT: 50n });
+    expect(decodeWalletActivity({ ...action, transactions: [transactions[0]] }).amounts).toEqual({ ARGN: 25n });
+
+    const replaced = { ...transactions[1], id: 3, replacesTxId: transactions[1].id };
+    expect(decodeWalletActivity({ ...action, transactions: [...transactions, replaced] }).amounts).toEqual({
+      ARGN: 25n,
+      ARGNOT: 50n,
+    });
   });
   it('retains finalized actions without monetary effects and keeps linked attempts inspectable', () => {
     const first = createTransaction({
@@ -1104,6 +1127,361 @@ describe('WalletActivity', () => {
       otherPartyName: 'vaulting',
     });
   });
+
+  it.each(['ethereum', 'tokenGateway'] as const)(
+    'labels recovered %s transfers by network and preserves the address for details',
+    transferType => {
+      const ethereumAddress = '0x1111111111111111111111111111111111111111';
+      for (const amount of [25n, -25n]) {
+        const [activity] = buildWalletActivity({
+          transfers: [createTransfer({ transferType, amount, otherParty: ethereumAddress })],
+        });
+        expect(decodeWalletActivity(activity).title).toBe(amount > 0n ? 'Ethereum → Argon' : 'Argon → Ethereum');
+        expect(activity.otherParty).toBe(ethereumAddress);
+      }
+    },
+  );
+  it('keeps auction summaries stable while committed details and bid corrections reach an existing consumer', async () => {
+    setActivePinia(createPinia());
+    const db = await createTestDb();
+    setDbPromise(Promise.resolve(db));
+    const keys = createMockWalletKeys('//Alice', { canSign: false });
+    const blockWatch = { finalizedBlockHeader: { frameId: 12, blockNumber: 300 } } as unknown as BlockWatch;
+    const currency = new Currency({ events: { on: () => () => undefined } } as unknown as MainchainClients);
+    const owner = new WalletsForArgon({ walletKeys: keys, dbPromise: Promise.resolve(db), blockWatch, currency });
+    const walletSource = walletStores.useWallets();
+    const wallets = vi.spyOn(walletStores, 'useWallets').mockReturnValue({
+      ...walletSource,
+      argonWallets: owner,
+      on: owner.events.on.bind(owner.events),
+    });
+    let history: ReturnType<typeof useWalletActivity> | undefined;
+    let stop: (() => void) | undefined;
+    try {
+      for (const id of [10, 11, 12]) {
+        await db.framesTable.insertOrUpdate({
+          id,
+          firstTick: id * 100,
+          rewardTicksRemaining: 0,
+          firstBlockNumber: id * 10,
+          lastBlockNumber: id * 10 + 9,
+          microgonToUsd: [],
+          microgonToBtc: [],
+          microgonToArgonot: [],
+          progress: 100,
+        });
+      }
+      const winning = {
+        id: 11,
+        transactionFeesTotal: 5_000n,
+        micronotsStakedPerSeat: 0n,
+        microgonsBidPerSeat: 2_000_000n,
+        seatCountWon: 2,
+        microgonsToBeMinedPerSeat: 0n,
+        micronotsToBeMinedPerSeat: 0n,
+        argonotPriceAtBid: 0n,
+      };
+      await db.cohortsTable.insertOrUpdate(winning);
+      await db.cohortsTable.insertOrUpdate({
+        ...winning,
+        id: 12,
+        seatCountWon: 0,
+        microgonsBidPerSeat: 0n,
+        transactionFeesTotal: 4_000n,
+      });
+      history = useWalletActivity();
+      const visible: (string | number)[][] = [];
+      stop = watch(
+        () => history!.entries.map(activity => activity.id),
+        ids => visible.push(ids),
+        { immediate: true },
+      );
+      await history.refresh();
+      const ids = history.entries.map(activity => activity.id);
+      expect(ids).toEqual(['mining:auction:12', 'mining:auction:11']);
+      const initial = history.entries.find(activity => activity.id === 'mining:auction:11')!;
+      expect(decodeWalletActivity(initial).amounts).toEqual({ ARGN: 2_000_000n });
+      const zeroSeats = history.entries.find(activity => activity.id === 'mining:auction:12')!;
+      expect(decodeWalletActivity(zeroSeats).amounts).toEqual({});
+      expect(getTransactionReceiptChanges(zeroSeats, decodeWalletActivity(zeroSeats))).toEqual([
+        { key: 'argon-fee', token: MoveToken.ARGN, label: 'Recorded Argon fees', amount: -4_000n, details: [] },
+      ]);
+      const stored = createObservedTransaction({
+        blockHeight: 101,
+        blockHash: '0xsynthetic101',
+        blockExtrinsicIndex: 0,
+        runtimeVersionJson: { specVersion: 164 },
+        extrinsicMethodJson: {
+          section: 'miningSlot',
+          method: 'bid',
+          args: {
+            bid: '0',
+            mining_account_id: keys.miningBotAddress,
+            target_frame_id: null,
+            max_hash: '0x' + 'ab'.repeat(32),
+          },
+        },
+        blockExtrinsicEventsJson: [
+          {
+            eventIndex: 0,
+            event: {
+              section: 'miningSlot',
+              method: 'BidCommitted',
+              data: { accountId: keys.miningBotAddress, targetFrameId: 11 },
+            },
+          },
+        ],
+      });
+      const { id: _id, ...observed } = stored;
+      await owner.recordObservedTransactions([observed], { registry: getOfflineRegistry() });
+      await vi.waitFor(() => {
+        const auction = history!.entries.find(activity => activity.id === 'mining:auction:11');
+        expect('activityType' in auction! && auction.observedTransactions?.map(record => record.extrinsicHash)).toEqual(
+          [observed.extrinsicHash],
+        );
+      });
+      expect(history.entries.map(activity => activity.id)).toEqual(ids);
+      const loaded = history.entries.find(activity => activity.id === 'mining:auction:11')!;
+      expect('activityType' in loaded && history.transactionSteps(loaded)).toHaveLength(1);
+      expect(getTransactionReceiptChanges(loaded, decodeWalletActivity(loaded))).toContainEqual({
+        key: 'argon-fee',
+        token: MoveToken.ARGN,
+        label: 'Recorded Argon fees',
+        amount: -5_000n,
+        details: [],
+      });
+      const groups = groupConsecutiveTransactionRows(
+        history.entries.map(activity => ({
+          key: getTransactionActivityKey(activity),
+          activity,
+          details: decodeWalletActivity(activity),
+        })),
+      );
+      expect(groups.map(group => group.key)).toEqual(ids);
+      const updated = { ...winning, microgonsBidPerSeat: 3_000_000n, transactionFeesTotal: 9_000n };
+      await db.cohortsTable.insertOrUpdate(updated);
+      botEmitter.emit('updated-mining-bids', updated);
+      await vi.waitFor(() =>
+        expect(
+          decodeWalletActivity(history!.entries.find(activity => activity.id === 'mining:auction:11')!).amounts,
+        ).toEqual({ ARGN: 3_000_000n }),
+      );
+      expect(history.entries.map(activity => activity.id)).toEqual(ids);
+      expect(visible.at(-1)).toEqual(ids);
+      const reads = vi.spyOn(db.cohortsTable, 'fetchBidHistory');
+      for (let update = 0; update < 20; update++) botEmitter.emit('updated-mining-bids', updated);
+      await Promise.resolve();
+      expect(reads).not.toHaveBeenCalled();
+      reads.mockRestore();
+    } finally {
+      stop?.();
+      history?.$dispose();
+      wallets.mockRestore();
+      setDbPromise(undefined);
+      await db.close();
+    }
+  });
+
+  it.each(['current', 'previous'] as const)(
+    'retrieves proxy-paid failures with a %s bot response and keeps the auction visible',
+    async version => {
+      setActivePinia(createPinia());
+      const db = await createTestDb();
+      setDbPromise(Promise.resolve(db));
+      const keys = createMockWalletKeys('//Alice', { canSign: false });
+      const proxy = createMockWalletKeys('//Bob', { canSign: false }).defaultArgonAddress;
+      const registry = getOfflineRegistry();
+      const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
+      const tx = decorateExtrinsics(registry, metadata.asLatest, metadata.version);
+      const runtimeVersion = registry.createType('RuntimeVersion', { specVersion: 164, transactionVersion: 1 });
+      const sessionKeys = { grandpa: new Uint8Array(32).fill(1), blockSealAuthority: new Uint8Array(32).fill(2) };
+      const bid = tx.miningSlot.bid(1_000_000n, sessionKeys, null, 11, null);
+      const calls = [tx.proxy.proxy(keys.miningBotAddress, null, bid), bid].map((method, nonce) => {
+        const extrinsic = registry.createType('Extrinsic', { method });
+        extrinsic.signFake(nonce === 0 ? proxy : keys.miningBotAddress, {
+          runtimeVersion,
+          nonce,
+          genesisHash: registry.createType('Hash'),
+          blockHash: registry.createType('Hash'),
+        });
+        return extrinsic;
+      });
+      const events: RuntimeSystemEventRecord[] = [
+        {
+          topics: [],
+          phase: { type: 'ApplyExtrinsic', value: 0 },
+          event: {
+            section: 'transactionPayment',
+            method: 'TransactionFeePaid',
+            data: { who: proxy, actualFee: 4n, tip: 0n },
+          },
+        },
+        {
+          topics: [],
+          phase: { type: 'ApplyExtrinsic', value: 0 },
+          event: {
+            section: 'system',
+            method: 'ExtrinsicFailed',
+            data: {
+              dispatchError: { type: 'Token', value: { type: 'FundsUnavailable' } },
+              dispatchInfo: {
+                weight: { refTime: 0n, proofSize: 0n },
+                class: { type: 'Normal' },
+                paysFee: { type: 'Yes' },
+              },
+            },
+          },
+        },
+        {
+          topics: [],
+          phase: { type: 'ApplyExtrinsic', value: 1 },
+          event: {
+            section: 'transactionPayment',
+            method: 'TransactionFeePaid',
+            data: { who: keys.miningBotAddress, actualFee: 6n, tip: 0n },
+          },
+        },
+        {
+          topics: [],
+          phase: { type: 'ApplyExtrinsic', value: 1 },
+          event: {
+            section: 'miningSlot',
+            method: 'SlotBidderAdded',
+            data: { accountId: keys.miningBotAddress, bidAmount: 1_000_000n, index: 0 },
+          },
+        },
+      ];
+      const block = { blockNumber: 100, blockHash: '0xsynthetic-bid-block', blockTime: 1_000, frameId: 10 };
+      const getHeader = vi.fn(async () => block);
+      const getBlock = vi.fn(async () => ({ block: { extrinsics: calls } }));
+      const blockWatch = {
+        finalizedBlockHeader: { blockNumber: 200, frameId: 11 },
+        getHeader,
+        getBlock,
+        getEventsWithSpec: async () => ({ api: { registry, runtimeVersion }, specVersion: 164, events }),
+        withBackgroundArchiveRead: async <T>(read: () => Promise<T>) => await read(),
+      } as unknown as BlockWatch;
+      const currency = new Currency({ events: { on: () => () => undefined } } as unknown as MainchainClients);
+      const owner = new WalletsForArgon({ walletKeys: keys, dbPromise: Promise.resolve(db), blockWatch, currency });
+      const recovery = new WalletHistoryRecovery({
+        dbPromise: Promise.resolve(db),
+        blockWatch,
+        currency,
+        recoveryWallets: [owner.miningBotWallet],
+        ownedAddresses: owner.ownedAddresses,
+        walletReceiptsOwner: owner,
+      });
+      const wallets = vi
+        .spyOn(walletStores, 'useWallets')
+        .mockReturnValue({ ...walletStores.useWallets(), argonWallets: owner, on: owner.events.on.bind(owner.events) });
+      const recoverySource = vi.spyOn(walletStores, 'getWalletHistoryRecovery').mockReturnValue(recovery);
+      let response: Awaited<IBotApiResponse<'/bids'>> = {
+        cohortBiddingFrameId: 10,
+        cohortActivationFrameId: 11,
+        biddingFrameRewardTicksRemaining: 0,
+        lastBlockNumber: 100,
+        microgonsBidTotal: 1_000_000n,
+        transactionFeesByBlock: { 100: 6n },
+        micronotsStakedPerSeat: 0n,
+        microgonsToBeMinedPerBlock: 0n,
+        seatCountWon: 1,
+        allMinersCount: 1,
+      };
+      vi.mocked(getBot, { partial: true }).mockReturnValue({ readMiningBidSnapshot: async () => response });
+      let history: ReturnType<typeof useWalletActivity> | undefined;
+      try {
+        for (const id of [10, 11])
+          await db.framesTable.insertOrUpdate({
+            id,
+            firstTick: id * 100,
+            rewardTicksRemaining: 0,
+            firstBlockNumber: id * 10,
+            lastBlockNumber: id * 10 + 9,
+            microgonToUsd: [],
+            microgonToBtc: [],
+            microgonToArgonot: [],
+            progress: 100,
+          });
+        await db.cohortsTable.insertOrUpdate({
+          id: 11,
+          transactionFeesTotal: 6n,
+          micronotsStakedPerSeat: 0n,
+          microgonsBidPerSeat: 1_000_000n,
+          seatCountWon: 1,
+          microgonsToBeMinedPerSeat: 0n,
+          micronotsToBeMinedPerSeat: 0n,
+          argonotPriceAtBid: 0n,
+        });
+        history = useWalletActivity();
+        await history.refresh();
+        const auction = history.entries.find(activity => 'activityType' in activity && activity.miningAuction)!;
+        expect('activityType' in auction).toBe(true);
+        if (!('activityType' in auction)) throw new Error('Expected the saved auction summary');
+        if (version === 'previous') {
+          await expect(history.retrieveMiningDetails(auction)).rejects.toThrow('Update your mining server');
+          expect(getHeader).not.toHaveBeenCalled();
+          const registration = {
+            extrinsicMethodJson: tx.proxy.addProxy(proxy, 'MiningBidRealPaysFee', 0).toHuman(),
+            extrinsicType: ExtrinsicType.MiningBidProxySetup,
+            accountAddress: keys.miningBotAddress,
+            submittedAtTime: new Date(0),
+            submittedAtBlockHeight: 1,
+          };
+          await db.transactionsTable.insert({
+            ...registration,
+            extrinsicHash: '0xother-setup',
+            metadataJson: { fundingAccountId: keys.defaultArgonAddress, proxyAccountId: proxy },
+          });
+          await history.refresh();
+          await expect(history.retrieveMiningDetails(auction)).rejects.toThrow('Update your mining server');
+          expect(getHeader).not.toHaveBeenCalled();
+          await db.transactionsTable.insert({
+            ...registration,
+            extrinsicHash: '0xmatching-setup',
+            metadataJson: { fundingAccountId: keys.miningBotAddress, proxyAccountId: proxy },
+          });
+          await history.refresh();
+        } else {
+          Object.defineProperty(owner, 'feeWalletAddresses', {
+            get: () => {
+              throw new Error('Public bot identity must not read signer-derived fallbacks');
+            },
+          });
+          response = { ...response, feePayerAddresses: [keys.defaultArgonAddress, proxy] };
+          await expect(history.retrieveMiningDetails(auction)).rejects.toThrow(
+            'Connect the mining server for this wallet',
+          );
+          expect(getHeader).not.toHaveBeenCalled();
+          response = { ...response, feePayerAddresses: [keys.miningBotAddress, proxy] };
+        }
+        await history.retrieveMiningDetails(auction);
+        const records = await db.observedTransactionsTable.fetchAll();
+        expect(records.map(record => record.extrinsicHash).sort()).toEqual(calls.map(call => call.hash.toHex()).sort());
+        expect(records.find(record => record.extrinsicHash === calls[0].hash.toHex())).toMatchObject({
+          feePayerAddress: proxy,
+          txFeePlusTip: 4n,
+          blockExtrinsicErrorJson: { message: expect.stringContaining('Not enough available funds') },
+        });
+        const loaded = history.entries.find(activity => activity.id === 'mining:auction:11')!;
+        expect(decodeWalletActivity(loaded).status).toBe('Finalized');
+        expect('activityType' in loaded && loaded.observedTransactions).toHaveLength(2);
+        getBlock.mockImplementation(async () => {
+          throw new Error('Saved transaction bodies must be reused');
+        });
+        if (!('activityType' in loaded)) throw new Error('Expected the saved auction summary');
+        await history.retrieveMiningDetails(loaded);
+        expect(await db.observedTransactionsTable.fetchAll()).toHaveLength(2);
+      } finally {
+        history?.$dispose();
+        wallets.mockRestore();
+        recoverySource.mockRestore();
+        vi.mocked(getBot).mockReset();
+        setDbPromise(undefined);
+        await db.close();
+      }
+    },
+  );
+
   it('retains both transferred assets after the real history store reads a finalized transaction', async () => {
     setActivePinia(createPinia());
     const db = await createTestDb();

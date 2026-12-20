@@ -1,4 +1,4 @@
-import type { ArgonClient, RuntimeEvent } from '@argonprotocol/apps-core';
+import { MiningFrames, type ArgonClient, type RuntimeEvent } from '@argonprotocol/apps-core';
 import { createMiningBidCommitment, type MiningBidRange } from '@argonprotocol/mainchain';
 import type { Call } from '@polkadot/types/interfaces';
 import { ExtrinsicType, TransactionStatus, type ITransactionRecord } from './db/TransactionsTable.ts';
@@ -14,6 +14,7 @@ import type { ICrosschainInboundTransferRecord } from './db/CrosschainInboundTra
 import type { ICrosschainOutboundTransferRecord } from './db/CrosschainOutboundTransfersTable.ts';
 import type { IBitcoinReleaseRecord } from '../interfaces/IBitcoinReleaseRecord.ts';
 import { getObservedTransactionFailureMessage } from './TransactionInfo.ts';
+import type { IMiningBidHistoryRecord } from './db/CohortsTable.ts';
 
 export type RecordedCall = Pick<Call, 'section' | 'method'> & {
   args?: Record<string, unknown>;
@@ -27,7 +28,8 @@ export type WalletActivityType =
   | 'faucet'
   | 'submittedTransaction'
   | 'automaticPayment'
-  | 'collection';
+  | 'collection'
+  | 'miningAuction';
 
 export type WalletActivitySource =
   | 'walletTransfer'
@@ -35,7 +37,8 @@ export type WalletActivitySource =
   | 'observedTransaction'
   | 'workflow'
   | 'receipt'
-  | 'collection';
+  | 'collection'
+  | 'miningAuction';
 
 export interface IWalletActivityRecord {
   id: string;
@@ -63,6 +66,7 @@ export interface IWalletActivityRecord {
   occurredAt?: Date;
   receipts?: IWalletReceipt[];
   collections?: IAccountCollectionRecord[];
+  miningAuction?: IMiningBidHistoryRecord;
 }
 
 export function buildWalletActivity(args: {
@@ -73,6 +77,8 @@ export function buildWalletActivity(args: {
   receipts?: readonly IWalletReceipt[];
   collections?: readonly IAccountCollectionRecord[];
   miningBidClient?: ArgonClient;
+  miningAuctions?: readonly IMiningBidHistoryRecord[];
+  finalizedMiningFrameId?: number;
 }): IWalletActivityRecord[] {
   const {
     transfers,
@@ -82,6 +88,8 @@ export function buildWalletActivity(args: {
     receipts = [],
     collections = [],
     miningBidClient,
+    miningAuctions: recordedAuctions = [],
+    finalizedMiningFrameId,
   } = args;
   const transactionsByBlockExtrinsic = new Map<string, ITransactionRecord>();
   for (const transaction of transactions) {
@@ -291,7 +299,83 @@ export function buildWalletActivity(args: {
       collections: [collection],
     });
   }
-  return activities.sort(compareActivityRecords);
+  const miningAuctions = recordedAuctions.filter(
+    auction => finalizedMiningFrameId === undefined || auction.id <= finalizedMiningFrameId,
+  );
+  if (!miningAuctions.length) return activities.sort(compareActivityRecords);
+
+  const auctionsById = new Map(miningAuctions.map(auction => [auction.id, auction]));
+  const frameRanges = miningAuctions
+    .filter(auction => auction.firstBlockNumber != null && auction.lastBlockNumber != null)
+    .toSorted((left, right) => left.firstBlockNumber! - right.firstBlockNumber!);
+  const auctionByHash = new Map<string, number>();
+  const recordsByAuction = new Map<number, IObservedTransactionRecord[]>();
+  let rangeIndex = 0;
+  for (const record of [...observedTransactions].sort((left, right) => left.blockHeight - right.blockHeight)) {
+    while (rangeIndex + 1 < frameRanges.length && frameRanges[rangeIndex].lastBlockNumber! < record.blockHeight)
+      rangeIndex++;
+    const range = frameRanges[rangeIndex];
+    let implicitAuctionId: number | undefined;
+    if (range && record.blockHeight >= range.firstBlockNumber! && record.blockHeight <= range.lastBlockNumber!)
+      implicitAuctionId = range.id;
+    const auctionId = getMiningBidAuctionId(record, implicitAuctionId);
+    if (auctionId === undefined || !auctionsById.has(auctionId)) continue;
+    auctionByHash.set(record.extrinsicHash, auctionId);
+    const members = recordsByAuction.get(auctionId) ?? [];
+    members.push(record);
+    recordsByAuction.set(auctionId, members);
+  }
+  const retained = activities.filter(activity => {
+    const records =
+      activity.observedTransactions ?? (activity.observedTransaction ? [activity.observedTransaction] : []);
+    if (!records.length) return true;
+    const auctionId = auctionByHash.get(records[0].extrinsicHash);
+    return auctionId === undefined || records.some(record => auctionByHash.get(record.extrinsicHash) !== auctionId);
+  });
+  for (const auction of miningAuctions) {
+    const activity: IWalletActivityRecord = {
+      id: `mining:auction:${auction.id}`,
+      source: 'miningAuction',
+      activityType: 'miningAuction',
+      walletAddress: '',
+      extrinsicIndex: null,
+      isFinalized: true,
+      miningAuction: auction,
+      observedTransactions: recordsByAuction.get(auction.id) ?? [],
+    };
+    if (auction.firstTick != null) activity.occurredAt = MiningFrames.getTickDate(auction.firstTick);
+    retained.push(activity);
+  }
+  return retained.sort(compareActivityRecords);
+}
+
+/** A mixed batch remains one execution outside a mining-only summary. */
+export function getMiningBidAuctionId(
+  record: IObservedTransactionRecord,
+  implicitAuctionId?: number,
+): number | undefined {
+  const calls = readHistoryCalls(record.extrinsicMethodJson, record.accountAddress);
+  if (!calls.length || !calls.every(call => call.section === 'miningSlot' && ['bid', 'bidMax'].includes(call.method)))
+    return;
+  let auctionId: number | undefined;
+  for (const call of calls) {
+    let frameId: number | undefined;
+    if (call.args?.target_frame_id != null) frameId = Number(String(call.args.target_frame_id).replaceAll(',', ''));
+    else {
+      const miner = call.args?.mining_account_id ?? call.fundingAccount;
+      const commitment = record.blockExtrinsicEventsJson.find(
+        ({ event }) =>
+          event.section === 'miningSlot' && event.method === 'BidCommitted' && event.data.accountId === miner,
+      )?.event;
+      if (commitment?.section === 'miningSlot' && commitment.method === 'BidCommitted')
+        frameId = commitment.data.targetFrameId;
+      else frameId = implicitAuctionId;
+    }
+    if (frameId === undefined) return;
+    if (auctionId !== undefined && auctionId !== frameId) return;
+    auctionId = frameId;
+  }
+  return auctionId;
 }
 
 /** Interpret retained call wrappers without losing the actual proxy funding origin. */

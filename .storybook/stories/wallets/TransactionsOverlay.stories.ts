@@ -97,6 +97,7 @@ const meta = {
     mocked(getDbPromise).mockReturnValue(
       Promise.resolve({
         walletTransfersTable: { fetchAll: fn(async () => []) },
+        cohortsTable: { fetchBidHistory: fn(async () => []) },
         observedTransactionsTable: { fetchAll: fn(async () => []) },
         transactionsTable: {
           fetchAll: fn(async () => [pendingExternalTransaction, pendingCapitalTransaction]),

@@ -80,6 +80,14 @@ export function groupConsecutiveTransactionRows(
   const groups: ITransactionActivityRow[][] = [];
   for (const row of rows) {
     const previous = groups.at(-1)?.[0];
+    if ('activityType' in row.activity && row.activity.miningAuction) {
+      groups.push([row]);
+      continue;
+    }
+    if (previous && 'activityType' in previous.activity && previous.activity.miningAuction) {
+      groups.push([row]);
+      continue;
+    }
     const canStack = row.details.status === 'Finalized' && !row.progress && !row.status;
     const sameMiningAction = row.details.category === 'mining' && previous?.details.category === 'mining';
     let sameAction =
@@ -121,6 +129,10 @@ export function groupConsecutiveTransactionRows(
         }
       }
       if (!('activityType' in activity)) continue;
+      if (activity.miningAuction) {
+        fees.set(activity.id, activity.miningAuction.transactionFeesTotal);
+        continue;
+      }
       let records: readonly (ITransactionRecord | IObservedTransactionRecord)[] = activity.transactions ?? [];
       if (!records.length) records = activity.observedTransactions ?? [];
       if (!records.length) {
@@ -141,7 +153,9 @@ export function groupConsecutiveTransactionRows(
       priceRow.details.status === 'Finalized' &&
       members.every(row => row.details.miningFrameId === frameId)
     ) {
-      miningResult = cohorts.find(cohort => cohort.id === frameId);
+      const activity = priceRow.activity;
+      if ('activityType' in activity && activity.miningAuction) miningResult = activity.miningAuction;
+      else miningResult = cohorts.find(cohort => cohort.id === frameId);
       if (miningResult) displayedAuctions.add(frameId);
     }
     return {
@@ -206,6 +220,23 @@ export function decodeTransaction(
       ) ?? primary;
   }
   const facts = readRecordedTransactionFacts(amountTransaction, accountAddresses);
+  const allocationId = (primary.metadataJson as ITransactionMoveMetadata).allocationChange?.id;
+  if (primary.extrinsicType === ExtrinsicType.Transfer && allocationId) {
+    const amounts: Partial<Record<MoveToken, bigint>> = {};
+    const receiptChanges: ITransactionReceiptChange[] = [];
+    let amountsAreRequested = false;
+    for (const record of current) {
+      if (record.extrinsicType !== ExtrinsicType.Transfer) continue;
+      if ((record.metadataJson as ITransactionMoveMetadata).allocationChange?.id !== allocationId) continue;
+      const leg = readRecordedTransactionFacts(record, accountAddresses);
+      for (const token of Object.values(MoveToken)) {
+        if (leg.amounts[token] !== undefined) amounts[token] = (amounts[token] ?? 0n) + leg.amounts[token];
+      }
+      receiptChanges.push(...leg.receiptChanges);
+      amountsAreRequested ||= leg.amountsAreRequested;
+    }
+    Object.assign(facts, { amounts, receiptChanges, amountsAreRequested });
+  }
   return {
     title,
     actions: describeHistoryCall(primary.extrinsicMethodJson),
@@ -220,6 +251,23 @@ export function decodeWalletActivity(
   walletKeys?: Pick<WalletKeys, 'miningBotAddress' | 'vaultingAddress'>,
   accountAddresses: readonly string[] = ['walletAddress' in activity ? activity.walletAddress : ''],
 ) {
+  if ('activityType' in activity && activity.miningAuction) {
+    const auction = activity.miningAuction;
+    const amounts: Partial<Record<MoveToken, bigint>> = {};
+    if (auction.seatCountWon) amounts.ARGN = auction.microgonsBidPerSeat;
+    return {
+      title: 'Mining bids',
+      amounts,
+      amountRanges: {} as Partial<Record<MoveToken, ITransactionAmountRange>>,
+      miningFrameId: auction.id,
+      amountsAreRequested: false,
+      status: 'Finalized',
+      trackUrl: '',
+      amountLabel: 'Average winning bid per seat',
+      receiptChanges: [] as ITransactionReceiptChange[],
+      category: 'mining',
+    };
+  }
   if ('txid' in activity) {
     let status = 'Observed on Bitcoin';
     if (activity.status === BitcoinUtxoStatus.FundingUtxo) status = 'Finalized';
@@ -360,12 +408,16 @@ export function decodeWalletActivity(
   }
   let amounts = transaction?.amounts ?? {};
   let amountsAreRequested = transaction?.amountsAreRequested ?? false;
+  const isAllocationAction =
+    activity.transaction?.extrinsicType === ExtrinsicType.Transfer &&
+    !!(activity.transaction.metadataJson as ITransactionMoveMetadata).allocationChange &&
+    (activity.transactions?.length ?? 0) > 1;
   if (activity.collections?.length) {
     const argons = activity.collections.reduce((sum, receipt) => sum + totalCollectArgons(receipt.amounts), 0n);
     const argonots = activity.collections.reduce((sum, receipt) => sum + receipt.amounts.miningMicronots, 0n);
     amounts = assetAmounts(argons, argonots);
     amountsAreRequested = false;
-  } else if (activity.transfer?.transferType === 'transfer' && activity.transfers?.length) {
+  } else if (!isAllocationAction && activity.transfer?.transferType === 'transfer' && activity.transfers?.length) {
     amounts = {};
     for (const transfer of activity.transfers) {
       const token = transfer.currency === 'argon' ? MoveToken.ARGN : MoveToken.ARGNOT;
@@ -373,6 +425,7 @@ export function decodeWalletActivity(
     }
     amountsAreRequested = false;
   } else if (
+    !isAllocationAction &&
     activity.amount !== undefined &&
     activity.currency &&
     (!activity.transaction ||
@@ -416,7 +469,7 @@ export function decodeWalletActivity(
   } else if (!activity.transaction || activity.transaction.extrinsicType === ExtrinsicType.CrosschainTransferProve) {
     if (activity.activityType === 'transfer') title = transferLabel(activity, 'Transfer', walletKeys);
     else if (activity.activityType === 'ethereum' || activity.activityType === 'tokenGateway')
-      title = transferLabel(activity, 'Ethereum', walletKeys);
+      title = activity.amount !== undefined && activity.amount < 0n ? 'Argon → Ethereum' : 'Ethereum → Argon';
     else if (activity.activityType === 'faucet') title = transferLabel(activity, 'Testnet Faucet', walletKeys);
   }
   if (activity.transactions?.some(record => record.extrinsicType === ExtrinsicType.MiningBidProxySetup)) {
@@ -739,6 +792,27 @@ export function getTransactionReceiptChanges(
   details: ReturnType<typeof decodeWalletActivity>,
   network?: ITransactionNetworkDetails,
 ): ITransactionReceiptChange[] {
+  if ('activityType' in activity && activity.miningAuction) {
+    const auction = activity.miningAuction;
+    const changes: ITransactionReceiptChange[] = [];
+    if (auction.seatCountWon) {
+      changes.push({
+        key: MoveToken.ARGN,
+        token: MoveToken.ARGN,
+        label: 'Average winning bid per seat',
+        amount: auction.microgonsBidPerSeat,
+        details: [],
+      });
+    }
+    changes.push({
+      key: 'argon-fee',
+      token: MoveToken.ARGN,
+      label: 'Recorded Argon fees',
+      amount: -auction.transactionFeesTotal,
+      details: [],
+    });
+    return changes;
+  }
   const changes = new Map<string, ITransactionReceiptChange>();
   const collections = 'activityType' in activity ? activity.collections : undefined;
   if (collections?.length) {

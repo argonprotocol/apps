@@ -98,6 +98,7 @@ import {
   getAccountSecurity,
   getWalletKeys,
   getWalletsForArgon,
+  getWalletHistoryRecovery,
   exposeMasterMnemonic,
   useWallets,
 } from '../../src-vue/stores/wallets.ts';
@@ -145,6 +146,7 @@ export function setupAppScenario({
       bitcoinFissionsTable: { fetchAll: fn(async () => []) },
       walletTransfersTable: { fetchByWalletAddress: fn(async () => []), fetchAll: fn(async () => []) },
       observedTransactionsTable: { fetchAll: fn(async () => []) },
+      cohortsTable: { fetchBidHistory: fn(async () => []) },
       transactionsTable: {
         fetchAll: fn(async () => []),
         terminalStatusRevision: 0,
@@ -231,6 +233,7 @@ export function setupAppScenario({
     refreshCommitment: fn(async () => undefined),
     readReceiptHistory: fn(async () => []),
     readCollectionHistory: fn(async () => []),
+    feeWalletAddresses: Promise.resolve([]),
     blockWatch: {},
     defaultArgonWallet: Vue.markRaw(defaultArgonDomainWallet),
     miningBotWallet: Vue.markRaw(miningBotDomainWallet),
@@ -271,6 +274,7 @@ export function setupAppScenario({
     ethereumWallets: {
       persistedWallets: [],
       length: 0,
+      findByAddress: fn(),
     },
     totalMiningMicrogons: 0n,
     get totalMiningMicronots(): bigint {
@@ -667,6 +671,18 @@ export function setupAppScenario({
     Vue.reactive({ securityMicrogons: 0n, securityMicronots: 0n }),
   );
   mocked(useWallets, { partial: true }).mockReturnValue(wallets as unknown as ReturnType<typeof useWallets>);
+  mocked(getWalletHistoryRecovery, { partial: true }).mockReturnValue({
+    data: Vue.reactive<ReturnType<typeof getWalletHistoryRecovery>['data']>({
+      state: 'ready',
+      completedCount: 0,
+      totalCount: 0,
+      throughBlock: 0,
+      targetBlock: 0,
+      error: '',
+    }),
+    retry: fn(async () => undefined),
+    retrieveMiningBidDetails: fn(async () => undefined),
+  });
   mocked(getMiningFrames, { partial: true }).mockReturnValue({
     currentFrameId: 10_000,
     currentTick: 10_000,

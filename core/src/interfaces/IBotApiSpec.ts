@@ -20,7 +20,7 @@ export interface IBotApiSpec {
   '/bitcoin-recent-blocks': () => Promise<IBitcoinBlockMeta[]>;
   '/history': (frameId?: number) => Promise<IHistoryFile>;
   '/mining-frame': (frameId: number) => Promise<IMiningFrameDetail>;
-  '/bids': (cohortBiddingFrameId?: number) => Promise<IBidsFile>;
+  '/bids': (cohortBiddingFrameId?: number) => Promise<IBidsFile & { feePayerAddresses?: string[] }>;
   '/earnings': (frameId: number) => Promise<IEarningsFile>;
   '/heartbeat': () => Promise<null>;
 }

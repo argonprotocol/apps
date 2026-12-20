@@ -1,4 +1,4 @@
-import { emptyCollectAmounts } from '@argonprotocol/apps-core';
+import { emptyCollectAmounts, MoveFrom, MoveTo, NetworkConfig } from '@argonprotocol/apps-core';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import * as Vue from 'vue';
 import { fn, mocked, userEvent, within } from 'storybook/test';
@@ -16,11 +16,13 @@ import {
 import TransactionsOverlay from '../../../src-vue/overlays/TransactionsOverlay.vue';
 import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
 import { getDbPromise } from '../../../src-vue/stores/helpers/dbPromise.ts';
-import { useWallets } from '../../../src-vue/stores/wallets.ts';
+import { getWalletHistoryRecovery, useWallets } from '../../../src-vue/stores/wallets.ts';
 import type { IWalletReceipt } from '../../../src-vue/lib/db/WalletReceiptsTable.ts';
 import { setupWalletScenario } from '../../scenarios/setupWalletScenario.ts';
 import { createScenarioTransactionInfo } from '../../scenarios/setupBitcoinOverlayScenario.ts';
 import { getTransactionTracker } from '../../../src-vue/stores/transactions.ts';
+import type { IAllocationChangeLeg, ITransactionMoveMetadata } from '../../../src-vue/lib/txs/Balance.transfer.ts';
+import { createMiningBidHistory } from '../../scenarios/createMiningBidHistory.ts';
 
 const meta = {
   title: 'System/Transactions',
@@ -131,6 +133,7 @@ function setupTransactionHistoryScenario() {
   mocked(getDbPromise).mockReturnValue(
     Promise.resolve({
       walletTransfersTable: { fetchAll: fn(async () => []) },
+      cohortsTable: { fetchBidHistory: fn(async () => []) },
       observedTransactionsTable: { fetchAll: fn(async () => []) },
       transactionsTable: {
         fetchAll: fn(async () => transactions),
@@ -143,6 +146,42 @@ function setupTransactionHistoryScenario() {
 }
 
 export const CurrentAndPriorRecords: Story = { beforeEach: setupTransactionHistoryScenario };
+
+export const MiningAuctions: Story = {
+  beforeEach: async () => {
+    setupTransactionHistoryScenario();
+    const { client, records, auction } = createMiningBidHistory();
+    const blockWatch = useWallets().argonWallets.blockWatch;
+    blockWatch.subscriptionClient = client;
+    Object.defineProperty(blockWatch, 'finalizedBlockHeader', {
+      configurable: true,
+      value: { ...blockWatch.finalizedBlockHeader, frameId: 405 },
+    });
+    const db = await getDbPromise();
+    db.transactionsTable.fetchAll = fn(async () => []);
+    db.observedTransactionsTable.fetchAll = fn(async () => records);
+    db.cohortsTable.fetchBidHistory = fn(async () => [
+      auction,
+      {
+        ...auction,
+        id: 405,
+        firstTick: auction.firstTick! + NetworkConfig.rewardTicksPerFrame,
+        firstBlockNumber: auction.lastBlockNumber! + 1,
+        lastBlockNumber: auction.lastBlockNumber! + 100,
+        seatCountWon: 0,
+        microgonsBidPerSeat: 0n,
+        transactionFeesTotal: 2_400n,
+      },
+    ]);
+  },
+  play: async () => {
+    const canvas = within(document.body);
+    const guard = canvas.getByTestId('TransactionsOverlay.fixedPreviewGuard');
+    guard.style.pointerEvents = 'none';
+    await userEvent.click(await canvas.findByRole('row', { name: 'Expand 4 transactions: Mining bids' }));
+    guard.style.pointerEvents = '';
+  },
+};
 
 export const GroupedMiningSetup: Story = {
   beforeEach: async () => {
@@ -198,6 +237,48 @@ export const PendingAndAttention: Story = {
     await userEvent.hover(await canvas.findByRole('row', { name: 'Expand 2 transactions: Set up mining' }));
     await canvas.findByRole('button', { name: 'Mark Seen' });
     guard.style.pointerEvents = '';
+  },
+};
+
+export const RestoringHistory: Story = {
+  beforeEach: async () => {
+    setupTransactionHistoryScenario();
+    Object.assign(getWalletHistoryRecovery().data, {
+      state: 'restoring',
+      completedCount: 18,
+      totalCount: 40,
+      throughBlock: 2_200,
+      targetBlock: 2_250,
+    });
+    const pending = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.TreasuryBuyBonds,
+      metadata: { bondPurchaseMicrogons: 75_000_000n },
+    });
+    getTransactionTracker().data.txInfos = Vue.reactive([pending]) as ReturnType<
+      typeof getTransactionTracker
+    >['data']['txInfos'];
+
+    const db = await getDbPromise();
+    const records = await db.transactionsTable.fetchAll();
+    const legs: IAllocationChangeLeg[] = [{ ARGN: 25_000_000n }, { ARGNOT: 50_000_000n }].map(assetsToMove => ({
+      moveFrom: MoveFrom.DefaultArgon,
+      moveTo: MoveTo.MiningBot,
+      assetsToMove,
+    }));
+    for (const [index, leg] of legs.entries()) {
+      records.push(
+        createTransaction(20 + index, ExtrinsicType.Transfer, {
+          ...leg,
+          allocationChange: {
+            id: 'synthetic-capital-change',
+            legIndex: index,
+            targetMicrogons: 25_000_000n,
+            targetMicronots: 50_000_000n,
+            legs,
+          },
+        } satisfies ITransactionMoveMetadata),
+      );
+    }
   },
 };
 

@@ -229,7 +229,6 @@ export class BotSyncer {
 
   private async runSync(state: IBotState | IBotStateStarting): Promise<void> {
     this.botFns.setServerError(state.serverError);
-    console.log('BotState: Updating bot state...', state);
     try {
       if (state.serverError) {
         this.botFns.setStatus(BotStatus.Broken);
@@ -530,7 +529,10 @@ export class BotSyncer {
         rewardTicksRemaining: earningsFile.frameRewardTicksRemaining,
         progress: frameProgress,
       });
-      for (const cohort of cohortsToSync) await db.cohortsTable.insertOrUpdate(cohort);
+      for (const cohort of cohortsToSync) {
+        await db.cohortsTable.insertOrUpdate(cohort);
+        db.afterCommit(() => this.botFns.onEvent('updated-mining-bids', cohort));
+      }
       for (const [cohortId, earnings] of Object.entries(earningsByCohortActivationFrameId)) {
         await db.cohortFramesTable.insertOrUpdate({
           frameId,

@@ -66,7 +66,7 @@ export class TransactionsTable extends BaseTable {
     });
   }
 
-  public async fetchAll(): Promise<ITransactionRecord[]> {
+  public async fetchAll(blockHash?: string): Promise<ITransactionRecord[]> {
     const records = await this.db.select<any[]>(
       `SELECT
          id,
@@ -99,7 +99,9 @@ export class TransactionsTable extends BaseTable {
          createdAt,
          updatedAt
        FROM Transactions
+       ${blockHash ? 'WHERE blockHash = ?' : ''}
        ORDER BY submittedAtBlockHeight DESC, id DESC`,
+      blockHash ? [blockHash] : [],
     );
     return convertFromSqliteFields(records, this.fields);
   }

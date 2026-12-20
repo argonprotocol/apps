@@ -30,44 +30,60 @@
       History could not be refreshed. {{ history.error }}
       <button type="button" class="ml-2 cursor-pointer underline" @click="history.retry()">Retry</button>
     </div>
-    <div
-      v-if="history.isLoading && !rows.length"
-      class="flex min-h-56 items-center justify-center text-sm text-slate-500"
-    >
-      Loading transactions...
-    </div>
-    <div v-else-if="!rows.length" class="flex min-h-56 items-center justify-center text-sm text-slate-500">
-      <template v-if="filter === 'pending'">No pending transactions.</template>
-      <template v-else-if="filter === 'attention'">No transactions need attention.</template>
-      <template v-else-if="token !== 'all' || category !== 'all'">No transactions match these filters.</template>
-      <template v-else>Your wallet has no activity yet.</template>
-    </div>
-    <template v-else>
+    <template v-if="!compact || rows.length">
       <table class="w-full table-auto" :class="compact ? 'border-t border-slate-400/50 text-base' : 'mt-2 text-sm'">
         <thead
           v-if="!compact"
           class="text-argon-600 sticky top-0 z-10 border-b border-slate-200 bg-white font-bold tracking-wide uppercase"
         >
           <tr>
-            <th class="px-3 py-3 text-left">Transaction</th>
+            <th class="px-3 py-3 text-left">
+              <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <span>Transaction</span>
+                <TransactionHistoryStatus :recovery="history.recovery" parenthesized @retry="history.retry()" />
+              </div>
+            </th>
             <th class="w-1/3 px-3 py-3 text-right">Amount</th>
             <th class="w-px px-3 py-3"><span class="sr-only">Expand transaction stacks</span></th>
           </tr>
         </thead>
         <tbody v-for="(group, index) in rows" :key="group.key">
+          <tr v-if="group.depth === 0 && index === 0 && group.rows.some(row => row.progress)">
+            <td
+              colspan="3"
+              class="border-argon-200 border-y-2 bg-white px-3 py-2 text-left text-xs font-semibold tracking-wide text-slate-600 uppercase"
+            >
+              Current activity
+            </td>
+          </tr>
+          <tr v-if="group.depth === 0 && group.key === firstHistoricalGroupKey">
+            <td
+              colspan="3"
+              class="border-argon-200 border-y-2 bg-white px-3 py-2 text-left text-xs font-semibold tracking-wide text-slate-600 uppercase"
+            >
+              Recent history
+            </td>
+          </tr>
           <TransactionDetailsPopover
-            v-if="group.children.length > 1"
+            :key="group.key"
             :activity="group.rows[0].activity"
             :details="group.details"
             :stack="group.rows.length > 1 ? group : undefined"
-            expandable
-            :aria-label="`${expandedGroups.has(group.key) ? 'Collapse' : 'Expand'} ${group.children.length} transactions: ${group.details.title}`"
-            :aria-expanded="expandedGroups.has(group.key)"
+            :expandable="group.expandable"
+            :isTransactionStep="group.rows[0].isTransactionStep"
+            :miningResult="group.miningResult"
+            v-bind="
+              group.expandable && {
+                'aria-label': `${expandedGroups.has(group.key) ? 'Collapse' : 'Expand'} ${group.children.length} transactions: ${group.details.title}`,
+                'aria-expanded': expandedGroups.has(group.key),
+              }
+            "
             class="hover:bg-argon-50 focus-visible:bg-argon-50 cursor-pointer outline-none"
             :class="{
-              'bg-slate-50': expandedGroups.has(group.key) || group.depth > 0,
-              'bg-argon-100/20': !expandedGroups.has(group.key) && group.depth === 0 && !compact && index % 2 === 0,
-              'border-b border-white text-sm text-slate-600': group.depth > 0,
+              'bg-argon-20 border-b border-white text-sm text-slate-600': group.depth > 0,
+              'bg-argon-50': group.expandable && expandedGroups.has(group.key),
+              'bg-argon-100/20 hover:bg-argon-100/60 focus-visible:bg-argon-100/60 data-[state=open]:bg-argon-100/60':
+                group.depth === 0 && !compact && index % 2 === 0 && !expandedGroups.has(group.key),
             }"
             @toggle="toggleGroup(group.key)"
           >
@@ -85,10 +101,13 @@
                   aria-hidden="true"
                 />
                 <span class="min-w-0" :class="{ 'line-clamp-1 wrap-anywhere': compact }">
-                  <template v-if="group.details.category === 'mining'">Mining bids</template>
+                  <template v-if="group.expandable && group.details.category === 'mining'">Mining bids</template>
                   <template v-else>{{ group.details.title }}</template>
                 </span>
-                <span class="text-argon-700 ring-argon-200 inline-flex shrink-0 items-center gap-1 rounded-full bg-white px-2 py-0.5 font-sans text-xs tabular-nums ring-1">
+                <span
+                  v-if="group.expandable"
+                  class="text-argon-700 ring-argon-200 inline-flex shrink-0 items-center gap-1 rounded-full bg-white px-2 py-0.5 font-sans text-xs tabular-nums ring-1"
+                >
                   <Square3Stack3DIcon class="size-3" aria-hidden="true" />
                   {{ group.children.length }}
                 </span>
@@ -110,9 +129,10 @@
                 :amounts="group.details.amounts"
                 :ranges="group.amountRanges"
                 :perSeat="group.details.category === 'mining'"
+                :miningResult="group.miningResult"
               />
             </td>
-            <template #indicator>
+            <template v-if="group.expandable" #indicator>
               <ChevronDownIcon
                 class="size-4 text-slate-400 transition-transform"
                 :class="{ 'rotate-180': expandedGroups.has(group.key) }"
@@ -120,59 +140,6 @@
               />
             </template>
           </TransactionDetailsPopover>
-          <template v-if="group.children.length === 1">
-            <TransactionDetailsPopover
-              v-for="{ key, activity, details, progress, status, isTransactionStep } in group.rows"
-              :key="key"
-              :activity="activity"
-              :details="details"
-              :isTransactionStep="isTransactionStep"
-              :miningResult="miningSeats.miningCohorts.find(cohort => cohort.id === details.miningFrameId)"
-              :class="{
-                'hover:bg-argon-50 focus-visible:bg-argon-50 data-[state=open]:bg-argon-50 border-b border-white bg-slate-50 text-sm text-slate-600':
-                  group.depth > 0,
-                'bg-argon-100/20 hover:bg-argon-100/60 focus-visible:bg-argon-100/60 data-[state=open]:bg-argon-100/60':
-                  group.depth === 0 && !compact && index % 2 === 0,
-                'hover:bg-argon-50 focus-visible:bg-argon-50 data-[state=open]:bg-argon-50':
-                  group.depth === 0 && (compact || index % 2 !== 0),
-              }"
-            >
-              <td
-                class="px-3"
-                :class="[
-                  compact || group.depth > 0 ? 'py-2' : 'py-3',
-                  { 'pl-6': group.depth === 1, 'pl-9': group.depth > 1 },
-                ]"
-              >
-                <div class="flex min-w-0 items-center gap-2">
-                  <ArrowTurnDownRightIcon
-                    v-if="group.depth > 0"
-                    class="size-4 shrink-0 text-slate-400"
-                    aria-hidden="true"
-                  />
-                  <span :class="compact ? 'line-clamp-1 min-w-0 flex-1 wrap-anywhere' : ''">{{ details.title }}</span>
-                  <WalletActivityStatus
-                    v-if="status"
-                    :title="details.title"
-                    :status="status"
-                    :progress="progress?.progressPct"
-                    :error="progress?.error"
-                    :detail="progress?.detail || progress?.stepLabel"
-                  />
-                </div>
-                <div class="mt-0.5 block text-xs text-slate-500" :class="{ 'pl-6': group.depth > 0 }">
-                  {{ dateLabel(activity) }}
-                </div>
-              </td>
-              <td class="px-3 py-2 text-right whitespace-nowrap" :class="{ 'font-mono': !compact }">
-                <TransactionAmounts
-                  :amounts="details.amounts"
-                  :ranges="details.amountRanges"
-                  :perSeat="details.category === 'mining'"
-                />
-              </td>
-            </TransactionDetailsPopover>
-          </template>
         </tbody>
       </table>
       <button
@@ -183,15 +150,36 @@
       >
         Show older transactions
       </button>
+    </template>
+    <div
+      v-if="history.isLoading && !rows.length"
+      class="flex min-h-56 items-center justify-center text-sm text-slate-500"
+    >
+      Loading transactions...
+    </div>
+    <div
+      v-else-if="!rows.length && history.recovery.state === 'ready'"
+      class="flex min-h-56 items-center justify-center text-sm text-slate-500"
+    >
+      <template v-if="filter === 'pending'">No pending transactions.</template>
+      <template v-else-if="filter === 'attention'">No transactions need attention.</template>
+      <template v-else-if="token !== 'all' || category !== 'all'">No transactions match these filters.</template>
+      <template v-else>Your wallet has no activity yet.</template>
+    </div>
+    <footer
+      v-if="compact && (rows.length || history.recovery.state !== 'ready')"
+      class="flex items-center gap-4 border-t border-slate-400/50 px-3 py-3 text-sm"
+    >
+      <TransactionHistoryStatus :recovery="history.recovery" @retry="history.retry()" />
       <button
-        v-if="compact"
+        v-if="rows.length"
         type="button"
-        class="text-argon-600 w-full cursor-pointer py-3 text-right text-sm hover:underline"
+        class="text-argon-600 ml-auto shrink-0 cursor-pointer text-right hover:underline"
         @click="basicEmitter.emit('openTransactionsOverlay')"
       >
         View all transactions →
       </button>
-    </template>
+    </footer>
   </div>
 </template>
 
@@ -216,7 +204,7 @@ import { ArrowTurnDownRightIcon, ChevronDownIcon, Square3Stack3DIcon } from '@he
 import { MoveToken } from '@argonprotocol/apps-core';
 import WalletActivityStatus from './WalletActivityStatus.vue';
 import InputMenu from '../../components/InputMenu.vue';
-import { buildWalletActivity } from '../../lib/WalletActivity.ts';
+import TransactionHistoryStatus from './TransactionHistoryStatus.vue';
 import { getWalletKeys, useWallets } from '../../stores/wallets.ts';
 import basicEmitter from '../../emitters/basicEmitter.ts';
 import { getMyMiningSeats } from '../../stores/myMiningSeats.ts';
@@ -263,12 +251,24 @@ const filteredRows = computed(() => {
   if (filter.value === 'attention') return filteredActivities.value.filter(row => row.progress?.error);
   return filteredActivities.value;
 });
-const groupedRows = computed(() => groupConsecutiveTransactionRows(filteredRows.value, miningSeats.miningCohorts));
+const groupedRows = computed(() => {
+  const current = filteredRows.value.filter(row => row.progress);
+  const recorded = filteredRows.value.filter(row => !row.progress);
+  return [
+    ...groupConsecutiveTransactionRows(current, miningSeats.miningCohorts),
+    ...groupConsecutiveTransactionRows(recorded, miningSeats.miningCohorts),
+  ];
+});
+const firstHistoricalGroupKey = computed(() => {
+  if (!groupedRows.value.some(group => group.rows.some(row => row.progress))) return;
+  return groupedRows.value.find(group => group.rows.every(row => !row.progress))?.key;
+});
 const rows = computed(() => {
   const limit = props.compact ? 5 : visibleCount.value;
   const visible: (ReturnType<typeof groupConsecutiveTransactionRows>[number] & {
     children: ITransactionActivityRow[];
     depth: number;
+    expandable: boolean;
   })[] = [];
   for (const group of groupedRows.value.slice(0, Math.max(limit, pending.items.length))) appendGroup(group, 0);
   return visible;
@@ -282,19 +282,18 @@ const rows = computed(() => {
     let children = group.rows;
     if (group.rows.length === 1) {
       const activity = group.rows[0].activity;
-      const transactions = 'activityType' in activity ? activity.transactions : undefined;
-      if (transactions && transactions.length > 1) {
-        children = transactions.flatMap(transaction =>
-          buildWalletActivity({ transfers: [], transactions: [transaction] }).map(activity =>
-            readActivityRow(activity, true),
-          ),
-        );
+      if ('activityType' in activity) {
+        const steps = history.transactionSteps(activity);
+        if (activity.miningAuction || steps.length > 1)
+          children = steps.map(activity => readActivityRow(activity, true));
       }
     }
-    visible.push({ ...group, key, children, depth });
-    if (children.length < 2 || !expandedGroups.value.has(key)) return;
-    for (const child of children)
-      appendGroup(groupConsecutiveTransactionRows([child], miningSeats.miningCohorts)[0], depth + 1, key);
+    const activity = group.rows[0].activity;
+    const isAuction = 'activityType' in activity && !!activity.miningAuction;
+    const expandable = children.length > 1 || (isAuction && children.length > 0);
+    visible.push({ ...group, key, children, depth, expandable });
+    if (!expandable || !expandedGroups.value.has(key)) return;
+    for (const child of children) appendGroup(groupConsecutiveTransactionRows([child])[0], depth + 1, key);
   }
 });
 watch([token, category, filter], () => {

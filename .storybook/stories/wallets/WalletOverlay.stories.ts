@@ -27,7 +27,12 @@ import UpgradeToTreasuryOverlay from '../../../src-vue/overlays/UpgradeToTreasur
 import ConnectorDisconnectOverlay from '../../../src-vue/wallets/components/ConnectorDisconnectOverlay.vue';
 import { WalletForEthereum } from '../../../src-vue/lib/WalletForEthereum.ts';
 import { useVaultingStats } from '../../../src-vue/stores/vaultingStats.ts';
-import { getAccountSecurity, getWalletKeys, useWallets } from '../../../src-vue/stores/wallets.ts';
+import {
+  getAccountSecurity,
+  getWalletKeys,
+  getWalletHistoryRecovery,
+  useWallets,
+} from '../../../src-vue/stores/wallets.ts';
 import {
   getBitcoinFissions,
   getBitcoinLocks,
@@ -53,6 +58,9 @@ import type { IBitcoinRenewalProgress } from '../../../src-vue/wallets/walletOve
 import { createBitcoinRenewalNotices, setPendingBitcoinRenewal } from '../../scenarios/createBitcoinRenewalNotices.ts';
 import { createMiningBidHistory } from '../../scenarios/createMiningBidHistory.ts';
 import { getDbPromise } from '../../../src-vue/stores/helpers/dbPromise.ts';
+import { useWalletActivity } from '../../../src-vue/stores/walletActivity.ts';
+import type { IWalletTransferRecord } from '../../../src-vue/lib/db/WalletTransfersTable.ts';
+import { getBot } from '../../../src-vue/stores/startup.ts';
 
 let request: IWalletOverlayOptions;
 let showTreasuryUpgrade = false;
@@ -300,20 +308,115 @@ export const RecentTransactionDetails: Story = {
   },
 };
 
+export const UpdatingTransactionHistory: Story = {
+  beforeEach: () => {
+    useScenario(WalletType.argon, undefined, 'defaultArgon', true);
+    Object.assign(getWalletHistoryRecovery().data, { state: 'restoring', completedCount: 18, totalCount: 40 });
+    const bond = createScenarioTransactionInfo({
+      extrinsicType: ExtrinsicType.TreasuryBuyBonds,
+      metadata: { bondPurchaseMicrogons: 125_000_000n },
+      status: TransactionStatus.Finalized,
+    });
+    getTransactionTracker().data.txInfos = Vue.reactive([bond]) as ReturnType<
+      typeof getTransactionTracker
+    >['data']['txInfos'];
+  },
+  play: RecentTransactions.play,
+};
+
+export const EthereumTransactionDetails: Story = {
+  beforeEach: async () => {
+    useScenario(WalletType.argon, undefined, 'defaultArgon', true);
+    const wallets = useWallets();
+    const ethereum = wallets.ethereumWallets.persistedWallets[0];
+    const occurredAt = new Date('2026-09-03T12:00:00Z');
+    const db = await getDbPromise();
+    db.walletTransfersTable.fetchAll = fn(async () => [
+      {
+        id: 401,
+        walletAddress: wallets.defaultArgonWallet.address,
+        walletName: 'argon',
+        amount: 250_000_000n,
+        currency: 'argon',
+        otherParty: ethereum.address,
+        transferType: 'ethereum',
+        isInternal: false,
+        extrinsicIndex: 1,
+        microgonsForArgonot: 1n,
+        microgonsForUsd: 1n,
+        blockNumber: 2_200,
+        blockHash: '0xsynthetic-ethereum-credit',
+        blockTime: occurredAt,
+        createdAt: occurredAt,
+        updatedAt: occurredAt,
+      } satisfies IWalletTransferRecord,
+    ]);
+    useWalletActivity().readNetworkDetails = fn(async () => ({
+      links: [],
+      ethereumFees: new Map(),
+      argonFeeIsShared: false,
+      errors: [],
+    }));
+  },
+  play: async () => {
+    await openRecentTransactions();
+    await userEvent.click(await within(document.body).findByRole('row', { name: 'View details for Ethereum → Argon' }));
+    isInteractive.value = false;
+  },
+};
+
 export const ExpandedMiningBids: Story = {
   beforeEach: async () => {
     useScenario(WalletType.argon, undefined, 'defaultArgon', true);
-    const { client, records } = createMiningBidHistory(40);
+    const { client, records, auction, bids, funding } = createMiningBidHistory(40);
+    useWallets().argonWallets.miningBotWallet.data.address = funding;
     useWallets().argonWallets.blockWatch.subscriptionClient = client;
+    const blockWatch = useWallets().argonWallets.blockWatch;
+    Object.defineProperty(blockWatch, 'finalizedBlockHeader', {
+      configurable: true,
+      value: { ...blockWatch.finalizedBlockHeader, frameId: 405 },
+    });
     const db = await getDbPromise();
     db.transactionsTable.fetchAll = fn(async () => []);
     db.observedTransactionsTable.fetchAll = fn(async () => records);
+    db.cohortsTable.fetchBidHistory = fn(async () => [auction]);
+    getBot().readMiningBidSnapshot = fn(async () => bids);
+    getWalletHistoryRecovery().retrieveMiningBidDetails = fn(async () => undefined);
   },
   play: async () => {
     await openRecentTransactions();
     await userEvent.click(
-      await within(document.body).findByRole('row', { name: 'Expand 40 transactions: Mining bid' }),
+      await within(document.body).findByRole('row', { name: 'Expand 40 transactions: Mining bids' }),
     );
+    isInteractive.value = false;
+  },
+};
+
+export const RetrieveMiningDetails: Story = {
+  beforeEach: async () => {
+    useScenario(WalletType.argon, undefined, 'defaultArgon', true);
+    const { client, records, auction, bids, funding } = createMiningBidHistory();
+    useWallets().argonWallets.miningBotWallet.data.address = funding;
+    const blockWatch = useWallets().argonWallets.blockWatch;
+    blockWatch.subscriptionClient = client;
+    Object.defineProperty(blockWatch, 'finalizedBlockHeader', {
+      configurable: true,
+      value: { ...blockWatch.finalizedBlockHeader, frameId: 405 },
+    });
+    const db = await getDbPromise();
+    db.transactionsTable.fetchAll = fn(async () => []);
+    db.cohortsTable.fetchBidHistory = fn(async () => [auction]);
+    getBot().readMiningBidSnapshot = fn(async () => bids);
+    getWalletHistoryRecovery().retrieveMiningBidDetails = fn(async () => {
+      db.observedTransactionsTable.fetchAll = fn(async () => records);
+    });
+  },
+  play: async () => {
+    await openRecentTransactions();
+    const canvas = within(document.body);
+    await userEvent.hover(await canvas.findByRole('row', { name: 'View details for Mining bids' }));
+    await userEvent.click(await canvas.findByRole('button', { name: 'Retrieve transaction details' }));
+    await canvas.findByText('Winning bid spend');
     isInteractive.value = false;
   },
 };
