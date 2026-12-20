@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { reactive } from 'vue';
 import {
+  AccountActivityKind,
   Currency,
   NetworkConfig,
   setFetchImplementation,
@@ -15,14 +16,14 @@ import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
 import { WalletHistoryRecovery } from '../lib/recovery/WalletHistory.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
 import { useWalletActivity } from '../stores/walletActivity.ts';
-import { useWallets } from '../stores/wallets.ts';
+import { getWalletHistoryRecovery, useWallets } from '../stores/wallets.ts';
 import { getTransactionTracker } from '../stores/transactions.ts';
 import { setDbPromise } from '../stores/helpers/dbPromise.ts';
 import { createTestDb } from './helpers/db.ts';
 import { createMockWalletKeys } from './helpers/wallet.ts';
 import { historyEvent } from './helpers/bitcoin.ts';
 
-vi.mock('../stores/wallets.ts', () => ({ useWallets: vi.fn() }));
+vi.mock('../stores/wallets.ts', () => ({ useWallets: vi.fn(), getWalletHistoryRecovery: vi.fn() }));
 vi.mock('../stores/transactions.ts', () => ({ getTransactionTracker: vi.fn() }));
 vi.mock('../stores/pendingTransactions.ts', () => ({
   usePendingTransactions: () => ({ items: [], transferForTransaction: () => undefined }),
@@ -178,7 +179,7 @@ it('records source-proven wallet payments once, preserving equal payments and ex
   expect(receipts.some(receipt => receipt.eventIndex >= 7)).toBe(false);
 });
 
-it('publishes committed live and recovered receipts to an open history, retaining valid data through failure and restart', async () => {
+it('publishes live and explicitly recovered Bitcoin receipts to an open history through failure and restart', async () => {
   NetworkConfig.setNetwork('dev-docker');
   NetworkConfig.setRuntimeOverride('dev-docker', { indexerHost: 'https://indexer.test' });
   const db = await createTestDb();
@@ -204,8 +205,8 @@ it('publishes committed live and recovered receipts to an open history, retainin
         topics: [],
         event: {
           section: 'mint',
-          method: 'ArgonsMinted',
-          data: { accountId: account, amount: 30n, utxoId: null, mintType: { type: 'Mining' } },
+          method: 'BitcoinMint',
+          data: { accountId: account, amount: 30n, utxoId: 8 },
         },
       },
     ],
@@ -215,11 +216,21 @@ it('publishes committed live and recovered receipts to an open history, retainin
     getEventsWithSpec: async (block: { blockNumber: number }) => ({
       events: block.blockNumber === 9 ? seed : snapshots[block.blockNumber - 10],
       api: {},
-      specVersion: 163,
+      specVersion: 157,
     }),
     withBackgroundArchiveRead: async (read: () => Promise<unknown>) => read(),
   } as unknown as BlockWatch;
   const owner = new WalletsForArgon({ walletKeys: keys, dbPromise: Promise.resolve(db), blockWatch, currency });
+  const recovery = new WalletHistoryRecovery({
+    dbPromise: Promise.resolve(db),
+    blockWatch,
+    currency,
+    recoveryWallets: [owner.defaultArgonWallet],
+    ownedAddresses: owner.ownedAddresses,
+    walletReceiptsOwner: owner,
+  });
+  recovery.data = reactive(recovery.data);
+  vi.mocked(getWalletHistoryRecovery).mockReturnValue(recovery);
   vi.mocked(useWallets, { partial: true }).mockReturnValue({
     argonWallets: owner,
     on: owner.events.on.bind(owner.events),
@@ -244,21 +255,17 @@ it('publishes committed live and recovered receipts to an open history, retainin
     async () =>
       new Response(
         JSON.stringify({
-          blocks: headers.map(header => ({ ...header, activityMask: 0xffff, specVersion: 163 })),
+          blocks: headers.map(header => ({
+            ...header,
+            activityMask: AccountActivityKind.BitcoinMint,
+            specVersion: 157,
+          })),
           asOfBlock: 11,
-          definitionVersion: 1,
+          definitionVersion: 6,
           coverage: { fromBlock: 0, toBlock: 11, gaps: [] },
         }),
       ),
   );
-  const recovery = new WalletHistoryRecovery({
-    dbPromise: Promise.resolve(db),
-    blockWatch,
-    currency,
-    recoveryWallets: [owner.defaultArgonWallet],
-    ownedAddresses: owner.ownedAddresses,
-    walletReceiptsOwner: owner,
-  });
   let failNextReceipt = true;
   const execute = db.sql.execute.bind(db.sql);
   const diskFailure = vi.spyOn(db.sql, 'execute').mockImplementation(async (query, values) => {
@@ -270,9 +277,10 @@ it('publishes committed live and recovered receipts to an open history, retainin
   });
   try {
     await recovery.prepare();
-    await expect(recovery.recoverNow(11)).rejects.toThrow('Synthetic receipt disk failure');
+    await expect(recovery.recoverNow(11, true)).rejects.toThrow('Synthetic receipt disk failure');
     await vi.waitFor(() => expect(activity.items.map(item => item.amount)).toEqual([20n, 5n]));
     expect(activity.isLoading).toBe(false);
+    expect(activity.recovery.state).toBe('error');
     expect((await db.syncStateTable.get(SyncStateKeys.WalletHistory))?.asOfBlock).toBe(0);
     expect(await db.walletReceiptsTable.fetchAll()).toHaveLength(2);
     diskFailure.mockRestore();
@@ -280,6 +288,7 @@ it('publishes committed live and recovered receipts to an open history, retainin
     await recovery.recoverNow(11);
     await vi.waitFor(() => expect(activity.items.map(item => item.amount)).toEqual([30n, 20n, 5n]));
     expect((await db.syncStateTable.get(SyncStateKeys.WalletHistory))?.asOfBlock).toBe(11);
+    expect(activity.recovery.state).toBe('ready');
     const restarted = new WalletsForArgon({ walletKeys: keys, dbPromise: Promise.resolve(db), blockWatch, currency });
     await restarted.recordFinalizedReceipts(readWalletReceipts(headers[0], snapshots[0], restarted.ownedAddresses));
     expect(await restarted.readReceiptHistory()).toHaveLength(3);

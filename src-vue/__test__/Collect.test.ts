@@ -26,7 +26,7 @@ import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
 import { TransactionTracker } from '../lib/TransactionTracker.ts';
 import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
 import { createTestDb } from './helpers/db.ts';
-import { createMockWalletKeys } from './helpers/wallet.ts';
+import { createMockWalletKeys, createTestCall } from './helpers/wallet.ts';
 import { getMainchainClient } from '../stores/mainchain.ts';
 import { getCollectAlertNotice } from '../lib/Alerts.ts';
 
@@ -56,11 +56,34 @@ it('retries a linked collection publication without another payment and retains 
     const height = typeof source === 'number' ? source : source.blockNumber;
     return height === 10 ? block : ambientBlock;
   });
+  const registry = getOfflineRegistry();
+  const runtimeVersion = registry.createType('RuntimeVersion', { specVersion: 163, transactionVersion: 1 });
+  const api = { registry, runtimeVersion };
+  const collectionCalls = [0, 1].map(nonce => {
+    const extrinsic = registry.createType('Extrinsic', {
+      method: createTestCall(registry, 'TreasuryPositions', 'collect_for', { account: keys.miningBotAddress }),
+    });
+    extrinsic.signFake(keys.defaultArgonAddress, {
+      runtimeVersion,
+      nonce,
+      genesisHash: registry.createType('Hash'),
+      blockHash: registry.createType('Hash'),
+    });
+    return extrinsic;
+  });
+  const unrelatedCall = registry.createType('Extrinsic', {
+    method: createTestCall(registry, 'System', 'remark', { remark: '0x' }),
+  });
+  const signedBlocks = [
+    registry.createType('SignedBlock', { block: { extrinsics: [unrelatedCall, unrelatedCall, collectionCalls[0]] } }),
+    registry.createType('SignedBlock', { block: { extrinsics: [collectionCalls[1]] } }),
+  ];
   let nativeEvents: readonly RuntimeSystemEventRecord[] = [];
   const blockWatch = {
     start: async () => undefined,
     getHeader,
-    getEventsWithSpec: async () => ({ events: nativeEvents, api: {}, specVersion: 163 }),
+    getBlock: async (header: IBlockHeaderInfo) => signedBlocks[header.blockNumber - 10],
+    getEventsWithSpec: async () => ({ events: nativeEvents, api, specVersion: 163 }),
     withBackgroundArchiveRead: async <T>(read: () => Promise<T>) => read(),
     finalizedBlockHeader: block,
     bestBlockHeader: block,
@@ -97,8 +120,8 @@ it('retries a linked collection publication without another payment and retains 
   nativeEvents = [unrelated, withheldRecord, paymentRecord];
   try {
     const tx = await db.transactionsTable.insert({
-      extrinsicHash: `0x${'33'.repeat(32)}`,
-      extrinsicMethodJson: {},
+      extrinsicHash: collectionCalls[0].hash.toHex(),
+      extrinsicMethodJson: collectionCalls[0].method.toHuman(),
       metadataJson: { accounts: [earningAccount] },
       extrinsicType: ExtrinsicType.EarningsCollect,
       accountAddress: keys.defaultArgonAddress,
@@ -217,7 +240,7 @@ it('retries a linked collection publication without another payment and retains 
     );
     const recoveryWatch = Object.assign(Object.create(blockWatch), {
       getEventsWithSpec: async (header: IBlockHeaderInfo) => ({
-        api: {},
+        api,
         specVersion: 163,
         events: [
           ...(header.blockNumber === 10 ? [unrelated, withheldRecord] : []),
