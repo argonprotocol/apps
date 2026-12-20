@@ -141,6 +141,7 @@ describe('account collection earnings', () => {
     expect(earnings.collectionEstimateBasis.withheldToDate.bondEarnings).toBe(4n);
     expect(earnings.collectionEstimateBasis.partialReasons).toContain('pending-bid-cost-recovery');
     expect(earnings.collectionEstimateBasis.partialReasons).toContain('unsettled-mining-mints');
+    expect(earnings.collectionEstimateBasis.miningSettledThroughFrame).toBeUndefined();
     const estimate = estimateCollectionPayout(earnings.collectionEstimateBasis, 500_000);
     expect(estimate.status).toBe('partial');
     expect(estimate.payableFromSettled).toMatchObject({
@@ -166,11 +167,14 @@ describe('account collection earnings', () => {
         lastChangeFrame: 3,
       },
       miningSeats: 2,
-      miningMintCheckpoint: 10,
+      miningMintCheckpoint: 15,
     });
-    const [accrued] = await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [account]);
+    const [accrued] = await treasuryPositions.readAccounts(client as unknown as ArgonCurrentQueryClient, [account], {
+      frameId: 3,
+    });
     expect(accrued.available.bondEarnings).toBe(19n);
     expect(accrued.available.miningEarnings).toBe(21n);
+    expect(accrued.collectionEstimateBasis.miningSettledThroughFrame).toBe(3);
     expect(boundaryReads).toBe(2);
 
     bondIndex = 1_500_000_000_000_000_000n;
@@ -192,6 +196,7 @@ describe('account collection earnings', () => {
     expect(pending.available.miningEarnings).toBe(27n);
     expect(pending.available.miningMicronots).toBe(13n);
     expect(pending.collectionEstimateBasis.partialReasons).toEqual(['pending-mining-rewards']);
+    expect(pending.collectionEstimateBasis.miningSettledThroughFrame).toBe(1);
   });
 
   it('does not apply current indexes over a quantity boundary left for a later collection', async () => {

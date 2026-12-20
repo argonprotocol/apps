@@ -247,6 +247,7 @@ const props = defineProps<{
   accountSnapshot?: IArgonAccountSnapshot;
   hasPoolPositions?: boolean;
   argonotPriceMicrogons?: bigint;
+  bitcoinPriceMicrogons?: bigint;
   potential?: { amounts: CollectAmounts; payments: readonly ICollectPayment[] };
 }>();
 const revenueRows = [
@@ -275,6 +276,7 @@ const collectReturns = Vue.computed(() =>
     collections: props.accountSnapshot?.collections ?? [],
     miningFrames: getMiningFrames(),
     argonotPriceMicrogons: props.argonotPriceMicrogons,
+    bitcoinPriceMicrogons: props.bitcoinPriceMicrogons,
     accountEarnings: props.accountSnapshot?.accounts.flatMap(account => (account.earnings ? [account.earnings] : [])),
   }),
 );
@@ -286,6 +288,7 @@ const potentialReturns = Vue.computed(() => {
     collections: props.accountSnapshot?.collections ?? [],
     miningFrames: getMiningFrames(),
     argonotPriceMicrogons: props.argonotPriceMicrogons,
+    bitcoinPriceMicrogons: props.bitcoinPriceMicrogons,
     accountEarnings: props.accountSnapshot?.accounts.flatMap(account => (account.earnings ? [account.earnings] : [])),
   });
 });

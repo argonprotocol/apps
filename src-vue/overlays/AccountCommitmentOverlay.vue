@@ -772,6 +772,7 @@ const proposedCollectReturns = Vue.computed(() => {
     miningFrames,
     argonotPriceMicrogons: earnings.argonotPriceMicrogons,
     accountEarnings: payoutInputs.value.accountEarnings,
+    bitcoinPriceMicrogons: earnings.bitcoinPriceMicrogons,
   };
   return {
     actual: calculateCollectionEarnings({ ...inputs, payments: payout.payments }).total,

@@ -132,6 +132,7 @@
             :accountSnapshot="collectionView.accountSnapshot"
             :hasPoolPositions="earnings.hasPoolPositions"
             :argonotPriceMicrogons="collectionView.argonotPriceMicrogons"
+            :bitcoinPriceMicrogons="collectionView.bitcoinPriceMicrogons"
             :potential="collectedAmounts ? undefined : collectionView.potential"
           >
             <template #vaultExpiry>
@@ -519,6 +520,7 @@ const submitted = Vue.shallowRef<{
   groups: readonly IFinancialGroupSummary[];
   accountSnapshot?: IArgonAccountSnapshot;
   argonotPriceMicrogons?: bigint;
+  bitcoinPriceMicrogons?: bigint;
   potential?: NonNullable<ReturnType<typeof projectCollectionPayout>>['potential'];
 }>();
 const previewPayments = Vue.computed<ICollectPayment[]>(() => {
@@ -591,6 +593,7 @@ const collectionView = Vue.computed(() => {
     accountSnapshot: financials.accountSnapshot,
     argonotPriceMicrogons: earnings.argonotPriceMicrogons,
     potential: collectionProjection.value?.potential,
+    bitcoinPriceMicrogons: earnings.bitcoinPriceMicrogons,
   };
   if (!collectedAmounts.value) return preview;
   const receipts = collectionReceipts.value.toSorted(compareCollectionLocations);
@@ -819,6 +822,7 @@ async function submitCollect() {
         groups: financials.financialPositionAggregate.groups,
         accountSnapshot: financials.accountSnapshot,
         argonotPriceMicrogons: earnings.argonotPriceMicrogons,
+        bitcoinPriceMicrogons: earnings.bitcoinPriceMicrogons,
         potential: projection.potential,
       };
     }

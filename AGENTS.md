@@ -5,6 +5,7 @@ These rules apply to implementation and review in this repository. Keep changes 
 ## Working Boundary
 
 - Never stage changes unless the user explicitly asks. The user stages reviewed work as a review marker.
+- Never create commits or push changes to any branch or pull request without explicit user approval for those actions after the final diff is reviewable. Approval to implement a plan, fix code, or run checks does not authorize commits or pushes. This applies to Git commands, APIs, and connected tools.
 - Never push to `main` or identify users in branch names, commits, or pull-request text.
 - Never SSH to a server without an explicit permission prompt.
 - Small, behavior-preserving cleanup of the touched function, coherent Vue block, or directly affected call path is in scope. Do not mix unrelated cleanup into a feature or fix.

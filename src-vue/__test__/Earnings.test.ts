@@ -10,7 +10,8 @@ import {
   type AccountCommitmentSnapshot,
 } from '@argonprotocol/apps-core';
 import type { IArgonAccountSnapshot } from '../lib/WalletsForArgon.ts';
-import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { getOfflineRegistry, PriceIndex } from '@argonprotocol/mainchain';
+import BigNumber from 'bignumber.js';
 import { TransactionTracker } from '../lib/TransactionTracker.ts';
 import { ExtrinsicType } from '../lib/db/TransactionsTable.ts';
 import { TransactionHistoryStatus, TransactionHistorySource } from '../lib/db/TransactionStatusHistoryTable.ts';
@@ -24,14 +25,15 @@ import { projectCollectionPayout } from '../lib/financials/CollectionEarnings.ts
 
 const sources = vi.hoisted(() => ({
   financials: { accountSnapshot: undefined as IArgonAccountSnapshot | undefined },
-  miningSeats: { financialArgonotPrices: new Map<number, bigint>() },
-  frames: { currentFrameId: 3 },
-  currency: { microgonsPer: { ARGNOT: 9_000_000n } },
+  currency: {
+    isLoaded: true,
+    microgonsPer: { ARGNOT: 2_000_000n, BTC: 50_000_000_000n },
+    priceIndex: undefined as PriceIndex | undefined,
+  },
 }));
 
 vi.mock('../stores/financials.ts', () => ({ useFinancials: () => sources.financials }));
-vi.mock('../stores/myMiningSeats.ts', () => ({ getMyMiningSeats: () => sources.miningSeats }));
-vi.mock('../stores/mainchain.ts', () => ({ getMiningFrames: () => sources.frames, getMainchainClient: vi.fn() }));
+vi.mock('../stores/mainchain.ts', () => ({ getMainchainClient: vi.fn() }));
 vi.mock('../stores/currency.ts', () => ({ getCurrency: () => sources.currency }));
 vi.mock('../stores/transactions.ts', () => ({ getTransactionTracker: vi.fn(() => ({ data: { txInfos: [] } })) }));
 vi.mock('../stores/vaults.ts', () => ({ getMyVault: () => undefined }));
@@ -56,15 +58,17 @@ vi.mock('../lib/EarningsCollect.ts', () => ({
   },
 }));
 
-it('keeps the combined collection value at the previous frame price until the next frame', () => {
+const currentPrices = new PriceIndex();
+currentPrices.argonUsdTargetPrice = BigNumber(1);
+currentPrices.argonotUsdPrice = BigNumber(2);
+currentPrices.btcUsdPrice = BigNumber(50_000);
+sources.currency.priceIndex = currentPrices;
+
+it('revalues pending Collect at current target-normalized prices and waits for missing quotes', () => {
   const pinia = createPinia();
   setActivePinia(pinia);
-  sources.frames = reactive(sources.frames);
-  sources.miningSeats = reactive(sources.miningSeats);
-  sources.miningSeats.financialArgonotPrices = new Map([
-    [2, 2_000_000n],
-    [3, 4_000_000n],
-  ]);
+  sources.currency = shallowReactive(sources.currency);
+  sources.currency.microgonsPer = reactive(sources.currency.microgonsPer);
   sources.financials.accountSnapshot = {
     observation: { observedAt: new Date('2026-01-01T00:00:00Z'), blockNumber: 50 },
     accounts: [
@@ -108,23 +112,40 @@ it('keeps the combined collection value at the previous frame price until the ne
     );
     expect(notice.value?.earningsValueMicrogons).toBe(28n);
 
-    sources.currency.microgonsPer.ARGNOT = 99_000_000n;
-    sources.miningSeats.financialArgonotPrices.set(3, 5_000_000n);
-    expect(notice.value?.earningsValueMicrogons).toBe(28n);
-
-    sources.frames.currentFrameId = 4;
+    sources.currency.microgonsPer.ARGNOT = 5_000_000n;
     expect(notice.value?.earningsValueMicrogons).toBe(58n);
+    expect(earnings.bitcoinPriceMicrogons).toBe(50_000_000_000n);
 
-    sources.miningSeats.financialArgonotPrices.delete(3);
-    expect(notice.value?.earningsValueMicrogons).toBe(28n);
-    sources.miningSeats.financialArgonotPrices.set(4, 7_000_000n);
-    expect(notice.value?.earningsValueMicrogons).toBe(28n);
-    sources.miningSeats.financialArgonotPrices.set(3, 6_000_000n);
-    expect(notice.value?.earningsValueMicrogons).toBe(68n);
-
-    sources.miningSeats.financialArgonotPrices.clear();
+    sources.currency.isLoaded = false;
+    expect(earnings.bitcoinPriceMicrogons).toBeUndefined();
     expect(notice.value?.earningsValueMicrogons).toBeUndefined();
     expect(earnings.hasEarnings).toBe(true);
+    sources.currency.isLoaded = true;
+    sources.currency.microgonsPer.ARGNOT = 0n;
+    expect(notice.value?.earningsValueMicrogons).toBeUndefined();
+    sources.currency.microgonsPer.ARGNOT = 3_000_000n;
+    expect(notice.value?.earningsValueMicrogons).toBe(38n);
+    const missingTarget = new PriceIndex();
+    missingTarget.argonUsdTargetPrice = BigNumber(0);
+    sources.currency.priceIndex = missingTarget;
+    expect(earnings.argonotPriceMicrogons).toBeUndefined();
+    expect(earnings.bitcoinPriceMicrogons).toBeUndefined();
+    const missingArgonot = new PriceIndex();
+    missingArgonot.argonUsdTargetPrice = BigNumber(1);
+    missingArgonot.btcUsdPrice = BigNumber(50_000);
+    sources.currency.priceIndex = missingArgonot;
+    expect(earnings.argonotPriceMicrogons).toBeUndefined();
+    expect(earnings.bitcoinPriceMicrogons).toBe(50_000_000_000n);
+    const missingBitcoin = new PriceIndex();
+    missingBitcoin.argonUsdTargetPrice = BigNumber(1);
+    missingBitcoin.argonotUsdPrice = BigNumber(2);
+    sources.currency.priceIndex = missingBitcoin;
+    expect(earnings.argonotPriceMicrogons).toBe(3_000_000n);
+    expect(earnings.bitcoinPriceMicrogons).toBeUndefined();
+    sources.currency.priceIndex = new PriceIndex();
+    expect(earnings.argonotPriceMicrogons).toBeUndefined();
+    expect(earnings.bitcoinPriceMicrogons).toBeUndefined();
+    sources.currency.priceIndex = currentPrices;
   } finally {
     disposePinia(pinia);
   }

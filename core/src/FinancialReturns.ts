@@ -281,7 +281,11 @@ function toDateMs(value: Date | number | string): bigint {
   return BigInt(new Date(value).getTime());
 }
 
-function calculateCapitalTime(capitalFlows: readonly ICapitalFlow[], startingMs: bigint, endingMs: bigint): bigint {
+export function calculateCapitalTime(
+  capitalFlows: readonly ICapitalFlow[],
+  startingMs: bigint,
+  endingMs: bigint,
+): bigint {
   let capitalMs = 0n;
 
   for (const flow of capitalFlows) {
