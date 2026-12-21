@@ -17,6 +17,8 @@ export type IBalanceTransfer = {
   isInbound: boolean;
   amount: bigint;
   extrinsicIndex: number;
+  eventIndex?: number;
+  gatewayActivityNonce?: bigint;
   tokenGatewayCommitmentHash?: string;
 };
 
@@ -32,7 +34,7 @@ export class AccountEventsFilter {
   ) {}
 
   public process(allEvents: readonly RuntimeSystemEventRecord[]): void {
-    for (const { extrinsicEvents, extrinsicIndex } of groupEventsByExtrinsic(allEvents)) {
+    for (const { extrinsicEvents, extrinsicIndex, eventIndexes } of groupEventsByExtrinsic(allEvents)) {
       let isMine = false;
       const groupTransfers: IBalanceTransfer[] = [];
 
@@ -45,22 +47,8 @@ export class AccountEventsFilter {
         const transfer = this.readTransfer(event, eventIndex, extrinsicEvents, extrinsicIndex);
         if (!transfer) continue;
 
-        const existing =
-          transfer.transferType === 'transfer'
-            ? groupTransfers.find(candidate => {
-                return (
-                  candidate.transferType === transfer.transferType &&
-                  candidate.from === transfer.from &&
-                  candidate.to === transfer.to &&
-                  candidate.currency === transfer.currency &&
-                  candidate.amount === transfer.amount &&
-                  candidate.isInbound === transfer.isInbound &&
-                  candidate.isInternal === transfer.isInternal
-                );
-              })
-            : undefined;
-        if (existing) existing.amount += transfer.amount;
-        else groupTransfers.push(transfer);
+        transfer.eventIndex = eventIndexes[eventIndex];
+        groupTransfers.push(transfer);
         isMine = true;
       }
 
@@ -102,13 +90,17 @@ export class AccountEventsFilter {
     ) {
       const { transfer } = event.data;
       if (!this.isAccountIdMe(transfer.to)) return;
-      return this.createInboundTransfer(
-        transfer.to,
-        transfer.amount,
-        'ethereum',
-        transfer.asset.type === 'Argon' ? 'argon' : 'argonot',
-        extrinsicIndex,
-      );
+      return {
+        ...this.createInboundTransfer(
+          transfer.to,
+          transfer.amount,
+          'ethereum',
+          transfer.asset.type === 'Argon' ? 'argon' : 'argonot',
+          extrinsicIndex,
+        ),
+        from: transfer.from,
+        gatewayActivityNonce: transfer.gatewayActivityNonce,
+      };
     }
     if (event.section === 'crosschainTransfer' && event.method === 'TransferOutStarted') {
       const { accountId, amount, asset, destinationChain, transferId } = event.data;
@@ -224,15 +216,19 @@ export class AccountEventsFilter {
 
 export function groupEventsByExtrinsic(
   events: readonly RuntimeSystemEventRecord[],
-): { extrinsicEvents: HistoricalEvent[]; extrinsicIndex?: number }[];
+): { extrinsicEvents: HistoricalEvent[]; extrinsicIndex?: number; eventIndexes: number[] }[];
 export function groupEventsByExtrinsic(
   events: readonly FrameSystemEventRecord[],
-): { extrinsicEvents: GenericEvent[]; extrinsicIndex?: number }[];
+): { extrinsicEvents: GenericEvent[]; extrinsicIndex?: number; eventIndexes: number[] }[];
 export function groupEventsByExtrinsic(events: readonly (RuntimeSystemEventRecord | FrameSystemEventRecord)[]) {
-  const groups: { extrinsicEvents: (HistoricalEvent | GenericEvent)[]; extrinsicIndex?: number }[] = [];
-  const groupsByExtrinsic = new Map<number, (HistoricalEvent | GenericEvent)[]>();
+  const groups: {
+    extrinsicEvents: (HistoricalEvent | GenericEvent)[];
+    extrinsicIndex?: number;
+    eventIndexes: number[];
+  }[] = [];
+  const groupsByExtrinsic = new Map<number, (typeof groups)[number]>();
 
-  for (const { event, phase } of events) {
+  for (const [eventIndex, { event, phase }] of events.entries()) {
     let extrinsicIndex: number | undefined;
     if ('isApplyExtrinsic' in phase) {
       if (phase.isApplyExtrinsic) extrinsicIndex = phase.asApplyExtrinsic.toNumber();
@@ -241,16 +237,18 @@ export function groupEventsByExtrinsic(events: readonly (RuntimeSystemEventRecor
     }
 
     if (extrinsicIndex === undefined) {
-      groups.push({ extrinsicEvents: [event] });
+      groups.push({ extrinsicEvents: [event], eventIndexes: [eventIndex] });
       continue;
     }
 
     const existing = groupsByExtrinsic.get(extrinsicIndex);
-    if (existing) existing.push(event);
-    else {
-      const extrinsicEvents = [event];
-      groupsByExtrinsic.set(extrinsicIndex, extrinsicEvents);
-      groups.push({ extrinsicEvents, extrinsicIndex });
+    if (existing) {
+      existing.extrinsicEvents.push(event);
+      existing.eventIndexes.push(eventIndex);
+    } else {
+      const group = { extrinsicEvents: [event], extrinsicIndex, eventIndexes: [eventIndex] };
+      groupsByExtrinsic.set(extrinsicIndex, group);
+      groups.push(group);
     }
   }
   return groups;

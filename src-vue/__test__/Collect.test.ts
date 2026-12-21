@@ -14,6 +14,7 @@ import {
   Currency,
   MainchainClients,
   emptyCollectAmounts,
+  TxResult,
   type ArgonClient,
   type BlockWatch,
   type IBlockHeaderInfo,
@@ -21,12 +22,12 @@ import {
 } from '@argonprotocol/apps-core';
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
 import { AccountCollect, type IAccountCollectMetadata } from '../lib/txs/Earnings.collect.ts';
-import type { TransactionInfo } from '../lib/TransactionInfo.ts';
+import { TransactionInfo } from '../lib/TransactionInfo.ts';
 import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
 import { TransactionTracker } from '../lib/TransactionTracker.ts';
 import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
 import { createTestDb } from './helpers/db.ts';
-import { createMockWalletKeys } from './helpers/wallet.ts';
+import { createMockWalletKeys, createTestCall } from './helpers/wallet.ts';
 import { getMainchainClient } from '../stores/mainchain.ts';
 import { getCollectAlertNotice } from '../lib/Alerts.ts';
 
@@ -56,11 +57,34 @@ it('retries a linked collection publication without another payment and retains 
     const height = typeof source === 'number' ? source : source.blockNumber;
     return height === 10 ? block : ambientBlock;
   });
+  const registry = getOfflineRegistry();
+  const runtimeVersion = registry.createType('RuntimeVersion', { specVersion: 163, transactionVersion: 1 });
+  const api = { registry, runtimeVersion };
+  const collectionCalls = [0, 1].map(nonce => {
+    const extrinsic = registry.createType('Extrinsic', {
+      method: createTestCall(registry, 'TreasuryPositions', 'collect_for', { account: keys.miningBotAddress }),
+    });
+    extrinsic.signFake(keys.defaultArgonAddress, {
+      runtimeVersion,
+      nonce,
+      genesisHash: registry.createType('Hash'),
+      blockHash: registry.createType('Hash'),
+    });
+    return extrinsic;
+  });
+  const unrelatedCall = registry.createType('Extrinsic', {
+    method: createTestCall(registry, 'System', 'remark', { remark: '0x' }),
+  });
+  const signedBlocks = [
+    registry.createType('SignedBlock', { block: { extrinsics: [unrelatedCall, unrelatedCall, collectionCalls[0]] } }),
+    registry.createType('SignedBlock', { block: { extrinsics: [collectionCalls[1], unrelatedCall] } }),
+  ];
   let nativeEvents: readonly RuntimeSystemEventRecord[] = [];
   const blockWatch = {
     start: async () => undefined,
     getHeader,
-    getEventsWithSpec: async () => ({ events: nativeEvents, api: {}, specVersion: 163 }),
+    getBlock: async (header: IBlockHeaderInfo) => signedBlocks[header.blockNumber - 10],
+    getEventsWithSpec: async () => ({ events: nativeEvents, api, specVersion: 163 }),
     withBackgroundArchiveRead: async <T>(read: () => Promise<T>) => read(),
     finalizedBlockHeader: block,
     bestBlockHeader: block,
@@ -97,8 +121,8 @@ it('retries a linked collection publication without another payment and retains 
   nativeEvents = [unrelated, withheldRecord, paymentRecord];
   try {
     const tx = await db.transactionsTable.insert({
-      extrinsicHash: `0x${'33'.repeat(32)}`,
-      extrinsicMethodJson: {},
+      extrinsicHash: collectionCalls[0].hash.toHex(),
+      extrinsicMethodJson: collectionCalls[0].method.toHuman(),
       metadataJson: { accounts: [earningAccount] },
       extrinsicType: ExtrinsicType.EarningsCollect,
       accountAddress: keys.defaultArgonAddress,
@@ -116,7 +140,23 @@ it('retries a linked collection publication without another payment and retains 
       extrinsicIndex: 2,
       transactionEvents: [withheldRecord.event, event],
     });
-    await db.transactionsTable.markFinalized(tx, { blockNumber: 10, blockTime: new Date(block.blockTime) });
+    const client = { registry } as unknown as ArgonClient;
+    const result = new TxResult({
+      signedHash: tx.extrinsicHash,
+      method: tx.extrinsicMethodJson,
+      accountAddress: tx.accountAddress,
+      nonce: 0,
+      submittedTime: tx.submittedAtTime,
+      submittedAtBlockNumber: tx.submittedAtBlockHeight,
+    });
+    await result.setSeenInBlock(client, {
+      blockHash: new Uint8Array(32).fill(17),
+      blockNumber: 10,
+      extrinsicIndex: 2,
+      events: [withheldRecord.event, event],
+    });
+    await result.setFinalized(client);
+    tracker.data.txInfos.push(new TransactionInfo<IAccountCollectMetadata>({ tx, txResult: result }));
     await db.execute(
       "CREATE TRIGGER fail_collection BEFORE INSERT ON AccountCollections BEGIN SELECT RAISE(ABORT, 'collection write failed'); END",
     );
@@ -125,8 +165,8 @@ it('retries a linked collection publication without another payment and retains 
       publications += 1;
     });
     const operation = new AccountCollect(tracker, wallets);
-    await operation.load();
     const info = tracker.data.txInfos[0] as TransactionInfo<IAccountCollectMetadata>;
+    operation.resume(info);
     const pending = computed(() => info.hasPendingPostProcessing);
     const alert = computed(() =>
       getCollectAlertNotice({
@@ -146,6 +186,27 @@ it('retries a linked collection publication without another payment and retains 
     expect(publications).toBe(0);
 
     await db.execute('DROP TRIGGER fail_collection');
+    await tracker.reconcileFinalizedTransaction(
+      {
+        extrinsicHash: tx.extrinsicHash,
+        extrinsicHex: collectionCalls[0].toHex(),
+        extrinsicMethodJson: tx.extrinsicMethodJson,
+        runtimeVersionJson: runtimeVersion.toJSON(),
+        blockHeight: block.blockNumber,
+        blockHash: block.blockHash,
+        blockTime: new Date(block.blockTime),
+        blockExtrinsicIndex: 2,
+        blockExtrinsicEventsJson: [withheldRecord, paymentRecord].map((entry, index) => ({
+          event: entry.event,
+          eventIndex: index + 1,
+        })),
+      },
+      client,
+    );
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(await db.accountCollectionsTable.fetchAll()).toEqual([]);
+    expect(info.hasFailedPostProcessing).toBe(true);
+    expect(operation.getPendingForAccount(keys.miningBotAddress)).toBe(info);
     operation.resume(info);
     expect(alert.value?.isCollecting).toBe(true);
     await info.waitForPostProcessing;
@@ -153,6 +214,7 @@ it('retries a linked collection publication without another payment and retains 
     expect(pending.value).toBe(false);
     expect(alert.value).toBeNull();
     expect(info.hasFailedPostProcessing).toBe(false);
+    expect(operation.getPendingForAccount(keys.miningBotAddress)).toBeUndefined();
     expect(await wallets.readCollectionHistory()).toEqual([
       {
         ...event.data,
@@ -190,6 +252,49 @@ it('retries a linked collection publication without another payment and retains 
       },
     };
     nativeEvents = [{ event: ambientEvent, phase: { type: 'ApplyExtrinsic', value: 0 }, topics: [] }];
+    const expired = await db.transactionsTable.insert({
+      ...tx,
+      extrinsicHash: collectionCalls[1].hash.toHex(),
+      extrinsicMethodJson: collectionCalls[1].method.toHuman(),
+      submittedAtBlockHeight: 10,
+      txNonce: 1,
+    });
+    await db.transactionsTable.markExpiredWaitingForBlock(expired);
+    const expiredResult = new TxResult({
+      ...result.extrinsic,
+      signedHash: expired.extrinsicHash,
+      method: expired.extrinsicMethodJson,
+      submittedAtBlockNumber: 10,
+      nonce: 1,
+    });
+    expiredResult.submissionError = new Error('Synthetic expired collection');
+    tracker.data.txInfos.unshift(
+      new TransactionInfo<IAccountCollectMetadata>({ tx: expired, txResult: expiredResult }),
+    );
+    const expiredInfo = tracker.data.txInfos[0] as TransactionInfo<IAccountCollectMetadata>;
+    operation.resume(expiredInfo);
+    await expect(expiredInfo.waitForPostProcessing).rejects.toThrow('Synthetic expired collection');
+    await tracker.reconcileFinalizedTransaction(
+      {
+        extrinsicHash: expired.extrinsicHash,
+        extrinsicHex: collectionCalls[1].toHex(),
+        extrinsicMethodJson: expired.extrinsicMethodJson,
+        runtimeVersionJson: runtimeVersion.toJSON(),
+        blockHeight: ambientBlock.blockNumber,
+        blockHash: ambientBlock.blockHash,
+        blockTime: new Date(ambientBlock.blockTime),
+        blockExtrinsicIndex: 0,
+        blockExtrinsicEventsJson: [{ event: ambientEvent, eventIndex: 0 }],
+      },
+      client,
+    );
+    await vi.waitFor(async () => {
+      expect(await wallets.readCollectionHistory()).toHaveLength(2);
+      expect(expiredInfo.hasFailedPostProcessing).toBe(false);
+      expect(expiredInfo.hasPendingPostProcessing).toBe(false);
+    });
+    expect(operation.getPendingForAccount(keys.miningBotAddress)).toBeUndefined();
+    expect(publications).toBe(2);
     await (
       wallets as unknown as { processFinalizedBlocks(blocks: IBlockHeaderInfo[]): Promise<void> }
     ).processFinalizedBlocks([ambientBlock]);
@@ -217,7 +322,7 @@ it('retries a linked collection publication without another payment and retains 
     );
     const recoveryWatch = Object.assign(Object.create(blockWatch), {
       getEventsWithSpec: async (header: IBlockHeaderInfo) => ({
-        api: {},
+        api,
         specVersion: 163,
         events: [
           ...(header.blockNumber === 10 ? [unrelated, withheldRecord] : []),
@@ -230,6 +335,7 @@ it('retries a linked collection publication without another payment and retains 
       }),
     }) as BlockWatch;
     const recovery = new WalletHistoryRecovery({
+      walletReceiptsOwner: wallets,
       dbPromise: Promise.resolve(recoveryDb),
       blockWatch: recoveryWatch,
       currency,
@@ -255,7 +361,7 @@ it('retries a linked collection publication without another payment and retains 
       accountAddress: keys.defaultArgonAddress,
       submittedAtBlockHeight: 10,
       submittedAtTime: new Date(block.blockTime),
-      txNonce: 1,
+      txNonce: 2,
     });
     await db.transactionsTable.recordInBlock(zeroPayment, {
       blockNumber: 11,
@@ -263,7 +369,7 @@ it('retries a linked collection publication without another payment and retains 
       blockTime: new Date(block.blockTime + 1_000),
       tip: 0n,
       feePlusTip: 1n,
-      extrinsicIndex: 0,
+      extrinsicIndex: 1,
       transactionEvents: [
         {
           section: 'system',
@@ -279,6 +385,8 @@ it('retries a linked collection publication without another payment and retains 
       ],
     });
     await db.transactionsTable.markFinalized(zeroPayment);
+    const receiptsBeforeRestart = await wallets.readCollectionHistory();
+    await db.execute('DELETE FROM AccountCollections WHERE blockNumber = 11');
     const headerReads = getHeader.mock.calls.length;
     const restartedWallets = new WalletsForArgon({
       walletKeys: keys,
@@ -288,9 +396,15 @@ it('retries a linked collection publication without another payment and retains 
     });
     const restartedTracker = new TransactionTracker(Promise.resolve(db), blockWatch);
     await new AccountCollect(restartedTracker, restartedWallets).load();
-    expect(await restartedWallets.readCollectionHistory()).toEqual(await wallets.readCollectionHistory());
+    await vi.waitFor(async () => {
+      expect(await restartedWallets.readCollectionHistory()).toEqual(receiptsBeforeRestart);
+    });
     expect(restartedTracker.data.txInfos[0].hasPendingPostProcessing).toBe(false);
-    expect(getHeader.mock.calls.length).toBe(headerReads);
+    expect(
+      getHeader.mock.calls
+        .slice(headerReads)
+        .map(([source]) => (typeof source === 'number' ? source : source.blockNumber)),
+    ).toEqual([11]);
     restartedWallets.configureDefaultArgonWallet('synthetic-other-default');
     const retainedAccounts = [keys.miningBotAddress, keys.miningBotAddress];
     expect((await restartedWallets.readCollectionHistory()).map(receipt => receipt.account)).toEqual(retainedAccounts);
@@ -316,6 +430,7 @@ it('retries a linked collection publication without another payment and retains 
       },
     });
     const receiptRecovery = new WalletHistoryRecovery({
+      walletReceiptsOwner: wallets,
       dbPromise: Promise.resolve(db),
       blockWatch,
       currency,
@@ -540,6 +655,7 @@ it.each([
     currency: new Currency({ events: { on: vi.fn() } } as unknown as MainchainClients),
   });
   const receiptRecovery = new WalletHistoryRecovery({
+    walletReceiptsOwner: wallets,
     dbPromise: Promise.resolve(db),
     blockWatch: chain,
     currency: new Currency({ events: { on: vi.fn() } } as unknown as MainchainClients),

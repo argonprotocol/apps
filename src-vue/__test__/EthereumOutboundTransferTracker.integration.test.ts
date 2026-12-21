@@ -3,8 +3,18 @@ import { EventEmitter } from 'node:events';
 import { computed, reactive } from 'vue';
 import { Metadata, TypeRegistry } from '@polkadot/types';
 import { hexToU8a, u8aConcat, u8aToHex } from '@polkadot/util';
-import { JsonExt, MoveToken, NetworkConfig, TransactionEvents, TxSubmitter } from '@argonprotocol/apps-core';
-import { EvmContracts } from '@argonprotocol/mainchain';
+import {
+  JsonExt,
+  MoveToken,
+  NetworkConfig,
+  TransactionEvents,
+  TxSubmitter,
+  TxResult,
+  createDeferred,
+} from '@argonprotocol/apps-core';
+import { EvmContracts, getOfflineRegistry } from '@argonprotocol/mainchain';
+import { TransactionInfo } from '../lib/TransactionInfo.ts';
+import { CrosschainTransferOut } from '../lib/txs/CrosschainTransfer.out.ts';
 import { getBundledMetadata, type HistoricalEvent } from '@argonprotocol/runtime-client';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import {
@@ -570,6 +580,160 @@ describe('EthereumOutboundTransferTracker integration', { tags: ['no-argon-netwo
       } finally {
         errorLog.mockRestore();
         tracker.shutdown();
+        await transactions.shutdown();
+        await db.close();
+      }
+    },
+  );
+
+  it.each(['settled', 'publishing failure'] as const)(
+    'keeps a replacement request pending when recovering an older %s attempt',
+    async timing => {
+      const db = await createTestDb();
+      const keys = createMockWalletKeys(TEST_MNEMONIC);
+      const localId = 'synthetic-replacement-request';
+      const oldTransferId = `0x${'31'.repeat(32)}`;
+      const metadata: ICrosschainTransferOutMetadata = {
+        actionType: 'transferOutToEthereum',
+        localTransferId: localId,
+        moveToken: MoveToken.ARGN,
+        amount: 100n,
+        sourceWalletType: WalletType.argon,
+        destinationAddress: keys.coreEthereumAddress,
+      };
+      const blockWatch = createBlockWatch({
+        initialHeader: { blockNumber: 20, blockHash: `0x${'20'.repeat(32)}` },
+        getApi: async () => ({ query: { crosschainTransfer: { transferOutById: async () => ({}) } } }),
+      });
+      const client = { registry: getOfflineRegistry() };
+      getMainchainClientMock.mockResolvedValue(client);
+      const transactions = new TransactionTracker(Promise.resolve(db), blockWatch.instance as any);
+      const owner = new EthereumOutboundTransferTracker(
+        Promise.resolve(db),
+        transactions,
+        blockWatch.instance as any,
+        keys,
+        () => new AccountSecurityBatch(async () => {}),
+        undefined,
+      );
+      owner.data = reactive(owner.data);
+      const visible = computed(() => owner.getTransferStateForToken(MoveToken.ARGN));
+      const operation = new CrosschainTransferOut(transactions, owner);
+      const failureWriteReached = createDeferred();
+      const releaseFailureWrite = createDeferred();
+      const failureWrite = db.crosschainOutboundTransfersTable.recordFailed.bind(db.crosschainOutboundTransfersTable);
+      const delayedFailure = vi
+        .spyOn(db.crosschainOutboundTransfersTable, 'recordFailed')
+        .mockImplementation(async args => {
+          if (timing === 'publishing failure') {
+            failureWriteReached.resolve();
+            await releaseFailureWrite.promise;
+          }
+          return failureWrite(args);
+        });
+      const first = await db.transactionsTable.insert({
+        extrinsicHash: `0x${'41'.repeat(32)}`,
+        extrinsicMethodJson: {},
+        extrinsicType: ExtrinsicType.CrosschainTransferTransferOut,
+        metadataJson: metadata,
+        accountAddress: keys.defaultArgonAddress,
+        submittedAtBlockHeight: 1,
+        submittedAtTime: new Date('2026-01-01T00:00:00Z'),
+        txNonce: 0,
+      });
+      const failure = new Error('Synthetic dropped request');
+      await db.transactionsTable.recordSubmissionError(first, failure);
+      const oldResult = new TxResult({
+        signedHash: first.extrinsicHash,
+        method: {},
+        accountAddress: first.accountAddress,
+        nonce: 0,
+        submittedTime: first.submittedAtTime,
+        submittedAtBlockNumber: 1,
+      });
+      const oldInfo = new TransactionInfo<ICrosschainTransferOutMetadata>({ tx: first, txResult: oldResult });
+      transactions.data.txInfos.push(oldInfo);
+      oldResult.submissionError = failure;
+      let publication = Promise.resolve(localId);
+      try {
+        operation.resume(oldInfo);
+        if (timing === 'publishing failure') await failureWriteReached.promise;
+        else await expect(oldInfo.waitForPostProcessing).rejects.toThrow(failure);
+        const replacement = await db.transactionsTable.insert({
+          extrinsicHash: `0x${'42'.repeat(32)}`,
+          extrinsicMethodJson: {},
+          extrinsicType: ExtrinsicType.CrosschainTransferTransferOut,
+          metadataJson: metadata,
+          accountAddress: keys.defaultArgonAddress,
+          submittedAtBlockHeight: 2,
+          submittedAtTime: new Date('2026-01-01T00:01:00Z'),
+          txNonce: 1,
+          replacesTxId: first.id,
+        });
+        const currentInfo = new TransactionInfo<ICrosschainTransferOutMetadata>({
+          tx: replacement,
+          txResult: new TxResult({
+            signedHash: replacement.extrinsicHash,
+            method: {},
+            accountAddress: replacement.accountAddress,
+            nonce: 1,
+            submittedTime: replacement.submittedAtTime,
+            submittedAtBlockNumber: 2,
+          }),
+        });
+        transactions.data.txInfos.unshift(currentInfo);
+        publication = owner.onArgonRequestSubmitted(currentInfo, localId);
+        if (timing === 'settled') await publication;
+        const oldEvent: HistoricalEvent = {
+          section: 'crosschainTransfer',
+          method: 'TransferOutStarted',
+          data: {
+            destinationChain: { type: 'Ethereum' },
+            transferId: oldTransferId,
+            accountId: keys.defaultArgonAddress,
+            asset: { type: 'Argon' },
+            amount: 100n,
+            mintingAuthorityTip: 0n,
+          },
+        };
+        await transactions.reconcileFinalizedTransaction(
+          {
+            extrinsicHash: first.extrinsicHash,
+            extrinsicHex: '0x00',
+            extrinsicMethodJson: {},
+            runtimeVersionJson: {},
+            blockHeight: 10,
+            blockHash: `0x${'10'.repeat(32)}`,
+            blockTime: new Date('2026-01-01T00:10:00Z'),
+            blockExtrinsicIndex: 0,
+            blockExtrinsicEventsJson: [{ event: oldEvent, eventIndex: 0 }],
+          },
+          client as any,
+        );
+        releaseFailureWrite.resolve();
+        await publication;
+        await vi.waitFor(() => {
+          expect(oldInfo.isPostProcessed).toBe(true);
+          expect(oldInfo.hasFailedPostProcessing).toBe(false);
+        });
+        const currentRecord = (await db.crosschainOutboundTransfersTable.get(localId))!;
+        expect(currentRecord).toMatchObject({
+          status: CrosschainOutboundTransferStatus.RequestSubmittedToArgon,
+          argonRequestTransactionId: replacement.id,
+        });
+        expect(currentRecord.transferId).toBeUndefined();
+        expect(currentRecord.failureReason).toBeUndefined();
+        expect(visible.value.progress.currentStepLabel).toContain('Step 1 of 3');
+        expect(visible.value.error).toBe('');
+        expect((await db.transactionsTable.fetchAll()).find(tx => tx.id === first.id)?.isFinalized).toBe(true);
+
+        expect(await db.crosschainOutboundTransfersTable.fetchAll()).toHaveLength(1);
+      } finally {
+        releaseFailureWrite.resolve();
+        await publication.catch(() => undefined);
+        await oldInfo.waitForPostProcessing.catch(() => undefined);
+        delayedFailure.mockRestore();
+        owner.shutdown();
         await transactions.shutdown();
         await db.close();
       }

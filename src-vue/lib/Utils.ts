@@ -2,7 +2,7 @@ import { bigIntMin, getPercent, JsonExt, percentOf, type IBlockHeaderInfo } from
 import { INSTANCE_NAME, IS_TEST, NETWORK_NAME } from './Env.ts';
 import { appConfigDir, join } from '@tauri-apps/api/path';
 import { hexToU8a, u8aToHex } from '@argonprotocol/mainchain';
-import { formatEther, type Address } from 'viem';
+import { formatEther, type Address, type PublicClient } from 'viem';
 import { sepolia } from 'viem/chains';
 
 export { getPercent, percentOf };
@@ -267,4 +267,8 @@ export function generateProgressLabel(
   const num = Math.max(-1, blockCount) + 2;
   const ordinalSuffix = getOrdinalSuffix(num);
   return `${prefix}Waiting for ${num}${ordinalSuffix} ${blockType}Block...`;
+}
+
+export function getEthereumReceiptFeeWei(receipt: Awaited<ReturnType<PublicClient['getTransactionReceipt']>>): bigint {
+  return receipt.gasUsed * receipt.effectiveGasPrice + (receipt.blobGasUsed ?? 0n) * (receipt.blobGasPrice ?? 0n);
 }

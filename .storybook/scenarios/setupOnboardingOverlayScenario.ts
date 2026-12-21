@@ -26,13 +26,12 @@ import { getArgonBonds } from '../../src-vue/stores/argonBonds.ts';
 import { getBitcoinLocks } from '../../src-vue/stores/bitcoin.ts';
 import { getDbPromise } from '../../src-vue/stores/helpers/dbPromise.ts';
 import { getWalletKeys } from '../../src-vue/stores/wallets.ts';
-import { getMiningFrames } from '../../src-vue/stores/mainchain.ts';
+import { getMiningFrames, getMainchainClient } from '../../src-vue/stores/mainchain.ts';
 import { MyVault } from '../../src-vue/lib/MyVault.ts';
 import { ArgonBonds } from '../../src-vue/lib/ArgonBonds.ts';
 import { getCurrency } from '../../src-vue/stores/currency.ts';
 import { getConfig } from '../../src-vue/stores/config.ts';
 import { createScenarioTransactionInfo, createExternalBitcoinLock } from './setupBitcoinOverlayScenario.ts';
-import { getMainchainClient } from '../../src-vue/stores/mainchain.ts';
 import { getServerApiClient } from '../../src-vue/stores/server.ts';
 import { getTransactionTracker } from '../../src-vue/stores/transactions.ts';
 import { getMyVault, getVaults } from '../../src-vue/stores/vaults.ts';
@@ -124,6 +123,7 @@ export function setupFlexibleAssetsScenario(
     ownerAccount: '5SyntheticVaultingWallet',
   }));
   mocked(getBitcoinLocks).mockReturnValue({
+    ...getBitcoinLocks(),
     getAllLocks: fn(() => []),
     getEligibleFlexibleLocks: fn(async () => (state === 'empty' ? [] : locks)),
   } as unknown as ReturnType<typeof getBitcoinLocks>);
@@ -207,7 +207,7 @@ export function setupVaultSettingsDomain({ loading = false }: { loading?: boolea
     feeWalletLink,
   );
   myVault.data = source.data;
-  myVault.load = source.load;
+  myVault.load = source.load.bind(source);
   mocked(getMyVault).mockReturnValue(myVault);
   return myVault;
 }
@@ -274,6 +274,7 @@ export function setupMemberInviteScenario(
       availableLiquidityMicrogons = 300_000_000n;
     }
     mocked(getBitcoinLocks, { partial: true }).mockReturnValue({
+      ...getBitcoinLocks(),
       getLockableBitcoinCapacity: fn(async () => ({
         availableSatoshis: 29_411_764n,
         availableLiquidityMicrogons,

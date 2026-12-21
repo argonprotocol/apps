@@ -51,6 +51,7 @@ import {
   historyEvent,
 } from './helpers/bitcoin.ts';
 import { nextTick, reactive, watch, watchEffect } from 'vue';
+import { getTransactionActivityDate } from '../lib/TransactionDetails.ts';
 import { BitcoinNetwork, CosignScript, HDKey, bip39 } from '@argonprotocol/bitcoin';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
@@ -77,6 +78,101 @@ async function publishRecoveredHistory(store: BitcoinLocks, asOfBlock = 0) {
 }
 
 describe('BitcoinLocks recovery', () => {
+  it('recovers detected outpoints without backdating newer funding or replacing current state', async () => {
+    const db = await createTestDb();
+    const keys = createMockWalletKeys('//Alice', { canSign: false });
+    const block = historyBlock(200);
+    const blockWatch = { getApi: async () => ({}), finalizedBlockHeader: block } as unknown as BlockWatch;
+    const store = createStore({ db, walletKeys: keys, blockWatch });
+    const current = createCurrentLock({
+      lockId: 7,
+      ownerAccount: keys.defaultArgonAddress,
+      fundedSatoshis: 75_000n,
+      fundingUtxos: [],
+    });
+    const pending = await db.bitcoinLocksTable.insertPending(
+      createLock({
+        uuid: 'synthetic-detected-funding',
+        utxoId: 7,
+        status: BitcoinLockStatus.LockPendingFunding,
+        createdAt: '2026-01-01T00:00:00Z',
+      }),
+    );
+    const record = await db.bitcoinLocksTable.finalizePending({ uuid: pending.uuid, lock: current });
+    await db.bitcoinLocksTable.updateFromCurrentLock(record, current);
+    store.data.locksByLockId[7] = record;
+    const txid = `0x${'cd'.repeat(32)}`;
+    const [spent, newer] = await store.utxoTracking.syncFundingUtxos(record, {
+      ...current,
+      fundingUtxos: [
+        { utxoRef: { txid, vout: 0 }, satoshis: 50_000n },
+        { utxoRef: { txid, vout: 2 }, satoshis: 25_000n },
+      ],
+    });
+    await db.bitcoinUtxosTable.setSpent(spent, 'synthetic-completed-release');
+    const currentFundingIds = [...record.fundingUtxoIds];
+    const before = await db.bitcoinUtxosTable.fetchByLockId(7);
+    expect(newer.firstSeenOnArgonAt!.getTime()).toBeGreaterThan(block.blockTime);
+    vi.mocked(BitcoinHistory.getHistoricalBitcoinFundingUtxos).mockRejectedValue(new Error('Snapshot unavailable'));
+    try {
+      await store.recovery.beginHistoryReplay({ lockScope: 'all' });
+      await store.recovery.recoverBlock(block, [
+        historyEvent(164, 'bitcoinUtxos', 'UtxoDetected', {
+          lockId: 7,
+          utxoRef: { txid, outputIndex: 0 },
+          satoshisReceived: 50_000n,
+          bitcoinHeight: 300n,
+        }),
+        historyEvent(164, 'bitcoinUtxos', 'UtxoDetected', {
+          lockId: 7,
+          utxoRef: { txid, outputIndex: 1 },
+          satoshisReceived: 15_000n,
+          bitcoinHeight: 300n,
+        }),
+        historyEvent(164, 'bitcoinUtxos', 'UtxoDetected', {
+          lockId: 7,
+          utxoRef: { txid, outputIndex: 1 },
+          satoshisReceived: 15_000n,
+          bitcoinHeight: 300n,
+        }),
+      ]);
+      expect(await db.bitcoinUtxosTable.fetchByLockId(7)).toEqual(before);
+      expect(spent.firstSeenOnArgonAt!.getTime()).toBeGreaterThan(block.blockTime);
+      expect(store.getLockById(7)?.fundedSatoshis).toBe(75_000n);
+
+      await publishRecoveredHistory(store, 200);
+      const funding = await db.bitcoinUtxosTable.fetchByLockId(7);
+      expect(funding).toHaveLength(3);
+      expect(funding.find(utxo => utxo.vout === 0)).toMatchObject({
+        txid,
+        satoshis: 50_000n,
+        status: BitcoinUtxoStatus.FundingUtxo,
+        spendStatus: BitcoinUtxoSpendStatus.Spent,
+        spentByReleaseId: 'synthetic-completed-release',
+        firstSeenOnArgonAt: new Date(block.blockTime),
+      });
+      const recovered = funding.find(utxo => utxo.vout === 1)!;
+      expect(recovered).toMatchObject({
+        txid,
+        satoshis: 15_000n,
+        status: BitcoinUtxoStatus.FundingUtxo,
+        firstSeenOnArgonAt: new Date(block.blockTime),
+      });
+      expect(getTransactionActivityDate(recovered)).toEqual(new Date(block.blockTime));
+      expect(funding.find(utxo => utxo.vout === 2)?.firstSeenOnArgonAt).toEqual(newer.firstSeenOnArgonAt);
+      expect(store.getLockById(7)).toMatchObject({
+        fundedSatoshis: 75_000n,
+        fundingUtxoIds: currentFundingIds,
+        status: BitcoinLockStatus.LockFunded,
+        securitizedSatoshis: current.securitizedSatoshis,
+      });
+      expect(await db.bitcoinFissionsTable.fetchAll(keys.defaultArgonAddress)).toEqual([]);
+    } finally {
+      vi.mocked(BitcoinHistory.getHistoricalBitcoinFundingUtxos).mockReset();
+      await db.close();
+    }
+  });
+
   it('commits a confirmed renewal together and retains valid funding after a failed write or replay', async () => {
     const db = await createTestDb();
     const walletKeys = createMockWalletKeys('//RenewalSettlement');
@@ -1088,16 +1184,24 @@ describe('BitcoinLocks recovery', () => {
     });
     store.data.locksByLockId[7] = lock;
     const reconcileDepositReleases = vi.spyOn(store.releases, 'reconcileDepositReleases').mockResolvedValue();
+    vi.mocked(BitcoinHistory.getHistoricalBitcoinFundingUtxos).mockResolvedValueOnce([]);
 
     await store.recovery.beginHistoryReplay({ lockScope: 'all' });
     await store.recovery.recoverBlock(historyBlock(201), [
-      historyEvent(147, 'bitcoinLocks', 'OrphanedUtxoReceived', {
-        utxoId: 7,
+      historyEvent(164, 'bitcoinLocks', 'OrphanedUtxoReceived', {
+        lockId: 7,
         utxoRef,
         vaultId: 1,
         satoshis: 12_000n,
       }),
+      historyEvent(164, 'bitcoinUtxos', 'UtxoDetected', {
+        lockId: 7,
+        utxoRef,
+        satoshisReceived: 12_000n,
+        bitcoinHeight: 300n,
+      }),
     ]);
+    vi.mocked(BitcoinHistory.getHistoricalBitcoinFundingUtxos).mockReset();
     expect(store.recovery.hasPendingHistoryRecovery).toBe(true);
 
     await publishRecoveredHistory(store);
@@ -1118,8 +1222,11 @@ describe('BitcoinLocks recovery', () => {
         satoshis: 12_000n,
         status: BitcoinUtxoStatus.Orphaned,
         isOnArgonChain: true,
+        firstSeenOnArgonAt: new Date(historyBlock(201).blockTime),
       }),
     ]);
+    expect(lock.fundingUtxoIds).toEqual([]);
+    expect(lock.status).toBe(BitcoinLockStatus.Released);
   });
 
   it('quarantines recovering locks from actions while keeping their current values visible', async () => {

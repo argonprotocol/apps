@@ -1,5 +1,6 @@
 import type * as Vue from 'vue';
 import type { TransactionInfo } from './TransactionInfo.ts';
+import { getTransactionGroups, getCurrentTransactionAttempts } from './WalletActivity.ts';
 
 export function getActiveTransactionInfos(txInfos: TransactionInfo[]) {
   const uniqueTxInfos = new Map<number, TransactionInfo>();
@@ -118,4 +119,22 @@ export function trackTransactionProgress(args: {
   progressPct.value = 0;
   progressLabel.value = '';
   onIdle?.();
+}
+
+export function getPendingArgonTransactions(
+  txInfos: readonly TransactionInfo[],
+  representedIds: ReadonlySet<number> = new Set(),
+): TransactionInfo[] {
+  const infos = new Map(txInfos.map(info => [info.tx.id, info]));
+  return getTransactionGroups(txInfos.map(info => info.tx)).flatMap(group => {
+    if (group.some(record => representedIds.has(record.id))) return [];
+    const current = getCurrentTransactionAttempts(group)
+      .toReversed()
+      .map(record => infos.get(record.id)!)
+      .map(info => ({ info, status: info.getStatus({ includeFollowOn: false }) }));
+    const active =
+      current.find(({ info, status }) => status.error && !info.tx.isFailureAcknowledged) ??
+      current.find(({ info, status }) => !status.error && (!status.isFinalized || info.hasPendingPostProcessing));
+    return active ? [active.info] : [];
+  });
 }

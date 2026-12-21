@@ -149,6 +149,11 @@ it('preserves committed metrics through partial recovery, rollback, restart and 
     expect(aggregateReads).toHaveBeenCalledOnce();
     expect(await db.framesTable.fetchProcessedFrameIdsSince(12, 3)).toEqual([12]);
     expect(await db.cohortsTable.fetchCohortIdsSince(12, 3)).toEqual([12]);
+    expect(
+      vi
+        .mocked(botFns.onEvent)
+        .mock.calls.flatMap(([type, payload]) => (type === 'updated-mining-bids' ? [payload.id as number] : [])),
+    ).toEqual([12]);
     expect((await db.cohortsTable.fetchFinancialPositions(12))[0].argonotPriceAtBid).toBe(2_000_000n);
     expect(db.framesTable.state.processedFrames[13]).toBeUndefined();
     expect(seats.financialArgonotPrices.has(13)).toBe(false);

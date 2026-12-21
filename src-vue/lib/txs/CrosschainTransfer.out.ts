@@ -104,7 +104,7 @@ export class CrosschainTransferOut extends TransactionOperation<
       txInfo.tx.metadataJson.localTransferId ?? txInfo.tx.extrinsicHash,
       transferId,
     );
-    await this.transfers.onArgonRequestFinalized(id, transferId);
+    await this.transfers.onArgonRequestFinalized(id, transferId, txInfo);
   }
 
   protected async onFailed(txInfo: TransactionInfo<ICrosschainTransferOutMetadata>, error: Error): Promise<void> {

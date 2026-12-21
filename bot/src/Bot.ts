@@ -138,6 +138,10 @@ export default class Bot {
     );
   }
 
+  public get miningFeePayerAddresses(): string[] {
+    return [...new Set([this.options.fundingAccountId, this.options.bidderKeypair.address])];
+  }
+
   public async signTreasuryMemberSeal(claim: IDiscordRoleClaim): Promise<ITreasuryMemberSeal> {
     const client = await this.mainchainClients.get(false);
     this.vaultIdPromise ??= client.query.vaults

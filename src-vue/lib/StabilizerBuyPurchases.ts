@@ -48,7 +48,7 @@ import type { WalletForEthereum } from './WalletForEthereum.ts';
 import type { StabilizerBuys } from './StabilizerBuys.ts';
 import type { WalletsForEthereum } from './WalletsForEthereum.ts';
 import { getMainchainClient } from '../stores/mainchain.ts';
-import { sleep } from './Utils.ts';
+import { sleep, getEthereumReceiptFeeWei } from './Utils.ts';
 import { calculateStabilizerBuyCost } from './financials/StabilizerBuys.ts';
 import {
   FinancialCacheTypes,
@@ -621,7 +621,7 @@ export class StabilizerBuyPurchases {
     receipt: Awaited<ReturnType<PublicClient['getTransactionReceipt']>>,
   ): Promise<void> {
     const result = this.contracts.readPurchase(buy.ethereumQuote, receipt);
-    const fee = getReceiptFeeWei(receipt);
+    const fee = getEthereumReceiptFeeWei(receipt);
     const patch: Partial<IStabilizerBuyRecord> = {
       ...result,
       status: StabilizerBuyStatus.WaitingForArgonRecognition,
@@ -655,7 +655,7 @@ export class StabilizerBuyPurchases {
     if (error instanceof EthereumTransactionRevertedError || error instanceof StabilizerBuyReceiptError) {
       if (buy.ethereumTxHash) {
         const receipt = await this.ethereumClient.publicClient.getTransactionReceipt({ hash: buy.ethereumTxHash });
-        const fee = getReceiptFeeWei(receipt);
+        const fee = getEthereumReceiptFeeWei(receipt);
         patch.ethereumFeeWei = fee;
         const cost = getFeeMicrogons(fee, buy.ethereumPrices);
         if (cost !== undefined) patch.ethereumFeeMicrogons = cost;
@@ -787,10 +787,6 @@ export class StabilizerBuyPurchases {
     const client = await getMainchainClient(false);
     return runtimeClient(await client.raw.at(await client.rpc.chain.getFinalizedHead()));
   }
-}
-
-function getReceiptFeeWei(receipt: Awaited<ReturnType<PublicClient['getTransactionReceipt']>>): bigint {
-  return receipt.gasUsed * receipt.effectiveGasPrice + (receipt.blobGasUsed ?? 0n) * (receipt.blobGasPrice ?? 0n);
 }
 
 function getFeeMicrogons(wei: bigint, prices?: IStabilizerBuyPriceReference): bigint | undefined {

@@ -10,6 +10,8 @@ export interface IWalletTransferRecord {
   currency: 'argon' | 'argonot';
   otherParty?: string;
   tokenGatewayCommitmentHash?: string;
+  gatewayActivityNonce?: bigint;
+  eventIndex?: number;
   transferType: 'transfer' | 'faucet' | 'tokenGateway' | 'ethereum';
   isInternal: boolean;
   extrinsicIndex: number;
@@ -40,7 +42,12 @@ export class WalletTransfersTable extends BaseTable {
     argonotCustodyRevision: 0,
     argonotCustodyCache: new LRU(10),
   }));
-  private bigIntFields: IWalletTransferRecordKey[] = ['amount', 'microgonsForArgonot', 'microgonsForUsd'];
+  private bigIntFields: IWalletTransferRecordKey[] = [
+    'amount',
+    'microgonsForArgonot',
+    'microgonsForUsd',
+    'gatewayActivityNonce',
+  ];
   private dateFields: IWalletTransferRecordKey[] = ['blockTime', 'createdAt', 'updatedAt'];
   private jsonFields: IWalletTransferRecordKey[] = [];
   private booleanFields: IWalletTransferRecordKey[] = ['isInternal'];
@@ -163,6 +170,18 @@ export class WalletTransfersTable extends BaseTable {
     return convertFromSqliteFields<IWalletTransferRecord[]>(rows, this.fields);
   }
 
+  public async removeUnidentifiedBlock(walletAddress: string, blockHash: string): Promise<void> {
+    const removed = await this.db.select<{ currency: IWalletTransferRecord['currency'] }[]>(
+      'DELETE FROM WalletTransfers WHERE walletAddress = ? AND blockHash = ? AND eventIndex IS NULL RETURNING currency',
+      [walletAddress, blockHash],
+    );
+    if (!removed.length) return;
+    this.db.afterCommit(() => {
+      this.revision += 1;
+      if (removed.some(record => record.currency === 'argonot')) this.argonotCustodyRevision += 1;
+    });
+  }
+
   public async insert(
     args: Omit<IWalletTransferRecord, 'id' | 'createdAt' | 'updatedAt'>,
   ): Promise<IWalletTransferRecord | undefined> {
@@ -172,9 +191,11 @@ export class WalletTransfersTable extends BaseTable {
       amount,
       currency,
       extrinsicIndex,
+      eventIndex,
       isInternal,
       otherParty,
       tokenGatewayCommitmentHash,
+      gatewayActivityNonce,
       transferType,
       microgonsForArgonot,
       microgonsForUsd,
@@ -185,9 +206,11 @@ export class WalletTransfersTable extends BaseTable {
     const records = await this.db.select<IWalletTransferRecord[]>(
       `INSERT INTO WalletTransfers (walletAddress, walletName, amount, currency, extrinsicIndex, isInternal,
                                     microgonsForArgonot, microgonsForUsd, otherParty, tokenGatewayCommitmentHash,
-                                    transferType, blockNumber, blockHash, blockTime)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    transferType, blockNumber, blockHash, blockTime, eventIndex, gatewayActivityNonce)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET
+           gatewayActivityNonce = COALESCE(excluded.gatewayActivityNonce, WalletTransfers.gatewayActivityNonce),
+           otherParty = COALESCE(excluded.otherParty, WalletTransfers.otherParty),
            isInternal = excluded.isInternal,
            transferType = excluded.transferType,
            microgonsForArgonot = excluded.microgonsForArgonot,
@@ -197,7 +220,9 @@ export class WalletTransfersTable extends BaseTable {
              excluded.tokenGatewayCommitmentHash,
              WalletTransfers.tokenGatewayCommitmentHash
            )
-         WHERE WalletTransfers.isInternal IS NOT excluded.isInternal
+         WHERE WalletTransfers.gatewayActivityNonce IS NOT COALESCE(excluded.gatewayActivityNonce, WalletTransfers.gatewayActivityNonce)
+            OR WalletTransfers.otherParty IS NOT COALESCE(excluded.otherParty, WalletTransfers.otherParty)
+            OR WalletTransfers.isInternal IS NOT excluded.isInternal
             OR WalletTransfers.transferType IS NOT excluded.transferType
             OR WalletTransfers.microgonsForArgonot IS NOT excluded.microgonsForArgonot
             OR WalletTransfers.microgonsForUsd IS NOT excluded.microgonsForUsd
@@ -222,12 +247,16 @@ export class WalletTransfersTable extends BaseTable {
         blockNumber,
         blockHash,
         blockTime,
+        eventIndex,
+        gatewayActivityNonce,
       ]),
     );
     const record = convertFromSqliteFields<IWalletTransferRecord[]>(records, this.fields)[0];
     if (record) {
-      this.revision += 1;
-      if (record.currency === 'argonot') this.argonotCustodyRevision += 1;
+      this.db.afterCommit(() => {
+        this.revision += 1;
+        if (record.currency === 'argonot') this.argonotCustodyRevision += 1;
+      });
     }
     return record;
   }

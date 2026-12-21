@@ -1,8 +1,77 @@
 import { describe, expect, it } from 'vitest';
 import { AccountEventsFilter, type RuntimeSystemEventRecord } from '@argonprotocol/apps-core';
-import { createTestDb } from './helpers/db.ts';
+import { createTestDb, createTestDbAtMigration } from './helpers/db.ts';
+import { WalletForArgon } from '../lib/WalletForArgon.ts';
+import { toSqlParams } from '../lib/Utils.ts';
 
 describe('wallet transfer parsing', () => {
+  it('upgrades old receipts and replaces aggregates atomically with distinct equal gateway settlements', async () => {
+    const { db, migrateToLatest } = await createTestDbAtMigration(52);
+    const transfer = {
+      walletAddress: '5default',
+      walletName: 'argon',
+      amount: 25n,
+      currency: 'argon' as const,
+      transferType: 'ethereum' as const,
+      isInternal: false,
+      extrinsicIndex: 2,
+      microgonsForArgonot: 1n,
+      microgonsForUsd: 1n,
+      blockNumber: 10,
+      blockHash: '0xblock',
+    };
+    try {
+      const fields = Object.keys(transfer);
+      await db.execute(
+        `INSERT INTO WalletTransfers (${fields.join(', ')}) VALUES (${fields.map(() => '?').join(', ')})`,
+        toSqlParams(Object.values(transfer)),
+      );
+      const oldRecords = await db.walletTransfersTable.fetchAll();
+      await migrateToLatest();
+      expect(await db.walletTransfersTable.fetchAll()).toEqual(oldRecords);
+      const filter = new AccountEventsFilter('5default', ['5default']);
+      filter.process(
+        [0n, 1n].map(gatewayActivityNonce =>
+          event('crosschainTransfer', 'TransferToArgonSettled', [
+            { type: 'Ethereum' },
+            { to: '5default', from: '0xsender', amount: 25n, asset: { type: 'Argon' }, gatewayActivityNonce },
+          ]),
+        ),
+      );
+      const wallet = new WalletForArgon('argon', '5default', Promise.resolve(db));
+      const history = {
+        block: { blockNumber: 10, blockHash: '0xblock', blockTime: 10, isFinalized: true },
+        transfers: filter.transfers,
+      };
+      const before = await db.walletTransfersTable.fetchAll();
+      const revision = db.walletTransfersTable.revision;
+      await expect(
+        db.transaction(async transaction => {
+          await wallet.saveFinalizedTransfers(history, { USD: 1n, ARGNOT: 1n }, transaction);
+          throw new Error('Interrupted before publication');
+        }),
+      ).rejects.toThrow('Interrupted before publication');
+      expect(await db.walletTransfersTable.fetchAll()).toEqual(before);
+      expect(db.walletTransfersTable.revision).toBe(revision);
+      await wallet.saveFinalizedTransfers(history, { USD: 1n, ARGNOT: 1n });
+      const records = (await db.walletTransfersTable.fetchAll()).toSorted(
+        (left, right) => left.eventIndex! - right.eventIndex!,
+      );
+      expect(records).toMatchObject([
+        { amount: 25n, eventIndex: 0, gatewayActivityNonce: 0n, otherParty: '0xsender' },
+        { amount: 25n, eventIndex: 1, gatewayActivityNonce: 1n, otherParty: '0xsender' },
+      ]);
+      const afterRevision = db.walletTransfersTable.revision;
+      await wallet.saveFinalizedTransfers(history, { USD: 1n, ARGNOT: 1n });
+      expect(await db.walletTransfersTable.fetchAll()).toHaveLength(2);
+      expect(db.walletTransfersTable.revision).toBe(afterRevision);
+      await wallet.saveFinalizedTransfers({ ...history, transfers: [] }, { USD: 1n, ARGNOT: 1n });
+      expect(await db.walletTransfersTable.fetchAll()).toHaveLength(2);
+    } finally {
+      await db.close();
+    }
+  });
+
   it('records direct ARGN and ARGNOT transfers inside proxy and batch event sets', () => {
     const argon = [
       event('proxy', 'ProxyExecuted', []),
@@ -53,7 +122,7 @@ describe('wallet transfer parsing', () => {
     expect(filter.transfers).toEqual([]);
   });
 
-  it('combines identical transfers emitted by one batch', () => {
+  it('retains separate identities for equal transfers emitted by one batch', () => {
     const records = [
       event('utility', 'ItemCompleted', []),
       event('balances', 'Transfer', ['5default', '5outside', 25n]),
@@ -64,7 +133,8 @@ describe('wallet transfer parsing', () => {
     const filter = new AccountEventsFilter('5default', ['5default']);
     filter.process(records);
     expect(filter.transfers).toEqual([
-      expect.objectContaining({ from: '5default', to: '5outside', amount: 50n, isInbound: false }),
+      expect.objectContaining({ from: '5default', to: '5outside', amount: 25n, isInbound: false, eventIndex: 1 }),
+      expect.objectContaining({ from: '5default', to: '5outside', amount: 25n, isInbound: false, eventIndex: 2 }),
     ]);
   });
 

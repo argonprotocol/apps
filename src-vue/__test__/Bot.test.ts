@@ -6,6 +6,7 @@ import {
   createTypedEventEmitter,
   JsonExt,
   type IBiddingRules,
+  type IBidsFile,
   type IBotState,
   type IBotStateStarting,
   type IMiningCapitalRequest,
@@ -24,10 +25,13 @@ import { MiningSetupStatus } from '../interfaces/IConfig.ts';
 import { BotStatus, BotSyncer } from '../lib/BotSyncer.ts';
 import { BotWsClient } from '../lib/BotWsClient.ts';
 import { Config } from '../lib/Config.ts';
+import type { Db } from '../lib/Db.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import Path from 'node:path';
 import { Storage } from '../../bot/src/Storage.ts';
+import MiningBot from '../../bot/src/Bot.ts';
+import { startServer, type BotServer } from '../../bot/src/server.ts';
 import { MiningActivities } from '../../bot/src/MiningActivities.ts';
 import type { MoveCapital } from '../lib/MoveCapital.ts';
 import { createTestDb } from './helpers/db.ts';
@@ -35,9 +39,118 @@ import { instanceChecks } from '../lib/Utils.ts';
 import type Installer from '../lib/Installer.ts';
 import type { ServerApiClient } from '../lib/ServerApiClient.ts';
 
+vi.hoisted(() => {
+  process.env.ROUTER_URL ??= 'na';
+});
+
 describe('Bot', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('serves public bid fee identities through the existing client without changing stored bid files', async () => {
+    const directory = await mkdtemp(Path.join(tmpdir(), 'bid-response-'));
+    const storage = new Storage(directory);
+    const bot = Object.assign(Object.create(MiningBot.prototype) as MiningBot, {
+      storage,
+      isReady: true,
+      errorMessage: '',
+    });
+    Object.assign(bot, {
+      options: { fundingAccountId: '5SyntheticFunding', bidderKeypair: { address: '5SyntheticProxy' } },
+    });
+    Object.defineProperty(
+      bot,
+      'miningFeePayerAddresses',
+      Object.getOwnPropertyDescriptor(MiningBot.prototype, 'miningFeePayerAddresses')!,
+    );
+    let client: BotWsClient | undefined;
+    let server: BotServer | undefined;
+    try {
+      await storage.bidsFile(10, 11).mutate(bids => {
+        bids.lastBlockNumber = 100;
+        bids.transactionFeesByBlock[100] = 6n;
+        bids.microgonsBidTotal = 25n;
+        bids.seatCountWon = 1;
+      });
+      server = startServer(bot, 0);
+      await server.waitForListening();
+      const { host, port } = server.getAddress();
+      client = await BotWsClient.connectToServerGateway({
+        getAdminOperatorSessionId: async () => 'synthetic-session',
+        getGatewayWebsocketUrl: () => `ws://${host}:${port}`,
+      } as unknown as ServerApiClient);
+      const response = await client.fetch('/bids', 10);
+      expect(response).toMatchObject({
+        cohortBiddingFrameId: 10,
+        cohortActivationFrameId: 11,
+        microgonsBidTotal: 25n,
+        transactionFeesByBlock: { 100: 6n },
+        feePayerAddresses: ['5SyntheticFunding', '5SyntheticProxy'],
+      });
+      expect(await storage.bidsFile(10, 11).get()).not.toHaveProperty('feePayerAddresses');
+      Object.assign(bot, {
+        options: { fundingAccountId: '5SyntheticFunding', bidderKeypair: { address: '5SyntheticFunding' } },
+      });
+      expect((await client.fetch('/bids', 10)).feePayerAddresses).toEqual(['5SyntheticFunding']);
+    } finally {
+      client?.dispose();
+      await server?.close();
+      await storage.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('bounds explicit bid-summary reads and rejects a provisional or different auction without persisting a copy', async () => {
+    const config = createConfigStub({ isLoadedPromise: Promise.resolve() });
+    const bot = new Bot(config as unknown as Config, Promise.resolve({} as Db), {
+      canAccessServer: true,
+    } as ServerApiClient);
+    vi.spyOn(bot, 'loadServerConfig').mockResolvedValue();
+    vi.spyOn(BotSyncer.prototype, 'load').mockResolvedValue();
+    const moveCapital = {
+      events: createTypedEventEmitter<{ 'allocation-updated': () => void }>(),
+      getMiningCapitalRequest: () => undefined,
+    } as MoveCapital;
+    await bot.load(
+      {} as Installer,
+      {} as Mining,
+      { blockWatch: { finalizedBlockHeader: { blockNumber: 200, frameId: 11 } } } as unknown as MiningFrames,
+      moveCapital,
+    );
+    const bids: IBidsFile = {
+      cohortBiddingFrameId: 10,
+      cohortActivationFrameId: 11,
+      biddingFrameRewardTicksRemaining: 0,
+      lastBlockNumber: 100,
+      microgonsBidTotal: 5n,
+      transactionFeesByBlock: { 100: 2n },
+      micronotsStakedPerSeat: 0n,
+      microgonsToBeMinedPerBlock: 0n,
+      seatCountWon: 1,
+      allMinersCount: 1,
+    };
+    const client = createDeferred<BotWsClient>();
+    const connection = vi.spyOn(bot, 'getClient').mockReturnValue(client.promise);
+    vi.useFakeTimers();
+    try {
+      const timedOut = expect(bot.readMiningBidSnapshot(11)).rejects.toThrow('Reconnect your mining server');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await timedOut;
+      const fetch = vi.fn(async () => bids);
+      connection.mockResolvedValue({ fetch } as unknown as BotWsClient);
+      await expect(bot.readMiningBidSnapshot(11)).resolves.toEqual(bids);
+      fetch.mockResolvedValueOnce({ ...bids, cohortActivationFrameId: 12 });
+      await expect(bot.readMiningBidSnapshot(11)).rejects.toThrow('different auction');
+      fetch.mockResolvedValueOnce({ ...bids, lastBlockNumber: 201 });
+      await expect(bot.readMiningBidSnapshot(11)).rejects.toThrow('finalize');
+      fetch.mockResolvedValueOnce({ ...bids, transactionFeesByBlock: { 201: 2n } });
+      await expect(bot.readMiningBidSnapshot(11)).rejects.toThrow('finalize');
+      fetch.mockResolvedValueOnce({ ...bids, biddingFrameRewardTicksRemaining: 1 });
+      await expect(bot.readMiningBidSnapshot(11)).rejects.toThrow('not finished recording');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('publishes completed pushed activities while local server metadata is still syncing', async () => {

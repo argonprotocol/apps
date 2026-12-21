@@ -22,7 +22,7 @@ type IBlockCache = {
 
 export class TransactionEvents {
   public static async getErrorAndFeeForTransaction(args: {
-    client: ArgonClient;
+    client: Pick<ArgonClient, 'registry'>;
     extrinsicIndex: number;
     events: readonly RuntimeSystemEventRecord[];
   }): Promise<{ tip: bigint; fee: bigint; error?: ExtrinsicError; extrinsicEvents: HistoricalEvent[] }> {

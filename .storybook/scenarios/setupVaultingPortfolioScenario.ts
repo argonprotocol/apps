@@ -264,25 +264,28 @@ export function setupVaultingPortfolioScenario() {
     }),
   } as unknown as ReturnType<typeof getVaults>);
 
-  mocked(getBitcoinLocks).mockReturnValue({
-    data: Vue.reactive({ financialRevision: 1, readiness: 'ready' }),
-    load: fn(async () => undefined),
-    getAllLocks: fn(() => localLocks),
-    getUtxosForLock: fn(() => []),
-    getDisplayLiquidityPromised: fn((lock: IBitcoinLockRecord) => lock.securitizationCoverageMicrogons ?? 0n),
-    isSecuritizationHoldExpired: fn(() => false),
-    isInactiveForVaultDisplay: fn(() => false),
-    isLockFunded: fn((lock: IBitcoinLockRecord) => lock.status === BitcoinLockStatus.LockFunded),
-    isReleaseStatus: fn((lock: IBitcoinLockRecord) =>
-      [BitcoinLockStatus.Releasing, BitcoinLockStatus.Released].includes(lock.status),
-    ),
-    utxoTracking: {
+  mocked(getBitcoinLocks).mockReturnValue(
+    Object.assign(getBitcoinLocks(), {
+      data: Vue.reactive({ financialRevision: 1, readiness: 'ready' }),
+      load: fn(async () => undefined),
+      getAllLocks: fn(() => localLocks),
       getUtxosForLock: fn(() => []),
-      getObservedFundingUtxos: fn(() => []),
-      getUnresolvedOrphanRecords: fn(() => []),
-      getAllOrphanLifecycleUtxos: fn(() => []),
-    },
-  } as unknown as ReturnType<typeof getBitcoinLocks>);
+      getDisplayLiquidityPromised: fn((lock: IBitcoinLockRecord) => lock.securitizationCoverageMicrogons ?? 0n),
+      isSecuritizationHoldExpired: fn(() => false),
+      isInactiveForVaultDisplay: fn(() => false),
+      isLockFunded: fn((lock: IBitcoinLockRecord) => lock.status === BitcoinLockStatus.LockFunded),
+      isReleaseStatus: fn((lock: IBitcoinLockRecord) =>
+        [BitcoinLockStatus.Releasing, BitcoinLockStatus.Released].includes(lock.status),
+      ),
+      utxoTracking: {
+        ...getBitcoinLocks().utxoTracking,
+        getUtxosForLock: fn(() => []),
+        getObservedFundingUtxos: fn(() => []),
+        getUnresolvedOrphanRecords: fn(() => []),
+        getAllOrphanLifecycleUtxos: fn(() => []),
+      },
+    }),
+  );
 
   const frameStartTick = Math.floor(Date.UTC(2026, 7, 15, 12, 0, 0) / NetworkConfig.tickMillis);
   const ticksPerDay = 86_400_000 / NetworkConfig.tickMillis;

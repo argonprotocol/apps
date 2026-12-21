@@ -358,11 +358,26 @@
               "
               class="mr-auto flex items-center gap-2 text-sm font-semibold"
             >
-              <AlertIcon class="size-5 shrink-0" aria-hidden="true" />
-              <span>
-                <FormattedPercent :value="(1_000_000 - collectionProjection.rewardShareParts) / 10_000" />
-                of your eligible earnings will be withheld
-              </span>
+              <Tooltip :asChild="true">
+                <button
+                  type="button"
+                  aria-label="About forfeited earnings"
+                  class="inline-flex cursor-help items-center gap-2 rounded-sm text-left focus-visible:outline focus-visible:outline-offset-2"
+                >
+                  <AlertIcon class="size-5 shrink-0" aria-hidden="true" />
+                  <span>
+                    <FormattedPercent :value="(1_000_000 - collectionProjection.rewardShareParts) / 10_000" />
+                    of your eligible earnings will be withheld
+                  </span>
+                </button>
+                <template #content>
+                  <p class="font-semibold">Forfeited if you collect now</p>
+                  <p class="mt-2">
+                    Your commitment determines how much you keep. The difference between your full earnings and this
+                    payout is permanently forfeited when you collect.
+                  </p>
+                </template>
+              </Tooltip>
             </div>
             <button
               type="button"
@@ -431,6 +446,7 @@
 </template>
 
 <script setup lang="ts">
+import Tooltip from '../components/Tooltip.vue';
 import FormattedMoney from '../components/FormattedMoney.vue';
 import FormattedPercent from '../components/FormattedPercent.vue';
 import { UnitOfMeasurement } from '@argonprotocol/apps-core';

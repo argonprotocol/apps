@@ -27,13 +27,38 @@ describe('FinalizedHistoryScheduler', () => {
 
   it('does not retry a history integrity mismatch', async () => {
     vi.useFakeTimers();
-    const refresh = vi.fn().mockRejectedValue(new Error('Wallet history index hash mismatch at block 12'));
-    const scheduler = new FinalizedHistoryScheduler(refresh, 10);
+    const refresh = vi.fn().mockImplementation(async () => {
+      scheduler.queue(13);
+      throw new Error('Wallet history index hash mismatch at block 12');
+    });
+    const scheduler = new FinalizedHistoryScheduler(refresh, 10, { pauseOnNonRetryableError: true });
 
     scheduler.queue(12);
     await vi.advanceTimersByTimeAsync(100);
 
     expect(refresh).toHaveBeenCalledOnce();
+    scheduler.queue(14);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(refresh).toHaveBeenCalledOnce();
+
+    refresh.mockImplementation(async (block: number) => block);
+    await scheduler.runNow(14);
+    expect(scheduler.processedThroughBlock).toBe(14);
+    await scheduler.close();
+  });
+
+  it('lets a domain queue new work after a manually repaired deterministic failure by default', async () => {
+    vi.useFakeTimers();
+    const refresh = vi
+      .fn<(block: number) => Promise<number>>()
+      .mockRejectedValueOnce(new Error('Synthetic history mismatch'))
+      .mockImplementation(async block => block);
+    const scheduler = new FinalizedHistoryScheduler(refresh, 10);
+    scheduler.queue(12);
+    await vi.advanceTimersByTimeAsync(10);
+    scheduler.queue(13);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(scheduler.processedThroughBlock).toBe(13);
     await scheduler.close();
   });
 
