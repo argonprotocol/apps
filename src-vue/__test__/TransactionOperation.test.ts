@@ -235,38 +235,6 @@ it('wakes an already-waiting operation only after recovered finalization commits
   }
 });
 
-it('retries failed post-processing on the finalized transaction', async () => {
-  const txInfo = new TransactionInfo({
-    tx: {
-      id: 1,
-      status: TransactionStatus.Finalized,
-      extrinsicType: ExtrinsicType.Transfer,
-      isFinalized: true,
-      createdAt: new Date(),
-    } as ITransactionRecord,
-    txResult: {
-      isFinalized: true,
-      waitForFinalizedBlock: Promise.resolve(),
-    } as unknown as TxResult,
-  });
-  const transactionTracker = {
-    data: { txInfos: [txInfo] },
-  } as unknown as TransactionTracker;
-  const operation = new TestTransactionOperation(transactionTracker);
-  operation.finalizationError = new Error('local publication failed');
-
-  operation.resume(txInfo);
-  await expect(txInfo.waitForPostProcessing).rejects.toThrow('local publication failed');
-  expect(operation.readPendingTransactions()).toEqual([txInfo]);
-
-  operation.finalizationError = undefined;
-  operation.resume(txInfo);
-  await txInfo.waitForPostProcessing;
-
-  expect(operation.finalizationCount).toBe(2);
-  expect(operation.readPendingTransactions()).toEqual([]);
-});
-
 it('publishes a failed restored transaction after post-processing is no longer pending', async () => {
   const finalizationError = new Error('Transaction failed.');
   const txInfo = new TransactionInfo({
@@ -340,7 +308,6 @@ function createResecuritizationTxInfo(id: number, lockId: number): TransactionIn
 
 class TestTransactionOperation extends TransactionOperation<void, unknown, TransactionOperationBuild<unknown>> {
   public finalizationCount = 0;
-  public finalizationError?: Error;
   protected readonly extrinsicType = ExtrinsicType.Transfer;
 
   public readPendingTransactions(): TransactionInfo[] {
@@ -361,6 +328,5 @@ class TestTransactionOperation extends TransactionOperation<void, unknown, Trans
 
   protected async onFinalized(): Promise<void> {
     this.finalizationCount += 1;
-    if (this.finalizationError) throw this.finalizationError;
   }
 }

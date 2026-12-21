@@ -116,6 +116,7 @@ export class TransactionInfo<MetadataType = unknown> {
   }
 
   private postProcessor?: IDeferred;
+  private postProcessingRetry?: () => void;
   private postProcessingStatus?: 'pending' | 'complete' | 'failed';
   private followOnTxInfoDeferred?: IDeferred<TransactionInfo | undefined>;
   private followOnError?: Error;
@@ -147,7 +148,20 @@ export class TransactionInfo<MetadataType = unknown> {
     });
   }
 
-  public createPostProcessor(): IDeferred {
+  public async retryPostProcessing(): Promise<void> {
+    if (!this.tx.isFinalized) return;
+    const previous = this.postProcessor;
+    if (!previous) return;
+
+    await previous.promise.catch(() => undefined);
+    if (this.postProcessor !== previous) return;
+    if (this.postProcessingStatus !== 'failed') return;
+    this.postProcessingRetry?.();
+  }
+
+  public createPostProcessor(resume?: () => void): IDeferred {
+    if (resume) this.postProcessingRetry = resume;
+
     if (!this.postProcessor || this.postProcessingStatus === 'failed') {
       this.postProcessor = createDeferred(false);
       this.postProcessingStatus = 'pending';

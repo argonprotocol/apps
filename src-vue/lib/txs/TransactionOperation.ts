@@ -199,7 +199,7 @@ export abstract class TransactionOperation<Input, Metadata, Build extends Transa
   public resume(txInfo: TransactionInfo<Metadata>): void {
     if (txInfo.hasPendingPostProcessing) return;
 
-    const postProcessor = txInfo.createPostProcessor();
+    const postProcessor = txInfo.createPostProcessor(() => this.resume(txInfo));
     if (this.callbacks.onPostProcessed) {
       void txInfo.waitForPostProcessing
         .then(

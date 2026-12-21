@@ -423,10 +423,15 @@ export class EthereumOutboundTransferTracker {
     if (error) transfer.transferState.error = error.message;
   }
 
-  public async onArgonRequestFinalized(id: string, transferId: string): Promise<void> {
+  public async onArgonRequestFinalized(
+    id: string,
+    transferId: string,
+    txInfo: TransactionInfo<ICrosschainTransferOutMetadata>,
+  ): Promise<void> {
     const didFinalize = await this.runInQueueForTransfer(id, async () => {
       const transfer = this.data.transfersById[id];
       if (transfer?.persistedRecord?.status !== CrosschainOutboundTransferStatus.RequestSubmittedToArgon) return false;
+      if (this.getArgonRequestTxInfo(transfer.persistedRecord)?.tx.id !== txInfo.tx.id) return false;
 
       const progress = setOutboundMintingAuthorizationStepProgress(
         setOutboundArgonStepProgress(transfer.transferState.progress, { progressPct: 100, detail: 'Argon finalized.' }),

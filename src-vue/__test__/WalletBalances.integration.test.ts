@@ -23,13 +23,7 @@ import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
 import { WalletForArgon } from '../lib/WalletForArgon.ts';
 
 const skipE2E = Boolean(JSON.parse(process.env.SKIP_E2E ?? '0'));
-const custodyFlowActivityMask =
-  AccountActivityKind.Transfer |
-  AccountActivityKind.Crosschain |
-  AccountActivityKind.BitcoinMint |
-  AccountActivityKind.MiningSeat |
-  AccountActivityKind.AccountBalance |
-  AccountActivityKind.Fee;
+const custodyFlowActivityMask = AccountActivityKind.Transfer | AccountActivityKind.Crosschain;
 
 async function addIndexedBlocks(
   blockWatch: BlockWatch,

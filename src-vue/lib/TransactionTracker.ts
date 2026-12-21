@@ -176,6 +176,11 @@ export class TransactionTracker {
             }
           }
           await this.updateCanonicalInclusion(info);
+          void previous.waitForFinalizedBlock
+            .catch(() => info.retryPostProcessing())
+            .catch(error => {
+              console.warn(`[TransactionTracker] Unable to finish recovered transaction #${info.tx.id}`, error);
+            });
         }
       });
     }

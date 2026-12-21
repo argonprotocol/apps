@@ -552,7 +552,7 @@ export function getTransactionGroups(transactions: readonly ITransactionRecord[]
 
 /** Preparatory signer and fee-wallet work does not name the user's main action. */
 export function getPrimaryTransaction(transactions: readonly ITransactionRecord[]): ITransactionRecord {
-  return (
+  let primary =
     transactions.find(
       record =>
         ![
@@ -561,8 +561,11 @@ export function getPrimaryTransaction(transactions: readonly ITransactionRecord[
           ExtrinsicType.VaultTopUpBitcoinLockDelegate,
           ExtrinsicType.MiningBidProxySetup,
         ].includes(record.extrinsicType),
-    ) ?? transactions[0]
-  );
+    ) ?? transactions[0];
+  for (const record of transactions.toSorted((left, right) => left.id - right.id)) {
+    if (record.replacesTxId === primary.id) primary = record;
+  }
+  return primary;
 }
 
 /** Replaced attempts stay in history; distinct command steps keep their own outcomes. */

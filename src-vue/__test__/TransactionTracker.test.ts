@@ -55,54 +55,45 @@ describe('TransactionTracker', () => {
   });
 
   it('keeps upgrade-era failures in history while new failures remain actionable after restart', async () => {
-    const { db, migrateToLatest } = await createTestDbAtMigration(53);
+    const { db, migrateToLatest } = await createTestDbAtMigration(52);
     const keys = createMockWalletKeys('//Alice', { canSign: false });
-    const records: ITransactionRecord[] = [];
-    for (let index = 0; index < 5; index++) {
-      records.push(
-        await db.transactionsTable.insert({
-          extrinsicHash: '0xupgrade' + index,
-          extrinsicMethodJson: {},
-          metadataJson: {},
-          extrinsicType: ExtrinsicType.Transfer,
-          accountAddress: keys.defaultArgonAddress,
-          submittedAtBlockHeight: 10,
-          submittedAtTime: new Date('2026-09-01T12:00:00Z'),
-        }),
+    const histories = [
+      { status: TransactionStatus.Error, submissionErrorJson: { message: 'Synthetic old submission failure' } },
+      { status: TransactionStatus.TimedOutWaitingForBlock },
+      {
+        status: TransactionStatus.Finalized,
+        isFinalized: true,
+        blockExtrinsicErrorJson: { message: 'Synthetic old dispatch failure' },
+      },
+      {
+        status: TransactionStatus.Finalized,
+        isFinalized: true,
+        submissionErrorJson: { message: 'Synthetic stale submission failure' },
+      },
+      { status: TransactionStatus.Submitted },
+    ];
+    for (const [index, history] of histories.entries()) {
+      await db.execute(
+        `INSERT INTO Transactions (
+          id, status, extrinsicHash, extrinsicMethodJson, extrinsicType, accountAddress,
+          submittedAtBlockHeight, submittedAtTime, isFinalized, submissionErrorJson, blockExtrinsicErrorJson
+        ) VALUES (?, ?, ?, '{}', ?, ?, 10, '2026-09-01T12:00:00Z', ?, ?, ?)`,
+        [
+          index + 1,
+          history.status,
+          '0xupgrade' + index,
+          ExtrinsicType.Transfer,
+          keys.defaultArgonAddress,
+          history.isFinalized ?? false,
+          JSON.stringify(history.submissionErrorJson),
+          JSON.stringify(history.blockExtrinsicErrorJson),
+        ],
       );
     }
-    await db.transactionsTable.recordSubmissionError(records[0], new Error('Synthetic old submission failure'));
-    await db.transactionsTable.markExpiredWaitingForBlock(records[1]);
-    await db.transactionsTable.recordInBlock(records[2], {
-      blockHash: '0xold',
-      blockNumber: 11,
-      blockTime: new Date('2026-09-01T12:01:00Z'),
-      extrinsicIndex: 2,
-      transactionEvents: [],
-      extrinsicError: new ExtrinsicError('Synthetic old dispatch failure'),
-    });
-    await db.transactionsTable.markFinalized(records[2]);
-    await db.transactionsTable.recordSubmissionError(records[3], new Error('Synthetic stale submission failure'));
-    await db.transactionsTable.recordInBlock(records[3], {
-      blockHash: '0xsuccess',
-      blockNumber: 11,
-      blockTime: new Date('2026-09-01T12:01:00Z'),
-      extrinsicIndex: 3,
-      transactionEvents: [],
-    });
-    await db.transactionsTable.markFinalized(records[3]);
-    const before = await db.transactionsTable.fetchAll();
     await migrateToLatest();
-    const after = await db.transactionsTable.fetchAll();
-    expect(
-      after
-        .filter(record => record.isFailureAcknowledged)
-        .map(record => record.id)
-        .sort(),
-    ).toEqual([records[0].id, records[1].id, records[2].id]);
-    expect(after.map(({ isFailureAcknowledged: _, ...record }) => record)).toEqual(
-      before.map(({ isFailureAcknowledged: _, ...record }) => record),
-    );
+    const records = (await db.transactionsTable.fetchAll()).toSorted((left, right) => left.id - right.id);
+    expect(records).toMatchObject(histories);
+    expect(records.filter(record => record.isFailureAcknowledged).map(record => record.id)).toEqual([1, 2, 3]);
     await db.transactionsTable.recordSubmissionError(records[4], new Error('Synthetic newly detected failure'));
     const block = { blockNumber: 20, blockHash: '0x20', blockTime: 1_000 };
     const watch = {

@@ -792,6 +792,51 @@ describe('WalletActivity', () => {
     );
   });
 
+  it('shows the replacement amount through pending and finalized Liquid close action rows', () => {
+    const first = createTransaction({
+      id: 1,
+      extrinsicType: ExtrinsicType.BitcoinLiquidClose,
+      status: TransactionStatus.TimedOutWaitingForBlock,
+      isFinalized: false,
+      followOnTxId: 2,
+      metadataJson: { liquidId: 4, fissionIds: [3], redemptionAmount: 2_000_000n },
+    });
+    const replacement = createTransaction({
+      id: 2,
+      extrinsicType: ExtrinsicType.BitcoinLiquidClose,
+      replacesTxId: first.id,
+      status: TransactionStatus.Submitted,
+      isFinalized: false,
+      metadataJson: { liquidId: 4, fissionIds: [3], redemptionAmount: 4_000_000n },
+    });
+    const transactions = [first, replacement];
+    const [activity] = buildWalletActivity({ transfers: [], transactions: [first] });
+    const action = { ...activity, transactions: getRelatedTransactions(first, transactions) };
+    expect(decodeWalletActivity(action)).toMatchObject({
+      status: 'Pending',
+      amounts: { ARGN: 4_000_000n },
+      amountsAreRequested: true,
+    });
+
+    replacement.status = TransactionStatus.Finalized;
+    replacement.isFinalized = true;
+    replacement.blockExtrinsicEventsJson = [
+      {
+        event: {
+          section: 'bitcoinFissions',
+          method: 'FissionClosed',
+          data: { accountId: walletAddress, fissionId: 3, redemptionAmount: 3_000_000n },
+        },
+      },
+    ];
+    expect(decodeWalletActivity(action)).toMatchObject({
+      status: 'Finalized',
+      amounts: { ARGN: 3_000_000n },
+      amountsAreRequested: false,
+    });
+    expect(decodeTransaction(first).amounts).toEqual({ ARGN: 2_000_000n });
+  });
+
   it('shows only the assets submitted by each allocation leg', () => {
     const legs = [
       { moveFrom: MoveFrom.DefaultArgon, moveTo: MoveTo.MiningBot, assetsToMove: { ARGN: 25n } },
@@ -1482,25 +1527,36 @@ describe('WalletActivity', () => {
     },
   );
 
-  it('retains both transferred assets after the real history store reads a finalized transaction', async () => {
+  it('uses replacement transfer facts after the real history store reads the action', async () => {
     setActivePinia(createPinia());
     const db = await createTestDb();
     setDbPromise(Promise.resolve(db));
     let history: ReturnType<typeof useWalletActivity> | undefined;
     try {
-      const transaction = await db.transactionsTable.insert({
+      const first = await db.transactionsTable.insert({
         extrinsicHash: '0xsynthetic-multi-asset',
         extrinsicMethodJson: {},
         extrinsicType: ExtrinsicType.Transfer,
         metadataJson: {
           moveFrom: MoveFrom.DefaultArgon,
           moveTo: MoveTo.External,
-          externalAddress: '5Other',
-          assetsToMove: { ARGN: 25_000_000n, ARGNOT: 7_000_000n },
+          externalAddress: 'synthetic-first-recipient',
+          assetsToMove: { ARGN: 2_000_000n },
         },
         accountAddress: walletAddress,
         submittedAtTime: new Date('2026-01-01T00:00:00Z'),
         submittedAtBlockHeight: 10,
+      });
+      await db.transactionsTable.markExpiredWaitingForBlock(first);
+      const transaction = await db.transactionsTable.insert({
+        ...first,
+        extrinsicHash: '0xsynthetic-replacement',
+        replacesTxId: first.id,
+        metadataJson: {
+          ...first.metadataJson,
+          externalAddress: '5Other',
+          assetsToMove: { ARGN: 25_000_000n, ARGNOT: 7_000_000n },
+        },
       });
       await db.transactionsTable.recordInBlock(transaction, {
         blockHash: '0xblock',
@@ -1528,7 +1584,12 @@ describe('WalletActivity', () => {
       history = useWalletActivity();
       await history.refresh();
       expect(history.entries).toHaveLength(1);
-      expect(decodeWalletActivity(history.entries[0]).amounts).toEqual({ ARGN: 25_000_000n, ARGNOT: 7_000_000n });
+      expect(decodeWalletActivity(history.entries[0])).toMatchObject({
+        amounts: { ARGN: 25_000_000n, ARGNOT: 7_000_000n },
+        recipientAddress: '5Other',
+        trackUrl: 'https://argon.statescan.io/#/extrinsics/11-3',
+      });
+      expect(history.entries[0]).toMatchObject({ transactions: [{ id: first.id }, { id: transaction.id }] });
     } finally {
       history?.$dispose();
       setDbPromise(undefined);
@@ -1669,7 +1730,7 @@ describe('WalletActivity', () => {
     );
   });
 
-  it('uses current ratchet mint and burn facts and final redemption instead of the pre-submit quote', () => {
+  it('uses current ratchet mint, burn, and resulting-liquidity facts', () => {
     const transaction = createTransaction({
       extrinsicType: ExtrinsicType.BitcoinRatchet,
       isFinalized: true,
@@ -1706,18 +1767,6 @@ describe('WalletActivity', () => {
         expect.objectContaining({ label: 'Resulting liquidity promised', amount: 301_000_000n }),
       ]),
     );
-    transaction.extrinsicType = ExtrinsicType.BitcoinLiquidClose;
-    transaction.metadataJson = { liquidId: 4, fissionIds: [3], redemptionAmount: 9_000_000n };
-    transaction.blockExtrinsicEventsJson = [
-      {
-        event: {
-          section: 'bitcoinFissions',
-          method: 'FissionClosed',
-          data: { accountId: walletAddress, fissionId: 3, redemptionAmount: 7_000_000n },
-        },
-      },
-    ];
-    expect(decodeWalletActivity(activity).amounts).toEqual({ ARGN: 7_000_000n });
   });
 
   it('keeps capital changes signed and includes reserves, collateral and renewal estimates', () => {

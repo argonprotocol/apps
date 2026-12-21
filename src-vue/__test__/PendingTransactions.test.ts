@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { reactive } from 'vue';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MoveToken,
   TxResult,
@@ -67,10 +67,36 @@ vi.mock('../stores/mainchain.ts', () => ({ getMiningFrames: vi.fn(), getMainchai
 vi.mock('../stores/vaults.ts', () => ({ getMyVault: vi.fn(), getVaults: vi.fn() }));
 
 describe('PendingTransactions', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.mocked(getBitcoinTransactionOperations, { partial: true }).mockReturnValue({});
+    vi.mocked(getConfig, { partial: true }).mockReturnValue({});
+    vi.mocked(getMiningFrames, { partial: true }).mockReturnValue({});
+    vi.mocked(getMyVault, { partial: true }).mockReturnValue({});
+    vi.mocked(getVaults, { partial: true }).mockReturnValue({ operatorNamesByVaultId: {} });
+    vi.mocked(getEthereumMoveTracker, { partial: true }).mockReturnValue({
+      data: reactive({
+        readiness: 'ready' as const,
+        loadError: '',
+        transfersById: {},
+        recordsById: {},
+        latestTransferIdByToken: {},
+      }),
+    });
+    vi.mocked(getEthereumOutboundTransferTracker, { partial: true }).mockReturnValue({
+      data: reactive({
+        readiness: 'ready' as const,
+        loadError: '',
+        transfersById: {},
+        recordsById: {},
+        latestTransferIdByToken: {},
+      }),
+    });
+  });
+
   it.each([false, true])(
     'keeps one mining action through finalization and reload (child failure: %s)',
     async childFails => {
-      setActivePinia(createPinia());
       const db = await createTestDb();
       setDbPromise(Promise.resolve(db));
       const keys = createMockWalletKeys('//Alice', { canSign: false });
@@ -86,24 +112,6 @@ describe('PendingTransactions', () => {
       const locks = createStore({ db, transactionTracker: tracker, walletKeys: keys });
       vi.mocked(getBitcoinLocks).mockReturnValue(locks);
       vi.mocked(getTransactionTracker).mockReturnValue(tracker);
-      vi.mocked(getEthereumMoveTracker, { partial: true }).mockReturnValue({
-        data: reactive({
-          readiness: 'ready' as const,
-          loadError: '',
-          transfersById: {},
-          recordsById: {},
-          latestTransferIdByToken: {},
-        }),
-      });
-      vi.mocked(getEthereumOutboundTransferTracker, { partial: true }).mockReturnValue({
-        data: reactive({
-          readiness: 'ready' as const,
-          loadError: '',
-          transfersById: {},
-          recordsById: {},
-          latestTransferIdByToken: {},
-        }),
-      });
       const owner = new WalletsForArgon({
         walletKeys: keys,
         dbPromise: Promise.resolve(db),
@@ -119,11 +127,6 @@ describe('PendingTransactions', () => {
           {} as never,
         ),
       });
-      vi.mocked(getBitcoinTransactionOperations, { partial: true }).mockReturnValue({});
-      vi.mocked(getConfig, { partial: true }).mockReturnValue({});
-      vi.mocked(getMiningFrames, { partial: true }).mockReturnValue({});
-      vi.mocked(getMyVault, { partial: true }).mockReturnValue({});
-      vi.mocked(getVaults, { partial: true }).mockReturnValue({ operatorNamesByVaultId: {} });
       vi.mocked(getMainchainClient).mockResolvedValue({ registry: getOfflineRegistry() } as unknown as ArgonClient);
       let history = useWalletActivity();
       let pending = usePendingTransactions();
@@ -272,7 +275,6 @@ describe('PendingTransactions', () => {
   );
 
   it('retains both equal Bitcoin outputs in history when funding leaves pending', async () => {
-    setActivePinia(createPinia());
     const db = await createTestDb();
     setDbPromise(Promise.resolve(db));
     const keys = createMockWalletKeys('//Alice', { canSign: false });
@@ -315,24 +317,6 @@ describe('PendingTransactions', () => {
     }
     vi.mocked(getBitcoinLocks).mockReturnValue(locks);
     vi.mocked(getTransactionTracker).mockReturnValue(tracker);
-    vi.mocked(getEthereumMoveTracker, { partial: true }).mockReturnValue({
-      data: reactive({
-        readiness: 'ready' as const,
-        loadError: '',
-        transfersById: {},
-        recordsById: {},
-        latestTransferIdByToken: {},
-      }),
-    });
-    vi.mocked(getEthereumOutboundTransferTracker, { partial: true }).mockReturnValue({
-      data: reactive({
-        readiness: 'ready' as const,
-        loadError: '',
-        transfersById: {},
-        recordsById: {},
-        latestTransferIdByToken: {},
-      }),
-    });
     vi.mocked(useWallets, { partial: true }).mockReturnValue({
       on: () => () => undefined,
       bitcoinWallet,
@@ -345,11 +329,6 @@ describe('PendingTransactions', () => {
         typeof useWallets
       >['ethereumWallets'],
     });
-    vi.mocked(getBitcoinTransactionOperations, { partial: true }).mockReturnValue({});
-    vi.mocked(getConfig, { partial: true }).mockReturnValue({});
-    vi.mocked(getMiningFrames, { partial: true }).mockReturnValue({});
-    vi.mocked(getMyVault, { partial: true }).mockReturnValue({});
-    vi.mocked(getVaults, { partial: true }).mockReturnValue({ operatorNamesByVaultId: {} });
     const history = useWalletActivity();
     const pending = usePendingTransactions();
     try {
@@ -400,7 +379,6 @@ describe('PendingTransactions', () => {
   });
 
   it('counts an Ethereum workflow once, preserves unrelated work during an owner error, and removes completed work live', async () => {
-    setActivePinia(createPinia());
     const createdAt = new Date('2026-12-01T12:00:00Z');
     const txResult = new TxResult({
       signedHash: '0x01',
@@ -507,11 +485,6 @@ describe('PendingTransactions', () => {
         getActiveDepositReleases: () => [],
       } as unknown as ReturnType<typeof getBitcoinLocks>['releases'],
     });
-    vi.mocked(getBitcoinTransactionOperations, { partial: true }).mockReturnValue({});
-    vi.mocked(getConfig, { partial: true }).mockReturnValue({});
-    vi.mocked(getMiningFrames, { partial: true }).mockReturnValue({});
-    vi.mocked(getMyVault, { partial: true }).mockReturnValue({});
-    vi.mocked(getVaults, { partial: true }).mockReturnValue({ operatorNamesByVaultId: {} });
 
     const pending = usePendingTransactions();
     try {
@@ -537,7 +510,6 @@ describe('PendingTransactions', () => {
   });
 
   it('acknowledges a failed Bitcoin send through its owner from history and status while preserving attempts', async () => {
-    setActivePinia(createPinia());
     const db = await createTestDb();
     setDbPromise(Promise.resolve(db));
     const tracker = new TransactionTracker(Promise.resolve(db), {} as BlockWatch);
@@ -590,24 +562,6 @@ describe('PendingTransactions', () => {
     await db.transactionsTable.recordSubmissionError(record, new Error('Synthetic request failed'));
     vi.mocked(getBitcoinLocks).mockReturnValue(locks);
     vi.mocked(getTransactionTracker).mockReturnValue(tracker);
-    vi.mocked(getEthereumMoveTracker, { partial: true }).mockReturnValue({
-      data: reactive({
-        readiness: 'ready' as const,
-        loadError: '',
-        transfersById: {},
-        recordsById: {},
-        latestTransferIdByToken: {},
-      }),
-    });
-    vi.mocked(getEthereumOutboundTransferTracker, { partial: true }).mockReturnValue({
-      data: reactive({
-        readiness: 'ready' as const,
-        loadError: '',
-        recordsById: {},
-        transfersById: {},
-        latestTransferIdByToken: {},
-      }),
-    });
     vi.mocked(useWallets, { partial: true }).mockReturnValue({
       on: () => () => undefined,
       argonWallets: {
@@ -629,10 +583,6 @@ describe('PendingTransactions', () => {
         typeof getBitcoinTransactionOperations
       >['bitcoinLockRelease'],
     });
-    vi.mocked(getConfig, { partial: true }).mockReturnValue({});
-    vi.mocked(getMiningFrames, { partial: true }).mockReturnValue({});
-    vi.mocked(getMyVault, { partial: true }).mockReturnValue({});
-    vi.mocked(getVaults, { partial: true }).mockReturnValue({ operatorNamesByVaultId: {} });
     const history = useWalletActivity();
     const pending = usePendingTransactions();
     try {
@@ -681,7 +631,6 @@ describe('PendingTransactions', () => {
   });
 
   it('keeps dismissed Ethereum request failures out of attention after active removal and restart', async () => {
-    setActivePinia(createPinia());
     const db = await createTestDb();
     setDbPromise(Promise.resolve(db));
     const keys = createMockWalletKeys('//Alice', { canSign: false });
@@ -745,20 +694,6 @@ describe('PendingTransactions', () => {
         typeof useWallets
       >['ethereumWallets'],
     });
-    vi.mocked(getEthereumMoveTracker, { partial: true }).mockReturnValue({
-      data: reactive({
-        readiness: 'ready' as const,
-        loadError: '',
-        transfersById: {},
-        recordsById: {},
-        latestTransferIdByToken: {},
-      }),
-    });
-    vi.mocked(getBitcoinTransactionOperations, { partial: true }).mockReturnValue({});
-    vi.mocked(getConfig, { partial: true }).mockReturnValue({});
-    vi.mocked(getMiningFrames, { partial: true }).mockReturnValue({});
-    vi.mocked(getMyVault, { partial: true }).mockReturnValue({});
-    vi.mocked(getVaults, { partial: true }).mockReturnValue({ operatorNamesByVaultId: {} });
     let transactions = new TransactionTracker(Promise.resolve(db), blockWatch);
     let outbound = new EthereumOutboundTransferTracker(
       Promise.resolve(db),
