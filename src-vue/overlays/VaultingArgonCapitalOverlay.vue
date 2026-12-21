@@ -162,7 +162,7 @@
               ARGN
             </template>
             <template v-if="isSetup && argonotShortfall > 0n">
-              <span v-if="walletShortfall > 0n">and</span>
+              <span v-if="walletShortfall > 0n">and&nbsp;</span>
               <FormattedMoney
                 :decimals="6"
                 trimDecimals

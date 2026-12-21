@@ -40,7 +40,7 @@
               <span v-if="days > 0">{{ days }} day{{ days === 1 ? '' : 's' }}</span>
               <template v-else-if="hours > 0">
                 <span>{{ hours }} hour{{ hours === 1 ? '' : 's' }}</span>
-                <span v-if="minutes > 0">{{ minutes }} minute{{ minutes === 1 ? '' : 's' }}</span>
+                <span v-if="minutes > 0">&nbsp;{{ minutes }} minute{{ minutes === 1 ? '' : 's' }}</span>
               </template>
               <span v-else-if="minutes > 0">{{ minutes }}m, {{ seconds }}s</span>
               <span v-else>{{ seconds }}s</span>

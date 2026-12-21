@@ -15,7 +15,6 @@
       <strong>{{ title }}<template v-if="!isProcessing && !notice.hasFailedPostProcessing && (notice.earningsAmountMicrogons > 0n || notice.earningsAmountMicronots > 0n)">:&nbsp;</template></strong>
       <template v-if="hasEarnings && !isProcessing && !notice.hasFailedPostProcessing">
         <span v-if="notice.earningsAmountMicrogons > 0n || notice.earningsAmountMicronots > 0n">
-          <template v-if="notice.hasUnsettledEarnings">at least</template>
           <template v-if="notice.earningsValueMicrogons !== undefined">
             {{ currency.symbol
             }}{{ microgonToMoneyNm(notice.earningsValueMicrogons).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00') }}
@@ -87,7 +86,6 @@
       </template>
       <template v-else>
         <div v-if="notice.earningsAmountMicrogons > 0n || notice.earningsAmountMicronots > 0n">
-          <template v-if="notice.hasUnsettledEarnings">At least</template>
           <template v-if="notice.earningsValueMicrogons !== undefined">
             {{ currency.symbol
             }}{{ microgonToMoneyNm(notice.earningsValueMicrogons).formatIfElse('< 0.01', '0,0.00[0000]', '0,0.00') }}

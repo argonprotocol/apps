@@ -204,7 +204,7 @@
                         : 's'
                     }}
                   </template>
-                  <template v-if="miningMicrogonsNeeded > 0n && miningMicronotsNeeded > 0n">and</template>
+                  <template v-if="miningMicrogonsNeeded > 0n && miningMicronotsNeeded > 0n">&nbsp;and&nbsp;</template>
                   <template v-if="miningMicronotsNeeded > 0n">
                     {{ microgonToArgonNm(miningMicronotsNeeded).formatIfElse('< 100', '0,0.[000000]', '0,0.[00]') }}
                     argonot{{
