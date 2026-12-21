@@ -9,7 +9,6 @@ import * as Vue from 'vue';
 import { fn, mocked, userEvent, within } from 'storybook/test';
 
 import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
-import type { IBitcoinLockSummary } from '../../../src-vue/interfaces/IBitcoinLockSummary.ts';
 import type { IBitcoinSecuritizationTerm } from '../../../src-vue/interfaces/IBitcoinSecuritizationTerm.ts';
 import { createFinancialPosition } from '../../../src-vue/interfaces/IFinancialPosition.ts';
 import { BitcoinLiquid } from '../../../src-vue/lib/BitcoinLiquid.ts';
@@ -30,6 +29,7 @@ import { getMainchainClient } from '../../../src-vue/stores/mainchain.ts';
 import { getMyVault, getVaults } from '../../../src-vue/stores/vaults.ts';
 import { getWalletKeys } from '../../../src-vue/stores/wallets.ts';
 import { setupAppScenario } from '../../scenarios/setupAppScenario.ts';
+import { createBitcoinLock, createBitcoinLockSummary } from '../../scenarios/setupBitcoinOverlayScenario.ts';
 import { createScenarioVault } from '../../scenarios/createScenarioVault.ts';
 
 const fissions = [
@@ -285,9 +285,6 @@ function setupDetails(
   } = {},
 ) {
   setupAppScenario({ selectedTab: TopTab.BitcoinLocks, myVaultId: args.myVaultId });
-  getBitcoinLocks().getLockById = fn(lockId =>
-    args.isBitcoinSettlementPending ? ({ lockId, activeReleaseId: 'synthetic-partial-release' } as never) : undefined,
-  );
   getCurrency().priceIndex = Vue.shallowReactive(getCurrency().priceIndex);
   const ratchetPercent = args.ratchetPercent ?? 4.75;
   const ratchetRate = BigInt(Math.round(68_000_000_000 * (1 + ratchetPercent / 100)));
@@ -321,20 +318,28 @@ function setupDetails(
   const receivedLiquidity =
     financialLiquid.history.reduce((total, entry) => total + entry.liquidityUnlocked, 0n) -
     financialLiquid.pendingLiquidity;
+  const bitcoinLocks = getBitcoinLocks();
+  bitcoinLocks.data.oracleBitcoinBlockHeight = 250_000;
   const lockSummaries = [
-    {
-      lockId: 101,
-      satoshis: 30_000_000n,
-      unlockAmount: 20_400_000_000n,
-      record: { vaultId: 11, isFlexible: args.flexibleLockIds?.includes(101) ?? false },
-    },
-    {
-      lockId: 202,
-      satoshis: 20_000_000n,
-      unlockAmount: 13_600_000_000n,
-      record: { vaultId: 22, isFlexible: args.flexibleLockIds?.includes(202) ?? false },
-    },
-  ] as IBitcoinLockSummary[];
+    { lockId: 101, vaultId: 11, satoshis: 30_000_000n, unlockAmount: 20_400_000_000n, expiresAtHeight: 258_640 },
+    { lockId: 202, vaultId: 22, satoshis: 20_000_000n, unlockAmount: 13_600_000_000n, expiresAtHeight: 254_320 },
+  ].map(({ lockId, vaultId, satoshis, unlockAmount, expiresAtHeight }) => {
+    const record = createBitcoinLock({
+      uuid: `synthetic-liquid-lock-${lockId}`,
+      lockId,
+      vaultId,
+      isFlexible: args.flexibleLockIds?.includes(lockId) ?? false,
+      fundedSatoshis: satoshis,
+      securitizedSatoshis: satoshis,
+      fissionedSatoshis: satoshis,
+    });
+    record.scriptDetails!.vaultClaimHeight = expiresAtHeight;
+    record.scriptDetails!.openClaimHeight = expiresAtHeight + 100;
+    if (args.isBitcoinSettlementPending) record.activeReleaseId = 'synthetic-partial-release';
+    bitcoinLocks.data.locksByLockId[lockId] = record;
+    return { ...createBitcoinLockSummary(record), unlockAmount };
+  });
+  bitcoinLocks.getLockById = fn(lockId => bitcoinLocks.data.locksByLockId[lockId]);
   const hasOwnedFlexibleLock = lockSummaries.some(
     summary => summary.record.vaultId === args.myVaultId && summary.record.isFlexible,
   );
@@ -490,13 +495,19 @@ function createPendingTransaction(
 
 const meta = {
   title: 'Bitcoin/Liquid Details',
+  afterEach: () => {
+    document.querySelectorAll('[role="dialog"], [role="menu"]').forEach(dialog => dialog.setAttribute('inert', ''));
+  },
   render: () => ({
     components: { BitcoinLiquidDetailOverlay },
     setup() {
       const isOpen = Vue.ref(true);
       return { isOpen, liquid };
     },
-    template: '<BitcoinLiquidDetailOverlay v-if="isOpen" :liquid="liquid" @close="isOpen = false" />',
+    template: `
+      <div class="fixed top-2 right-3 z-[10000] rounded-full border border-slate-400/40 bg-white/90 px-2.5 py-1 text-xs font-semibold text-slate-600 shadow-sm">Fixed state preview</div>
+      <BitcoinLiquidDetailOverlay v-if="isOpen" :liquid="liquid" @close="isOpen = false" />
+    `,
   }),
 } satisfies Meta;
 
@@ -505,6 +516,14 @@ type Story = StoryObj<typeof meta>;
 
 export const Active: Story = {
   beforeEach: () => setupDetails({ isRatchetAvailable: true }),
+};
+
+export const OptionsMenu: Story = {
+  beforeEach: () => setupDetails({ isRatchetAvailable: true }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body);
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+  },
 };
 
 export const RatchetExplanation: Story = {
@@ -539,7 +558,8 @@ export const DownRatchetAvailable: Story = {
     }),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole('button', { name: 'Start Ratchet' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Ratchet' }));
   },
 };
 
@@ -603,6 +623,10 @@ export const BitcoinSettlementPending: Story = {
       isRatchetAvailable: true,
       pendingLiquidity: 0n,
     }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body);
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+  },
 };
 
 export const RatchetBelowMinimum: Story = {
@@ -630,7 +654,8 @@ export const RatchetFeeUnavailable: Story = {
     }),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole('button', { name: 'Start Ratchet' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Ratchet' }));
   },
 };
 
@@ -642,7 +667,8 @@ export const RatchetFeeRetry: Story = {
     }),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole('button', { name: 'Start Ratchet' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Ratchet' }));
     await userEvent.click(canvas.getByRole('button', { name: 'Retry fee estimate' }));
   },
 };
@@ -658,7 +684,8 @@ export const RatchetWithoutEnoughWalletBalance: Story = {
     }),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole('button', { name: 'Start Ratchet' }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Ratchet' }));
   },
 };
 
@@ -676,7 +703,8 @@ export const CloseConfirmation: Story = {
   beforeEach: () => setupDetails({ closeFeeMicrogons: 1_688n }),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole('button', { name: /Repay .* Close Liquid/ }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Repay to Release' }));
   },
 };
 
@@ -684,7 +712,8 @@ export const CloseQuoteLoading: Story = {
   beforeEach: () => setupDetails({ closeQuoteLoading: true }),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole('button', { name: /Repay .* Close Liquid/ }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Repay to Release' }));
   },
 };
 
@@ -692,7 +721,8 @@ export const CloseWithoutEnoughWalletBalance: Story = {
   beforeEach: () => setupDetails({ closeAvailableWalletBalanceMicrogons: 1_000_000_000n }),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole('button', { name: /Repay .* Close Liquid/ }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Repay to Release' }));
   },
 };
 
@@ -700,7 +730,8 @@ export const CloseFeeUnavailable: Story = {
   beforeEach: () => setupDetails({ closeQuoteError: 'The close fee service is temporarily unavailable.' }),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole('button', { name: /Repay .* Close Liquid/ }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Repay to Release' }));
   },
 };
 
@@ -708,7 +739,8 @@ export const CloseFeeRetry: Story = {
   beforeEach: () => setupDetails({ closeQuoteError: 'The close fee service is temporarily unavailable.' }),
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole('button', { name: /Repay .* Close Liquid/ }));
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Repay to Release' }));
     await userEvent.click(canvas.getByRole('button', { name: 'Retry fee estimate' }));
   },
 };
@@ -720,6 +752,11 @@ export const Closing: Story = {
       closeProgressPct: 42,
       closeProgressLabel: 'Waiting for Argon block 2 of 4',
     }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body);
+    await userEvent.click(canvas.getByRole('button', { name: 'Liquid options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Repaying Liquid' }));
+  },
 };
 
 export const Ratcheting: Story = {
@@ -730,6 +767,10 @@ export const Ratcheting: Story = {
       ratchetProgressPct: 42,
       ratchetProgressLabel: 'Waiting for Argon block 2 of 4',
     }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body);
+    await userEvent.click(await canvas.findByRole('button', { name: 'Ratcheting...' }));
+  },
 };
 
 export const CloseError: Story = {

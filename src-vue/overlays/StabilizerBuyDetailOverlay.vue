@@ -288,10 +288,10 @@
                 Your maximum bonus is <FormattedMoney :microgons="bidOptions.matchingBasis" />,
                 but this round’s smaller pool caps it at <FormattedMoney :microgons="bidOptions.rewardBudget" />.
               </template>
+              <!-- prettier-ignore -->
               <template v-else>
                 Your maximum bonus is
-                <FormattedMoney :microgons="bidOptions.matchingBasis" />
-                , subject to this round’s available funding.
+                <FormattedMoney :microgons="bidOptions.matchingBasis" />, subject to this round’s available funding.
               </template>
             </template>
             <template v-if="isBiddingUpcoming || (bidOptions.cohortBids?.length ?? 0) > 1">

@@ -1,4 +1,4 @@
-import * as Vue from 'vue';
+import { userEvent, within } from 'storybook/test';
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import {
   createBitcoinRelease,
@@ -10,20 +10,19 @@ import { BitcoinLockStatus, type IBitcoinLockRecord } from '../../../src-vue/int
 import { BitcoinReleaseStatus } from '../../../src-vue/interfaces/IBitcoinReleaseRecord.ts';
 import type { IExternalBitcoinLock } from '../../../src-vue/lib/MyVault.ts';
 import BitcoinLockDetailOverlay from '../../../src-vue/overlays/BitcoinLockDetailOverlay.vue';
+import { setPendingBitcoinRenewal } from '../../scenarios/createBitcoinRenewalNotices.ts';
 
 let scenario: BitcoinOverlayScenario;
 let displayLock: IBitcoinLockRecord | IExternalBitcoinLock;
 
 const meta = {
   title: 'Bitcoin/Lock details',
+  afterEach: () => {
+    document.querySelectorAll('[role="dialog"], [role="menu"]').forEach(element => element.setAttribute('inert', ''));
+  },
   render: () => ({
     components: { BitcoinLockDetailOverlay },
     setup() {
-      Vue.onMounted(() => {
-        void Vue.nextTick(() => {
-          document.querySelector('[data-testid="BitcoinLockDetailOverlay"]')?.setAttribute('inert', '');
-        });
-      });
       return { displayLock };
     },
     template: `
@@ -43,6 +42,10 @@ export const LocalLock: Story = {
     scenario = setupBitcoinOverlayScenario();
     displayLock = scenario.lock;
   },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body);
+    await userEvent.click(canvas.getByRole('button', { name: 'Bitcoin lock options' }));
+  },
 };
 
 export const ExternalLock: Story = {
@@ -51,6 +54,19 @@ export const ExternalLock: Story = {
     const externalLock = createExternalBitcoinLock();
     scenario.myVault.data.externalLocks[externalLock.lockId] = externalLock;
     displayLock = externalLock;
+  },
+};
+
+export const Extending: Story = {
+  beforeEach: () => {
+    scenario = setupBitcoinOverlayScenario();
+    setPendingBitcoinRenewal(scenario.bitcoinLocks, scenario.lock);
+    displayLock = scenario.lock;
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body);
+    await userEvent.click(canvas.getByRole('button', { name: 'Bitcoin lock options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Extending Bitcoin Lock' }));
   },
 };
 

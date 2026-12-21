@@ -80,6 +80,40 @@ export const Portfolio: Story = {
   },
 };
 
+export const TreasuryActions: Story = {
+  beforeEach: () => {
+    setupBondPortfolioScenario('Vault');
+    getConfig().hasExtensionTreasury = true;
+    useCertificationController().isLoaded = true;
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body);
+    const trigger = canvas.getByRole('button', { name: 'Treasury actions' });
+    const navigation = trigger.closest('[inert]')!;
+    navigation.removeAttribute('inert');
+    await userEvent.click(trigger);
+    navigation.setAttribute('inert', '');
+    canvas.getByRole('menu').setAttribute('inert', '');
+  },
+};
+
+export const OperationsActions: Story = {
+  beforeEach: () => {
+    setupBondPortfolioScenario('Vault');
+    getConfig().hasExtensionOperations = true;
+    useCertificationController().isLoaded = true;
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body);
+    const trigger = canvas.getByRole('button', { name: 'Operations actions' });
+    const navigation = trigger.closest('[inert]')!;
+    navigation.removeAttribute('inert');
+    await userEvent.click(trigger);
+    navigation.setAttribute('inert', '');
+    canvas.getByRole('menu').setAttribute('inert', '');
+  },
+};
+
 export const RestoringDailyEarnings: Story = {
   beforeEach: () => {
     setupBondPortfolioScenario('Vault');

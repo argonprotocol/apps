@@ -639,7 +639,7 @@ export function setupBitcoinOverlayScenario() {
   };
 }
 
-function createBitcoinLock(overrides: Partial<IBitcoinLockRecord> = {}): IBitcoinLockRecord {
+export function createBitcoinLock(overrides: Partial<IBitcoinLockRecord> = {}): IBitcoinLockRecord {
   const timestamp = new Date('2026-08-16T14:00:00.000Z');
   const lockDetails: IBitcoinLockDetails = {
     lockId: 101,

@@ -72,9 +72,9 @@
                   <template v-if="breakdown.flexibleBondDisplacementPercent === undefined">
                     (displacement unavailable)
                   </template>
+                  <!-- prettier-ignore -->
                   <template v-else>
-                    (
-                    <FormattedPercent :value="breakdown.flexibleBondDisplacementPercent" />
+                    (<FormattedPercent :value="breakdown.flexibleBondDisplacementPercent" />
                     displaced)
                   </template>
                 </span>
@@ -88,9 +88,9 @@
                 <template v-if="breakdown.flexibleBitcoinDisplacementPercent === undefined">
                   (displacement unavailable)
                 </template>
+                <!-- prettier-ignore -->
                 <template v-else>
-                  (
-                  <FormattedPercent :value="breakdown.flexibleBitcoinDisplacementPercent" />
+                  (<FormattedPercent :value="breakdown.flexibleBitcoinDisplacementPercent" />
                   displaced)
                 </template>
               </span>

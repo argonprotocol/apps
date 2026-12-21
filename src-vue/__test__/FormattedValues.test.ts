@@ -7,6 +7,7 @@ import FormattedMoney from '../components/FormattedMoney.vue';
 import FormattedPercent from '../components/FormattedPercent.vue';
 import Returns from '../components/Returns.vue';
 import InputToken from '../components/InputToken.vue';
+import BitcoinLiquidHistoryRow from '../components/BitcoinLiquidHistoryRow.vue';
 
 const sources = vi.hoisted(() => ({ currency: undefined as unknown as Currency }));
 vi.mock('../stores/currency.ts', () => ({ getCurrency: () => sources.currency }));
@@ -35,14 +36,14 @@ it('rounds a displayed token requirement up without changing its precise allocat
 });
 
 it.each([
-  [999_500_000n, '999.50'],
-  [1_000_200_000n, '1,000'],
-  [-1_234_560_000n, '-1,235'],
-  [-12_345_000n, '-12.34'],
-  [12_345_000n, '12.35'],
+  [999_500_000n, '₳999.50'],
+  [1_000_200_000n, '₳1,000'],
+  [-1_234_560_000n, '-₳1,235'],
+  [-12_345_000n, '-₳12.34'],
+  [12_345_000n, '₳12.35'],
 ])('uses the summary amount precision for %s microgons', async (value, expected) => {
   const html = await renderToString(h(FormattedMoney, { microgons: value }));
-  expect(html.replace(/<[^>]*>/g, '').trim()).toBe('₳' + expected);
+  expect(html.replace(/<[^>]*>/g, '').trim()).toBe(expected);
 });
 
 it('can show all six token decimals and independently dim the fraction', async () => {
@@ -52,6 +53,25 @@ it('can show all six token decimals and independently dim the fraction', async (
 
   const dimmed = await renderToString(h(FormattedMoney, { microgons: 2_500_123_456n, decimals: 6, dimDecimals: true }));
   expect(dimmed).toContain('class="opacity-40">.123456</span>');
+});
+
+it('rounds repayment history summaries and keeps the comma attached to the amount', async () => {
+  const html = await renderToString(
+    h(BitcoinLiquidHistoryRow, {
+      entry: {
+        kind: 'closed',
+        key: 'synthetic-liquid:closed',
+        blockNumber: 100,
+        repaymentAmount: 2_345_678_901n,
+        totalCloseCost: 2_345_765_432n,
+        transactionFee: 86_531n,
+      },
+      totalFissionCount: 1,
+    }),
+  );
+  const text = html.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ');
+  expect(text).toContain('₳2,346 repaid');
+  expect(text).toContain('Total close cost was ₳2,346, including transaction fees.');
 });
 
 it.each([
@@ -153,6 +173,15 @@ it('keeps the explicit sign on capital history movements', async () => {
   const debit = await renderToString(h(FormattedMoney, { microgons: -12_500_000n, symbol: '', showSign: true }));
   expect(credit.replace(/<[^>]*>/g, '').trim()).toBe('+12.50');
   expect(debit.replace(/<[^>]*>/g, '').trim()).toBe('-12.50');
+});
+
+it.each([
+  [12_500_000n, '+₳12.50'],
+  [-12_500_000n, '-₳12.50'],
+  [0n, '₳0.00'],
+])('keeps the sign before the currency symbol for %s microgons', async (microgons, expected) => {
+  const html = await renderToString(h(FormattedMoney, { microgons, showSign: true }));
+  expect(html.replace(/<[^>]*>/g, '').trim()).toBe(expected);
 });
 
 it.each([

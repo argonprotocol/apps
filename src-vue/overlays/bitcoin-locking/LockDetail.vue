@@ -27,9 +27,8 @@
           <span class="font-medium text-slate-700">
             <template v-if="settledPerformance">
               <FormattedMoney :microgons="settledPerformance.profit" />
-              profit (
-              <FormattedPercent :value="settledPerformance.percent" />
-              )
+              <!-- prettier-ignore -->
+              <span>profit (<FormattedPercent :value="settledPerformance.percent" />)</span>
             </template>
             <template v-else-if="isReturnLoading">return loading...</template>
             <template v-else>return unavailable</template>
@@ -190,19 +189,6 @@
           </div>
         </div>
       </div>
-
-      <div
-        v-if="isOwnLock && !isPendingFunding && !isReleased"
-        class="mt-5 flex justify-end border-t border-slate-200 pt-4"
-      >
-        <button
-          data-testid="LockDetail.unlock()"
-          @click="emit('unlock')"
-          class="bg-argon-600 hover:bg-argon-700 cursor-pointer rounded-md px-6 py-2 text-lg font-bold text-white"
-        >
-          Unlock Bitcoin
-        </button>
-      </div>
     </div>
   </div>
 </template>
@@ -243,10 +229,6 @@ const props = defineProps<{
   lock: IBitcoinLockRecord | IExternalBitcoinLock;
   pendingCosign?: { dueFrame?: number };
   isReleased?: boolean;
-}>();
-
-const emit = defineEmits<{
-  (e: 'unlock'): void;
 }>();
 
 const localLock = Vue.computed(() => ('uuid' in props.lock ? props.lock : undefined));

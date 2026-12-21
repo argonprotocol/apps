@@ -110,10 +110,12 @@ export default new OperationalFlow<IBitcoinFlowContext, RepaymentState>(import.m
     const pricePath = flow.getData<string>('priceIndexFilePath');
     if (!pricePath) throw new Error('The isolated test network has no oracle price file.');
     const prices = JSON.parse(await readFile(pricePath, 'utf8'));
+    await flow.click('BitcoinLiquidDetailOverlay.openActionsMenu');
     await flow.poll(this, state => state.uiState.canClose, {
       timeoutMs: 90_000,
       timeoutMessage: 'The Liquid must allow Close before the purchase.',
     });
+    await flow.click('BitcoinLiquidDetailOverlay.openActionsMenu');
     await flow.click({
       selector: '[data-testid="BitcoinLiquidDetailOverlay"] [data-testid="OverlayBase.clickClose()"]',
     });
@@ -123,6 +125,7 @@ export default new OperationalFlow<IBitcoinFlowContext, RepaymentState>(import.m
     await flow.click("StabilizerBuyDetailOverlay.emit('liquid', liquid)");
     await flow.waitFor('BitcoinLiquidDetailOverlay');
     await flow.waitFor('StabilizerBuyDetailOverlay', { state: 'missing' });
+    await flow.click('BitcoinLiquidDetailOverlay.openActionsMenu');
     const pending = await flow.poll(this, state => state.chainState.isPending, {
       timeoutMs: 30_000,
       timeoutMessage: 'The attached Liquid did not show its pending repayment.',
@@ -132,6 +135,7 @@ export default new OperationalFlow<IBitcoinFlowContext, RepaymentState>(import.m
     if (!(await flow.isVisible('MarketStabilizers')).exists)
       throw new Error('Opening the Liquid must keep the Stabilizers tab active.');
 
+    await flow.click('BitcoinLiquidDetailOverlay.openActionsMenu');
     const viewPaydown = "BitcoinLiquidHistoryRow.emit('viewPaydown', entry.paydown.buy.admissionFrame)";
     await flow.click(viewPaydown);
     await flow.waitFor('StabilizerBuyDetailOverlay');
@@ -199,6 +203,7 @@ export default new OperationalFlow<IBitcoinFlowContext, RepaymentState>(import.m
     if (returnedSatoshis <= 0n || BigInt(result.remainingSatoshis) + returnedSatoshis !== BigInt(connection.satoshis))
       throw new Error('The released BTC must reconcile with the Liquid’s remaining BTC.');
 
+    await flow.click('BitcoinLiquidDetailOverlay.openActionsMenu');
     await flow.poll(
       this,
       async state => {
@@ -210,6 +215,7 @@ export default new OperationalFlow<IBitcoinFlowContext, RepaymentState>(import.m
         timeoutMessage: 'The mounted Liquid did not restore Close and show its completed paydown.',
       },
     );
+    await flow.click('BitcoinLiquidDetailOverlay.openActionsMenu');
     await flow.click({ selector: '[data-testid="BitcoinLiquidDetailOverlay"] button[aria-label="Back"]' });
     await flow.waitFor('StabilizerBuyDetailOverlay');
 

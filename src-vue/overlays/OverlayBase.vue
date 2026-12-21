@@ -56,7 +56,8 @@
                 <slot name="title">
                   <DialogTitle class="grow pt-1">{{ title }}</DialogTitle>
                 </slot>
-                <span class="flex flex-row justify-end items-center">
+                <span class="flex flex-row justify-end items-center gap-x-2.5">
+                  <slot name="actions" :floatingZIndex="getFloatingZIndex(overlayZIndex.contentZIndex)" />
                   <DialogClose
                     NotDraggable
                     v-if="props.showCloseIcon"

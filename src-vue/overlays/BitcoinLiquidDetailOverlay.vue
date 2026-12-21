@@ -2,17 +2,202 @@
   <OverlayBase
     :isOpen="true"
     title="Bitcoin Liquid Details"
-    class="min-h-60 w-240"
+    class="min-h-60 w-240 text-sm"
     @close="closeOverlay"
     @pressEsc="closeOverlay"
   >
+    <template #actions="{ floatingZIndex }">
+      <PopoverRoot v-if="!isClosed" v-model:open="closePopoverOpen">
+        <PopoverAnchor as-child>
+          <span
+            NotDraggable
+            class="inline-flex items-center gap-2 text-sm"
+            @click.stop
+            @pointerdown.stop
+            @mousedown.stop
+          >
+            <DropdownMenuRoot :modal="false">
+              <DropdownMenuTrigger
+                ref="actionsMenuTrigger"
+                data-testid="BitcoinLiquidDetailOverlay.openActionsMenu"
+                aria-label="Liquid options"
+                :title="actionUnavailableReason || undefined"
+                :aria-busy="closeTransaction.status === 'pending' || ratchetTransaction.status === 'pending'"
+                class="z-10 flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-md border border-slate-400/60 text-sm/6 font-semibold text-[#B74CBA] hover:border-slate-500/60 hover:bg-[#f1f3f7] focus:outline-none"
+              >
+                <MoreIcon class="h-5 w-5" aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  align="end"
+                  :alignOffset="-8"
+                  :sideOffset="4"
+                  :collisionPadding="24"
+                  :style="{ zIndex: floatingZIndex }"
+                  class="bg-argon-menu-bg flex min-w-48 flex-col rounded p-1 text-sm/6 text-gray-900 shadow-lg ring-1 ring-gray-900/20"
+                  @closeAutoFocus="
+                    (closePopoverOpen || ratchetPopoverOpen || lockedBitcoinPopoverOpen) && $event.preventDefault()
+                  "
+                >
+                  <DropdownMenuItem
+                    data-testid="BitcoinLiquidDetailOverlay.extendLock"
+                    :disabled="!lockedBitcoinRows.length || !!actionUnavailableReason"
+                    class="hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none data-[disabled]:pointer-events-none data-[disabled]:text-gray-400"
+                    @select="lockedBitcoinPopoverOpen = true"
+                  >
+                    {{ lockedBitcoinRows.length === 1 ? 'Manage Bitcoin Lock' : 'Manage Bitcoin Locks' }}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator class="my-1 h-px bg-slate-400/30" />
+                  <DropdownMenuItem
+                    data-testid="BitcoinLiquidDetailOverlay.openRatchetMenuReview"
+                    :disabled="
+                      !!actionUnavailableReason ||
+                      ((!isRatchetAvailable || !ratchetPreview) && ratchetTransaction.status !== 'pending')
+                    "
+                    class="hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none data-[disabled]:pointer-events-none data-[disabled]:text-gray-400"
+                    @select="ratchetPopoverOpen = true"
+                  >
+                    <template v-if="ratchetTransaction.status === 'pending'">Ratcheting Liquid</template>
+                    <template v-else>Ratchet</template>
+                    <ArrowPathIcon
+                      v-if="ratchetTransaction.status === 'pending'"
+                      class="size-4 shrink-0 animate-spin"
+                      aria-hidden="true"
+                    />
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator class="my-1 h-px bg-slate-400/30" />
+                  <DropdownMenuItem
+                    data-testid="BitcoinLiquidDetailOverlay.openCloseReview"
+                    :disabled="!!actionUnavailableReason && closeTransaction.status !== 'pending'"
+                    class="hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none data-[disabled]:pointer-events-none data-[disabled]:text-gray-400"
+                    @select="closePopoverOpen = true"
+                  >
+                    <template v-if="closeTransaction.status === 'pending'">Repaying Liquid</template>
+                    <template v-else>Repay to Release</template>
+                    <ArrowPathIcon
+                      v-if="closeTransaction.status === 'pending'"
+                      class="size-4 shrink-0 animate-spin"
+                      aria-hidden="true"
+                    />
+                  </DropdownMenuItem>
+                  <DropdownMenuArrow :width="22" :height="12" class="fill-argon-menu-bg stroke-gray-300" />
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
+          </span>
+        </PopoverAnchor>
+        <PopoverPortal>
+          <PopoverContent
+            aria-label="Liquid repayment"
+            @closeAutoFocus.prevent="actionsMenuTrigger?.$el.focus()"
+            side="bottom"
+            align="end"
+            :alignOffset="-8"
+            :sideOffset="4"
+            :collisionPadding="24"
+            :style="{ zIndex: floatingZIndex }"
+            class="w-110 rounded-md border border-gray-800/20 bg-white px-5 py-4 text-sm text-slate-600 shadow-xl"
+          >
+            <template v-if="closeTransaction.status === 'pending'">
+              <h2 class="font-bold text-slate-700">Repaying Liquid</h2>
+              <TransactionProgress
+                :progress="closeTransaction.progressPct"
+                :label="closeTransaction.progressLabel"
+                class="mt-3"
+              />
+              <p class="mt-3 text-slate-400">You can close this window without stopping the transaction.</p>
+            </template>
+            <template v-else-if="closeTransaction.status === 'error'">
+              <h2 class="font-bold text-slate-700">
+                <template v-if="closeTransaction.retryAction === 'resume'">Repayment completed on-chain</template>
+                <template v-else>Unable to release Bitcoin</template>
+              </h2>
+              <p class="mt-2 text-red-700">{{ closeTransaction.error }}</p>
+              <button
+                class="bg-argon-600 hover:bg-argon-700 mt-4 w-full cursor-pointer rounded-md px-5 py-2 font-semibold text-white"
+                @click="retryClose"
+              >
+                {{ closeTransaction.retryAction === 'resume' ? 'Finish Releasing Bitcoin' : 'Try Again' }}
+              </button>
+            </template>
+            <template v-else>
+              <h2 class="font-bold text-slate-700">Review repayment</h2>
+              <p class="mt-2">
+                Repay
+                <FormattedMoney :microgons="repaymentAmount" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                to release {{ satToBtcNm(liquid.satoshis).format('0,0.[00000000]') }} BTC to your Bitcoin wallet and end
+                this Liquid.
+              </p>
+              <dl class="mt-3 grid grid-cols-[1fr_auto] gap-x-5 gap-y-1.5">
+                <dt>Repayment amount</dt>
+                <dd v-if="closeQuote" class="text-right font-mono tabular-nums">
+                  <FormattedMoney
+                    :microgons="closeQuote.requiredWalletBalanceMicrogons - closeQuote.feeMicrogons"
+                    :fixedCurrency="UnitOfMeasurement.ARGN"
+                  />
+                </dd>
+                <dd v-else-if="closeQuoteState.status === 'loading'" class="text-right">Calculating...</dd>
+                <dd v-else class="text-right">Unavailable</dd>
+                <dt>Estimated fees</dt>
+                <dd v-if="closeQuote" class="text-right font-mono tabular-nums">
+                  <FormattedMoney :microgons="closeQuote.feeMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                </dd>
+                <dd v-else-if="closeQuoteState.status === 'loading'" class="text-right">Calculating...</dd>
+                <dd v-else class="text-right">Unavailable</dd>
+                <template v-if="closeQuote">
+                  <dt class="mt-1 border-t border-slate-200 pt-2 font-semibold">Amount removed from wallet</dt>
+                  <dd class="mt-1 border-t border-slate-200 pt-2 text-right font-mono font-semibold tabular-nums">
+                    <FormattedMoney
+                      :microgons="closeQuote.requiredWalletBalanceMicrogons"
+                      :fixedCurrency="UnitOfMeasurement.ARGN"
+                    />
+                  </dd>
+                </template>
+              </dl>
+              <p v-if="closeQuoteState.status === 'error'" class="mt-3 text-red-700">
+                {{ closeQuoteState.error }}
+              </p>
+              <button
+                v-if="closeQuoteState.status === 'error'"
+                class="border-argon-600 text-argon-600 hover:bg-argon-600/5 mt-3 w-full cursor-pointer rounded-md border px-5 py-2 font-semibold"
+                @click="retryCloseQuote"
+              >
+                Retry fee estimate
+              </button>
+              <p v-if="closeWalletIsInsufficient" class="mt-3 text-red-700">
+                Your Internal App Wallet needs
+
+                <FormattedMoney
+                  :microgons="closeQuote!.requiredWalletBalanceMicrogons"
+                  :fixedCurrency="UnitOfMeasurement.ARGN"
+                />
+                to continue. It currently has
+                <FormattedMoney
+                  :microgons="closeQuote!.availableWalletBalanceMicrogons"
+                  :fixedCurrency="UnitOfMeasurement.ARGN"
+                />
+                available.
+              </p>
+              <button
+                :disabled="!canSubmitClose"
+                class="bg-argon-600 hover:bg-argon-700 mt-4 w-full cursor-pointer rounded-md px-5 py-2 font-semibold text-white disabled:cursor-default disabled:opacity-40"
+                @click="confirmClose"
+              >
+                Confirm Repayment
+              </button>
+            </template>
+            <PopoverArrow :width="24" :height="12" class="-mt-px fill-white stroke-gray-400/30" />
+          </PopoverContent>
+        </PopoverPortal>
+      </PopoverRoot>
+    </template>
     <template #default="{ floatingZIndex }">
       <div class="px-10 py-5">
-        <PopoverRoot>
+        <PopoverRoot v-model:open="lockedBitcoinPopoverOpen">
           <div class="group relative flex w-fit flex-wrap items-baseline gap-x-2">
             <h1 class="text-2xl font-bold text-slate-700 group-hover:text-slate-600">
-              {{ satToBtcNm(liquid.isClosed ? liquid.originalSatoshis : liquid.satoshis).format('0,0.[00000000]') }} BTC
-              Locked
+              {{ satToBtcNm(liquid.isClosed ? liquid.originalSatoshis : liquid.satoshis).format('0,0.[00000000]') }}
+              BTC Locked
             </h1>
             <PopoverAnchor as-child>
               <span class="inline-flex items-center gap-x-2">
@@ -29,7 +214,7 @@
               <button class="absolute inset-0 z-10 cursor-pointer" title="Show locked Bitcoin details" />
             </PopoverTrigger>
           </div>
-          <div v-if="hasFlexibleBitcoin" class="mt-1 text-xs font-semibold tracking-wide text-slate-400 uppercase">
+          <div v-if="hasFlexibleBitcoin" class="mt-1 text-sm font-semibold tracking-wide text-slate-400 uppercase">
             Flexible
             <template v-if="flexibleBitcoinDisplacementPercent !== undefined">
               &middot;
@@ -43,27 +228,67 @@
               :sideOffset="8"
               :collisionPadding="24"
               :style="{ zIndex: floatingZIndex }"
-              class="w-110 rounded-md border border-gray-800/20 bg-white px-5 py-4 text-sm text-slate-600 shadow-xl"
+              class="w-max rounded-md border border-gray-800/20 bg-white px-5 py-4 text-sm text-slate-600 shadow-xl"
             >
               <h2 class="border-b border-slate-200 pb-2 font-bold text-slate-700">Locked Bitcoin</h2>
-              <div>
-                <div
-                  v-for="lockedBitcoin in lockedBitcoinRows"
-                  :key="lockedBitcoin.lockId"
-                  class="flex items-center border-b border-slate-200 py-3 last:border-b-0"
-                >
-                  <span class="grow">
-                    Vault: {{ lockedBitcoin.vaultName }}
-                    <span
-                      v-if="lockedBitcoin.isFlexible"
-                      class="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold tracking-wide text-slate-500 uppercase"
-                    >
-                      Flexible
-                    </span>
-                  </span>
-                  <span>{{ satToBtcNm(lockedBitcoin.satoshis).format('0,0.[00000000]') }} BTC</span>
-                </div>
-              </div>
+              <table class="w-full text-left">
+                <thead class="sr-only">
+                  <tr>
+                    <th>Vault</th>
+                    <th>Bitcoin</th>
+                    <th>Expiration</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="lockedBitcoin in lockedBitcoinRows"
+                    :key="lockedBitcoin.lockId"
+                    class="border-b border-slate-200 last:border-b-0"
+                  >
+                    <td class="py-3 pr-3 whitespace-nowrap">
+                      <div>Vault: {{ lockedBitcoin.vaultName }}</div>
+                      <span v-if="lockedBitcoin.isFlexible" class="font-semibold text-slate-500">Flexible</span>
+                    </td>
+                    <td class="px-3 py-3 text-right whitespace-nowrap">
+                      {{ satToBtcNm(lockedBitcoin.satoshis).format('0,0.[00000000]') }} BTC
+                    </td>
+                    <td class="px-3 py-3 whitespace-nowrap">
+                      <span
+                        v-if="lockedBitcoin.record?.scriptDetails && lockedBitcoin.expirationDays !== undefined"
+                        :title="dayjs(bitcoinLocks.getLockExpirationTime(lockedBitcoin.record)).format('MMM D, YYYY')"
+                      >
+                        <template v-if="lockedBitcoin.expirationDays <= 0">Expired</template>
+                        <template v-else>
+                          Expires in {{ lockedBitcoin.expirationDays }}
+                          {{ lockedBitcoin.expirationDays === 1 ? 'day' : 'days' }}
+                        </template>
+                      </span>
+                      <span v-else>Expiration unavailable</span>
+                      <span
+                        v-if="lockedBitcoin.record?.status === BitcoinLockStatus.LockFunded"
+                        class="ml-1 inline-flex"
+                      >
+                        (
+                        <button
+                          type="button"
+                          :title="`Renew Bitcoin Lock #${lockedBitcoin.lockId}`"
+                          :disabled="
+                            !isLockStateReady ||
+                            !lockedBitcoin.record.scriptDetails ||
+                            !!lockedBitcoin.record.activeReleaseId ||
+                            !!actionUnavailableReason
+                          "
+                          class="text-argon-600 cursor-pointer font-semibold disabled:cursor-default disabled:opacity-40"
+                          @click="extendLock(lockedBitcoin.lockId)"
+                        >
+                          renew
+                        </button>
+                        )
+                      </span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
               <PopoverArrow :width="24" :height="12" class="-mt-px fill-white stroke-gray-400/30" />
             </PopoverContent>
           </PopoverPortal>
@@ -118,7 +343,7 @@
                           About {{ estimatedMintCompletionDate }}
                         </span>
                       </div>
-                      <p class="mt-3 border-t border-slate-200 pt-3 text-xs text-slate-500">
+                      <p class="mt-3 border-t border-slate-200 pt-3 text-sm text-slate-500">
                         Network minting capacity can delay payouts.
                       </p>
                       <TooltipArrow :width="24" :height="12" class="-mt-px fill-white stroke-gray-400/30" />
@@ -244,11 +469,8 @@
                     <strong class="text-slate-700">
                       <FormattedMoney :microgons="prospectiveLiquidity" :fixedCurrency="UnitOfMeasurement.ARGN" />
                     </strong>
-                    <span class="text-sm text-slate-400">
-                      (BTC change {{ ratchetPercent > 0 ? '+' : '' }}
-                      <FormattedPercent :value="ratchetPercent" />
-                      )
-                    </span>
+                    <!-- prettier-ignore -->
+                    <span class="text-sm text-slate-400">(BTC change <FormattedPercent :value="ratchetPercent" :showSign="true" />)</span>
                   </div>
                 </div>
                 <div v-if="ratchetPreview || ratchetTransaction.status !== 'idle'" class="text-right text-sm">
@@ -290,20 +512,24 @@
                   </div>
                   <PopoverPortal>
                     <PopoverContent
+                      data-testid="BitcoinLiquidDetailOverlay.ratchetReview"
+                      aria-label="Liquid ratchet"
                       side="top"
                       align="end"
-                      :sideOffset="10"
+                      :alignOffset="0"
+                      :sideOffset="4"
                       :collisionPadding="24"
                       :style="{ zIndex: floatingZIndex }"
-                      class="border-argon-600/30 w-110 rounded-md border bg-white px-6 py-4 text-sm text-slate-700 shadow-2xl"
+                      class="w-110 rounded-md border border-gray-800/20 bg-white px-5 py-4 text-sm text-slate-600 shadow-xl"
                     >
                       <template v-if="ratchetTransaction.status === 'pending'">
                         <h2 class="font-bold text-slate-700">Ratcheting Liquid</h2>
-                        <ProgressBar :progress="ratchetTransaction.progressPct" class="mt-3" />
-                        <div class="mt-2 text-sm text-slate-500">{{ ratchetTransaction.progressLabel }}</div>
-                        <div class="mt-1 text-sm text-slate-400">
-                          You can close this window without stopping the transaction.
-                        </div>
+                        <TransactionProgress
+                          :progress="ratchetTransaction.progressPct"
+                          :label="ratchetTransaction.progressLabel"
+                          class="mt-3"
+                        />
+                        <p class="mt-3 text-slate-400">You can close this window without stopping the transaction.</p>
                       </template>
                       <template v-else-if="ratchetTransaction.status === 'error'">
                         <h2 class="font-bold text-slate-700">
@@ -406,7 +632,7 @@
                           Confirm Ratchet
                         </button>
                       </template>
-                      <PopoverArrow :width="26" :height="12" class="stroke-argon-600/15 -mt-px fill-white" />
+                      <PopoverArrow :width="24" :height="12" class="-mt-px fill-white stroke-gray-400/30" />
                     </PopoverContent>
                   </PopoverPortal>
                 </div>
@@ -491,197 +717,52 @@
             />
           </div>
         </section>
-
-        <div v-if="fullHistory.length > 3 || !isClosed" class="mt-7 flex flex-wrap items-center justify-between gap-3">
-          <PopoverRoot v-if="fullHistory.length > 3">
-            <PopoverTrigger as-child>
-              <button class="text-argon-600 cursor-pointer text-sm">Show full history</button>
-            </PopoverTrigger>
-            <PopoverPortal>
-              <PopoverContent
-                side="top"
-                align="start"
-                :sideOffset="8"
-                :collisionPadding="24"
-                :style="{ zIndex: floatingZIndex }"
-                class="max-h-[var(--reka-popover-content-available-height)] w-150 overflow-y-auto rounded-md border border-gray-800/20 bg-white px-6 py-4 shadow-xl"
-              >
-                <h2 class="border-b border-slate-200 pb-2 font-bold text-slate-700">Full history</h2>
-                <BitcoinLiquidHistoryRow
-                  v-for="entry in fullHistory"
-                  :key="entry.key"
-                  :entry="entry"
-                  :totalFissionCount="liquid.fissions.length"
-                  :zIndex="floatingZIndex + 1"
-                  detailsMode="inline"
-                  @viewPaydown="emit('viewPaydown', $event)"
-                />
-                <PopoverArrow :width="24" :height="12" class="-mt-px fill-white stroke-gray-400/30" />
-              </PopoverContent>
-            </PopoverPortal>
-          </PopoverRoot>
-          <span v-if="fullHistory.length <= 3" />
-          <div v-if="!isClosed" class="flex items-center gap-3">
-            <button
-              v-if="canPayDown"
-              type="button"
-              class="bg-argon-button hover:bg-argon-button-hover cursor-pointer rounded-md px-5 py-2 font-semibold whitespace-nowrap text-white"
-              @click="emit('paydown', liquid)"
+      </div>
+      <div class="sticky bottom-0 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-10 py-4">
+        <PopoverRoot v-if="fullHistory.length > 3">
+          <PopoverTrigger as-child>
+            <button class="text-argon-600 cursor-pointer text-sm">Show full history</button>
+          </PopoverTrigger>
+          <PopoverPortal>
+            <PopoverContent
+              side="top"
+              align="start"
+              :sideOffset="8"
+              :collisionPadding="24"
+              :style="{ zIndex: floatingZIndex }"
+              class="max-h-[var(--reka-popover-content-available-height)] w-150 overflow-y-auto rounded-md border border-gray-800/20 bg-white px-6 py-4 text-sm shadow-xl"
             >
-              Pay Down at a Discount
-            </button>
-            <span v-if="canPayDown" class="text-sm text-slate-400">or</span>
-            <PopoverRoot v-model:open="closePopoverOpen">
-              <PopoverAnchor as-child>
-                <span class="inline-flex">
-                  <TooltipProvider :delayDuration="100">
-                    <TooltipRoot>
-                      <TooltipTrigger as-child>
-                        <span class="inline-flex">
-                          <button
-                            data-testid="BitcoinLiquidDetailOverlay.openCloseReview"
-                            :disabled="!!actionUnavailableReason"
-                            class="border-argon-600 text-argon-600 hover:bg-argon-600/5 inline-flex cursor-pointer items-center gap-x-1 rounded-md border px-5 py-2 font-semibold whitespace-nowrap disabled:cursor-not-allowed disabled:border-slate-300 disabled:text-slate-300"
-                            @click="closePopoverOpen = !closePopoverOpen"
-                          >
-                            <template v-if="closeTransaction.status === 'pending'">Closing Liquid...</template>
-                            <template v-else>
-                              Repay
-                              <FormattedMoney :microgons="repaymentAmount" :fixedCurrency="UnitOfMeasurement.ARGN" />
-                              &amp; Close Liquid
-                              <InformationCircleIcon v-if="actionUnavailableReason" class="size-4" />
-                            </template>
-                          </button>
-                        </span>
-                      </TooltipTrigger>
-                      <TooltipPortal v-if="actionUnavailableReason">
-                        <TooltipContent
-                          side="top"
-                          align="end"
-                          :sideOffset="8"
-                          :collisionPadding="24"
-                          :style="{ zIndex: floatingZIndex }"
-                          class="w-80 rounded-md border border-gray-800/20 bg-white px-4 py-3 text-sm text-slate-600 shadow-xl"
-                        >
-                          {{ actionUnavailableReason }}
-                          <TooltipArrow :width="18" :height="9" class="-mt-px fill-white stroke-gray-400/30" />
-                        </TooltipContent>
-                      </TooltipPortal>
-                    </TooltipRoot>
-                  </TooltipProvider>
-                </span>
-              </PopoverAnchor>
-              <PopoverPortal>
-                <PopoverContent
-                  side="top"
-                  align="end"
-                  :sideOffset="10"
-                  :collisionPadding="24"
-                  :style="{ zIndex: floatingZIndex }"
-                  class="border-argon-600/30 w-110 rounded-md border bg-white px-6 py-4 text-sm text-slate-700 shadow-2xl"
-                >
-                  <template v-if="closeTransaction.status === 'pending'">
-                    <h2 class="font-bold text-slate-700">Closing Liquid</h2>
-                    <ProgressBar :progress="closeTransaction.progressPct" class="mt-3" />
-                    <div class="mt-2 text-sm text-slate-500">{{ closeTransaction.progressLabel }}</div>
-                    <div class="mt-1 text-sm text-slate-400">
-                      You can close this window without stopping the transaction.
-                    </div>
-                  </template>
-                  <template v-else-if="closeTransaction.status === 'error'">
-                    <h2 class="font-bold text-slate-700">
-                      {{
-                        closeTransaction.retryAction === 'resume' ? 'Liquid closed on-chain' : 'Unable to close Liquid'
-                      }}
-                    </h2>
-                    <p class="mt-2 text-red-700">{{ closeTransaction.error }}</p>
-                    <button
-                      class="bg-argon-600 hover:bg-argon-700 mt-4 w-full cursor-pointer rounded-md px-5 py-2 font-semibold text-white"
-                      @click="retryClose"
-                    >
-                      {{ closeTransaction.retryAction === 'resume' ? 'Finish Closing Liquid' : 'Try Again' }}
-                    </button>
-                  </template>
-                  <template v-else>
-                    <h2 class="font-bold text-slate-700">Close this Liquid</h2>
-                    <p class="mt-2">
-                      Repay
-                      <FormattedMoney :microgons="repaymentAmount" :fixedCurrency="UnitOfMeasurement.ARGN" />
-                      to re-fuse this Liquid and unlock {{ satToBtcNm(liquid.satoshis).format('0,0.[00000000]') }} BTC
-                      in your Bitcoin wallet.
-                    </p>
-                    <dl class="mt-3 grid grid-cols-[1fr_auto] gap-x-5 gap-y-1.5">
-                      <dt>Repayment amount</dt>
-                      <dd v-if="closeQuote" class="text-right font-mono tabular-nums">
-                        <FormattedMoney
-                          :microgons="closeQuote.requiredWalletBalanceMicrogons - closeQuote.feeMicrogons"
-                          :fixedCurrency="UnitOfMeasurement.ARGN"
-                          :decimals="6"
-                          :trimDecimals="false"
-                        />
-                      </dd>
-                      <dd v-else-if="closeQuoteState.status === 'loading'" class="text-right">Calculating...</dd>
-                      <dd v-else class="text-right">Unavailable</dd>
-                      <dt>Estimated fees</dt>
-                      <dd v-if="closeQuote" class="text-right font-mono tabular-nums">
-                        <FormattedMoney
-                          :microgons="closeQuote.feeMicrogons"
-                          :fixedCurrency="UnitOfMeasurement.ARGN"
-                          :decimals="6"
-                          :trimDecimals="false"
-                        />
-                      </dd>
-                      <dd v-else-if="closeQuoteState.status === 'loading'" class="text-right">Calculating...</dd>
-                      <dd v-else class="text-right">Unavailable</dd>
-                      <template v-if="closeQuote">
-                        <dt class="mt-1 border-t border-slate-200 pt-2 font-semibold">Amount removed from wallet</dt>
-                        <dd class="mt-1 border-t border-slate-200 pt-2 text-right font-mono font-semibold tabular-nums">
-                          <FormattedMoney
-                            :microgons="closeQuote.requiredWalletBalanceMicrogons"
-                            :fixedCurrency="UnitOfMeasurement.ARGN"
-                            :decimals="6"
-                            :trimDecimals="false"
-                          />
-                        </dd>
-                      </template>
-                    </dl>
-                    <p v-if="closeQuoteState.status === 'error'" class="mt-3 text-red-700">
-                      {{ closeQuoteState.error }}
-                    </p>
-                    <button
-                      v-if="closeQuoteState.status === 'error'"
-                      class="border-argon-600 text-argon-600 hover:bg-argon-600/5 mt-3 w-full cursor-pointer rounded-md border px-5 py-2 font-semibold"
-                      @click="retryCloseQuote"
-                    >
-                      Retry fee estimate
-                    </button>
-                    <p v-if="closeWalletIsInsufficient" class="mt-3 text-red-700">
-                      Your Internal App Wallet needs
-
-                      <FormattedMoney
-                        :microgons="closeQuote!.requiredWalletBalanceMicrogons"
-                        :fixedCurrency="UnitOfMeasurement.ARGN"
-                      />
-                      to continue. It currently has
-                      <FormattedMoney
-                        :microgons="closeQuote!.availableWalletBalanceMicrogons"
-                        :fixedCurrency="UnitOfMeasurement.ARGN"
-                      />
-                      available.
-                    </p>
-                    <button
-                      :disabled="!canSubmitClose"
-                      class="bg-argon-600 hover:bg-argon-700 mt-4 w-full cursor-pointer rounded-md px-5 py-2 font-semibold text-white disabled:cursor-default disabled:opacity-40"
-                      @click="confirmClose"
-                    >
-                      Repay &amp; Close Liquid
-                    </button>
-                  </template>
-                  <PopoverArrow :width="26" :height="12" class="stroke-argon-600/15 -mt-px fill-white" />
-                </PopoverContent>
-              </PopoverPortal>
-            </PopoverRoot>
-          </div>
+              <h2 class="border-b border-slate-200 pb-2 font-bold text-slate-700">Full history</h2>
+              <BitcoinLiquidHistoryRow
+                v-for="entry in fullHistory"
+                :key="entry.key"
+                :entry="entry"
+                :totalFissionCount="liquid.fissions.length"
+                :zIndex="floatingZIndex + 1"
+                detailsMode="inline"
+                @viewPaydown="emit('viewPaydown', $event)"
+              />
+              <PopoverArrow :width="24" :height="12" class="-mt-px fill-white stroke-gray-400/30" />
+            </PopoverContent>
+          </PopoverPortal>
+        </PopoverRoot>
+        <span v-if="fullHistory.length <= 3" />
+        <div class="flex flex-wrap items-center gap-3">
+          <button
+            v-if="!isClosed && canPayDown"
+            type="button"
+            class="bg-argon-button hover:bg-argon-button-hover cursor-pointer rounded-md px-5 py-2 font-semibold whitespace-nowrap text-white"
+            @click="emit('paydown', liquid)"
+          >
+            Pay Down at a Discount
+          </button>
+          <button
+            type="button"
+            class="cursor-pointer rounded-md border border-slate-300 px-6 py-2 font-semibold text-slate-600 hover:bg-slate-50"
+            @click="closeOverlay"
+          >
+            Done
+          </button>
         </div>
       </div>
     </template>
@@ -691,10 +772,18 @@
 <script setup lang="ts">
 import FormattedMoney from '../components/FormattedMoney.vue';
 import FormattedPercent from '../components/FormattedPercent.vue';
+import MoreIcon from '../assets/more.svg';
 import { bigIntMax, SATOSHIS_PER_BITCOIN, UnitOfMeasurement } from '@argonprotocol/apps-core';
-import { ChevronDownIcon, InformationCircleIcon } from '@heroicons/vue/24/outline';
+import { ArrowPathIcon, ChevronDownIcon, InformationCircleIcon } from '@heroicons/vue/24/outline';
 import dayjs from 'dayjs';
 import {
+  DropdownMenuArrow,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   PopoverAnchor,
   PopoverArrow,
   PopoverContent,
@@ -713,7 +802,8 @@ import * as Vue from 'vue';
 import BitcoinLiquidHistoryRow, {
   type BitcoinLiquidPaydownHistoryEntry,
 } from '../components/BitcoinLiquidHistoryRow.vue';
-import ProgressBar from '../components/ProgressBar.vue';
+import TransactionProgress from '../components/TransactionProgress.vue';
+import { BitcoinLockStatus, type IBitcoinLockRecord } from '../interfaces/IBitcoinLockRecord.ts';
 import type { IBitcoinLiquidFinancialPosition } from '../interfaces/IFinancialPosition.ts';
 import type { BitcoinLiquid } from '../lib/BitcoinLiquid.ts';
 import { getTransactionFailureMessage, type TransactionInfo } from '../lib/TransactionInfo.ts';
@@ -731,6 +821,7 @@ import { getMainchainClient } from '../stores/mainchain.ts';
 import { getMyVault, getVaults } from '../stores/vaults.ts';
 import { getWalletKeys } from '../stores/wallets.ts';
 import OverlayBase from './OverlayBase.vue';
+import basicEmitter from '../emitters/basicEmitter.ts';
 
 type LiquidDetailsLoadState<Value> =
   | { status: 'idle' }
@@ -779,6 +870,10 @@ const { satToBtcNm } = createNumeralHelpers(currency);
 
 const liquid = Vue.toRef(props, 'liquid');
 const isClosed = Vue.computed(() => liquid.value.isClosed);
+const lockedBitcoinPopoverOpen = Vue.ref(false);
+const isLockStateReady = Vue.computed(
+  () => bitcoinLocks.data.readiness === 'ready' && bitcoinLocks.data.oracleBitcoinBlockHeight > 0,
+);
 const bitcoinSettlementPendingReason =
   "This Liquid's Bitcoin is updating internally. Ratchet and Close will be available when the update is complete.";
 const isBitcoinSettlementPending = Vue.computed(() =>
@@ -853,30 +948,56 @@ const lockSummaries = Vue.computed(() => {
   return financials.liquidAllRecords.filter(summary => summary.lockId !== undefined && lockIds.has(summary.lockId));
 });
 const lockedBitcoinRows = Vue.computed(() => {
-  const byLockId = new Map<number, { lockId: number; satoshis: bigint; vaultName: string; isFlexible: boolean }>();
+  const byLockId = new Map<
+    number,
+    {
+      lockId: number;
+      satoshis: bigint;
+      vaultName: string;
+      isFlexible: boolean;
+      record: IBitcoinLockRecord | undefined;
+      expirationDays: number | undefined;
+    }
+  >();
 
   const fissions = liquid.value.isClosed ? liquid.value.fissions : liquid.value.activeFissions;
   for (const fission of fissions) {
+    if (!liquid.value.isClosed && fission.satoshis <= 0n) continue;
     const existing = byLockId.get(fission.lockId);
     if (existing) {
       existing.satoshis += fission.satoshis;
       continue;
     }
 
-    const lock = lockSummaries.value.find(summary => summary.lockId === fission.lockId)?.record;
+    const record = bitcoinLocks.getLockById(fission.lockId);
+    let expirationDays: number | undefined;
+    if (isLockStateReady.value && record?.scriptDetails) {
+      const expirationTime = bitcoinLocks.getLockExpirationTime(record);
+      expirationDays = Math.ceil((expirationTime - Date.now()) / 86_400_000);
+    }
+
+    const lock = record ?? lockSummaries.value.find(summary => summary.lockId === fission.lockId)?.record;
     const vaultId = lock?.vaultId;
+    let vaultName: string;
+    if (vaultId === undefined) {
+      vaultName = 'Unknown';
+    } else if (vaultId === myVault.vaultId) {
+      vaultName = 'Yours';
+    } else if (vaults.operatorNamesByVaultId[vaultId] !== undefined) {
+      vaultName = vaults.operatorNamesByVaultId[vaultId];
+    } else if (config.upstreamOperator?.vaultId === vaultId) {
+      vaultName = config.upstreamOperator.name;
+    } else {
+      vaultName = `#${vaultId}`;
+    }
+
     byLockId.set(fission.lockId, {
       lockId: fission.lockId,
+      record,
+      expirationDays,
       satoshis: fission.satoshis,
       isFlexible: vaultId === myVault.vaultId && (lock?.isFlexible ?? false),
-      vaultName:
-        vaultId === undefined
-          ? 'Unknown'
-          : vaultId === myVault.vaultId
-            ? 'Yours'
-            : (vaults.operatorNamesByVaultId[vaultId] ??
-              (config.upstreamOperator?.vaultId === vaultId ? config.upstreamOperator.name : undefined) ??
-              `#${vaultId}`),
+      vaultName,
     });
   }
 
@@ -961,6 +1082,7 @@ const closeQuoteState = Vue.shallowRef<
 >({ status: 'idle' });
 const closeTransaction = Vue.ref<LiquidDetailsTransactionState>({ status: 'idle' });
 const closePopoverOpen = Vue.ref(false);
+const actionsMenuTrigger = Vue.ref<InstanceType<typeof DropdownMenuTrigger>>();
 
 const closeQuote = Vue.computed(() =>
   closeQuoteState.value.status === 'ready' ? closeQuoteState.value.value : undefined,
@@ -999,6 +1121,15 @@ Vue.watch(
     initializeActions(true);
   },
 );
+
+function extendLock(lockId: number): void {
+  const lock = bitcoinLocks.getLockById(lockId);
+  if (!isLockStateReady.value || !lock?.scriptDetails || actionUnavailableReason.value) return;
+  if (lock.status !== BitcoinLockStatus.LockFunded || lock.activeReleaseId) return;
+
+  closeOverlay();
+  basicEmitter.emit('openBitcoinLockRenewal', lock);
+}
 
 function confirmRatchet(): void {
   if (!canSubmitRatchet.value) return;

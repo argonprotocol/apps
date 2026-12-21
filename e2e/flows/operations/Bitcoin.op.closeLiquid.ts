@@ -87,6 +87,9 @@ export default new Operation<IBitcoinFlowContext, ILiquidCloseState>(import.meta
       await flow.waitFor('BitcoinLiquidDetailOverlay', { timeoutMs: 20_000 });
     }
     if (!state.uiState.closeSubmitEnabled) {
+      if (!(await flow.isVisible('BitcoinLiquidDetailOverlay.openCloseReview')).visible) {
+        await flow.click('BitcoinLiquidDetailOverlay.openActionsMenu', { timeoutMs: 20_000 });
+      }
       await flow.click('BitcoinLiquidDetailOverlay.openCloseReview', { timeoutMs: 20_000 });
       await flow.poll<ILiquidCloseState>(latest => latest.uiState.closeSubmitEnabled, {
         pollMs: 500,
