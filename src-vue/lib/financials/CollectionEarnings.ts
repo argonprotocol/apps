@@ -53,7 +53,7 @@ export function projectCollectionPayout({
   payments: readonly ICollectPayment[];
   accountEarnings: readonly AccountEarnings[];
   commitments: ReadonlyMap<string, AccountCommitmentSnapshot>;
-  selection?: { account: string; terms: CommitmentTerms };
+  selection?: { account: string; terms: CommitmentTerms | null };
   framesFromNow?: number;
   argonotPriceMicrogons?: bigint;
 }) {

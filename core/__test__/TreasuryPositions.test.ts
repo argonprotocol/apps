@@ -1,6 +1,7 @@
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
 import { runtimeClient } from '@argonprotocol/runtime-client';
-import { Metadata } from '@polkadot/types';
+import { Metadata, TypeRegistry } from '@polkadot/types';
 import { decorateConstants } from '@polkadot/types/metadata/decorate';
 import { describe, expect, it, vi } from 'vitest';
 import type { ArgonCurrentQueryClient } from '../src/MainchainClients.js';
@@ -130,7 +131,7 @@ describe('account collection earnings', () => {
     expect(earnings.collectionEstimateBasis.settledGross).toMatchObject({
       bondEarnings: 9n,
       miningEarnings: 3n,
-      miningMints: 2n,
+      miningMints: 12n,
       miningMicronots: 5n,
     });
     expect(earnings.collectionEstimateBasis.pendingBidCostRecovery).toMatchObject({
@@ -147,13 +148,13 @@ describe('account collection earnings', () => {
     expect(estimate.payableFromSettled).toMatchObject({
       bondEarnings: 4n,
       miningEarnings: 1n,
-      miningMints: 1n,
+      miningMints: 6n,
       miningMicronots: 2n,
     });
     expect(estimate.withheldFromSettled).toMatchObject({
       bondEarnings: 5n,
       miningEarnings: 2n,
-      miningMints: 1n,
+      miningMints: 6n,
       miningMicronots: 3n,
     });
     expect(position.toJSON()).toMatchObject({ collectAccrued: { bondEarnings: 7 } });
@@ -196,7 +197,7 @@ describe('account collection earnings', () => {
     expect(pending.available.miningEarnings).toBe(27n);
     expect(pending.available.miningMicronots).toBe(13n);
     expect(pending.collectionEstimateBasis.partialReasons).toEqual(['pending-mining-rewards']);
-    expect(pending.collectionEstimateBasis.miningSettledThroughFrame).toBe(1);
+    expect(pending.collectionEstimateBasis.miningSettledThroughFrame).toBe(3);
   });
 
   it('does not apply current indexes over a quantity boundary left for a later collection', async () => {
@@ -240,9 +241,12 @@ describe('account collection earnings', () => {
   });
 });
 
-describe('runtime 1.8 collection payouts', () => {
-  const registry = getOfflineRegistry();
-  const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
+const deployedMetadata = JSON.parse((await readRuntimeSource('1.8.2')).metadataSource!).result;
+
+describe('runtime 164 collection payouts', () => {
+  const registry = new TypeRegistry();
+  const metadata = new Metadata(registry, deployedMetadata);
+  registry.setMetadata(metadata);
   const constants = decorateConstants(registry, metadata.asLatest, metadata.version);
   const settings = runtimeClient({ registry, consts: constants, query: {} }).consts;
   const account = registry.createType('AccountId32', new Uint8Array(32).fill(21)).toString();
@@ -301,7 +305,19 @@ describe('runtime 1.8 collection payouts', () => {
     const [pending] = await positions.readAccounts(client, [account], { frameId: 3 });
     // The loss in frame 1 cannot consume frame 2's six units of profit.
     expect(pending.available.miningEarnings).toBe(6n);
+    expect(pending.collectionEstimateBasis.settledGross.miningEarnings).toBe(6n);
+    expect(estimateCollectionPayout(pending.collectionEstimateBasis, 500_000).payableFromSettled.miningEarnings).toBe(
+      3n,
+    );
     expect(pending.collected.miningEarnings).toBe(31n);
+
+    record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
+      pendingMiningRewards: [{ frameId: 3, microgons: 16n, micronots: 0n }],
+    });
+    const [unclosed] = await positions.readAccounts(client, [account], { frameId: 3 });
+    expect(unclosed.available.miningEarnings).toBe(0n);
+    expect(unclosed.collectionEstimateBasis.settledGross.miningEarnings).toBe(0n);
+    expect(unclosed.collectionEstimateBasis.partialReasons).toContain('pending-mining-rewards');
 
     record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
       collectAccrued: { miningEarnings: 10n, miningMints: 10n, miningMicronots: 10n },

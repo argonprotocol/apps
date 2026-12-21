@@ -74,9 +74,9 @@ vi.mock('reka-ui', () => {
   const slider = {
     inheritAttrs: false,
     setup:
-      (_props: unknown, { slots }: { slots: Slots }) =>
+      (_props: unknown, { slots, attrs }: { slots: Slots; attrs: Record<string, unknown> }) =>
       () =>
-        h('div', slots.default?.()),
+        h('div', attrs, slots.default?.()),
   };
   return { SliderRoot: slider, SliderRange: slider, SliderThumb: slider, SliderTrack: slider };
 });
@@ -328,6 +328,24 @@ it('preserves a fractional circulation target when reopening a replacement still
   expect(text(root)).toContain('Reduced terms take effect in 80 days.');
   click(root, 'Save Commitment');
   expect(continued).toHaveBeenCalledWith({ terms: requestedTerms, withdrawableArgons: 0n, withdrawableArgonots: 0n });
+});
+
+it('previews a single 0-90 day slider and submits zero days as an opt-out', async () => {
+  const snapshot = {
+    ...enrollment,
+    treasuryFullRewardNoticeFrames: 90,
+    baseRewardShareParts: 500_000,
+    rewardShareParts: 500_000,
+  };
+  const { root, continued } = await mountOverlay({ snapshot });
+  expect(text(root)).not.toContain('Hold until network circulation');
+  expect(text(root)).not.toContain('Compare commitment options');
+  const slider = find(root, node => node.props.min === 0 && node.props.max === 90);
+  (slider.props['onUpdate:modelValue'] as (value: number[]) => void)([0]);
+  await nextTick();
+  expect(text(root)).toContain('50%');
+  click(root, 'Save Commitment');
+  expect(continued).toHaveBeenCalledWith({ terms: null, withdrawableArgons: 0n, withdrawableArgonots: 0n });
 });
 
 it('keeps a reduced ARGNOT-only payout visible when it rounds down to zero', async () => {

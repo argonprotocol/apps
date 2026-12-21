@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MoveTo, MoveToken, emptyCollectAmounts, type IBitcoinLockConfig } from '@argonprotocol/apps-core';
+import {
+  MoveTo,
+  MoveToken,
+  emptyCollectAmounts,
+  type IBitcoinLockConfig,
+  type CollectionEstimateBasis,
+} from '@argonprotocol/apps-core';
 import { computed, reactive, ref, shallowReactive } from 'vue';
 import { getBitcoinAlertNotices, getBitcoinLockExpiryNotices, getCollectAlertNotice } from '../lib/Alerts.ts';
 import BitcoinLocks from '../lib/BitcoinLocks.ts';
@@ -73,22 +79,41 @@ describe('shared collection alert', () => {
     expect(getCollectAlertNotice({ vault, isCollecting: false })).toBeNull();
   });
 
-  it('keeps unsettled earnings visible when there is no settled gross amount yet', () => {
-    const earnings = {
-      collectionEstimateBasis: {
-        settledGross: emptyCollectAmounts(),
-        withheldToDate: emptyCollectAmounts(),
-        pendingBidCostRecovery: emptyCollectAmounts(),
-        partialReasons: ['pending-mining-rewards'] as const,
-      },
-      hasPoolPositions: false,
+  it('shows a Collect alert only when pending estimates become actionable', () => {
+    const basis: CollectionEstimateBasis = {
+      settledGross: emptyCollectAmounts(),
+      withheldToDate: emptyCollectAmounts(),
+      pendingBidCostRecovery: emptyCollectAmounts(),
+      partialReasons: ['pending-mining-rewards'],
+    };
+    const earnings = shallowReactive({
+      collectionEstimateBasis: basis,
+      hasPoolPositions: true,
       canSettlePoolEarnings: false,
       hasMoreIndexedEarnings: false,
-    };
-    expect(getCollectAlertNotice({ vault: null, earnings, isCollecting: false })).toMatchObject({
-      earningsAmountMicrogons: 0n,
+    });
+    const notice = computed(() => getCollectAlertNotice({ vault: null, earnings, isCollecting: false }));
+    expect(notice.value).toBeNull();
+
+    const vault = createCollectBuilder(
+      vaultSource({
+        pendingCosignLocksById: new Map([[11, { targetValue: 5n }]]),
+      }),
+    ).getNotice();
+    expect(getCollectAlertNotice({ vault, earnings, isCollecting: false })).toMatchObject({
+      signatureCount: 1,
+      hasUnsettledEarnings: false,
+    });
+
+    earnings.collectionEstimateBasis = { ...basis, settledGross: { ...emptyCollectAmounts(), bondEarnings: 5n } };
+    expect(notice.value).toMatchObject({
+      earningsAmountMicrogons: 5n,
       hasUnsettledEarnings: true,
     });
+
+    earnings.collectionEstimateBasis = { ...basis, partialReasons: ['pending-pool-settlement'] };
+    earnings.canSettlePoolEarnings = true;
+    expect(notice.value).toMatchObject({ earningsAmountMicrogons: 0n, hasUnsettledEarnings: true });
   });
 
   it('keeps a live alert pending through collection and clears it after completion, including accounts with a pool position', () => {

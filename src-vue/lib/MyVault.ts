@@ -18,6 +18,7 @@ import {
 import { Db } from './Db.ts';
 import { getFinalizedClient, getMainchainClient, getMainchainClients } from '../stores/mainchain.ts';
 import {
+  supportsIndependentWalletAssociation,
   type ArgonClient,
   type ArgonCurrentQueryClient,
   type IBitcoinLockRollover,
@@ -956,13 +957,18 @@ export class MyVault {
     });
   }
 
-  public async setupVaultInviteProfile(args: {
+  public async setupVaultInviteProfile({
+    operatorName,
+    currentOperatorName,
+    onTransaction,
+  }: {
     operatorName: string;
     currentOperatorName: string;
+    onTransaction?: (transaction: TransactionInfo) => void | Promise<void>;
   }): Promise<TransactionInfo | undefined> {
     if (!this.createdVault) return;
 
-    const operatorName = args.operatorName.trim();
+    operatorName = operatorName.trim();
     if (!operatorName) {
       throw new Error('An operator name is required to enable member invites.');
     }
@@ -1003,10 +1009,23 @@ export class MyVault {
         client,
         delegateAddress,
       });
-      if (args.currentOperatorName.trim() !== operatorName) {
+      let association: TransactionInfo | undefined;
+      if (supportsIndependentWalletAssociation(client) && this.createdVault?.delegateAccountId !== delegateAddress) {
+        const delegate = await this.walletKeys.getVaultDelegateSigner();
+        association = await this.linkFeeWallets.ensure({
+          client,
+          feeWallets: [delegate],
+          requireHistory: true,
+          onTransaction,
+        });
+        const failure = association && getTransactionFailureMessage(association);
+        if (failure) throw new Error(failure);
+      }
+
+      if (currentOperatorName.trim() !== operatorName) {
         txs.push(client.tx.operationalAccounts.setName(operatorName));
       }
-      if (!txs.length) return await this.queueVaultDelegateFunding({ client, delegateAddress });
+      if (!txs.length) return await this.queueVaultDelegateFunding({ client, delegateAddress, onTransaction });
 
       const txSigner = await this.walletKeys.getVaultingSigner();
       const txInfo = await this.#transactionTracker.submitAndWatch({
@@ -1020,11 +1039,18 @@ export class MyVault {
           delegateAddress,
           operatorName,
         },
+        followOnFrom: association,
       });
       void this.onVaultDelegateConfigured(txInfo).catch(error => {
         console.warn(`[MyVault] Unable to publish delegate setup transaction #${txInfo.tx.id}`, error);
       });
-      await this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: txInfo });
+      await this.queueVaultDelegateFunding({
+        client,
+        delegateAddress,
+        followOnFrom: txInfo,
+        association,
+        onTransaction,
+      });
       return txInfo;
     }).promise;
   }
@@ -1110,7 +1136,11 @@ export class MyVault {
     operatorName,
     bitcoinChanges,
     bondChanges,
-  }: IVaultFlexibleAssetChanges & { operatorName: string }): Promise<TransactionInfo | undefined> {
+    onTransaction,
+  }: IVaultFlexibleAssetChanges & {
+    operatorName: string;
+    onTransaction?: (transaction: TransactionInfo) => void | Promise<void>;
+  }): Promise<TransactionInfo | undefined> {
     const vault = this.createdVault;
     if (!vault) {
       throw new Error('Create your vault before sending member invites.');
@@ -1128,19 +1158,48 @@ export class MyVault {
       const client = await getMainchainClient(false);
       const delegateAddress = await this.walletKeys.getVaultDelegateSigner().then(x => x.address);
       const txs = await this.buildVaultDelegateSetupTxs({ client, delegateAddress });
-
-      if (!txs.length && !bitcoinChanges.length && !bondChanges.length) {
-        return await this.queueVaultDelegateFunding({ client, delegateAddress });
+      let association: TransactionInfo | undefined;
+      if (supportsIndependentWalletAssociation(client) && this.createdVault?.delegateAccountId !== delegateAddress) {
+        const prepared = await this.flexibleAssets.prepare({
+          bitcoinChanges,
+          bondChanges,
+          client,
+          delegateSetupTxs: txs,
+        });
+        if (!prepared.canAfford) throw new Error('Add ARGN to your app wallet before preparing this invite.');
+        const delegate = await this.walletKeys.getVaultDelegateSigner();
+        association = await this.linkFeeWallets.ensure({
+          client,
+          feeWallets: [delegate],
+          requireHistory: true,
+          onTransaction,
+        });
+        const failure = association && getTransactionFailureMessage(association);
+        if (failure) throw new Error(failure);
       }
 
-      const root = await this.flexibleAssets.submit({ bitcoinChanges, bondChanges, client, delegateSetupTxs: txs });
-      await this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: root });
+      if (!txs.length && !bitcoinChanges.length && !bondChanges.length) {
+        return await this.queueVaultDelegateFunding({ client, delegateAddress, onTransaction });
+      }
+
+      const root = await this.flexibleAssets.submit({
+        bitcoinChanges,
+        bondChanges,
+        client,
+        delegateSetupTxs: txs,
+        followOnFrom: association,
+      });
+      await this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: root, association, onTransaction });
       return root;
     }).promise;
   }
 
   // The shared delegate pays for Bitcoin cosigns and Ethereum proofs.
-  public async ensureVaultDelegateReady(): Promise<TransactionInfo | undefined> {
+  public async ensureVaultDelegateReady({
+    onTransaction,
+  }: {
+    onTransaction?: (transaction: TransactionInfo) => void | Promise<void>;
+  } = {}): Promise<TransactionInfo | undefined> {
     if (!this.createdVault) return;
 
     return await this.#vaultQueue.add(async () => {
@@ -1149,7 +1208,20 @@ export class MyVault {
       const client = await getMainchainClient(false);
       if (pending) return await this.resumeVaultDelegateSetup(pending, client, delegateAddress);
       const txs = await this.buildVaultDelegateSetupTxs({ client, delegateAddress });
-      if (!txs.length) return await this.queueVaultDelegateFunding({ client, delegateAddress });
+      let association: TransactionInfo | undefined;
+      if (supportsIndependentWalletAssociation(client) && this.createdVault?.delegateAccountId !== delegateAddress) {
+        const delegate = await this.walletKeys.getVaultDelegateSigner();
+        association = await this.linkFeeWallets.ensure({
+          client,
+          feeWallets: [delegate],
+          requireHistory: true,
+          onTransaction,
+        });
+        const failure = association && getTransactionFailureMessage(association);
+        if (failure) throw new Error(failure);
+      }
+
+      if (!txs.length) return await this.queueVaultDelegateFunding({ client, delegateAddress, onTransaction });
 
       const root = await this.#transactionTracker.submitAndWatch({
         client,
@@ -1158,11 +1230,12 @@ export class MyVault {
         useLatestNonce: true,
         extrinsicType: ExtrinsicType.VaultSetBitcoinLockDelegate,
         metadata: { vaultId: this.createdVault!.vaultId, delegateAddress },
+        followOnFrom: association,
       });
       void this.onVaultDelegateConfigured(root).catch(error => {
         console.warn(`[MyVault] Unable to publish delegate setup transaction #${root.tx.id}`, error);
       });
-      await this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: root });
+      await this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: root, association, onTransaction });
       return root;
     }).promise;
   }
@@ -1600,10 +1673,12 @@ export class MyVault {
     vaultSetup,
     masterXpubPath,
     config,
+    onTransaction,
   }: {
     config?: Config;
     vaultSetup: IConfig['vaultSetup'];
     masterXpubPath: string;
+    onTransaction?: (transaction: TransactionInfo) => void | Promise<void>;
   }): Promise<TransactionInfo<{ masterXpubPath: string; masterXpub: string }>> {
     const pendingTxInfo = this.#singleRunTransactions.get(ExtrinsicType.VaultCreate);
     if (pendingTxInfo) {
@@ -1652,6 +1727,19 @@ export class MyVault {
         delegateAccountId: delegateAddress,
       };
 
+      let association: TransactionInfo | undefined;
+      if (supportsIndependentWalletAssociation(client)) {
+        const delegate = await this.walletKeys.getVaultDelegateSigner();
+        association = await this.linkFeeWallets.ensure({
+          client,
+          feeWallets: [delegate],
+          requireHistory: true,
+          onTransaction,
+        });
+        const failure = association && getTransactionFailureMessage(association);
+        if (failure) throw new Error(failure);
+      }
+
       const txs: SubmittableExtrinsic[] = [];
       txs.push(Vault.buildCreateTx(client, vaultParams));
       if (vaultSetup.committedMicronots > 0n) {
@@ -1673,6 +1761,7 @@ export class MyVault {
         useLatestNonce: true,
         extrinsicType: ExtrinsicType.VaultCreate,
         metadata: { masterXpub, masterXpubPath },
+        followOnFrom: association,
       });
       acceptedCreation = txInfo;
 
@@ -1680,7 +1769,7 @@ export class MyVault {
         console.warn(`[MyVault] Unable to finish vault creation transaction #${txInfo.tx.id}`, error);
       });
       await this.#vaultQueue.add(() =>
-        this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: txInfo }),
+        this.queueVaultDelegateFunding({ client, delegateAddress, followOnFrom: txInfo, association, onTransaction }),
       ).promise;
       deferred.resolve(txInfo);
     } catch (error) {
@@ -1781,10 +1870,14 @@ export class MyVault {
     client,
     delegateAddress,
     followOnFrom,
+    association,
+    onTransaction,
   }: {
     client: ArgonClient;
     delegateAddress: string;
     followOnFrom?: TransactionInfo;
+    association?: TransactionInfo;
+    onTransaction?: (transaction: TransactionInfo) => void | Promise<void>;
   }): Promise<TransactionInfo | undefined> {
     let root = followOnFrom;
     let tail = followOnFrom;
@@ -1792,21 +1885,24 @@ export class MyVault {
 
     tail?.registerDeferredFollowOnTx();
     try {
-      const delegate = await this.walletKeys.getVaultDelegateSigner();
-      const link = await this.linkFeeWallets.ensure({
-        client,
-        requireHistory: true,
-        feeWallets: [delegate],
-        followOnFrom: tail,
-      });
-      if (link) {
-        if (tail && tail.tx.followOnTxId !== link.tx.id) {
-          this.#transactionTracker.createIntentForFollowOnTx(tail).resolve(link);
-          await tail.followOnTxInfo;
+      if (!association) {
+        const delegate = await this.walletKeys.getVaultDelegateSigner();
+        const link = await this.linkFeeWallets.ensure({
+          client,
+          requireHistory: true,
+          feeWallets: [delegate],
+          followOnFrom: tail,
+          onTransaction,
+        });
+        if (link) {
+          if (tail && tail.tx.followOnTxId !== link.tx.id) {
+            this.#transactionTracker.createIntentForFollowOnTx(tail).resolve(link);
+            await tail.followOnTxInfo;
+          }
+          root ??= link;
+          tail = link;
+          if (getTransactionFailureMessage(link)) return root;
         }
-        root ??= link;
-        tail = link;
-        if (getTransactionFailureMessage(link)) return root;
       }
 
       const pendingFunding = this.#transactionTracker.data.txInfos.find(info => {
@@ -1886,12 +1982,21 @@ export class MyVault {
     });
     if (!root) return;
 
+    const vaultCommandTypes = [
+      ExtrinsicType.VaultCreate,
+      ExtrinsicType.VaultSetBitcoinLockDelegate,
+      ExtrinsicType.VaultSetFlexibleAssets,
+    ];
+    let hasVaultCommand = vaultCommandTypes.includes(root.tx.extrinsicType);
     while (true) {
       const parent = attempts.find(info => info.tx.followOnTxId === root!.tx.id);
-      if (!parent) return root;
-      if (getTransactionFailureMessage(parent) && parent.tx.extrinsicType === root.tx.extrinsicType) return root;
+      if (!parent) break;
+      if (getTransactionFailureMessage(parent) && parent.tx.extrinsicType === root.tx.extrinsicType) break;
       root = parent;
+      hasVaultCommand ||= vaultCommandTypes.includes(root.tx.extrinsicType);
     }
+    if (root.tx.extrinsicType === ExtrinsicType.AccountSecurityLinkFeeWallets && !hasVaultCommand) return;
+    return root;
   }
 
   private async onVaultDelegateConfigured(info: TransactionInfo): Promise<void> {

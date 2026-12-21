@@ -335,19 +335,19 @@ export async function startDev(requested: DevStartOptions): Promise<void> {
           if (options.network === 'dev-docker') {
             const archiveUrl = control.state.networkConfigOverride?.archiveUrl;
             if (!archiveUrl) throw new Error('The selected local chain has no resolved archive RPC.');
-            const { MainchainClients } = await import('@argonprotocol/apps-core');
+            const { MainchainClients, readAccountCommitmentProgramState } = await import('@argonprotocol/apps-core');
             const { sudo } = await import('@argonprotocol/testing');
             const { submitDevSudoTransaction } = await import('../../e2e/devEthereumRuntimeSetup.ts');
             const clients = new MainchainClients(archiveUrl, () => false);
             try {
               const client = await clients.get(false);
-              const activated = await client.query.accountCommitments.activated();
-              if (activated === null) {
+              const programState = await readAccountCommitmentProgramState(client);
+              if (programState === null) {
                 throw new Error(
                   'The local runtime does not support account commitments. Start dev with the commitment runtime using --chain-spec.',
                 );
               }
-              if (!activated) {
+              if (programState === 'Inactive') {
                 output.progress('Activating local account commitments');
                 const activation = client.tx.accountCommitments.activate();
                 if (!activation)
@@ -356,7 +356,10 @@ export async function startDev(requested: DevStartOptions): Promise<void> {
                   client,
                   tx: activation,
                   sudoKeypair: sudo(),
-                  isApplied: async () => (await client.query.accountCommitments.activated()) === true,
+                  isApplied: async () => {
+                    const state = await readAccountCommitmentProgramState(client);
+                    return state === 'Active' || state === 'Ended';
+                  },
                   description: 'Account commitment activation',
                 });
               }

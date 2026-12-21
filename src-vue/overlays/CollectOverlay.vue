@@ -12,7 +12,7 @@
     <template #default="{ floatingZIndex }">
       <div box class="flex flex-col gap-y-6 px-8 py-5 text-base">
         <div v-if="!showCollectSection" class="rounded-md border border-slate-200 bg-slate-50 px-4 py-5 text-slate-600">
-          No vault actions are currently available.
+          No earnings or vault actions are ready to collect.
         </div>
 
         <section v-if="showCollectSection" class="flex flex-col gap-y-3">
@@ -47,8 +47,7 @@
                   :fixedCurrency="UnitOfMeasurement.ARGNOT"
                 />
                 of these ARGNOT</template>.
-              <!-- prettier-ignore -->
-              <template v-if="!commitmentSelection && commitmentSnapshot?.status === 'ready' && !commitmentSnapshot.hasEnrolled && commitmentSnapshot.rewardShareParts < 1_000_000">
+              <template v-if="!commitmentSelection && canEnrollCommitment">
                 <button
                   type="button"
                   :disabled="!!commitmentError || isCommitmentLoading || isCollectBusy"
@@ -325,10 +324,7 @@
             class="sticky bottom-0 z-10 -mx-6 mt-6 -mb-5 flex items-center justify-end gap-x-4 border-t border-[#cfcfcf] bg-white px-6 py-4"
           >
             <div
-              v-if="
-                commitmentSnapshot?.status === 'ready' &&
-                (commitmentSnapshot.hasEnrolled || selectedCommitmentPreview.preview)
-              "
+              v-if="editableCommitment && (editableCommitment.hasEnrolled || selectedCommitmentPreview.preview)"
               class="mr-auto flex items-center gap-2 text-sm font-semibold"
             >
               <CheckIcon class="text-argon-600 size-5 shrink-0" aria-hidden="true" />
@@ -339,6 +335,7 @@
                   of eligible earnings with
                 </template>
                 <template v-else>Review</template>
+                {{ ' ' }}
                 <button
                   type="button"
                   :disabled="!!commitmentError || isCommitmentLoading"
@@ -489,6 +486,7 @@ import { projectCollectionPayout, type ICollectPayment } from '../lib/financials
 import type { IFinancialGroupSummary } from '../interfaces/IFinancialPosition.ts';
 import type { IArgonAccountSnapshot } from '../lib/WalletsForArgon.ts';
 import type { AccountCommitmentCollectInput } from '../lib/txs/AccountCommitment.collect.ts';
+import type { FeeWalletLinkMetadata } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
 import { useFinancials } from '../stores/financials.ts';
 
 dayjs.extend(utc);
@@ -513,6 +511,19 @@ const earnings = useEarnings();
 const collect = getCollect();
 const financials = useFinancials();
 const transactionTracker = getTransactionTracker();
+
+const editableCommitment = Vue.computed(() => {
+  const snapshot = props.commitmentSnapshot;
+  if (snapshot?.status !== 'ready') return;
+  if (snapshot.treasuryFullRewardNoticeFrames !== undefined && snapshot.isOperator) return;
+  return snapshot;
+});
+const canEnrollCommitment = Vue.computed(() => {
+  const snapshot = editableCommitment.value;
+  if (!snapshot || snapshot.hasEnrolled) return false;
+  return snapshot.rewardShareParts < 1_000_000;
+});
+
 const selectedCommitmentPreview = Vue.computed<{
   preview?: ReturnType<typeof previewAccountCommitmentChange>;
   error?: string;
@@ -693,13 +704,12 @@ const activeCollectTxInfos = Vue.computed(() => {
   );
   if (collect.data.submission || props.commitmentSubmission) {
     txInfos.push(
-      ...transactionTracker.data.txInfos.filter(
-        info =>
-          info.tx.extrinsicType === ExtrinsicType.AccountSecurityLinkFeeWallets &&
-          info.tx.accountAddress === myVault.walletKeys.defaultArgonAddress &&
-          (!info.tx.isFinalized || info.hasPendingPostProcessing) &&
-          !getTransactionFailureMessage(info),
-      ),
+      ...transactionTracker.data.txInfos.filter(info => {
+        if (info.tx.extrinsicType !== ExtrinsicType.AccountSecurityLinkFeeWallets) return false;
+        const metadata = info.tx.metadataJson as FeeWalletLinkMetadata;
+        if ((metadata.group ?? info.tx.accountAddress) !== myVault.walletKeys.defaultArgonAddress) return false;
+        return (!info.tx.isFinalized || info.hasPendingPostProcessing) && !getTransactionFailureMessage(info);
+      }),
     );
   }
   const pendingCollectTxInfo = myVault.data.pendingCollectTxInfo;
@@ -754,7 +764,7 @@ const showExpiryWarning = Vue.computed(() => {
 });
 
 const showCollectSection = Vue.computed(() => {
-  if (earnings.isSupported || hasCollectWork.value || isCollectBusy.value) return true;
+  if (hasCollectWork.value || isCollectBusy.value || collectedAmounts.value) return true;
 
   if (myVault.data.isRefreshingBitcoinCosigns || cooperativeReleases.data.isRefreshing) return true;
 

@@ -1,3 +1,5 @@
+import { LinkFeeWallets } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
+import { ExtrinsicType, TransactionStatus } from '../lib/db/TransactionsTable.ts';
 import { runtimeClient as currentRuntimeClient } from '@argonprotocol/runtime-client';
 import { integrationNetwork as sharedNetwork } from '@argonprotocol/apps-core/__test__/integration.setup.ts';
 import { it, beforeAll, afterAll, describe, expect } from 'vitest';
@@ -18,6 +20,8 @@ import {
   BitcoinFission,
   BitcoinLock,
   bigIntMax,
+  resolveAccountCommitmentDefaultAccount,
+  supportsIndependentWalletAssociation,
 } from '@argonprotocol/apps-core';
 import type { IConfig } from '../interfaces/IConfig.ts';
 import {
@@ -28,7 +32,7 @@ import {
 import BitcoinLocks from '../lib/BitcoinLocks.ts';
 import { Config } from '../lib/Config.ts';
 import {
-  buildOperatorAccountRegistrationTx,
+  ensureOperationalAccountRegistered,
   getOperationalRewardConfig,
   loadOperationalAccount,
 } from '../lib/OperationalAccount.ts';
@@ -163,20 +167,40 @@ describe.skipIf(skipE2E).sequential('OperationalAccount integration tests', { ti
       });
       expect(certification.isTreasuryCertified).toBe(true);
 
-      const tx = await buildOperatorAccountRegistrationTx({
+      const linkFeeWallets = new LinkFeeWallets(walletKeys, harness.transactionTracker);
+      const registrationInput = {
         walletKeys,
         accessProof: null,
         client: runtimeClient,
+        transactionTracker: harness.transactionTracker,
+        linkFeeWallets,
+        availableMicrogons: (await runtimeClient.query.system.account(treasurySigner.address)).data.free,
+      };
+      await expect(
+        ensureOperationalAccountRegistered({ ...registrationInput, availableMicrogons: 0n }),
+      ).rejects.toThrow('Add ARGN');
+      const registration = await ensureOperationalAccountRegistered(registrationInput);
+      if (!registration) throw new Error('Expected a new operational registration');
+      await registration.waitForPostProcessing;
+      expect(registration.tx.extrinsicType).toBe(ExtrinsicType.OperationalRegister);
+      await waitFor(30_000, 'operational registration is durably finalized', async () => {
+        const records = await harness.db.transactionsTable.fetchAll();
+        return records.find(record => record.id === registration.tx.id)?.status === TransactionStatus.Finalized;
       });
-
-      expect(tx).toBeTruthy();
-      if (!tx) throw new Error('expected operational registration transaction');
-
-      const result = await submitAndFinalize(runtimeClient, tx, treasurySigner);
-      expect(result.extrinsicError).toBeUndefined();
-
       const registered = await loadOperationalAccount(walletKeys, runtimeClient);
       expect(registered).not.toBeNull();
+
+      if (supportsIndependentWalletAssociation(runtimeClient)) {
+        const delegate = await walletKeys.getVaultDelegateSigner();
+        const proxy = await walletKeys.getMiningBidProxySigner();
+        for (const wallet of [delegate, proxy]) {
+          expect(await resolveAccountCommitmentDefaultAccount(runtimeClient, wallet.address)).toBe(
+            treasurySigner.address,
+          );
+        }
+        const record = await runtimeClient.query.accountCommitments.commitmentsByDefaultAccount(treasurySigner.address);
+        expect(record.commitment?.initial.noticeFrames).toBe(365);
+      }
     } finally {
       await cleanupBitcoinLocksHarness(harness);
     }

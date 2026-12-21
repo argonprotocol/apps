@@ -15,6 +15,12 @@
         Loading your minting-authority collateral...
       </div>
 
+      <div v-else-if="relaySetupTransaction" class="space-y-4">
+        <div class="text-sm font-semibold text-slate-800">Preparing your relay delegate…</div>
+        <ProgressBar :progress="progressPct" :hasError="!!progressError" />
+        <div class="text-sm text-slate-500">{{ progressMessage }}</div>
+      </div>
+
       <div v-else-if="txInfo" class="space-y-4">
         <div class="text-sm font-semibold text-slate-800">
           {{
@@ -438,12 +444,14 @@ const nextAuthoritySigner = Vue.ref('');
 const nextAuthorityIndex = Vue.ref<number>();
 
 const txInfo = Vue.ref<TransactionInfo>();
+const relaySetupTransaction = Vue.shallowRef<TransactionInfo>();
 const progressPct = Vue.ref(0);
 const progressMessage = Vue.ref('');
 const progressError = Vue.ref('');
 const activationRelayError = Vue.ref('');
 
 let unsubProgress: (() => void) | undefined;
+let isUnmounted = false;
 
 const maximumRequestValueMicrogons = Vue.computed(() => {
   return (
@@ -627,8 +635,7 @@ async function submit() {
   isSubmitting.value = true;
 
   try {
-    const relaySetupTx = await myVault.ensureVaultDelegateReady();
-    await relaySetupTx?.waitForCompletion;
+    await ensureRelayDelegate();
 
     const info = await myVault.mintingAuthorities.register({
       microgonCollateral: microgonCollateral.value,
@@ -667,14 +674,38 @@ async function updateRelayDelegate() {
   isUpdatingRelayDelegate.value = true;
 
   try {
-    const relaySetupTx = await myVault.ensureVaultDelegateReady();
-    await relaySetupTx?.waitForCompletion;
+    await ensureRelayDelegate();
     await loadState();
   } catch (error) {
     submitError.value = error instanceof Error ? error.message : 'Unable to update the relay delegate.';
   } finally {
     isUpdatingRelayDelegate.value = false;
   }
+}
+
+async function ensureRelayDelegate() {
+  try {
+    const transaction = await myVault.ensureVaultDelegateReady({ onTransaction: trackRelaySetup });
+    if (transaction) {
+      trackRelaySetup(transaction);
+      await transaction.waitForCompletion;
+    }
+  } finally {
+    unsubProgress?.();
+    unsubProgress = undefined;
+    relaySetupTransaction.value = undefined;
+  }
+}
+
+function trackRelaySetup(transaction: TransactionInfo) {
+  if (isUnmounted) return;
+  unsubProgress?.();
+  relaySetupTransaction.value = transaction;
+  unsubProgress = transaction.subscribeToProgress((progress, error) => {
+    progressPct.value = progress.progressPct;
+    progressMessage.value = progress.progressMessage;
+    progressError.value = error?.message ?? '';
+  });
 }
 
 function bigintMax(left: bigint, right: bigint) {
@@ -689,6 +720,7 @@ function openOverlay() {
 basicEmitter.on('openMintingAuthorityRequestOverlay', openOverlay);
 
 Vue.onUnmounted(() => {
+  isUnmounted = true;
   basicEmitter.off('openMintingAuthorityRequestOverlay', openOverlay);
   unsubProgress?.();
 });

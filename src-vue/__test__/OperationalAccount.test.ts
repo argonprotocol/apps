@@ -1,5 +1,7 @@
+import { LinkFeeWallets } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
+import { createTestWallet } from './helpers/wallet.ts';
 import { Metadata, TypeRegistry } from '@polkadot/types';
-import { decorateConstants } from '@polkadot/types/metadata/decorate';
+import { decorateConstants, decorateExtrinsics } from '@polkadot/types/metadata/decorate';
 import { getBundledMetadata, runtimeClient } from '@argonprotocol/runtime-client';
 import type { ArgonClient } from '@argonprotocol/apps-core';
 import type { WalletKeys } from '../lib/WalletKeys.ts';
@@ -8,6 +10,7 @@ import { Keyring, getOfflineRegistry, type PalletOperationalAccountsRewardsConfi
 import {
   activateOperationalAccountSetup,
   ensureOperationalAccountRegistered,
+  buildOperatorAccountRegistrationTx,
   getOnboardingSetupStatus,
   getOperationalRewardsClaimAvailability,
   type IOperationalChainProgress,
@@ -19,7 +22,7 @@ import {
 import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
 import { OnboardingSetupStatus } from '../interfaces/IConfig.ts';
 import { bigintCodec } from '../../core/__test__/helpers/codecs.ts';
-import { TxAttemptState } from '../lib/TransactionTracker.ts';
+import { TxAttemptState, type TransactionTracker } from '../lib/TransactionTracker.ts';
 import { normalizeOperatorNameInput } from '../lib/Utils.ts';
 
 const appsCoreMocks = vi.hoisted(() => ({
@@ -357,135 +360,77 @@ it('restores a finalized operator name transaction when the profile query initia
   });
 });
 
-it.each([undefined, 2])('submits funded treasury registration with proof version %s', async proofVersion => {
-  const keyring = new Keyring({ type: 'sr25519' });
-  const operational = keyring.addFromUri('//Operational');
-  const defaultArgon = keyring.addFromUri('//DefaultArgon');
-  const miningBot = keyring.addFromUri('//MiningBot');
-  const tx = {
-    paymentInfo: vi.fn().mockResolvedValue({
-      partialFee: bigintCodec(25n),
-    }),
-  };
-  const client = {
-    registry: getOfflineRegistry(),
-    genesisHash: new Uint8Array(32),
-    raw: {
-      consts: {
-        operationalAccounts:
-          proofVersion === undefined
-            ? {}
-            : { registrationProofVersion: getOfflineRegistry().createType('u8', proofVersion) },
-      },
-    },
+it('builds all known wallets into signup and rejects insufficient upfront funds', async () => {
+  const { walletKeys } = createTestWallet('//RegistrationCompletion');
+  const registry = getOfflineRegistry();
+  const calls = decorateExtrinsics(registry, registry.metadata, 15);
+  const delegate = await walletKeys.getVaultDelegateSigner();
+  const proxy = await walletKeys.getMiningBidProxySigner();
+  const client = runtimeClient({
+    registry,
+    genesisHash: registry.createType('Hash', new Uint8Array(32).fill(21)),
+    runtimeVersion: registry.createType('RuntimeVersion', { specVersion: 165, transactionVersion: 8 }),
+    consts: { operationalAccounts: { registrationProofVersion: registry.createType('u8', 3) } },
     query: {
-      operationalAccounts: {
-        operationalAccounts: vi.fn().mockResolvedValue(null),
-        encryptedServerByDownstreamAccount: vi.fn(),
+      accountSecurity: {
+        managedWalletOwnerByAccount: async () => null,
+        nextNonce: async () => 7n,
+        registrations: { multi: async (groups: readonly string[]) => groups.map(() => null) },
       },
+      operationalAccounts: { operationalAccounts: async () => null, operationalAccountBySubAccount: async () => null },
     },
     tx: {
       operationalAccounts: {
-        register: vi.fn().mockReturnValue(tx),
+        register: (...args: Parameters<typeof calls.operationalAccounts.register>) =>
+          Object.assign(registry.createType('Extrinsic', calls.operationalAccounts.register(...args)), {
+            paymentInfo: async () => ({ partialFee: registry.createType('u128', 25) }),
+          }),
+      },
+      accountSecurity: {
+        linkAccounts: (...args: Parameters<typeof calls.accountSecurity.linkAccounts>) =>
+          registry.createType('Extrinsic', calls.accountSecurity.linkAccounts(...args)),
       },
     },
-  };
-  const transactionTracker = {
-    load: vi.fn(),
-    findLatestTxAttempt: vi.fn(),
-    submitAndWatch: vi.fn().mockResolvedValue({ tx: { id: 1 } }),
-  };
-  const walletKeys = {
-    operationalAddress: operational.address,
-    getOperationalSigner: vi.fn().mockResolvedValue(operational),
-    getOperationalEncryptionKeypair: vi.fn().mockResolvedValue(new Uint8Array(32)),
-    getVaultingSigner: vi.fn().mockResolvedValue(defaultArgon),
-    getDefaultArgonSigner: vi.fn().mockResolvedValue(defaultArgon),
-    getMiningBotSigner: vi.fn().mockResolvedValue(miningBot),
-    getTreasurySigner: vi.fn().mockResolvedValue(defaultArgon),
-  };
+    at: async () => client.raw,
+    rpc: {
+      chain: {
+        getHeader: async () => ({ number: registry.createType('u32', 100) }),
+        getFinalizedHead: async () => registry.createType('Hash', new Uint8Array(32).fill(1)),
+      },
+    },
+  }) as unknown as ArgonClient;
+  const tx = await buildOperatorAccountRegistrationTx({ client, walletKeys, accessProof: null });
+  if (!tx) throw new Error('New operator must have a registration command');
+  expect(tx.method.section).toBe('operationalAccounts');
+  const registration = registry.createType<import('@polkadot/types/lookup').PalletOperationalAccountsRegistration>(
+    'PalletOperationalAccountsRegistration',
+    tx.method.args[0],
+  ).asV2;
+  expect(registration.consent.linkedAccounts.map(wallet => wallet.toString())).toEqual([
+    delegate.address,
+    proxy.address,
+  ]);
+  expect(registration.consent.approvals).toHaveLength(5);
 
-  const txInfo = await ensureOperationalAccountRegistered({
-    transactionTracker: transactionTracker as any,
-    walletKeys: walletKeys as any,
-    accessProof: null,
-    availableMicrogons: 25n,
-    client: client as any,
-  });
-
-  expect(tx.paymentInfo).toHaveBeenCalledWith(defaultArgon.address);
-  expect(client.tx.operationalAccounts.register).toHaveBeenCalledWith({
-    V1: expect.objectContaining({
-      accessProof: null,
+  const tracker = {
+    load: async () => undefined,
+    findLatestTxAttempt: async () => undefined,
+    submitAndWatch: async () => {
+      throw new Error('An underfunded account must not reach submission');
+    },
+  } as unknown as TransactionTracker;
+  await expect(
+    ensureOperationalAccountRegistered({
+      client,
+      walletKeys,
+      accessProof: async () => null,
+      availableMicrogons: 24n,
+      transactionTracker: tracker,
+      linkFeeWallets: new LinkFeeWallets(walletKeys, tracker),
     }),
-  });
-  expect(transactionTracker.submitAndWatch).toHaveBeenCalledWith({
-    tx,
-    txSigner: defaultArgon,
-    useLatestNonce: true,
-    extrinsicType: ExtrinsicType.OperationalRegister,
-  });
-  expect(txInfo).toEqual({ tx: { id: 1 } });
+  ).rejects.toThrow('Add ARGN to your app wallet');
 });
 
-it('waits for more treasury funds before submitting operational registration', async () => {
-  const keyring = new Keyring({ type: 'sr25519' });
-  const operational = keyring.addFromUri('//Operational2');
-  const defaultArgon = keyring.addFromUri('//DefaultArgon2');
-  const miningBot = keyring.addFromUri('//MiningBot2');
-  const tx = {
-    paymentInfo: vi.fn().mockResolvedValue({
-      partialFee: bigintCodec(25n),
-    }),
-  };
-  const client = {
-    registry: getOfflineRegistry(),
-    genesisHash: new Uint8Array(32),
-    raw: { consts: { operationalAccounts: { registrationProofVersion: getOfflineRegistry().createType('u8', 2) } } },
-    query: {
-      operationalAccounts: {
-        operationalAccounts: vi.fn().mockResolvedValue(null),
-        encryptedServerByDownstreamAccount: vi.fn(),
-      },
-    },
-    tx: {
-      operationalAccounts: {
-        register: vi.fn().mockReturnValue(tx),
-      },
-    },
-  };
-  const transactionTracker = {
-    load: vi.fn(),
-    findLatestTxAttempt: vi.fn(),
-    submitAndWatch: vi.fn(),
-  };
-  const walletKeys = {
-    operationalAddress: operational.address,
-    getOperationalSigner: vi.fn().mockResolvedValue(operational),
-    getOperationalEncryptionKeypair: vi.fn().mockResolvedValue(new Uint8Array(32)),
-    getVaultingSigner: vi.fn().mockResolvedValue(defaultArgon),
-    getDefaultArgonSigner: vi.fn().mockResolvedValue(defaultArgon),
-    getMiningBotSigner: vi.fn().mockResolvedValue(miningBot),
-    getTreasurySigner: vi.fn().mockResolvedValue(defaultArgon),
-  };
-
-  const txInfo = await ensureOperationalAccountRegistered({
-    transactionTracker: transactionTracker as any,
-    walletKeys: walletKeys as any,
-    accessProof: null,
-    availableMicrogons: 24n,
-    client: client as any,
-  });
-
-  expect(tx.paymentInfo).toHaveBeenCalledWith(defaultArgon.address);
-  expect(client.tx.operationalAccounts.register).toHaveBeenCalledWith({
-    V1: expect.objectContaining({
-      accessProof: null,
-    }),
-  });
-  expect(transactionTracker.submitAndWatch).not.toHaveBeenCalled();
-  expect(txInfo).toBeUndefined();
-});
 it('refreshes mounted certification progress from positions and retries without losing valid progress', async () => {
   const registry = new TypeRegistry();
   const metadata = new Metadata(

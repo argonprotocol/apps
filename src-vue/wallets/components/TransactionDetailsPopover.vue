@@ -16,7 +16,7 @@
         @click.prevent="activateRow"
         @keydown.enter.prevent="activateRow"
         @keydown.space.prevent="activateRow"
-        @keydown.right.prevent="pinDetails"
+        @keydown.right.prevent="openDetails"
         v-bind="$attrs"
       >
         <slot />
@@ -40,11 +40,7 @@
         @interactOutside="onInteractOutside"
         @escapeKeyDown="detailsTrigger?.focus()"
         @closeAutoFocus.prevent
-        @openAutoFocus="
-          event => {
-            if (!isPinned) event.preventDefault();
-          }
-        "
+        @openAutoFocus.prevent
       >
         <div ref="detailsContent" tabindex="-1" class="max-h-96 overflow-y-auto rounded-md outline-none">
           <header class="space-y-1 border-b border-slate-200 px-5 py-3">
@@ -313,8 +309,10 @@
               </button>
             </div>
             <div v-if="ethereumAddress" class="space-y-1">
-              <p v-if="ethereumWallet">Ethereum wallet: {{ getEthereumWalletDisplayName(ethereumWallet.name) }}</p>
-              <p class="font-mono text-xs break-all">Address: {{ ethereumAddress }}</p>
+              <p v-if="ethereumWallet?.name.trim()">
+                Ethereum wallet: {{ getEthereumWalletDisplayName(ethereumWallet.name) }}
+              </p>
+              <p v-else class="font-mono text-xs break-all">Address: {{ ethereumAddress }}</p>
             </div>
             <p v-if="bitcoinVaultName">Vault: {{ bitcoinVaultName }}</p>
             <p v-if="details.recipientAddress && details.recipientAddress !== ethereumAddress" class="break-words">
@@ -455,7 +453,6 @@ const canAcknowledge = computed(() => {
 const floatingZIndex = useFloatingZIndex(2);
 const detailsTrigger = ref<HTMLTableRowElement>();
 const isOpen = ref(false);
-const isPinned = ref(false);
 const detailsContent = ref<HTMLElement>();
 const hoverOpen = useTimeoutFn(
   () => {
@@ -466,7 +463,7 @@ const hoverOpen = useTimeoutFn(
 );
 const hoverClose = useTimeoutFn(
   () => {
-    if (!isPinned.value) isOpen.value = false;
+    isOpen.value = false;
   },
   100,
   { immediate: false },
@@ -549,7 +546,6 @@ watch([isOpen, networkIdentity], () => {
   if (isOpen.value) void loadNetworkDetails();
   else {
     networkIsLoading.value = false;
-    isPinned.value = false;
     hoverOpen.stop();
     hoverClose.stop();
   }
@@ -561,7 +557,8 @@ function openOnHover(event: PointerEvent): void {
   hoverOpen.start();
 }
 
-function closeOnHover(): void {
+function closeOnHover(event: PointerEvent): void {
+  if (event.pointerType === 'touch') return;
   hoverOpen.stop();
   hoverClose.start();
 }
@@ -574,17 +571,12 @@ function activateRow(): void {
     emit('toggle');
     return;
   }
-  void pinDetails();
+  void openDetails();
 }
 
-async function pinDetails(): Promise<void> {
+async function openDetails(): Promise<void> {
   hoverOpen.stop();
   hoverClose.stop();
-  if (isPinned.value) {
-    isOpen.value = false;
-    return;
-  }
-  isPinned.value = true;
   isOpen.value = true;
   await nextTick();
   detailsContent.value?.focus({ preventScroll: true });
@@ -624,7 +616,6 @@ async function loadNetworkDetails(force = false): Promise<void> {
 
 async function retrieveMiningDetails(): Promise<void> {
   if (!activity.value?.miningAuction || isRetrievingDetails.value) return;
-  isPinned.value = true;
   isRetrievingDetails.value = true;
   error.value = '';
   try {

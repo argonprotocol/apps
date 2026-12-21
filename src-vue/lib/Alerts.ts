@@ -69,8 +69,7 @@ export function getCollectAlertNotice({
     earningsAmountMicrogons > 0n ||
     earningsAmountMicronots > 0n ||
     earnings?.hasMoreIndexedEarnings ||
-    earnings?.canSettlePoolEarnings ||
-    hasPendingSettlement;
+    earnings?.canSettlePoolEarnings;
   if (!hasEarnings && signatureCount === 0 && !isCollecting && !isSigning && !hasFailedPostProcessing) return null;
 
   const expiringCollectAmount = bigIntMin(
@@ -82,7 +81,8 @@ export function getCollectAlertNotice({
     earningsAmountMicrogons,
     earningsAmountMicronots,
     earningsValueMicrogons,
-    hasUnsettledEarnings: !!(earnings?.hasPoolPositions || earnings?.hasMoreIndexedEarnings || hasPendingSettlement),
+    hasUnsettledEarnings:
+      !!hasEarnings && !!(earnings?.hasPoolPositions || earnings?.hasMoreIndexedEarnings || hasPendingSettlement),
     signatureCount,
     signaturePenalty,
     expiringCollectAmount,

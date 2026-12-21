@@ -3,7 +3,8 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { TypeRegistry } from '@polkadot/types';
-import { getBundledMetadata, MainchainApi } from '@argonprotocol/runtime-client';
+import { MainchainApi } from '@argonprotocol/runtime-client';
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import { MainchainHttpProvider, MainchainWsProvider } from '../src/MainchainRpcProvider.ts';
 import { RpcStats } from '../src/RpcStats.ts';
 import { createDeferred } from '../src/Deferred.ts';
@@ -125,8 +126,10 @@ describe.each([
   });
 
   it('recovers decoded reads on the same client after a missing header while another block read completes', async () => {
-    const [metadataKey, metadata] = Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-164'))!;
-    const genesisHash = metadataKey.split('-')[0];
+    const source = await readRuntimeSource('1.8.2');
+    const metadata = JSON.parse(source.metadataSource!).result;
+    const genesisHash = `0x${'33'.repeat(32)}`;
+    const metadataKey = `${genesisHash}-164`;
     const registry = new TypeRegistry();
     const recoveringHeader = registry.createType('Header', { ...header, number: 9 });
     const recoveringHash = recoveringHeader.hash.toHex();

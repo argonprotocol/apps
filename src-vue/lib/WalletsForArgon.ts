@@ -726,7 +726,11 @@ export class WalletsForArgon {
 
     for (const { event } of events) {
       if (event.section === 'accountCommitments') {
-        if (event.method === 'Activated' || event.method === 'InvestmentHistoryBackfillCompleted') {
+        if (
+          event.method === 'ProgramEnded' ||
+          event.method === 'Activated' ||
+          event.method === 'InvestmentHistoryBackfillCompleted'
+        ) {
           shouldLinkFeeWallets = true;
           shouldRefreshCommitment = true;
         } else if (
@@ -755,8 +759,10 @@ export class WalletsForArgon {
         shouldRefreshCommitment = true;
       } else if (
         event.section === 'accountSecurity' &&
-        event.method === 'FeeWalletsLinked' &&
-        relevantAccounts.has(event.data.account)
+        (event.method === 'FeeWalletsLinked' ||
+          event.method === 'AccountsLinked' ||
+          event.method === 'AccountsUnlinked') &&
+        (relevantAccounts.has(event.data.account) || event.data.wallets.some(wallet => relevantAccounts.has(wallet)))
       ) {
         shouldRefreshCommitment = true;
       } else if (

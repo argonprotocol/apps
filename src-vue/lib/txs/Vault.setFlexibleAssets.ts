@@ -14,6 +14,7 @@ import {
 export type VaultSetFlexibleAssetsInput = IVaultFlexibleAssetChanges & {
   client?: ArgonClient;
   delegateSetupTxs?: SubmittableExtrinsic[];
+  followOnFrom?: TransactionInfo;
 };
 
 export class VaultSetFlexibleAssets extends TransactionOperation<
@@ -83,6 +84,7 @@ export class VaultSetFlexibleAssets extends TransactionOperation<
     bondChanges,
     client,
     delegateSetupTxs,
+    followOnFrom,
   }: VaultSetFlexibleAssetsInput): Promise<TransactionOperationBuild<IVaultFlexibleAssetMetadata>> {
     const vault = this.myVault.createdVault;
     if (!vault) throw new Error('Create your vault before managing flexible assets.');
@@ -114,7 +116,13 @@ export class VaultSetFlexibleAssets extends TransactionOperation<
       for (const { lot } of bondChanges.filter(change => change.isFlexible === isFlexible))
         txs.push(client.tx.treasury.setBondLotFlexible(lot.id, isFlexible));
     }
-    return { client, txs, txSigner, metadata: this.getMetadata({ bitcoinChanges, bondChanges, delegateSetupTxs }) };
+    return {
+      client,
+      txs,
+      txSigner,
+      metadata: this.getMetadata({ bitcoinChanges, bondChanges, delegateSetupTxs }),
+      followOnFrom,
+    };
   }
 
   protected async onFinalized(info: TransactionInfo<IVaultFlexibleAssetMetadata>): Promise<void> {

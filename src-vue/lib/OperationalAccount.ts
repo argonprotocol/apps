@@ -2,7 +2,10 @@ import { type SubmittableExtrinsic } from '@argonprotocol/mainchain';
 import {
   TreasuryRewards,
   buildOperationalRegistration,
+  supportsIndependentWalletAssociation,
   type ArgonClient,
+  type ArgonCurrentQueryClient,
+  type TxSigner,
   createDeferred,
   type ICertificationThresholds,
   getCertificationProgressFromOperationalAccount,
@@ -16,7 +19,8 @@ import {
 } from '@argonprotocol/apps-core';
 import type { HistoricalQueryRecord, LiveQueryRecord } from '@argonprotocol/runtime-client';
 import { u8aToString } from '@polkadot/util';
-import { getMainchainClient } from '../stores/mainchain.ts';
+import { getFinalizedClient, getMainchainClient } from '../stores/mainchain.ts';
+import type { LinkFeeWallets } from './txs/AccountSecurity.linkFeeWallets.ts';
 import { ExtrinsicType } from './db/TransactionsTable.ts';
 import { type TransactionInfo } from './TransactionInfo.ts';
 import { TransactionTracker, TxAttemptState } from './TransactionTracker.ts';
@@ -84,12 +88,14 @@ interface IBuildOperatorAccountRegistrationTxArgs {
 }
 
 interface IEnsureOperationalAccountRegisteredArgs {
+  linkFeeWallets: LinkFeeWallets;
   transactionTracker: TransactionTracker;
   walletKeys: WalletKeys;
-  accessProof: IOperationalAccessProof | null;
+  accessProof: IOperationalAccessProof | null | (() => Promise<IOperationalAccessProof | null>);
   availableMicrogons: bigint;
   waitForConfirmations?: number;
   client?: ArgonClient;
+  onTransaction?: (transaction: TransactionInfo) => void | Promise<void>;
 }
 
 export async function buildOperatorAccountRegistrationTx(
@@ -97,8 +103,7 @@ export async function buildOperatorAccountRegistrationTx(
 ): Promise<SubmittableExtrinsic | undefined> {
   const { walletKeys, accessProof } = args;
   const client = args.client ?? (await getMainchainClient(false));
-  const existing = await loadOperationalAccount(walletKeys, client);
-  if (existing) return;
+  if (await loadOperationalAccount(walletKeys, client)) return;
 
   const [operationalAccount, operationalEncryptionKey, vaultingAccount, miningBotAccount] = await Promise.all([
     walletKeys.getOperationalSigner(),
@@ -106,46 +111,64 @@ export async function buildOperatorAccountRegistrationTx(
     walletKeys.getVaultingSigner(),
     walletKeys.getMiningBotSigner(),
   ]);
-  return buildOperationalRegistration({
+
+  const linkedAccounts: TxSigner[] = [];
+  if (supportsIndependentWalletAssociation(client)) {
+    linkedAccounts.push(
+      ...(await Promise.all([walletKeys.getVaultDelegateSigner(), walletKeys.getMiningBidProxySigner()])),
+    );
+  }
+  return await buildOperationalRegistration({
     client,
     operationalAccount,
     vaultAccount: vaultingAccount,
     miningAccount: miningBotAccount,
     encryptionPubkey: operationalEncryptionKey,
     accessProof,
+    linkedAccounts,
   });
 }
 
-export async function ensureOperationalAccountRegistered(
-  args: IEnsureOperationalAccountRegisteredArgs,
-): Promise<TransactionInfo | undefined> {
-  await args.transactionTracker.load();
-
-  const latestRegistrationAttempt = await args.transactionTracker.findLatestTxAttempt({
+export async function ensureOperationalAccountRegistered({
+  transactionTracker,
+  walletKeys,
+  accessProof,
+  availableMicrogons,
+  linkFeeWallets,
+  waitForConfirmations = 2,
+  client: providedClient,
+  onTransaction,
+}: IEnsureOperationalAccountRegisteredArgs): Promise<TransactionInfo | undefined> {
+  await transactionTracker.load();
+  const pending = await transactionTracker.findLatestTxAttempt({
     extrinsicType: ExtrinsicType.OperationalRegister,
-    waitForConfirmations: args.waitForConfirmations ?? 2,
+    waitForConfirmations,
   });
-  if (latestRegistrationAttempt?.txAttemptState === TxAttemptState.Pending) {
-    return latestRegistrationAttempt.txInfo;
-  }
+  if (pending?.txAttemptState === TxAttemptState.Pending) return pending.txInfo;
 
-  const client = args.client ?? (await getMainchainClient(false));
-  const tx = await buildOperatorAccountRegistrationTx({
-    walletKeys: args.walletKeys,
-    accessProof: args.accessProof,
-    client,
-  });
+  const client = providedClient ?? (await getMainchainClient(false));
+  const finalized = await getFinalizedClient(client);
+  if (await loadOperationalAccount(walletKeys, finalized)) {
+    return await linkFeeWallets.ensure({ client, requireHistory: true, onTransaction });
+  }
+  const confirmationMessage = 'Your Operations registration is still confirming. Try Again shortly.';
+  if (await loadOperationalAccount(walletKeys, client)) throw new Error(confirmationMessage);
+
+  let registrationProof = accessProof;
+  if (typeof registrationProof === 'function') registrationProof = await registrationProof();
+  const tx = await buildOperatorAccountRegistrationTx({ walletKeys, accessProof: registrationProof, client });
   if (!tx) {
-    return;
+    const finalized = await getFinalizedClient(client);
+    if (!(await loadOperationalAccount(walletKeys, finalized))) throw new Error(confirmationMessage);
+    return await linkFeeWallets.ensure({ client, requireHistory: true, onTransaction });
   }
 
-  const txSigner = await args.walletKeys.getTreasurySigner();
+  const txSigner = await walletKeys.getTreasurySigner();
   const feeEstimate = await tx.paymentInfo(txSigner.address);
-  if (args.availableMicrogons < feeEstimate.partialFee.toBigInt()) {
-    return;
+  if (availableMicrogons < feeEstimate.partialFee.toBigInt()) {
+    throw new Error('Add ARGN to your app wallet to complete operator registration and wallet association.');
   }
-
-  return await args.transactionTracker.submitAndWatch({
+  return await transactionTracker.submitAndWatch({
     tx,
     txSigner,
     useLatestNonce: true,
@@ -248,6 +271,7 @@ export async function activateOperationalAccountSetup(args: {
     transaction = await args.myVault.setupVaultInviteProfile({
       operatorName,
       currentOperatorName,
+      onTransaction: args.onTransaction,
     });
   } else {
     transaction = await setOperationalProfileName({
@@ -282,7 +306,7 @@ export async function activateOperationalAccountSetup(args: {
   });
 
   if (hasVault && !setup.vaultDelegateIsReady) {
-    const delegateTransaction = await args.myVault.ensureVaultDelegateReady();
+    const delegateTransaction = await args.myVault.ensureVaultDelegateReady({ onTransaction: args.onTransaction });
     if (args.onTransaction) {
       await args.onTransaction(delegateTransaction);
     }
@@ -468,7 +492,7 @@ export async function subscribeOperationalAccount(
 
 export async function loadOperationalAccount(
   walletKeys: WalletKeys,
-  client?: ArgonClient,
+  client?: Pick<ArgonCurrentQueryClient, 'query'>,
 ): Promise<RuntimeOperationalAccount> {
   client ??= await getMainchainClient(false);
   return await client.query.operationalAccounts.operationalAccounts(walletKeys.operationalAddress);

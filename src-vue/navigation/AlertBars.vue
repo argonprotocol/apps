@@ -168,7 +168,7 @@
       @close="showCollectOverlay = false" />
 
     <AccountCommitmentOverlay
-      v-if="showCommitmentEditor && earnings.commitmentSnapshot?.status === 'ready' && !isCommitmentReleased"
+      v-if="showCommitmentEditor && earnings.commitmentSnapshot?.status === 'ready' && !isCommitmentReleased && !(earnings.commitmentSnapshot.treasuryFullRewardNoticeFrames !== undefined && earnings.commitmentSnapshot.isOperator)"
       :snapshot="earnings.commitmentSnapshot"
       :freeBalance="wallets.defaultArgonWallet"
       :initialSelection="editorSelection"
@@ -180,7 +180,7 @@
       @close="closeCommitmentEditor" />
 
     <OverlayBase
-      v-else-if="showCommitmentEditor"
+      v-else-if="showCommitmentEditor && !(earnings.commitmentSnapshot?.status === 'ready' && earnings.commitmentSnapshot.isOperator && earnings.commitmentSnapshot.treasuryFullRewardNoticeFrames !== undefined)"
       :isOpen="true"
       :showCloseIcon="true"
       title="Your Network Commitment"
@@ -327,6 +327,7 @@ const earnings = useEarnings();
 const isCommitmentReleased = Vue.computed(() => {
   const snapshot = earnings.commitmentSnapshot;
   if (snapshot?.status !== 'ready') return false;
+  if (snapshot.treasuryFullRewardNoticeFrames !== undefined) return snapshot.programEnded === true;
   return (snapshot.circulationAtFrameStart ?? 0n) >= snapshot.programExitCirculation;
 });
 const { microgonToMoneyNm } = createNumeralHelpers(currency);
@@ -343,7 +344,7 @@ const commitmentSubmissionError = Vue.ref('');
 const menuCommitment = Vue.ref<SetAccountCommitmentMetadata>();
 const selectedCommitment = Vue.ref<{
   account: string;
-  terms: CommitmentTerms;
+  terms: CommitmentTerms | null;
   withdrawableArgons: bigint;
   withdrawableArgonots: bigint;
 }>();
@@ -352,7 +353,7 @@ const collectCommitment = Vue.computed(() => {
 });
 const editorSelection = Vue.computed(() => {
   if (commitmentEntry.value === 'collect') return collectCommitment.value;
-  if (menuCommitment.value?.terms) return { ...menuCommitment.value, terms: menuCommitment.value.terms };
+  if (menuCommitment.value) return { ...menuCommitment.value, terms: menuCommitment.value.terms };
 });
 Vue.watch(
   () => wallets.defaultArgonWallet.address,
@@ -453,6 +454,11 @@ function openVaultCollect() {
 
 function openCommitmentEditor(): void {
   if (earnings.commitmentSnapshot?.status !== 'ready') return;
+  if (
+    earnings.commitmentSnapshot.treasuryFullRewardNoticeFrames !== undefined &&
+    earnings.commitmentSnapshot.isOperator
+  )
+    return;
 
   commitmentEntry.value = 'collect';
   showCollectOverlay.value = false;
@@ -460,6 +466,9 @@ function openCommitmentEditor(): void {
 }
 
 function openAccountCommitment(): void {
+  const snapshot = earnings.commitmentSnapshot;
+  if (snapshot?.status === 'ready' && snapshot.treasuryFullRewardNoticeFrames !== undefined && snapshot.isOperator)
+    return;
   if (getCollect().data.submission) {
     openVaultCollect();
     return;
@@ -525,7 +534,7 @@ function closeCommitmentEditor(): void {
 }
 
 function useCommitmentForCollect(selection: {
-  terms: CommitmentTerms;
+  terms: CommitmentTerms | null;
   withdrawableArgons: bigint;
   withdrawableArgonots: bigint;
 }): void {

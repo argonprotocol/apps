@@ -27,12 +27,14 @@
           </button>
           <button
             type="button"
-            class="cursor-pointer"
+            class="inline-flex cursor-pointer items-center justify-center gap-1.5"
             :aria-pressed="activeTab === 'transactions'"
+            :title="pending.pendingCount ? `Transactions pending: ${pending.pendingCount}` : undefined"
             :class="activeTab === 'transactions' ? 'border-argon-600 border-b-3 font-bold' : 'text-argon-900/50'"
             @click="activeTab = 'transactions'"
           >
             Transactions
+            <Spinner v-if="pending.pendingCount" class="wallet-transactions-spinner" aria-hidden="true" />
           </button>
         </div>
         <div class="grow" />
@@ -545,12 +547,14 @@ import { getConfig } from '../../stores/config.ts';
 import { getCurrency } from '../../stores/currency.ts';
 import { useFinancials } from '../../stores/financials.ts';
 import { useEarnings } from '../../stores/earnings.ts';
+import { usePendingTransactions } from '../../stores/pendingTransactions.ts';
 import { getMiningFrames } from '../../stores/mainchain.ts';
 import { getMyVault, getVaults } from '../../stores/vaults.ts';
 import { useWallets } from '../../stores/wallets.ts';
 import { getBitcoinReleaseProgress } from '../../stores/bitcoinLockProgress.ts';
 import FormattedMoney from '../../components/FormattedMoney.vue';
 import ProgressBar from '../../components/ProgressBar.vue';
+import Spinner from '../../components/Spinner.vue';
 import CountdownClock from '../../components/CountdownClock.vue';
 import ArgonBottom from './ArgonBottom.vue';
 import ArgonTokens from './ArgonTokens.vue';
@@ -604,6 +608,7 @@ const emit = defineEmits<{
 
 const financials = useFinancials();
 const earnings = useEarnings();
+const pending = usePendingTransactions();
 const bitcoinLocks = getBitcoinLocks();
 const { bitcoinLockRelease } = getBitcoinTransactionOperations();
 const config = getConfig();
@@ -859,3 +864,12 @@ onUnmounted(() => {
   if (progressRefreshInterval) clearInterval(progressRefreshInterval);
 });
 </script>
+
+<style scoped>
+@reference "../../main.css";
+
+.wallet-transactions-spinner {
+  @apply left-0 mr-0 h-3 min-h-3 w-3 min-w-3;
+  border-width: 2px;
+}
+</style>

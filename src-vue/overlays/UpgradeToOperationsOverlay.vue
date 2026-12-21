@@ -47,6 +47,10 @@
         </ul>
       </div>
 
+      <p class="mt-3 text-base leading-6 text-slate-500">
+        Registering as an Operator requires a 365-day notice to withdraw funds out of your account. You can continue to invest across your account assets without limitation. Network commitments are automatically released when circulation reaches 1 trillion ARGN.
+      </p>
+
       <p v-if="canRequestUpgrade" class="mt-3 text-base leading-6 text-slate-500">
         Only existing Operators can grant upgrade approvals. Click the button below to request an upgrade from your sponsor
         (<strong class="font-semibold text-slate-700">{{ upstreamName }}</strong>).

@@ -83,7 +83,7 @@
               <header>Internal App Wallet</header>
             </NavigationMenuLink>
             <li divider class="my-1 h-[1px] w-full bg-slate-400/30" />
-            <NavigationMenuLink MenuItem @click="basicEmitter.emit('openAccountCommitment')">
+            <NavigationMenuLink v-if="!isOperatorCommitment" MenuItem @click="basicEmitter.emit('openAccountCommitment')">
               <header>Network Commitment</header>
             </NavigationMenuLink>
             <li divider class="my-1 h-[1px] w-full bg-slate-400/30" />
@@ -224,6 +224,7 @@ import { useBasics } from '../stores/basics.ts';
 import { getEthereumWalletDisplayName } from '../lib/Wallet.ts';
 import { getConfig } from '../stores/config.ts';
 import { NetworkConfig } from '@argonprotocol/apps-core';
+import { getWalletsForArgon } from '../stores/wallets.ts';
 import { useWallets } from '../stores/wallets.ts';
 import { abbreviateAddress } from '../lib/Utils.ts';
 import type { WalletForEthereum } from '../lib/WalletForEthereum.ts';
@@ -238,6 +239,12 @@ const tour = startupOnly ? undefined : useTour();
 const config = startupOnly ? undefined : getConfig();
 const controller = startupOnly ? undefined : useCertificationController();
 const wallets = startupOnly ? undefined : useWallets();
+
+const isOperatorCommitment = Vue.computed(() => {
+  if (startupOnly) return false;
+  const snapshot = getWalletsForArgon().data.commitmentSnapshots.get(wallets!.defaultArgonWallet.address);
+  return snapshot?.status === 'ready' && snapshot.treasuryFullRewardNoticeFrames !== undefined && snapshot.isOperator;
+});
 
 const rootRef = Vue.ref<HTMLElement>();
 const walletsMenuValue = Vue.ref('');

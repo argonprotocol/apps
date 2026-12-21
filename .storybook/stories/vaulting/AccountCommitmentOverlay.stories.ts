@@ -22,11 +22,12 @@ const enrollment: AccountCommitmentReady = {
   frameId: 2,
   hasEnrolled: false,
   currentTerms: null,
-  rewardShareParts: 10_000,
-  baseRewardShareParts: 10_000,
+  rewardShareParts: 500_000,
+  baseRewardShareParts: 500_000,
   circulationAtFrameStart: 2_000_000_000n * 1_000_000n,
   programExitCirculation,
   maxNoticeFrames: 365,
+  treasuryFullRewardNoticeFrames: 90,
   netExternalInvestmentInMicrogons: 500_000_000n,
   reservedWithdrawableValueInMicrogons: 0n,
   notices: [],
@@ -87,9 +88,9 @@ export const ReducingCommitment: Story = {
       record: {
         hasEnrolled: true,
         commitment: {
-          initial: { noticeFrames: 365, exitCirculation: programExitCirculation },
+          initial: { noticeFrames: 90 },
           changedAtFrame: enrollment.frameId - 1,
-          change: { type: 'Shorten', value: { noticeFrames: 180 } },
+          change: { type: 'Shorten', value: { noticeFrames: 30 } },
         },
         transferInValueInMicrogons: enrollment.netExternalInvestmentInMicrogons,
         transferOutValueInMicrogons: 0n,
@@ -100,6 +101,7 @@ export const ReducingCommitment: Story = {
       notices: [],
       circulationAtFrameStart: enrollment.circulationAtFrameStart,
       maxNoticeFrames: enrollment.maxNoticeFrames,
+      treasuryFullRewardNoticeFrames: 90,
       programExitCirculation,
       baseRewardShareParts: enrollment.baseRewardShareParts,
     }),
@@ -110,7 +112,7 @@ export const ReducedCollection: Story = {
   args: {
     snapshot: enrollment,
     initialSelection: {
-      terms: { noticeFrames: 137, exitCirculation: 334_000_000_000n * 1_000_000n },
+      terms: { noticeFrames: 45 },
       withdrawableArgons: 0n,
       withdrawableArgonots: 0n,
     },

@@ -66,16 +66,17 @@
 import * as Vue from 'vue';
 import { gsap } from 'gsap';
 import { DialogTitle } from 'reka-ui';
-import type { IMemberInvite } from '@argonprotocol/apps-router';
 import OverlayBase from './OverlayBase.vue';
 import ProgressBar from '../components/ProgressBar.vue';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import { getConfig } from '../stores/config.ts';
+import { getLinkFeeWallets } from '../stores/transactionOperations.ts';
 import { getMainchainClient } from '../stores/mainchain.ts';
 import { getTransactionTracker } from '../stores/transactions.ts';
 import { getUpstreamOperatorClient } from '../stores/upstreamOperator.ts';
 import { getWalletKeys, useWallets } from '../stores/wallets.ts';
 import { ensureOperationalAccountRegistered } from '../lib/OperationalAccount.ts';
+import { getTransactionFailureMessage, type TransactionInfo } from '../lib/TransactionInfo.ts';
 
 const config = getConfig();
 const transactionTracker = getTransactionTracker();
@@ -86,7 +87,6 @@ const wallets = useWallets();
 const isOpen = Vue.ref(false);
 const isComplete = Vue.ref(false);
 const isRegistering = Vue.ref(false);
-const invite = Vue.shallowRef<IMemberInvite | null>(null);
 const registrationProgressPct = Vue.ref(0);
 const registrationProgressLabel = Vue.ref('Preparing registration...');
 const registrationProgressError = Vue.ref('');
@@ -101,6 +101,7 @@ const confettiPieces = Array.from(
 );
 
 let unsubscribeProgress: (() => void) | undefined;
+let isUnmounted = false;
 let confettiContext: ReturnType<typeof gsap.context> | undefined;
 
 async function playConfetti() {
@@ -169,52 +170,48 @@ async function completeRegistration() {
   if (isRegistering.value) return;
 
   unsubscribeProgress?.();
-  unsubscribeProgress = undefined;
   isRegistering.value = true;
   registrationProgressPct.value = 0;
   registrationProgressLabel.value = 'Preparing registration...';
   registrationProgressError.value = '';
 
   try {
-    invite.value = await upstreamOperatorClient.getMemberInvite();
     const client = await getMainchainClient(false);
-    if (!invite.value?.accessProof) {
-      await markComplete();
-      return;
-    }
-
     const txInfo = await ensureOperationalAccountRegistered({
       transactionTracker,
       walletKeys,
-      accessProof: invite.value.accessProof,
+      linkFeeWallets: getLinkFeeWallets(),
+      accessProof: async () => (await upstreamOperatorClient.getMemberInvite()).accessProof ?? null,
       availableMicrogons: wallets.defaultArgonWallet.availableMicrogons,
       client,
+      onTransaction: trackRegistration,
     });
-    if (!txInfo) {
-      await markComplete();
-      return;
+    if (txInfo) {
+      trackRegistration(txInfo);
+      await txInfo.waitForPostProcessing;
+      const failure = getTransactionFailureMessage(txInfo);
+      if (failure) throw new Error(failure);
     }
-
-    unsubscribeProgress = txInfo.subscribeToProgress((args, error) => {
-      registrationProgressPct.value = args.progressPct;
-      registrationProgressLabel.value = args.progressMessage;
-      registrationProgressError.value = error?.message ?? '';
-
-      if (error || args.progressPct >= 100) {
-        unsubscribeProgress?.();
-        unsubscribeProgress = undefined;
-        isRegistering.value = false;
-
-        if (!error) void markComplete();
-      }
-    });
+    await markComplete();
   } catch (error) {
     registrationProgressLabel.value = 'Upgrade needs attention';
     registrationProgressError.value =
       error instanceof Error && error.message ? error.message : 'Unable to complete the operations upgrade right now.';
   } finally {
-    if (!unsubscribeProgress) isRegistering.value = false;
+    unsubscribeProgress?.();
+    unsubscribeProgress = undefined;
+    isRegistering.value = false;
   }
+}
+
+function trackRegistration(transaction: TransactionInfo) {
+  if (isUnmounted) return;
+  unsubscribeProgress?.();
+  unsubscribeProgress = transaction.subscribeToProgress((progress, error) => {
+    registrationProgressPct.value = progress.progressPct;
+    registrationProgressLabel.value = progress.progressMessage;
+    registrationProgressError.value = error?.message ?? '';
+  });
 }
 
 async function closeOverlay() {
@@ -234,6 +231,7 @@ function openOverlay() {
 basicEmitter.on('openWelcomeToOperationsOverlay', openOverlay);
 
 Vue.onBeforeUnmount(() => {
+  isUnmounted = true;
   basicEmitter.off('openWelcomeToOperationsOverlay', openOverlay);
   unsubscribeProgress?.();
   confettiContext?.revert();

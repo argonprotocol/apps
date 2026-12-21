@@ -4,6 +4,7 @@ import { WalletHistoryRecovery } from '../lib/recovery/WalletHistory.ts';
 import { SyncStateKeys } from '../lib/db/SyncStateTable.ts';
 import { Metadata, TypeRegistry } from '@polkadot/types';
 import { getBundledMetadata } from '@argonprotocol/runtime-client';
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import {
   Currency,
   AccountActivityKind,
@@ -611,8 +612,8 @@ describe('WalletHistoryRecovery', () => {
     const keys = createMockWalletKeys('//Alice', { canSign: false });
     const block = { blockNumber: 10, blockHash: '0x10', blockTime: 1000 };
     const registry = new TypeRegistry();
-    const metadata = Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-164'))![1];
-    registry.setMetadata(new Metadata(registry, metadata), undefined, undefined, true);
+    const source = await readRuntimeSource('1.8.2');
+    registry.setMetadata(new Metadata(registry, JSON.parse(source.metadataSource!).result), undefined, undefined, true);
     const runtimeVersion = registry.createType('RuntimeVersion', { specVersion: 164, transactionVersion: 1 });
     const extrinsic = registry.createType('Extrinsic', {
       method: createTestCall(registry, 'Balances', 'transfer_allow_death', {

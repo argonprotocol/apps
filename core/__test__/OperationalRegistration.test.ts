@@ -1,8 +1,7 @@
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { Metadata, TypeRegistry } from '@polkadot/types';
-import { decorateConstants } from '@polkadot/types/metadata/decorate';
-import { getBundledMetadata } from '@argonprotocol/runtime-client';
-import type { PalletOperationalAccountsRegistration } from '@polkadot/types/lookup';
+import type { PreviousRuntimeSpec } from '../src/runtimeCompatibility.js';
 import { getOfflineRegistry, Keyring } from '@argonprotocol/mainchain';
 import { compactAddLength, stringToU8a, u8aConcat, u8aToHex } from '@polkadot/util';
 import { blake2AsU8a, cryptoWaitReady, decodeAddress, signatureVerify } from '@polkadot/util-crypto';
@@ -13,13 +12,15 @@ import { TxSigner } from '../src/TxSigner.js';
 
 beforeAll(cryptoWaitReady);
 
-it.each([false, true])('signs the exact chain and registration, with invite = %s', withInvite => {
+it.each([false, true])('signs the exact chain and registration, with invite = %s', async withInvite => {
   const keyring = new Keyring({ type: 'sr25519' });
   const operational = keyring.addFromSeed(new Uint8Array(32).fill(11));
   const vault = keyring.addFromSeed(new Uint8Array(32).fill(12));
   const mining = keyring.addFromSeed(new Uint8Array(32).fill(13));
   const upstream = keyring.addFromSeed(new Uint8Array(32).fill(14));
-  const registry = getOfflineRegistry();
+  const registry = new TypeRegistry();
+  const metadata = new Metadata(registry, JSON.parse((await readRuntimeSource('1.8.2')).metadataSource!).result);
+  registry.setMetadata(metadata);
   const genesis = new Uint8Array(32).fill(15);
   const encryption = new Uint8Array(32).fill(16);
   const register = vi.fn();
@@ -30,7 +31,7 @@ it.each([false, true])('signs the exact chain and registration, with invite = %s
     tx: { operationalAccounts: { register } },
   } as unknown as ArgonClient;
   const accessProof = withInvite ? createOperationalAccessProof(upstream, operational.address) : null;
-  buildOperationalRegistration({
+  await buildOperationalRegistration({
     client,
     operationalAccount: new TxSigner(operational),
     vaultAccount: new TxSigner(vault),
@@ -38,7 +39,7 @@ it.each([false, true])('signs the exact chain and registration, with invite = %s
     encryptionPubkey: encryption,
     accessProof,
   });
-  const registration = registry.createType<PalletOperationalAccountsRegistration>(
+  const registration = registry.createType<PreviousRuntimeSpec.PalletOperationalAccountsRegistration>(
     'PalletOperationalAccountsRegistration',
     register.mock.calls[0][0],
   ).asV1;
@@ -100,65 +101,7 @@ it.each([false, true])('signs the exact chain and registration, with invite = %s
   }
 });
 
-it.each([false, true])('signs the deployed runtime contract, with invite = %s', withInvite => {
-  const keyring = new Keyring({ type: 'sr25519' });
-  const operational = keyring.addFromSeed(new Uint8Array(32).fill(11));
-  const vault = keyring.addFromSeed(new Uint8Array(32).fill(12));
-  const mining = keyring.addFromSeed(new Uint8Array(32).fill(13));
-  const upstream = keyring.addFromSeed(new Uint8Array(32).fill(14));
-  const registry = new TypeRegistry();
-  const metadata = new Metadata(
-    registry,
-    Object.entries(getBundledMetadata()).find(([key]) => key.endsWith('-160'))![1],
-  );
-  registry.setMetadata(metadata);
-  const constants = decorateConstants(registry, metadata.asLatest, metadata.version);
-  expect(constants.operationalAccounts.registrationProofVersion).toBeUndefined();
-  const register = vi.fn();
-  const client = {
-    registry,
-    genesisHash: new Uint8Array(32).fill(15),
-    raw: { consts: constants },
-    tx: { operationalAccounts: { register } },
-  } as unknown as ArgonClient;
-  const accessProof = withInvite ? createOperationalAccessProof(upstream, operational.address) : null;
-  buildOperationalRegistration({
-    client,
-    operationalAccount: new TxSigner(operational),
-    vaultAccount: new TxSigner(vault),
-    miningAccount: new TxSigner(mining),
-    encryptionPubkey: new Uint8Array(32).fill(16),
-    accessProof,
-  });
-  const registration = registry.createType<PalletOperationalAccountsRegistration>(
-    'PalletOperationalAccountsRegistration',
-    register.mock.calls[0][0],
-  ).asV1;
-  const payload = u8aConcat(
-    compactAddLength(stringToU8a('operational_primary_account')),
-    operational.publicKey,
-    operational.publicKey,
-  );
-  expect(
-    signatureVerify(
-      blake2AsU8a(payload, 256),
-      registration.operationalAccountProof.signature.toU8a(),
-      operational.publicKey,
-    ).isValid,
-  ).toBe(true);
-  expect(registration.accessProof.isSome).toBe(withInvite);
-  for (const [account, proof, domain] of [
-    [vault, registration.vaultAccountProof, 'operational_vault_account'],
-    [mining, registration.miningAccountProof, 'operational_mining_account'],
-  ] as const) {
-    const rolePayload = u8aConcat(compactAddLength(stringToU8a(domain)), operational.publicKey, account.publicKey);
-    expect(signatureVerify(blake2AsU8a(rolePayload, 256), proof.signature.toU8a(), account.publicKey).isValid).toBe(
-      true,
-    );
-  }
-});
-
-it.each([1, 3])('stops unsupported proof version %s before signing or constructing a transaction', version => {
+it.each([1, 4])('stops unsupported proof version %s before signing or constructing a transaction', async version => {
   const registry = getOfflineRegistry();
   const register = vi.fn();
   const client = {
@@ -171,7 +114,7 @@ it.each([1, 3])('stops unsupported proof version %s before signing or constructi
     tx: { operationalAccounts: { register } },
   } as unknown as ArgonClient;
   const signer = new TxSigner(new Keyring({ type: 'sr25519' }).addFromUri('//RegistrationVersion'));
-  expect(() =>
+  await expect(
     buildOperationalRegistration({
       client,
       operationalAccount: signer,
@@ -180,6 +123,74 @@ it.each([1, 3])('stops unsupported proof version %s before signing or constructi
       encryptionPubkey: new Uint8Array(32),
       accessProof: null,
     }),
-  ).toThrow('Update the app');
+  ).rejects.toThrow('Update the app');
   expect(register).not.toHaveBeenCalled();
+});
+
+it('encodes one signup package with consent from every primary and known fee wallet', async () => {
+  const { decorateExtrinsics } = await import('@polkadot/types/metadata/decorate');
+  const { runtimeClient } = await import('@argonprotocol/runtime-client');
+  const { createAccountSecuritySigningPayload } = await import('@argonprotocol/mainchain');
+  const registry = getOfflineRegistry();
+  const calls = decorateExtrinsics(registry, registry.metadata, 15);
+  const keyring = new Keyring({ type: 'sr25519' });
+  const wallets = [11, 12, 13, 14, 15].map(value => new TxSigner(keyring.addFromSeed(new Uint8Array(32).fill(value))));
+  const [operationalAccount, vaultAccount, miningAccount, ...linkedAccounts] = wallets;
+  const genesisHash = registry.createType('Hash', new Uint8Array(32).fill(16));
+  const runtimeVersion = registry.createType('RuntimeVersion', { specVersion: 165, transactionVersion: 8 });
+  const client = runtimeClient({
+    registry,
+    genesisHash,
+    runtimeVersion,
+    consts: { operationalAccounts: { registrationProofVersion: registry.createType('u8', 3) } },
+    tx: {
+      operationalAccounts: {
+        register: (...args: Parameters<typeof calls.operationalAccounts.register>) =>
+          registry.createType('Extrinsic', calls.operationalAccounts.register(...args)),
+      },
+    },
+    query: {
+      accountSecurity: {
+        managedWalletOwnerByAccount: async () => null,
+        registrations: { multi: async (groups: readonly string[]) => groups.map(() => null) },
+        nextNonce: async () => 7n,
+      },
+      operationalAccounts: { operationalAccounts: async () => null, operationalAccountBySubAccount: async () => null },
+    },
+    rpc: { chain: { getHeader: async () => ({ number: registry.createType('u32', 100) }) } },
+  }) as unknown as ArgonClient;
+  const tx = await buildOperationalRegistration({
+    client,
+    operationalAccount,
+    vaultAccount,
+    miningAccount,
+    linkedAccounts,
+    encryptionPubkey: new Uint8Array(32).fill(17),
+    accessProof: null,
+  });
+  const registration = registry.createType<import('@polkadot/types/lookup').PalletOperationalAccountsRegistration>(
+    'PalletOperationalAccountsRegistration',
+    tx.method.args[0],
+  ).asV2;
+  expect(registration.consent.linkedAccounts.map(account => account.toString())).toEqual(
+    linkedAccounts.map(wallet => wallet.address),
+  );
+  expect(registration.consent.authorization.group.toString()).toBe(vaultAccount.address);
+  expect(registration.consent.authorization.nonce.toBigInt()).toBe(7n);
+  expect(registration.consent.approvals.map(approval => approval.signer.toString())).toEqual(
+    wallets.map(wallet => wallet.address),
+  );
+  for (const [index, approval] of registration.consent.approvals.entries()) {
+    const wallet = wallets[index];
+    const payload = createAccountSecuritySigningPayload(
+      client.raw,
+      wallet.address,
+      registry.createType('Call', tx.method),
+    );
+    const bytes = registry.createType('ExtrinsicPayload', payload, { version: 4 }).toU8a({ method: true });
+    expect(
+      signatureVerify(bytes.length > 256 ? blake2AsU8a(bytes) : bytes, approval.signature.toU8a(), wallet.publicKey)
+        .isValid,
+    ).toBe(true);
+  }
 });

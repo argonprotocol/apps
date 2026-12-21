@@ -48,22 +48,6 @@
           </tr>
         </thead>
         <tbody v-for="(group, index) in rows" :key="group.key">
-          <tr v-if="group.depth === 0 && index === 0 && group.rows.some(row => row.progress)">
-            <td
-              colspan="3"
-              class="border-argon-200 border-y-2 bg-white px-3 py-2 text-left text-xs font-semibold tracking-wide text-slate-600 uppercase"
-            >
-              Current activity
-            </td>
-          </tr>
-          <tr v-if="group.depth === 0 && group.key === firstHistoricalGroupKey">
-            <td
-              colspan="3"
-              class="border-argon-200 border-y-2 bg-white px-3 py-2 text-left text-xs font-semibold tracking-wide text-slate-600 uppercase"
-            >
-              Recent history
-            </td>
-          </tr>
           <TransactionDetailsPopover
             :key="group.key"
             :activity="group.rows[0].activity"
@@ -258,10 +242,6 @@ const groupedRows = computed(() => {
     ...groupConsecutiveTransactionRows(current, miningSeats.miningCohorts),
     ...groupConsecutiveTransactionRows(recorded, miningSeats.miningCohorts),
   ];
-});
-const firstHistoricalGroupKey = computed(() => {
-  if (!groupedRows.value.some(group => group.rows.some(row => row.progress))) return;
-  return groupedRows.value.find(group => group.rows.every(row => !row.progress))?.key;
 });
 const rows = computed(() => {
   const limit = props.compact ? 5 : visibleCount.value;

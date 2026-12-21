@@ -1,3 +1,4 @@
+import { ensureOperationalAccountRegistered } from '../lib/OperationalAccount.ts';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it, vi } from 'vitest';
 import {
@@ -5,8 +6,10 @@ import {
   Currency,
   Accountset,
   buildFeeWalletLink,
+  buildSetAccountCommitment,
   MainchainClients,
   readAccountCommitment,
+  readAccountCommitmentProgramState,
   resolveAccountCommitmentDefaultAccount,
   TxSubmitter,
   Vault,
@@ -26,7 +29,7 @@ import { createTestWallet } from './helpers/wallet.ts';
 import { getFinalizedClient, setMainchainClients } from '../stores/mainchain.ts';
 import { TransactionTracker } from '../lib/TransactionTracker.ts';
 import type { TransactionInfo } from '../lib/TransactionInfo.ts';
-import { SetAccountCommitment } from '../lib/txs/AccountCommitment.set.ts';
+import { SetAccountCommitment, type SetAccountCommitmentMetadata } from '../lib/txs/AccountCommitment.set.ts';
 import { RequestWithdrawableFunds } from '../lib/txs/AccountCommitment.requestWithdrawable.ts';
 import { CommitWithdrawableFunds } from '../lib/txs/AccountCommitment.commitWithdrawable.ts';
 import { BalanceTransfer } from '../lib/txs/Balance.transfer.ts';
@@ -81,182 +84,441 @@ describe('account commitment command across deployed and next runtimes', { tags:
     await network?.stop();
   });
 
-  it('gates the old runtime, then enrolls and serves reduced terms after candidate activation', async () => {
-    expect(client.runtimeVersion.specVersion.toNumber()).toBe(expectedRuntimeSpec);
-    const { walletKeys } = createTestWallet(
-      integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'committer'),
-    );
-    const txSigner = await walletKeys.getDefaultArgonSigner();
-    db = await createTestDb();
-    blockWatch = new BlockWatch(clients);
-    tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
-    const wallets = new WalletsForArgon({
-      walletKeys,
-      dbPromise: Promise.resolve(db),
-      blockWatch,
-      currency: new Currency(clients),
-    });
-    const operation = new SetAccountCommitment(walletKeys, tracker, wallets);
-    const requestWithdrawable = new RequestWithdrawableFunds(tracker);
-    const commitWithdrawable = new CommitWithdrawableFunds(tracker);
-    const terms = { noticeFrames: 365, exitCirculation: 1_000_000_000_000n * 1_000_000n };
-    const input = { client, txSigner, terms, withdrawableArgons: 20_000_000n, withdrawableArgonots: 0n };
-    const otherWallet = createTestWallet(
-      integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'other-committer'),
-    );
-    await expect(
-      operation.prepare({ ...input, txSigner: await otherWallet.walletKeys.getDefaultArgonSigner() }),
-    ).rejects.toThrow('this wallet’s default Argon account');
-
-    if (expectedRuntimeSpec === 162) {
-      await expect(operation.prepare(input)).rejects.toThrow('require a runtime update');
-      await expect(requestWithdrawable.prepare({ client, txSigner, asset: 'Argon', amount: 1n })).rejects.toThrow(
-        'require a runtime update',
+  it.skipIf(expectedRuntimeSpec !== 165)(
+    'publishes notice-only enrollment, reduction and zero-day opt-out from finalized transactions',
+    async () => {
+      const { walletKeys } = createTestWallet(
+        integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'notice-only'),
       );
-      await expect(commitWithdrawable.prepare({ client, txSigner, asset: 'Argon', amount: 1n })).rejects.toThrow(
-        'require a runtime update',
+      const txSigner = await walletKeys.getDefaultArgonSigner();
+      const db = await createTestDb();
+      const blockWatch = new BlockWatch(clients);
+      const tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+      const wallets = new WalletsForArgon({
+        walletKeys,
+        dbPromise: Promise.resolve(db),
+        blockWatch,
+        currency: new Currency(clients),
+      });
+      const operation = new SetAccountCommitment(walletKeys, tracker, wallets);
+      try {
+        if ((await readAccountCommitmentProgramState(await getFinalizedClient(client))) === 'Inactive') {
+          const activation = await sudoSubmitAndFinalize(client, client.tx.accountCommitments.activate());
+          if (activation.extrinsicError) throw activation.extrinsicError;
+        }
+        const history = await client.query.accountCommitments.investmentHistoryBackfilledToBlock();
+        if (history) {
+          const imported = await sudoSubmitAndFinalize(
+            client,
+            client.tx.accountCommitments.importInvestment(history, [], true),
+          );
+          if (imported.extrinsicError) throw imported.extrinsicError;
+        }
+        await sudoSubmitAndFinalize(client, client.tx.balances.forceSetBalance(txSigner.address, 100_000_000n));
+        const input = {
+          client,
+          txSigner,
+          terms: { noticeFrames: 90 },
+          withdrawableArgons: 0n,
+          withdrawableArgonots: 0n,
+        };
+        await expect(operation.prepare({ ...input, withdrawableArgons: 1n })).rejects.toThrow(
+          'Starting-capital exclusions',
+        );
+        expect(await db.transactionsTable.fetchAll()).toHaveLength(0);
+        for (const terms of [{ noticeFrames: 90 }, { noticeFrames: 45 }, null]) {
+          const transaction = await operation.submit({ ...input, terms });
+          await transaction.waitForPostProcessing;
+          const published = wallets.data.commitmentSnapshots.get(txSigner.address);
+          expect(published?.status).toBe('ready');
+          if (published?.status !== 'ready') throw new Error('Finalized commitment was not published');
+          expect(published.treasuryFullRewardNoticeFrames).toBe(90);
+          expect(published.currentTerms).toEqual({ noticeFrames: 90 });
+          expect(published.rewardShareParts).toBe(1_000_000);
+          if (terms?.noticeFrames === 45) expect(published.pendingChange?.requestedTerms).toEqual(terms);
+          if (terms === null) expect(published.pendingChange?.requestedTerms).toBeNull();
+        }
+        const records = await db.transactionsTable.fetchAll();
+        expect(records.every(record => record.status === TransactionStatus.Finalized)).toBe(true);
+        expect(records.map(record => (record.metadataJson as SetAccountCommitmentMetadata).terms)).toEqual([
+          null,
+          { noticeFrames: 45 },
+          { noticeFrames: 90 },
+        ]);
+      } finally {
+        await wallets.close();
+        await tracker.shutdown();
+        blockWatch.destroy();
+        await db.close();
+      }
+    },
+  );
+
+  it.skipIf(expectedRuntimeSpec !== 165)(
+    'registers committed wallets atomically and completes an existing operator association',
+    async () => {
+      const { walletKeys } = createTestWallet(
+        integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'independent-operator'),
+      );
+      const signer = await walletKeys.getDefaultArgonSigner();
+      const knownWallets = await Promise.all([
+        walletKeys.getOperationalSigner(),
+        walletKeys.getMiningBotSigner(),
+        walletKeys.getVaultDelegateSigner(),
+        walletKeys.getMiningBidProxySigner(),
+      ]);
+      const db = await createTestDb();
+      const blockWatch = new BlockWatch(clients);
+      const tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+      const wallets = new WalletsForArgon({
+        walletKeys,
+        dbPromise: Promise.resolve(db),
+        blockWatch,
+        currency: new Currency(clients),
+      });
+      const linkFeeWallets = new LinkFeeWallets(walletKeys, tracker);
+      try {
+        const history = await client.query.accountCommitments.investmentHistoryBackfilledToBlock();
+        if (history)
+          await sudoSubmitAndFinalize(client, client.tx.accountCommitments.importInvestment(history, [], true));
+        if ((await readAccountCommitmentProgramState(await getFinalizedClient(client))) === 'Inactive') {
+          await sudoSubmitAndFinalize(client, client.tx.accountCommitments.activate());
+        }
+        // Seed certification prerequisites only. Registration must create every financial association itself.
+        const thresholds = client.raw.consts.operationalAccounts;
+        const position = client.registry.createType('PalletTreasuryPositionsPosition', {
+          bondPrincipal: thresholds.minimumBonds.toBigInt(),
+          quantities: { fissionLiquidity: thresholds.minimumBitcoin.toBigInt() },
+        });
+        const transfers = client.registry.createType('ArgonPrimitivesGatewayAccountTransferTotals', {
+          microgonsIn: thresholds.minimumUniswapTransfer.toBigInt(),
+          argonTransfersInCount: 1,
+        });
+        const seeded = await sudoSubmitAndFinalize(
+          client,
+          client.tx.utility.batchAll([
+            client.tx.balances.forceSetBalance(signer.address, 100_000_000n),
+            ...knownWallets.map(wallet => client.tx.balances.forceSetBalance(wallet.address, 20_000_000n)),
+            client.tx.system.setStorage([
+              [client.query.treasuryPositions.positionsByAccount.key(signer.address), position.toHex()],
+              [client.query.crosschainTransfer.transferTotalsByAccount.key(signer.address), transfers.toHex()],
+              [
+                client.query.operationalAccounts.isOperationalAccountInviteOnly.key(),
+                client.registry.createType('bool', false).toHex(),
+              ],
+            ]),
+          ]),
+        );
+        if (seeded.extrinsicError) throw seeded.extrinsicError;
+        for (const wallet of [signer, ...knownWallets]) {
+          const commitment = await submitAndFinalize(
+            client,
+            buildSetAccountCommitment({
+              client,
+              terms: { noticeFrames: 90 },
+              withdrawableArgons: 0n,
+              withdrawableArgonots: 0n,
+            }),
+            wallet,
+          );
+          if (commitment.extrinsicError) throw commitment.extrinsicError;
+          const before = await readAccountCommitment(await getFinalizedClient(client), wallet.address);
+          expect(before.status).toBe('ready');
+          if (before.status === 'ready') expect(before.currentTerms?.noticeFrames).toBe(90);
+        }
+        const feeBalances = new Map(
+          await Promise.all(
+            knownWallets.map(
+              async wallet => [wallet.address, (await client.query.system.account(wallet.address)).data.free] as const,
+            ),
+          ),
+        );
+        for (const wallet of knownWallets)
+          expect(await resolveAccountCommitmentDefaultAccount(client, wallet.address)).toBe(wallet.address);
+        await wallets.load();
+        const registrationInput = {
+          client,
+          walletKeys,
+          accessProof: null,
+          availableMicrogons: 100_000_000n,
+          transactionTracker: tracker,
+          linkFeeWallets,
+        };
+        const registration = await ensureOperationalAccountRegistered(registrationInput);
+        if (!registration) throw new Error('Expected one signup for independent wallets');
+        await registration.waitForPostProcessing;
+        for (const wallet of knownWallets) {
+          expect(await resolveAccountCommitmentDefaultAccount(client, wallet.address)).toBe(signer.address);
+          expect((await client.query.system.account(wallet.address)).data.free).toBe(feeBalances.get(wallet.address));
+          expect(
+            (await client.query.accountCommitments.commitmentsByDefaultAccount(wallet.address)).commitment,
+          ).toBeNull();
+        }
+        await waitFor(30_000, 'mounted operator commitment publication', () => {
+          const snapshot = wallets.data.commitmentSnapshots.get(signer.address);
+          return snapshot?.status === 'ready' && snapshot.isOperator && snapshot.currentTerms?.noticeFrames === 365;
+        });
+        const records = await db.transactionsTable.fetchAll();
+        expect(records.map(record => [record.extrinsicType, record.status])).toEqual([
+          [ExtrinsicType.OperationalRegister, TransactionStatus.Finalized],
+        ]);
+        expect(await ensureOperationalAccountRegistered(registrationInput)).toBeUndefined();
+
+        // Only empty wallets may leave a group. Then restore a funded, independently committed fee wallet.
+        const proxy = await walletKeys.getMiningBidProxySigner();
+        const emptied = await sudoSubmitAndFinalize(client, client.tx.balances.forceSetBalance(proxy.address, 0n));
+        if (emptied.extrinsicError) throw emptied.extrinsicError;
+        const authorization = {
+          group: signer.address,
+          nonce: await client.query.accountSecurity.nextNonce(signer.address),
+          expiresAt: (await client.rpc.chain.getHeader()).number.toNumber() + 64,
+          policyHash: client.registry.createType('Option<PalletAccountSecurityPolicy>', null).hash.toHex(),
+        };
+        const beforeUnlink = wallets.data.commitmentSnapshots;
+        const unlinked = await submitAndFinalize(
+          client,
+          client.tx.accountSecurity.unlinkAccounts(signer.address, [proxy.address], authorization, []),
+          signer,
+        );
+        if (unlinked.extrinsicError) throw unlinked.extrinsicError;
+        const unlinkBlock = (await client.rpc.chain.getHeader(await unlinked.waitForFinalizedBlock)).number.toNumber();
+        await waitFor(
+          30_000,
+          'mounted wallet publishes the unlink block',
+          () =>
+            wallets.data.commitmentSnapshots !== beforeUnlink &&
+            (wallets.data.commitmentObservation?.blockNumber ?? 0) >= unlinkBlock,
+        );
+        expect(await resolveAccountCommitmentDefaultAccount(client, proxy.address)).toBe(proxy.address);
+        const funded = await sudoSubmitAndFinalize(
+          client,
+          client.tx.balances.forceSetBalance(proxy.address, 20_000_000n),
+        );
+        if (funded.extrinsicError) throw funded.extrinsicError;
+        const commitment = await submitAndFinalize(
+          client,
+          buildSetAccountCommitment({
+            client,
+            terms: { noticeFrames: 90 },
+            withdrawableArgons: 0n,
+            withdrawableArgonots: 0n,
+          }),
+          proxy,
+        );
+        if (commitment.extrinsicError) throw commitment.extrinsicError;
+        const proxyBalance = (await client.query.system.account(proxy.address)).data.free;
+        const beforeCompletion = wallets.data.commitmentSnapshots;
+        const completion = await ensureOperationalAccountRegistered(registrationInput);
+        if (!completion) throw new Error('Existing operator must complete the missing association');
+        expect(completion.tx.extrinsicType).toBe(ExtrinsicType.AccountSecurityLinkFeeWallets);
+        await completion.waitForPostProcessing;
+        await waitFor(
+          30_000,
+          'mounted wallet publishes the association block',
+          () =>
+            wallets.data.commitmentSnapshots !== beforeCompletion &&
+            (wallets.data.commitmentObservation?.blockNumber ?? 0) >= completion.tx.blockHeight!,
+        );
+        expect(await resolveAccountCommitmentDefaultAccount(client, proxy.address)).toBe(signer.address);
+        expect((await client.query.system.account(proxy.address)).data.free).toBe(proxyBalance);
+        expect(await ensureOperationalAccountRegistered(registrationInput)).toBeUndefined();
+        const finalRecord = await readAccountCommitment(await getFinalizedClient(client), signer.address);
+        expect(finalRecord.status).toBe('ready');
+        if (finalRecord.status === 'ready') expect(finalRecord.currentTerms?.noticeFrames).toBe(365);
+        const completedRecords = await db.transactionsTable.fetchAll();
+        expect(
+          completedRecords.filter(record => record.extrinsicType === ExtrinsicType.OperationalRegister),
+        ).toHaveLength(1);
+      } finally {
+        await wallets.close();
+        await tracker.shutdown();
+        blockWatch.destroy();
+        await db.close();
+      }
+    },
+  );
+
+  it.skipIf(expectedRuntimeSpec !== 164)(
+    'gates the old runtime, then enrolls and serves reduced terms after candidate activation',
+    async () => {
+      expect(client.runtimeVersion.specVersion.toNumber()).toBe(expectedRuntimeSpec);
+      const { walletKeys } = createTestWallet(
+        integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'committer'),
+      );
+      const txSigner = await walletKeys.getDefaultArgonSigner();
+      db = await createTestDb();
+      blockWatch = new BlockWatch(clients);
+      tracker = new TransactionTracker(Promise.resolve(db), blockWatch);
+      const wallets = new WalletsForArgon({
+        walletKeys,
+        dbPromise: Promise.resolve(db),
+        blockWatch,
+        currency: new Currency(clients),
+      });
+      const operation = new SetAccountCommitment(walletKeys, tracker, wallets);
+      const requestWithdrawable = new RequestWithdrawableFunds(tracker);
+      const commitWithdrawable = new CommitWithdrawableFunds(tracker);
+      const terms = { noticeFrames: 365, exitCirculation: 1_000_000_000_000n * 1_000_000n };
+      const input = { client, txSigner, terms, withdrawableArgons: 20_000_000n, withdrawableArgonots: 0n };
+      const otherWallet = createTestWallet(
+        integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'other-committer'),
+      );
+      await expect(
+        operation.prepare({ ...input, txSigner: await otherWallet.walletKeys.getDefaultArgonSigner() }),
+      ).rejects.toThrow('this wallet’s default Argon account');
+
+      if (expectedRuntimeSpec === 162) {
+        await expect(operation.prepare(input)).rejects.toThrow('require a runtime update');
+        await expect(requestWithdrawable.prepare({ client, txSigner, asset: 'Argon', amount: 1n })).rejects.toThrow(
+          'require a runtime update',
+        );
+        await expect(commitWithdrawable.prepare({ client, txSigner, asset: 'Argon', amount: 1n })).rejects.toThrow(
+          'require a runtime update',
+        );
+        expect(await db.transactionsTable.fetchAll()).toHaveLength(0);
+        return;
+      }
+
+      await expect(operation.prepare(input)).rejects.toThrow('not active yet');
+      const activation = await sudoSubmitAndFinalize(client, client.tx.accountCommitments.activate());
+      if (activation.extrinsicError) throw activation.extrinsicError;
+
+      const historyFromBlock = await client.query.accountCommitments.investmentHistoryBackfilledToBlock();
+      if (historyFromBlock === null) throw new Error('Candidate runtime has no investment history start block');
+      if (historyFromBlock !== 0) {
+        await expect(operation.prepare(input)).rejects.toThrow('Investment history import is still running');
+        const importResult = await sudoSubmitAndFinalize(
+          client,
+          client.tx.accountCommitments.importInvestment(historyFromBlock, [], true),
+        );
+        if (importResult.extrinsicError) throw importResult.extrinsicError;
+      }
+      const funding = await sudoSubmitAndFinalize(
+        client,
+        client.tx.balances.forceSetBalance(txSigner.address, 100_000_000n),
+      );
+      if (funding.extrinsicError) throw funding.extrinsicError;
+
+      const prepared = await operation.prepare(input);
+      expect(prepared.canAfford).toBe(true);
+      expect(prepared.preview.effectiveTerms).toEqual(terms);
+      await expect(operation.submit({ ...input, terms: { ...terms, noticeFrames: 364 } }, prepared)).rejects.toThrow(
+        'does not match this request',
       );
       expect(await db.transactionsTable.fetchAll()).toHaveLength(0);
-      return;
-    }
+      const enrolled = await operation.submit(input, prepared);
+      expect(
+        operation.getPending({
+          ...input,
+          terms: { exitCirculation: terms.exitCirculation, noticeFrames: terms.noticeFrames },
+        })?.tx.id,
+      ).toBe(enrolled.tx.id);
+      await enrolled.waitForPostProcessing;
 
-    await expect(operation.prepare(input)).rejects.toThrow('not active yet');
-    const activation = await sudoSubmitAndFinalize(client, client.tx.accountCommitments.activate());
-    if (activation.extrinsicError) throw activation.extrinsicError;
+      const afterEnrollment = await readAccountCommitment(await getFinalizedClient(client), txSigner.address);
+      expect(afterEnrollment.status).toBe('ready');
+      if (afterEnrollment.status !== 'ready') throw new Error('Enrollment snapshot was not ready');
+      expect(afterEnrollment.currentTerms).toEqual(terms);
+      expect(afterEnrollment.hasEnrolled).toBe(true);
+      expect(afterEnrollment.held.Argon).toEqual({ total: 20_000_000n, eligible: 20_000_000n });
 
-    const historyFromBlock = await client.query.accountCommitments.investmentHistoryBackfilledToBlock();
-    if (historyFromBlock === null) throw new Error('Candidate runtime has no investment history start block');
-    if (historyFromBlock !== 0) {
-      await expect(operation.prepare(input)).rejects.toThrow('Investment history import is still running');
-      const importResult = await sudoSubmitAndFinalize(
-        client,
-        client.tx.accountCommitments.importInvestment(historyFromBlock, [], true),
+      const currentCirculation = afterEnrollment.circulationAtFrameStart ?? 0n;
+      const reducedTerms = {
+        noticeFrames: 30,
+        exitCirculation: (currentCirculation + terms.exitCirculation) / 2n,
+      };
+      const revised = await operation.submit({ ...input, terms: reducedTerms, withdrawableArgons: 0n });
+      await revised.waitForPostProcessing;
+
+      const afterReduction = await readAccountCommitment(await getFinalizedClient(client), txSigner.address);
+      expect(afterReduction.status).toBe('ready');
+      if (afterReduction.status !== 'ready') throw new Error('Reduced terms snapshot was not ready');
+      expect(afterReduction.pendingChange).toMatchObject({ kind: 'replace', requestedTerms: reducedTerms });
+      expect(afterReduction.currentTerms?.exitCirculation).toBe(terms.exitCirculation);
+
+      const requestInput = { client, txSigner, asset: 'Argon' as const, amount: 10_000_000n };
+      const preparedRequest = await requestWithdrawable.prepare(requestInput);
+      expect(preparedRequest.maturesAtFrame).toBe(
+        preparedRequest.snapshot.frameId + preparedRequest.snapshot.currentTerms!.noticeFrames,
       );
-      if (importResult.extrinsicError) throw importResult.extrinsicError;
-    }
-    const funding = await sudoSubmitAndFinalize(
-      client,
-      client.tx.balances.forceSetBalance(txSigner.address, 100_000_000n),
-    );
-    if (funding.extrinsicError) throw funding.extrinsicError;
+      expect(preparedRequest.canAfford).toBe(true);
+      const requested = await requestWithdrawable.submit(requestInput, preparedRequest);
+      await requested.waitForPostProcessing;
 
-    const prepared = await operation.prepare(input);
-    expect(prepared.canAfford).toBe(true);
-    expect(prepared.preview.effectiveTerms).toEqual(terms);
-    await expect(operation.submit({ ...input, terms: { ...terms, noticeFrames: 364 } }, prepared)).rejects.toThrow(
-      'does not match this request',
-    );
-    expect(await db.transactionsTable.fetchAll()).toHaveLength(0);
-    const enrolled = await operation.submit(input, prepared);
-    expect(
-      operation.getPending({
-        ...input,
-        terms: { exitCirculation: terms.exitCirculation, noticeFrames: terms.noticeFrames },
-      })?.tx.id,
-    ).toBe(enrolled.tx.id);
-    await enrolled.waitForPostProcessing;
+      const afterRequest = await readAccountCommitment(await getFinalizedClient(client), txSigner.address);
+      expect(afterRequest.status).toBe('ready');
+      if (afterRequest.status !== 'ready') throw new Error('Request snapshot was not ready');
+      expect(afterRequest.held.Argon.total).toBe(30_000_000n);
+      expect(afterRequest.notices).toContainEqual(
+        expect.objectContaining({
+          asset: 'Argon',
+          amount: requestInput.amount,
+          maturesAtFrame: preparedRequest.maturesAtFrame,
+          eligibleNow: false,
+        }),
+      );
 
-    const afterEnrollment = await readAccountCommitment(await getFinalizedClient(client), txSigner.address);
-    expect(afterEnrollment.status).toBe('ready');
-    if (afterEnrollment.status !== 'ready') throw new Error('Enrollment snapshot was not ready');
-    expect(afterEnrollment.currentTerms).toEqual(terms);
-    expect(afterEnrollment.hasEnrolled).toBe(true);
-    expect(afterEnrollment.held.Argon).toEqual({ total: 20_000_000n, eligible: 20_000_000n });
+      const commitInput = { client, txSigner, asset: 'Argon' as const, amount: 4_000_000n };
+      const preparedCommit = await commitWithdrawable.prepare(commitInput);
+      expect(preparedCommit.consumedNotices).toEqual([
+        { maturesAtFrame: preparedRequest.maturesAtFrame, amount: commitInput.amount },
+      ]);
+      await expect(commitWithdrawable.prepare({ ...commitInput, amount: 31_000_000n })).rejects.toThrow(
+        'exceeds this account’s held funds',
+      );
+      const committed = await commitWithdrawable.submit(commitInput, preparedCommit);
+      await committed.waitForPostProcessing;
 
-    const currentCirculation = afterEnrollment.circulationAtFrameStart ?? 0n;
-    const reducedTerms = {
-      noticeFrames: 30,
-      exitCirculation: (currentCirculation + terms.exitCirculation) / 2n,
-    };
-    const revised = await operation.submit({ ...input, terms: reducedTerms, withdrawableArgons: 0n });
-    await revised.waitForPostProcessing;
+      const afterCommit = await readAccountCommitment(await getFinalizedClient(client), txSigner.address);
+      expect(afterCommit.status).toBe('ready');
+      if (afterCommit.status !== 'ready') throw new Error('Recommitment snapshot was not ready');
+      expect(afterCommit.held.Argon.total).toBe(26_000_000n);
+      expect(afterCommit.held.Argon.eligible).toBe(20_000_000n);
+      expect(afterCommit.notices).toContainEqual(
+        expect.objectContaining({
+          asset: 'Argon',
+          amount: 6_000_000n,
+          maturesAtFrame: preparedRequest.maturesAtFrame,
+        }),
+      );
+      // Held principal can fund an external transfer; the network fee still comes from free ARGN.
+      const reducedFree = await sudoSubmitAndFinalize(
+        client,
+        client.tx.balances.forceSetBalance(txSigner.address, 5_000_000n),
+      );
+      if (reducedFree.extrinsicError) throw reducedFree.extrinsicError;
+      const transfer = new BalanceTransfer(walletKeys, tracker);
+      const send = {
+        client,
+        moveFrom: MoveFrom.DefaultArgon as const,
+        moveTo: MoveTo.External as const,
+        externalAddress: otherWallet.walletKeys.defaultArgonAddress,
+        assetsToMove: { [MoveToken.ARGN]: 10_000_000n },
+        withdrawableMicrogons: afterCommit.held.Argon.eligible,
+      };
+      const preparedSend = await transfer.prepare(send);
+      expect(preparedSend.canAfford).toBe(true);
+      const sent = await transfer.submit(send, preparedSend);
+      await sent.waitForPostProcessing;
+      const afterSend = await readAccountCommitment(await getFinalizedClient(client), txSigner.address);
+      expect(afterSend.status).toBe('ready');
+      if (afterSend.status !== 'ready') throw new Error('Withdrawal send was not published');
+      expect(afterSend.held.Argon).toEqual({ total: 16_000_000n, eligible: 10_000_000n });
+      expect((await client.query.system.account(otherWallet.walletKeys.defaultArgonAddress)).data.free).toBe(
+        10_000_000n,
+      );
+      const records = await db.transactionsTable.fetchAll();
+      expect(records.map(record => [record.extrinsicType, record.status])).toEqual([
+        [ExtrinsicType.Transfer, TransactionStatus.Finalized],
+        [ExtrinsicType.AccountCommitmentCommitWithdrawable, TransactionStatus.Finalized],
+        [ExtrinsicType.AccountCommitmentRequestWithdrawable, TransactionStatus.Finalized],
+        [ExtrinsicType.AccountCommitmentSet, TransactionStatus.Finalized],
+        [ExtrinsicType.AccountCommitmentSet, TransactionStatus.Finalized],
+      ]);
+    },
+  );
 
-    const afterReduction = await readAccountCommitment(await getFinalizedClient(client), txSigner.address);
-    expect(afterReduction.status).toBe('ready');
-    if (afterReduction.status !== 'ready') throw new Error('Reduced terms snapshot was not ready');
-    expect(afterReduction.pendingChange).toMatchObject({ kind: 'replace', requestedTerms: reducedTerms });
-    expect(afterReduction.currentTerms?.exitCirculation).toBe(terms.exitCirculation);
-
-    const requestInput = { client, txSigner, asset: 'Argon' as const, amount: 10_000_000n };
-    const preparedRequest = await requestWithdrawable.prepare(requestInput);
-    expect(preparedRequest.maturesAtFrame).toBe(
-      preparedRequest.snapshot.frameId + preparedRequest.snapshot.currentTerms!.noticeFrames,
-    );
-    expect(preparedRequest.canAfford).toBe(true);
-    const requested = await requestWithdrawable.submit(requestInput, preparedRequest);
-    await requested.waitForPostProcessing;
-
-    const afterRequest = await readAccountCommitment(await getFinalizedClient(client), txSigner.address);
-    expect(afterRequest.status).toBe('ready');
-    if (afterRequest.status !== 'ready') throw new Error('Request snapshot was not ready');
-    expect(afterRequest.held.Argon.total).toBe(30_000_000n);
-    expect(afterRequest.notices).toContainEqual(
-      expect.objectContaining({
-        asset: 'Argon',
-        amount: requestInput.amount,
-        maturesAtFrame: preparedRequest.maturesAtFrame,
-        eligibleNow: false,
-      }),
-    );
-
-    const commitInput = { client, txSigner, asset: 'Argon' as const, amount: 4_000_000n };
-    const preparedCommit = await commitWithdrawable.prepare(commitInput);
-    expect(preparedCommit.consumedNotices).toEqual([
-      { maturesAtFrame: preparedRequest.maturesAtFrame, amount: commitInput.amount },
-    ]);
-    await expect(commitWithdrawable.prepare({ ...commitInput, amount: 31_000_000n })).rejects.toThrow(
-      'exceeds this account’s held funds',
-    );
-    const committed = await commitWithdrawable.submit(commitInput, preparedCommit);
-    await committed.waitForPostProcessing;
-
-    const afterCommit = await readAccountCommitment(await getFinalizedClient(client), txSigner.address);
-    expect(afterCommit.status).toBe('ready');
-    if (afterCommit.status !== 'ready') throw new Error('Recommitment snapshot was not ready');
-    expect(afterCommit.held.Argon.total).toBe(26_000_000n);
-    expect(afterCommit.held.Argon.eligible).toBe(20_000_000n);
-    expect(afterCommit.notices).toContainEqual(
-      expect.objectContaining({
-        asset: 'Argon',
-        amount: 6_000_000n,
-        maturesAtFrame: preparedRequest.maturesAtFrame,
-      }),
-    );
-    // Held principal can fund an external transfer; the network fee still comes from free ARGN.
-    const reducedFree = await sudoSubmitAndFinalize(
-      client,
-      client.tx.balances.forceSetBalance(txSigner.address, 5_000_000n),
-    );
-    if (reducedFree.extrinsicError) throw reducedFree.extrinsicError;
-    const transfer = new BalanceTransfer(walletKeys, tracker);
-    const send = {
-      client,
-      moveFrom: MoveFrom.DefaultArgon as const,
-      moveTo: MoveTo.External as const,
-      externalAddress: otherWallet.walletKeys.defaultArgonAddress,
-      assetsToMove: { [MoveToken.ARGN]: 10_000_000n },
-      withdrawableMicrogons: afterCommit.held.Argon.eligible,
-    };
-    const preparedSend = await transfer.prepare(send);
-    expect(preparedSend.canAfford).toBe(true);
-    const sent = await transfer.submit(send, preparedSend);
-    await sent.waitForPostProcessing;
-    const afterSend = await readAccountCommitment(await getFinalizedClient(client), txSigner.address);
-    expect(afterSend.status).toBe('ready');
-    if (afterSend.status !== 'ready') throw new Error('Withdrawal send was not published');
-    expect(afterSend.held.Argon).toEqual({ total: 16_000_000n, eligible: 10_000_000n });
-    expect((await client.query.system.account(otherWallet.walletKeys.defaultArgonAddress)).data.free).toBe(10_000_000n);
-    const records = await db.transactionsTable.fetchAll();
-    expect(records.map(record => [record.extrinsicType, record.status])).toEqual([
-      [ExtrinsicType.Transfer, TransactionStatus.Finalized],
-      [ExtrinsicType.AccountCommitmentCommitWithdrawable, TransactionStatus.Finalized],
-      [ExtrinsicType.AccountCommitmentRequestWithdrawable, TransactionStatus.Finalized],
-      [ExtrinsicType.AccountCommitmentSet, TransactionStatus.Finalized],
-      [ExtrinsicType.AccountCommitmentSet, TransactionStatus.Finalized],
-    ]);
-  });
-
-  it.skipIf(expectedRuntimeSpec === 162)(
+  it.skipIf(expectedRuntimeSpec !== 164)(
     'queues mining and vault consent and funding before their prerequisite roles exist',
     async () => {
       for (const flow of ['mining', 'vault'] as const) {
@@ -291,7 +553,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
         const terms = { noticeFrames: 365, exitCirculation: 1_000_000_000_000n * 1_000_000n };
         const enrolled = await submitAndFinalize(
           client,
-          client.tx.accountCommitments.setCommitment(terms, 0n, 0n),
+          buildSetAccountCommitment({ client, terms, withdrawableArgons: 0n, withdrawableArgonots: 0n }),
           account,
         );
         if (enrolled.extrinsicError) throw enrolled.extrinsicError;
@@ -363,7 +625,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
     },
   );
 
-  it.skipIf(expectedRuntimeSpec === 162).for([false, true])(
+  it.skipIf(expectedRuntimeSpec !== 164).for([false, true])(
     'queues mining setup and reuses existing registration (%s)',
     async alreadyRegistered => {
       const { walletKeys } = createTestWallet(
@@ -517,7 +779,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
     },
   );
 
-  it.skipIf(expectedRuntimeSpec === 162).for([false, true])(
+  it.skipIf(expectedRuntimeSpec !== 164).for([false, true])(
     'queues vault delegate setup and reuses an existing vault (%s)',
     async existingVault => {
       const { walletKeys } = createTestWallet(
@@ -733,7 +995,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
     },
   );
 
-  it.skipIf(expectedRuntimeSpec === 162).each(['collect', 'menu'] as const)(
+  it.skipIf(expectedRuntimeSpec !== 164).each(['collect', 'menu'] as const)(
     'orders fee-wallet consent and %s enrollment, retaining earnings when commitment fails',
     async entry => {
       const { walletKeys } = createTestWallet(
@@ -893,7 +1155,9 @@ describe('account commitment command across deployed and next runtimes', { tags:
               [positionKey, position.toHex()],
               // This network postpones frame turns; define the opening circulation for an active program frame.
               [
-                chain.raw.query.accountCommitments.circulationAtFrameStart.key(),
+                chain.registry
+                  .createType('StorageKey', chain.query.accountCommitments.circulationAtFrameStart.key()!)
+                  .toHex(),
                 u8aToHex(chain.registry.createType('u128', 20_000_000n * 1_000_000n).toU8a()),
               ],
             ]),
