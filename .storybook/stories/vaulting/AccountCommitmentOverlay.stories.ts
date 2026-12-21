@@ -1,11 +1,13 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
-import { userEvent, within } from 'storybook/test';
+import { mocked, within } from 'storybook/test';
 import { action } from 'storybook/actions';
 import * as Vue from 'vue';
 import { summarizeAccountCommitment, type AccountCommitmentReady } from '@argonprotocol/apps-core';
 import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
 import AccountCommitmentOverlay from '../../../src-vue/overlays/AccountCommitmentOverlay.vue';
+import { getArgonBonds } from '../../../src-vue/stores/argonBonds.ts';
 import { useFinancials } from '../../../src-vue/stores/financials.ts';
+import { getMiningFrames } from '../../../src-vue/stores/mainchain.ts';
 import { getWalletsForArgon } from '../../../src-vue/stores/wallets.ts';
 import AppScreen from '../../components/AppScreen.vue';
 import { setupAppScenario } from '../../scenarios/setupAppScenario.ts';
@@ -17,7 +19,7 @@ const enrollment: AccountCommitmentReady = {
   status: 'ready',
   account: '5SyntheticCommitmentAccount',
   defaultAccount: '5SyntheticCommitmentAccount',
-  frameId: 50,
+  frameId: 2,
   hasEnrolled: false,
   currentTerms: null,
   rewardShareParts: 10_000,
@@ -39,6 +41,10 @@ const meta = {
   beforeEach: async () => {
     setupAppScenario({ selectedTab: TopTab.Vaulting });
     await setupCollectScenario();
+    mocked(getArgonBonds, { partial: true, deep: true }).mockReturnValue({
+      ...getArgonBonds(),
+      miningFrames: getMiningFrames(),
+    });
     const account = useFinancials().accountSnapshot!.accounts[0];
     Object.assign(account, freeBalance);
   },
@@ -56,6 +62,11 @@ const meta = {
     template:
       '<AppScreen scenarioLabel="Interactive commitment preview · Continue logs selection" /><AccountCommitmentOverlay v-if="isOpen" :snapshot="snapshot" :freeBalance="freeBalance" :initialSelection="args.initialSelection" @close="isOpen = false" @continueToCollect="onContinueToCollect" />',
   }),
+  play: async () => {
+    const dialog = await within(document.body).findByRole('dialog');
+    const scrollArea = dialog.querySelector('.overflow-y-auto');
+    if (scrollArea) scrollArea.scrollTop = scrollArea.scrollHeight;
+  },
 } satisfies Meta<typeof AccountCommitmentOverlay>;
 
 export default meta;
@@ -93,14 +104,9 @@ export const ReducingCommitment: Story = {
       baseRewardShareParts: enrollment.baseRewardShareParts,
     }),
   },
-  play: async () => {
-    const dialog = await within(document.body).findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'View details' }));
-    await userEvent.hover(within(dialog).getByRole('button', { name: 'Proposed earnings share over time' }));
-  },
 };
 
-export const CollectionDetails: Story = {
+export const ReducedCollection: Story = {
   args: {
     snapshot: enrollment,
     initialSelection: {
@@ -108,11 +114,5 @@ export const CollectionDetails: Story = {
       withdrawableArgons: 0n,
       withdrawableArgonots: 0n,
     },
-  },
-  play: async () => {
-    const dialog = await within(document.body).findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'View details' }));
-    const scrollArea = dialog.querySelector('.overflow-y-auto');
-    if (scrollArea) scrollArea.scrollTop = scrollArea.scrollHeight;
   },
 };

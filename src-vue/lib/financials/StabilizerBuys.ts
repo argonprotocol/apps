@@ -205,6 +205,7 @@ export function createStabilizerBuyFinancialPositions(
         id: positionId,
         label: 'Stabilizer Buy',
         admissionFrame,
+        frameRewards: rewards,
         rewardPayout: payout,
         lifecycle: isCompleted ? 'completed' : 'held',
         startedAt,

@@ -352,6 +352,13 @@ export class VaultFinancials implements IFinancialPositionSource<VaultFinancialP
           securitization: securitization ?? value.remainingPrincipal,
           uncollectedRevenue,
           capitalHistory: vaultCapitalHistory,
+          frameCapital: this.vault.vaults.stats?.vaultsById[vaultId]?.changesByFrame.map(
+            ({ frameId, securitization, argonotSecuritizationMicronots }) => ({
+              frameId,
+              securitization,
+              argonotSecuritizationMicronots,
+            }),
+          ),
           revenueHistory,
           frameEarnings: this.vault.vaults.stats
             ? VaultFinancials.getFrameEarningsHistory({

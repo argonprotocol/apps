@@ -197,6 +197,8 @@ export class MiningFinancials
       });
       const position = createMiningCohortFinancialPosition({
         cohort,
+        frameRewards: framesByCohort.get(cohort.id) ?? [],
+        processedFrames,
         latestFrameId,
         liveArgonotRateMicrogons,
         frameDates,
@@ -551,6 +553,8 @@ function getCohortDailyReturns({
 
 export function createMiningCohortFinancialPosition({
   cohort,
+  frameRewards,
+  processedFrames,
   latestFrameId,
   liveArgonotRateMicrogons,
   frameDates,
@@ -558,6 +562,8 @@ export function createMiningCohortFinancialPosition({
   dailyReturnPeriodDays,
 }: {
   cohort: IMiningCohortFinancialRecord;
+  frameRewards?: readonly ICohortFrameRecord[];
+  processedFrames?: Readonly<Record<number, boolean>>;
   latestFrameId: number;
   liveArgonotRateMicrogons?: bigint;
   frameDates: ReadonlyMap<number, Date>;
@@ -591,6 +597,8 @@ export function createMiningCohortFinancialPosition({
       startedAt: frameDates.get(cohort.id),
       endedAt: isActive ? undefined : frameDates.get(cohort.id + NetworkConfig.framesPerCohort),
       cohort,
+      frameRewards,
+      processedFrames,
       recoveredValue: value.recoveredValue,
       remainingSeatValue: value.remainingSeatValue,
       performanceEndingCapital: value.performanceEndingCapital,

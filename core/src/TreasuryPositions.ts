@@ -32,6 +32,8 @@ export type CollectionEstimateBasis = {
   settledGross: CollectAmounts;
   withheldToDate: CollectAmounts;
   pendingBidCostRecovery: CollectAmounts;
+  /** Exclusive earning-frame boundary of the mining profit already held for Collect. */
+  miningSettledThroughFrame?: number;
   partialReasons: readonly CollectionEstimatePartialReason[];
 };
 
@@ -220,17 +222,18 @@ export class TreasuryPositions {
         if (!position) {
           const partialReasons: CollectionEstimatePartialReason[] = [];
           if (poolSettlement.has(accounts[index])) partialReasons.push('pending-pool-settlement');
+          const collectionEstimateBasis: CollectionEstimateBasis = {
+            settledGross: emptyCollectAmounts(),
+            withheldToDate: emptyCollectAmounts(),
+            pendingBidCostRecovery: emptyCollectAmounts(),
+            partialReasons,
+          };
           return {
             account: accounts[index],
             earningsStartFrame: indexes.startFrame,
             available: emptyCollectAmounts(),
             collected: emptyCollectAmounts(),
-            collectionEstimateBasis: {
-              settledGross: emptyCollectAmounts(),
-              withheldToDate: emptyCollectAmounts(),
-              pendingBidCostRecovery: emptyCollectAmounts(),
-              partialReasons,
-            } satisfies CollectionEstimateBasis,
+            collectionEstimateBasis,
             hasMoreIndexedEarnings: false,
             hasPoolPositions: (poolPositions[index]?.length ?? 0) > 0,
             canSettlePoolEarnings: poolSettlement.has(accounts[index]),
@@ -295,18 +298,24 @@ export class TreasuryPositions {
         if (poolSettlement.has(accounts[index])) partialReasons.push('pending-pool-settlement');
         if (settledGross.vaultEarnings > 0n) partialReasons.push('vault-collection');
         if (pendingRewards[index].some(Boolean)) partialReasons.push('pending-mining-rewards');
+        const miningSettledThroughFrame =
+          frameId === undefined || pendingMints > 0n
+            ? undefined
+            : Math.min(frameId, ...pendingRewards[index].flatMap(reward => (reward ? [reward.frameId] : [])));
+        const collectionEstimateBasis: CollectionEstimateBasis = {
+          settledGross,
+          withheldToDate,
+          pendingBidCostRecovery,
+          miningSettledThroughFrame,
+          partialReasons,
+        };
         Object.assign(available, mining[index]);
         return {
           account: accounts[index],
           earningsStartFrame: indexes.startFrame,
           available,
           collected: position.collected,
-          collectionEstimateBasis: {
-            settledGross,
-            withheldToDate,
-            pendingBidCostRecovery,
-            partialReasons,
-          } satisfies CollectionEstimateBasis,
+          collectionEstimateBasis,
           hasMoreIndexedEarnings,
           hasPoolPositions: (poolPositions[index]?.length ?? 0) > 0,
           canSettlePoolEarnings: poolSettlement.has(accounts[index]),

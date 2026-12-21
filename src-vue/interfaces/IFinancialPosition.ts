@@ -5,6 +5,7 @@ import type {
   ICapitalFlow,
   IInvestmentPositionValue,
   IPerformanceReturnInput,
+  IVaultFrameStats,
   Vault,
 } from '@argonprotocol/apps-core';
 
@@ -12,7 +13,7 @@ import type { IWallet } from '../lib/Wallet.ts';
 import type { BitcoinLiquid } from '../lib/BitcoinLiquid.ts';
 import type { IBondLotHistoryRecord } from '../lib/db/BondLotHistoryTable.ts';
 import type { IBitcoinLockRecord } from './IBitcoinLockRecord.ts';
-import type { IMiningCohortFinancialRecord } from './db/ICohortFrameRecord.ts';
+import type { ICohortFrameRecord, IMiningCohortFinancialRecord } from './db/ICohortFrameRecord.ts';
 import type { IFrameBidRecord } from './db/IFrameBidRecord.ts';
 import type { IVaultCapitalHistoryRecord } from '../lib/db/VaultCapitalHistoryTable.ts';
 import type { IVaultRevenueEventsRecord } from '../lib/db/VaultRevenueEventsTable.ts';
@@ -130,6 +131,8 @@ export interface IMiningCohortFinancialPosition extends IFinancialInvestmentPosi
   kind: 'mining-cohort';
   group: 'mining';
   cohort: IMiningCohortFinancialRecord;
+  frameRewards?: readonly ICohortFrameRecord[];
+  processedFrames?: Readonly<Record<number, boolean>>;
   recoveredValue: bigint;
   remainingSeatValue: bigint;
   // Mining RTD uses realized income rather than the seat's current asset value.
@@ -180,6 +183,7 @@ export interface IVaultFinancialPosition extends IFinancialInvestmentPositionBas
   securitization: bigint;
   uncollectedRevenue: bigint;
   capitalHistory: readonly IVaultCapitalHistoryRecord[];
+  frameCapital?: readonly Pick<IVaultFrameStats, 'frameId' | 'securitization' | 'argonotSecuritizationMicronots'>[];
   revenueHistory: readonly IVaultRevenueEventsRecord[];
   frameEarnings?: readonly IVaultFrameEarnings[];
   returnIsComplete?: boolean;
@@ -226,6 +230,7 @@ export interface IStabilizerBuyFinancialPosition extends IFinancialInvestmentPos
   kind: 'stabilizer-buy';
   group: 'stabilizer';
   admissionFrame?: number;
+  frameRewards?: Pick<IStabilizerBuyFrameRewards, 'awardedReward' | 'rewardAward' | 'repaymentRewards'>;
   rewardPayout?: IStabilizerBuyFrameRewards['payout'];
   returnIsComplete: boolean;
   performanceEndingCapital?: bigint;

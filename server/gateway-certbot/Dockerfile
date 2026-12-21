@@ -4,7 +4,8 @@ RUN apk add --no-cache --upgrade \
   openssl \
   busybox \
   busybox-binsh \
-  ssl_client
+  ssl_client \
+  sqlite-libs
 
 COPY entrypoint.sh /usr/local/bin/argon-gateway-certbot
 RUN chmod +x /usr/local/bin/argon-gateway-certbot

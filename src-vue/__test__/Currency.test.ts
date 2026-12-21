@@ -95,7 +95,12 @@ describe('Currency', () => {
 
     onPriceIndex!({ ...prices, argonUsdTargetPrice: BigNumber(2), tick: 2 });
     expect(currency.microgonsPer.USD).toBe(500_000n);
+    expect(currency.microgonsPer.ARGNOT).toBe(500_000n);
+    expect(currency.microgonsPer.BTC).toBe(25_000_000_000n);
     expect(currency.priceIndex.lastUpdatedTick).toBe(2);
+    onPriceIndex!({ ...prices, argonUsdTargetPrice: BigNumber(2), argonUsdPrice: BigNumber(0.5), tick: 3 });
+    expect(currency.microgonsPer.ARGNOT).toBe(500_000n);
+    expect(currency.microgonsPer.BTC).toBe(25_000_000_000n);
   });
 
   it('retries the initial load after a config bootstrap failure', async () => {

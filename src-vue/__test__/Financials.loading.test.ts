@@ -1081,6 +1081,7 @@ describe('financials store lifecycle', () => {
         uncollectedRevenue: 10n,
         capitalFlows: [{ amount: 1_000n, occurredAt: openedAt }],
         capitalHistory: [],
+        frameCapital: [{ frameId: 1, securitization: 1_000n, argonotSecuritizationMicronots: 0n }],
         revenueHistory: [],
       },
       { investedCost: 1_000n, currentValue: 1_000n, paidIncome: 0n, settledPrincipalValue: 0n },

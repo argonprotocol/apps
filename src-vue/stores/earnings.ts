@@ -13,8 +13,7 @@ import { getMyVault } from './vaults.ts';
 import { getServerApiClient } from './server.ts';
 import { getWalletsForArgon } from './wallets.ts';
 import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
-import { getMyMiningSeats } from './myMiningSeats.ts';
-import { getMiningFrames } from './mainchain.ts';
+import { getCurrency } from './currency.ts';
 import { getTransactionFailureMessage } from '../lib/TransactionInfo.ts';
 import { getAccountCommitmentCollect, getLinkFeeWallets } from './transactionOperations.ts';
 import type { IAccountCollectMetadata } from '../lib/txs/Earnings.collect.ts';
@@ -41,6 +40,7 @@ export function getCollect(): EarningsCollect {
 
 export const useEarnings = defineStore('earnings', () => {
   const financials = useFinancials();
+  const currency = getCurrency();
   const transactionTracker = getTransactionTracker();
   getCollect();
 
@@ -163,16 +163,24 @@ export const useEarnings = defineStore('earnings', () => {
   });
   const totalMicrogons = Vue.computed(() => totalCollectArgons(available.value));
   const argonotPriceMicrogons = Vue.computed(() => {
-    if (available.value.miningMicronots === 0n && collected.value.miningMicronots === 0n) return;
-    const currentFrameId = getMiningFrames().currentFrameId;
-    let latestFrameId = -1;
-    let price: bigint | undefined;
-    for (const [frameId, framePrice] of getMyMiningSeats().financialArgonotPrices) {
-      if (frameId >= currentFrameId || frameId <= latestFrameId || framePrice <= 0n) continue;
-      latestFrameId = frameId;
-      price = framePrice;
-    }
-    return price;
+    if (
+      !currency.isLoaded ||
+      !currency.priceIndex.argonUsdTargetPrice?.gt(0) ||
+      !currency.priceIndex.argonotUsdPrice?.gt(0) ||
+      currency.microgonsPer.ARGNOT <= 0n
+    )
+      return;
+    return currency.microgonsPer.ARGNOT;
+  });
+  const bitcoinPriceMicrogons = Vue.computed(() => {
+    if (
+      !currency.isLoaded ||
+      !currency.priceIndex.argonUsdTargetPrice?.gt(0) ||
+      !currency.priceIndex.btcUsdPrice?.gt(0) ||
+      currency.microgonsPer.BTC <= 0n
+    )
+      return;
+    return currency.microgonsPer.BTC;
   });
   const hasPoolPositions = Vue.computed(() => accounts.value.some(account => account.earnings!.hasPoolPositions));
   const canSettlePoolEarnings = Vue.computed(() =>
@@ -208,6 +216,7 @@ export const useEarnings = defineStore('earnings', () => {
     collected,
     totalMicrogons,
     argonotPriceMicrogons,
+    bitcoinPriceMicrogons,
     hasEarnings,
     hasPoolPositions,
     canSettlePoolEarnings,
