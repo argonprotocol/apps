@@ -192,7 +192,7 @@ import basicEmitter from '../emitters/basicEmitter.ts';
 import { createNumeralHelpers } from '../lib/numeral.ts';
 import type { IVaultFlexibleAssetChanges } from '../lib/MyVault.ts';
 import type { TransactionInfo } from '../lib/TransactionInfo.ts';
-import { generateProgressLabel, isValidOperatorName } from '../lib/Utils.ts';
+import { isValidOperatorName } from '../lib/Utils.ts';
 import { getOperationalProfileName, loadOperationalAccount } from '../lib/OperationalAccount.ts';
 import { useBasics } from '../stores/basics.ts';
 import { getBitcoinLocks } from '../stores/bitcoin.ts';
@@ -239,6 +239,7 @@ const setupProgressError = Vue.ref('');
 const flexibleAssetChanges = Vue.shallowRef<IVaultFlexibleAssetChanges>();
 
 let unsubscribeSetupProgress: VoidFunction | undefined;
+let isUnmounted = false;
 let openRequestId = 0;
 
 const microgonsPerArgon = BigInt(MICROGONS_PER_ARGON);
@@ -447,9 +448,10 @@ async function submitInvite() {
       inviteSetupTransaction = await myVault.prepareMemberInvite({
         operatorName: fromName,
         ...flexibleAssetChanges.value,
+        onTransaction: trackSetupTransaction,
       });
     } else {
-      inviteSetupTransaction = await myVault.ensureVaultDelegateReady();
+      inviteSetupTransaction = await myVault.ensureVaultDelegateReady({ onTransaction: trackSetupTransaction });
     }
 
     if (inviteSetupTransaction) {
@@ -483,22 +485,24 @@ async function submitInvite() {
 }
 
 async function waitForSetupTransaction(transaction: TransactionInfo) {
-  clearSetupProgress();
-  setupTransaction.value = transaction;
-  setupProgressMessage.value = 'Submitting to Argon…';
-  unsubscribeSetupProgress = transaction.subscribeToProgress((progress, error) => {
-    setupProgressPct.value = progress.progressPct;
-    setupProgressMessage.value = generateProgressLabel(progress.confirmations, progress.expectedConfirmations, {
-      blockType: 'Argon',
-    });
-    setupProgressError.value = error?.message ?? '';
-  });
-
+  trackSetupTransaction(transaction);
   try {
     await transaction.waitForCompletion;
   } finally {
     clearSetupProgress();
   }
+}
+
+function trackSetupTransaction(transaction: TransactionInfo) {
+  if (isUnmounted) return;
+  clearSetupProgress();
+  setupTransaction.value = transaction;
+  setupProgressMessage.value = 'Submitting to Argon…';
+  unsubscribeSetupProgress = transaction.subscribeToProgress((progress, error) => {
+    setupProgressPct.value = progress.progressPct;
+    setupProgressMessage.value = progress.progressMessage;
+    setupProgressError.value = error?.message ?? '';
+  });
 }
 
 function clearSetupProgress() {
@@ -542,6 +546,7 @@ function openSecuritization() {
 basicEmitter.on('openMemberInviteOverlay', openOverlay);
 
 Vue.onUnmounted(() => {
+  isUnmounted = true;
   clearSetupProgress();
   basicEmitter.off('openMemberInviteOverlay', openOverlay);
 });

@@ -20,6 +20,9 @@ type CachedRuntimeSource = RuntimeSourceContents & { source: string };
 const sourceCache = new Map<string, Promise<RuntimeSourceContents>>();
 
 export function readRuntimeSource(source: string, includeConstants = false): Promise<RuntimeSourceContents> {
+  if (source.startsWith('file:')) {
+    return readInstalledRuntimeSource(Path.resolve(import.meta.dirname, '../../..', source.slice('file:'.length)));
+  }
   const cacheKey = includeConstants ? `${source}:constants` : source;
   const cached = sourceCache.get(cacheKey);
   if (cached) return cached;

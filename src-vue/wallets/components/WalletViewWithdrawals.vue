@@ -20,12 +20,14 @@
       </p>
       <p class="mb-5 font-light">
         <button
+          v-if="!(snapshot?.treasuryFullRewardNoticeFrames !== undefined && snapshot.isOperator)"
           type="button"
           class="text-argon-700 hover:text-argon-800 cursor-pointer font-semibold"
           @click="basicEmitter.emit('openAccountCommitment')"
         >
           Your commitment
         </button>
+        <span v-else>Your operator commitment</span>
         keeps funds usable in the app, but requires an advanced exit notice to withdraw funds out of your account. You
         can reinvest those funds to make them usable in the app again.
       </p>

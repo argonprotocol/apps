@@ -1,5 +1,6 @@
 import {
   JsonExt,
+  buildSetAccountCommitment,
   previewAccountCommitmentChange,
   readAccountCommitment,
   type AccountCommitmentReady,
@@ -130,7 +131,7 @@ export class SetAccountCommitment extends TransactionOperation<
     if (!client.tx.accountCommitments?.setCommitment) throw new Error('Account commitments require a runtime update.');
     return {
       client,
-      txs: [client.tx.accountCommitments.setCommitment(terms, withdrawableArgons, withdrawableArgonots)],
+      txs: [buildSetAccountCommitment({ client, terms, withdrawableArgons, withdrawableArgonots })],
       txSigner,
       unavailableBalance: withdrawableArgons,
       metadata: { terms, withdrawableArgons, withdrawableArgonots },

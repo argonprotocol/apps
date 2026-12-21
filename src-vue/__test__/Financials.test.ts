@@ -8,6 +8,7 @@ import {
 } from '@argonprotocol/mainchain';
 import BigNumber from 'bignumber.js';
 import { getBundledMetadata, runtimeClient, toPlain } from '@argonprotocol/runtime-client';
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import {
   BitcoinFission,
   FIXED_U128_ONE,
@@ -1458,9 +1459,12 @@ describe('financial position accounting', () => {
     });
   });
 
-  it.each([0, NetworkConfig.framesPerCohort - 1])(
-    'uses full mining capital and charges only the covered day, at seat age %s',
-    age => {
+  it.each([
+    { specVersion: 164, age: 0 },
+    { specVersion: 165, age: NetworkConfig.framesPerCohort - 1 },
+  ])(
+    'uses full mining capital and charges only the covered day, runtime $specVersion at seat age $age',
+    async ({ specVersion, age }) => {
       const dayMillis = NetworkConfig.rewardTicksPerFrame * NetworkConfig.tickMillis;
       const cohort = createMiningCohort({
         id: 100,
@@ -1511,33 +1515,63 @@ describe('financial position accounting', () => {
         withheld: emptyCollectAmounts(),
         amounts: { ...emptyCollectAmounts(), miningEarnings: 1n },
       };
-      // Native Collect pays profit only; its recovery of the bid cost is not income.
-      const profit = TreasuryPositions.calculateMiningFrameProfit({
-        microgons: rewards.microgonsMinedTotal,
-        micronots: rewards.micronotsMinedTotal,
-        mints: 0n,
-        cost: 20_000_000n,
-        argonotPrice: 1_000_000n,
-      });
-      const amounts = { ...emptyCollectAmounts(), ...profit };
-      const accountEarnings = [
-        {
-          account: previous.account,
-          earningsStartFrame: cohort.id,
-          available: amounts,
-          collected: previous.amounts,
-          hasMoreIndexedEarnings: false,
-          hasPoolPositions: false,
-          canSettlePoolEarnings: false,
-          collectionEstimateBasis: {
-            settledGross: amounts,
-            withheldToDate: emptyCollectAmounts(),
-            pendingBidCostRecovery: { ...emptyCollectAmounts(), miningEarnings: 20_000_000n },
-            miningSettledThroughFrame: cutoff,
-            partialReasons: [],
+      const registry = new TypeRegistry();
+      const source = await readRuntimeSource(specVersion === 164 ? '1.8.2' : '1.8.2-dev.9ab30a22');
+      registry.setMetadata(new Metadata(registry, JSON.parse(source.metadataSource!).result));
+      let accountCommitments;
+      if (specVersion === 164) {
+        accountCommitments = { activated: async () => registry.createType('bool', false) };
+      } else {
+        accountCommitments = {
+          programState: async () => registry.createType('PalletAccountCommitmentsProgramStatus', 'Inactive'),
+        };
+      }
+      const client = runtimeClient({
+        registry,
+        consts: {
+          miningSlot: { framesPerMiningTerm: registry.createType('u32', NetworkConfig.framesPerCohort) },
+          treasuryPositions: { maxEarningChangesPerCall: registry.createType('u32', 2) },
+        },
+        query: {
+          accountCommitments,
+          stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
+          treasuryPositions: {
+            positionsByAccount: {
+              multi: async () => [
+                registry.createType('Option<PalletTreasuryPositionsPosition>', {
+                  miningCostBasisMicrogons: cohort.microgonsBidPerSeat * BigInt(cohort.seatCountWon),
+                  collected: previous.amounts,
+                  pendingMiningRewards: [
+                    {
+                      frameId: earnedFrame,
+                      microgons: rewards.microgonsMinedTotal,
+                      micronots: rewards.micronotsMinedTotal,
+                    },
+                    // The next frame is still waiting for its closing mint index.
+                    { frameId: cutoff, microgons: 100_000_000n, micronots: 0n },
+                  ],
+                }),
+              ],
+            },
+            earningsIndexes: async () =>
+              registry.createType('PalletTreasuryPositionsEarningsIndexState', { startFrame: cohort.id }),
+            miningMintIndex: async () =>
+              registry.createType('PalletTreasuryPositionsMiningMintIndexState', { lastProcessedFrame: earnedFrame }),
+            miningArgonotPriceByFrame: {
+              multi: async () => [
+                registry.createType('Option<PalletTreasuryPositionsMiningArgonotFrame>', {
+                  microgonsPerArgonot: 1_000_000n,
+                  pendingAccounts: 1,
+                }),
+              ],
+            },
           },
         },
-      ];
+      }) as unknown as ArgonCurrentQueryClient;
+      const accountEarnings = await new TreasuryPositions().readAccounts(client, [previous.account], {
+        frameId: cutoff + 1,
+      });
+      const amounts = accountEarnings[0].available;
       const payout = projectCollectionPayout({
         payments: [
           { account: previous.account, amounts, frameId: cutoff + 1, blockTime: frames.getFrameDate(cutoff + 1) },

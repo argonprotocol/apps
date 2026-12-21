@@ -1,8 +1,10 @@
 import {
   buildFeeWalletLink,
+  supportsIndependentWalletAssociation,
   formatArgons,
   getVaultByOperator,
   readAccountCommitment,
+  readAccountCommitmentProgramState,
   resolveAccountCommitmentDefaultAccount,
   SingleFileQueue,
   type ArgonClient,
@@ -54,6 +56,7 @@ export class LinkFeeWallets extends TransactionOperation<
     feeWallets: plannedWallets,
     unavailableBalance,
     followOnFrom,
+    onTransaction,
   }: {
     client?: ArgonClient;
     requireHistory?: boolean;
@@ -61,64 +64,105 @@ export class LinkFeeWallets extends TransactionOperation<
     feeWallets?: readonly TxSigner[];
     unavailableBalance?: bigint;
     followOnFrom?: TransactionInfo;
+    onTransaction?: (transaction: TransactionInfo) => void | Promise<void>;
   } = {}): Promise<TransactionInfo<FeeWalletLinkMetadata> | undefined> {
-    return await this.ensureQueue.add(async () => {
-      if (!this.walletKeys.canSign) return;
+    while (true) {
+      const result = await this.ensureQueue.add(async () => {
+        if (!this.walletKeys.canSign) return;
 
-      await this.load();
+        await this.load();
 
-      const pending = this.getPendingTransaction(info => this.ownsTransaction(info));
-      if (pending) {
-        const includesRequestedWallets = plannedWallets?.every(wallet =>
-          pending.tx.metadataJson.feeWallets.includes(wallet.address),
-        );
-        if (!plannedWallets || includesRequestedWallets) return pending;
-        await pending.waitForPostProcessing;
-      }
+        const client = providedClient ?? (await getMainchainClient(false));
+        const finalized = await getFinalizedClient(client);
+        const supportsAssociation = supportsIndependentWalletAssociation(client);
+        if (!supportsAssociation && (await readAccountCommitmentProgramState(finalized)) !== 'Active') return;
+        if (supportsAssociation) {
+          const operator = await finalized.query.operationalAccounts.operationalAccounts(
+            this.walletKeys.operationalAddress,
+          );
+          if (
+            operator &&
+            (operator.vaultAccount !== this.walletKeys.defaultArgonAddress ||
+              operator.miningAccount !== this.walletKeys.miningBotAddress)
+          ) {
+            throw new Error(
+              'The registered operator uses different primary wallets. Restore those wallets before completing registration.',
+            );
+          }
+          if (!operator && !plannedWallets) return;
+        }
 
-      const client = providedClient ?? (await getMainchainClient(false));
-      const finalized = await getFinalizedClient(client);
-      if (!(await finalized.query.accountCommitments.activated())) return;
-
-      const account = await this.walletKeys.getDefaultArgonSigner();
-      const txSigner = providedSigner ?? account;
-      const feeWallets: TxSigner[] = [...(plannedWallets ?? [])];
-      if (!plannedWallets) {
-        const [delegate, proxy, vault, proxyDefinitions, miningDefault] = await Promise.all([
-          this.walletKeys.getVaultDelegateSigner(),
-          this.walletKeys.getMiningBidProxySigner(),
-          getVaultByOperator({ client: finalized, operatorAddress: this.walletKeys.vaultingAddress }),
-          finalized.query.proxy.proxies(this.walletKeys.miningBotAddress),
-          resolveAccountCommitmentDefaultAccount(finalized, this.walletKeys.miningBotAddress),
-        ]);
-        if (vault?.delegateAccountId === delegate.address) feeWallets.push(delegate);
-        if (
-          miningDefault === account.address &&
-          proxyDefinitions[0].some(
-            definition => definition.delegate === proxy.address && definition.proxyType.type === 'MiningBidRealPaysFee',
+        const account = await this.walletKeys.getDefaultArgonSigner();
+        const txSigner = providedSigner ?? account;
+        const feeWallets: TxSigner[] = [...(plannedWallets ?? [])];
+        if (supportsAssociation) {
+          feeWallets.push(
+            ...(await Promise.all([
+              this.walletKeys.getOperationalSigner(),
+              this.walletKeys.getMiningBotSigner(),
+              this.walletKeys.getVaultDelegateSigner(),
+              this.walletKeys.getMiningBidProxySigner(),
+            ])),
+          );
+        } else if (!plannedWallets) {
+          const [delegate, proxy, vault, proxyDefinitions, miningDefault] = await Promise.all([
+            this.walletKeys.getVaultDelegateSigner(),
+            this.walletKeys.getMiningBidProxySigner(),
+            getVaultByOperator({ client: finalized, operatorAddress: this.walletKeys.vaultingAddress }),
+            finalized.query.proxy.proxies(this.walletKeys.miningBotAddress),
+            resolveAccountCommitmentDefaultAccount(finalized, this.walletKeys.miningBotAddress),
+          ]);
+          if (vault?.delegateAccountId === delegate.address) feeWallets.push(delegate);
+          if (
+            miningDefault === account.address &&
+            proxyDefinitions[0].some(
+              definition =>
+                definition.delegate === proxy.address && definition.proxyType.type === 'MiningBidRealPaysFee',
+            )
           )
-        )
-          feeWallets.push(proxy);
-      }
-      if (!feeWallets.length) return;
+            feeWallets.push(proxy);
+        }
+        if (!feeWallets.length) return;
+        const wallets = [...new Map(feeWallets.map(wallet => [wallet.address, wallet])).values()];
+        const groups = await Promise.all(
+          wallets.map(wallet => resolveAccountCommitmentDefaultAccount(finalized, wallet.address)),
+        );
+        const missing = wallets.filter((_wallet, index) => groups[index] !== account.address);
+        if (!missing.length) return;
+        const pending = this.getPendingTransaction(info => this.ownsTransaction(info));
+        if (pending) {
+          if (pending.tx.accountAddress === txSigner.address) {
+            if (missing.every(wallet => pending.tx.metadataJson.feeWallets.includes(wallet.address)))
+              return { transaction: pending };
+          }
+          return { prerequisite: pending };
+        }
 
-      const groups = await Promise.all(
-        feeWallets.map(wallet => resolveAccountCommitmentDefaultAccount(finalized, wallet.address)),
-      );
-      const missing = feeWallets.filter((_wallet, index) => groups[index] !== account.address);
-      if (!missing.length) return;
+        const histories = await Promise.all(
+          [account, ...missing].map(wallet => readAccountCommitment(finalized, wallet.address)),
+        );
+        if (histories.some(snapshot => snapshot.status === 'history-incomplete')) {
+          if (requireHistory)
+            throw new Error('Investment history for the account’s fee wallets is still being imported.');
+          return;
+        }
 
-      const histories = await Promise.all(
-        [account, ...missing].map(wallet => readAccountCommitment(finalized, wallet.address)),
-      );
-      if (histories.some(snapshot => snapshot.status === 'history-incomplete')) {
-        if (requireHistory)
-          throw new Error('Investment history for the account’s fee wallets is still being imported.');
-        return;
-      }
+        const transaction = await this.submit({
+          client,
+          account,
+          txSigner,
+          feeWallets: missing,
+          unavailableBalance,
+          followOnFrom,
+        });
+        return { transaction };
+      }).promise;
+      if (!result) return;
+      if ('transaction' in result) return result.transaction;
 
-      return await this.submit({ client, account, txSigner, feeWallets: missing, unavailableBalance, followOnFrom });
-    }).promise;
+      await onTransaction?.(result.prerequisite);
+      await result.prerequisite.waitForPostProcessing;
+    }
   }
 
   protected getOperationKey({ account, txSigner, feeWallets }: LinkInput): string {

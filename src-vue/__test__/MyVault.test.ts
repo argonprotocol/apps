@@ -62,7 +62,8 @@ import { signatureVerify, sha256AsU8a } from '@polkadot/util-crypto';
 import { VaultCollect } from '../lib/txs/Earnings.collect.ts';
 import type { IVaultCollectMetadata } from '../lib/VaultCollectBuilder.ts';
 import { BitcoinOrphanRelease } from '../lib/txs/BitcoinOrphan.release.ts';
-import type { LinkFeeWallets } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
+import { LinkFeeWallets, type FeeWalletLinkMetadata } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
+import { ensureOperationalAccountRegistered } from '../lib/OperationalAccount.ts';
 
 const feeWalletLink = { load: async () => undefined, ensure: async () => undefined } as unknown as LinkFeeWallets;
 
@@ -2324,6 +2325,7 @@ describe('MyVault cosign recovery', () => {
         delegateAddress,
         operatorName: 'OperatorOne',
       },
+      followOnFrom: undefined,
     });
     expect(result).toBe(submittedTxInfo);
 
@@ -2439,46 +2441,70 @@ describe('MyVault cosign recovery', () => {
     getMainchainClient.mockRestore();
   });
 
-  it('resumes a pending delegate top-up instead of transferring twice', async () => {
-    const pendingTopUp = createTxInfo({
-      id: 44,
-      extrinsicType: ExtrinsicType.VaultTopUpBitcoinLockDelegate,
-      status: TransactionStatus.Submitted,
-      submittedAtBlockHeight: 100,
-    });
-    const transferKeepAlive = vi.fn((address, amount) => ({ kind: 'fund-delegate', address, amount }));
-    const { myVault, submitAndWatch } = createVault({ txInfos: [pendingTopUp] });
-    const delegateAddress = await myVault.walletKeys.getVaultDelegateSigner().then(x => x.address);
-    pendingTopUp.tx.accountAddress = myVault.walletKeys.vaultingAddress;
-    pendingTopUp.tx.metadataJson = { vaultId: 7, delegateAddress };
-    const client = {
-      query: {
-        system: {
-          account: vi.fn(async () => ({ data: { free: 0n } })),
+  it.each([false, true])(
+    'resumes pending delegate setup without duplicate funding (association parent: %s)',
+    async associationParent => {
+      const pendingTopUp = createTxInfo({
+        id: 44,
+        extrinsicType: ExtrinsicType.VaultTopUpBitcoinLockDelegate,
+        status: TransactionStatus.Submitted,
+        submittedAtBlockHeight: 100,
+      });
+      const transferKeepAlive = vi.fn((address, amount) => ({ kind: 'fund-delegate', address, amount }));
+      const attempts = [pendingTopUp];
+      const { myVault, submitAndWatch } = createVault({ txInfos: attempts });
+      const delegateAddress = await myVault.walletKeys.getVaultDelegateSigner().then(x => x.address);
+      pendingTopUp.tx.accountAddress = myVault.walletKeys.vaultingAddress;
+      pendingTopUp.tx.metadataJson = { vaultId: 7, delegateAddress };
+      let root: TransactionInfo = pendingTopUp;
+      if (associationParent) {
+        const role = createTxInfo({
+          id: 43,
+          accountAddress: pendingTopUp.tx.accountAddress,
+          extrinsicType: ExtrinsicType.VaultSetBitcoinLockDelegate,
+          metadataJson: { vaultId: 7, delegateAddress },
+          followOnTxId: pendingTopUp.tx.id,
+        });
+        root = createTxInfo({
+          id: 42,
+          accountAddress: pendingTopUp.tx.accountAddress,
+          extrinsicType: ExtrinsicType.AccountSecurityLinkFeeWallets,
+          metadataJson: { group: pendingTopUp.tx.accountAddress, feeWallets: [delegateAddress] },
+          followOnTxId: role.tx.id,
+        });
+        root.registerDeferredFollowOnTx().resolve(role);
+        role.registerDeferredFollowOnTx().resolve(pendingTopUp);
+        attempts.push(root, role);
+      }
+      const client = {
+        query: {
+          system: {
+            account: vi.fn(async () => ({ data: { free: 0n } })),
+          },
         },
-      },
-      tx: {
-        balances: { transferKeepAlive },
-      },
-    };
-    const getMainchainClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue(client as any);
-    Object.assign(myVault.globalCouncil, {
-      buildRegisterCouncilSignerTx: vi.fn().mockResolvedValue(undefined),
-    });
-    myVault.data.createdVault = {
-      vaultId: 7,
-      operatorAccountId: myVault.walletKeys.vaultingAddress,
-      delegateAccountId: delegateAddress,
-    } as Vault;
+        tx: {
+          balances: { transferKeepAlive },
+        },
+      };
+      const getMainchainClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue(client as any);
+      Object.assign(myVault.globalCouncil, {
+        buildRegisterCouncilSignerTx: vi.fn().mockResolvedValue(undefined),
+      });
+      myVault.data.createdVault = {
+        vaultId: 7,
+        operatorAccountId: myVault.walletKeys.vaultingAddress,
+        delegateAccountId: delegateAddress,
+      } as Vault;
 
-    const result = await myVault.ensureVaultDelegateReady();
+      const result = await myVault.ensureVaultDelegateReady();
 
-    expect(transferKeepAlive).not.toHaveBeenCalled();
-    expect(submitAndWatch).not.toHaveBeenCalled();
-    expect(result).toBe(pendingTopUp);
+      expect(transferKeepAlive).not.toHaveBeenCalled();
+      expect(submitAndWatch).not.toHaveBeenCalled();
+      expect(result).toBe(root);
 
-    getMainchainClient.mockRestore();
-  });
+      getMainchainClient.mockRestore();
+    },
+  );
 
   it('prepares flexible assets with the current runtime calls', async () => {
     const submittedTx = createTxInfo({ extrinsicType: ExtrinsicType.VaultSetFlexibleAssets }).tx;
@@ -2562,6 +2588,142 @@ describe('MyVault cosign recovery', () => {
     getMainchainClient.mockRestore();
   });
 
+  it('rejects stale invite collateral before any wallet association', async () => {
+    const registry = getOfflineRegistry();
+    const calls = decorateExtrinsics(registry, registry.metadata, 15);
+    const client = runtimeClient({
+      registry,
+      query: {
+        bitcoinLocks: {
+          lockReleaseRequestsById: async () =>
+            registry.createType('Option<PalletBitcoinLocksLockReleaseRequest>', { toScriptPubkey: '0x01' }),
+        },
+      },
+      tx: {
+        accountSecurity: { linkAccounts: calls.accountSecurity.linkAccounts },
+        vaults: {
+          setDelegateAccount: (...args: Parameters<typeof calls.vaults.setDelegateAccount>) =>
+            registry.createType('Extrinsic', calls.vaults.setDelegateAccount(...args)),
+        },
+      },
+    });
+    const getClient = vi
+      .spyOn(mainchainStore, 'getMainchainClient')
+      .mockResolvedValue(client as unknown as AppsCore.ArgonClient);
+    const association = vi
+      .spyOn(feeWalletLink, 'ensure')
+      .mockRejectedValue(new Error('Unexpected association side effect'));
+    const { myVault, globalCouncil } = createVault();
+    Object.assign(globalCouncil, { buildRegisterCouncilSignerTx: async () => undefined });
+    const signer = await myVault.walletKeys.getVaultingSigner();
+    myVault.data.createdVault = createTestVault({
+      vaultId: 7,
+      operatorAccountId: signer.address,
+      delegateAccountId: null,
+    });
+    try {
+      await expect(
+        myVault.prepareMemberInvite({
+          operatorName: 'OperatorOne',
+          bondChanges: [],
+          bitcoinChanges: [
+            {
+              lock: createCurrentLock({ lockId: 11, vaultId: 7, ownerAccount: signer.address }),
+              isFlexible: true,
+            },
+          ],
+        }),
+      ).rejects.toThrow('This Bitcoin lock is no longer eligible');
+    } finally {
+      getClient.mockRestore();
+      association.mockRestore();
+    }
+  });
+
+  it.each(['pending', 'replacement', 'failed'] as const)(
+    'handles the association before submitting the delegate role (%s)',
+    async state => {
+      const registry = getOfflineRegistry();
+      const calls = decorateExtrinsics(registry, registry.metadata, 15);
+      const configured = createTxInfo({ id: 2, extrinsicType: ExtrinsicType.VaultSetBitcoinLockDelegate });
+      const pending = createTxInfo({
+        extrinsicType: ExtrinsicType.AccountSecurityLinkFeeWallets,
+      }) as TransactionInfo<FeeWalletLinkMetadata>;
+      const completion = pending.createPostProcessor();
+      const attempts: TransactionInfo[] = [pending];
+      const { myVault, globalCouncil, submitAndWatch } = createVault({
+        txInfos: attempts,
+        submitAndWatch: vi.fn().mockResolvedValue(configured),
+      });
+      const delegate = await myVault.walletKeys.getVaultDelegateSigner();
+      pending.tx.accountAddress = myVault.walletKeys.defaultArgonAddress;
+      pending.tx.metadataJson = { group: myVault.walletKeys.defaultArgonAddress, feeWallets: [delegate.address] };
+      if (state === 'replacement') {
+        const failed = createTxInfo({
+          id: 0,
+          extrinsicType: ExtrinsicType.AccountSecurityLinkFeeWallets,
+          accountAddress: pending.tx.accountAddress,
+          metadataJson: pending.tx.metadataJson,
+          followOnTxId: pending.tx.id,
+          status: TransactionStatus.Error,
+          submissionErrorJson: { message: 'The first association attempt expired.' },
+        });
+        attempts.push(failed);
+      }
+      if (state === 'failed') {
+        pending.tx.status = TransactionStatus.Error;
+        pending.txResult.submissionError = new Error('Wallet association was rejected.');
+        pending.tx.submissionErrorJson = { message: 'Wallet association was rejected.' };
+      }
+      myVault.data.createdVault = createTestVault({
+        vaultId: 7,
+        operatorAccountId: myVault.walletKeys.vaultingAddress,
+        delegateAccountId: null,
+      });
+      Object.assign(globalCouncil, { buildRegisterCouncilSignerTx: async () => undefined });
+      const client = runtimeClient({
+        registry,
+        query: { system: { account: async () => ({ data: { free: targetVaultDelegateBalance } }) } },
+        tx: {
+          accountSecurity: { linkAccounts: calls.accountSecurity.linkAccounts },
+          vaults: {
+            setDelegateAccount: (...args: Parameters<typeof calls.vaults.setDelegateAccount>) =>
+              registry.createType('Extrinsic', calls.vaults.setDelegateAccount(...args)),
+          },
+        },
+      });
+      const getClient = vi
+        .spyOn(mainchainStore, 'getMainchainClient')
+        .mockResolvedValue(client as unknown as AppsCore.ArgonClient);
+      const association = vi.spyOn(feeWalletLink, 'ensure').mockResolvedValue(pending);
+      try {
+        if (state === 'failed') {
+          await expect(myVault.ensureVaultDelegateReady()).rejects.toThrow('Wallet association was rejected.');
+          expect(submitAndWatch).not.toHaveBeenCalled();
+          return;
+        }
+
+        const preparation = myVault.ensureVaultDelegateReady();
+        await vi.waitFor(() => expect(submitAndWatch).toHaveBeenCalled(), { timeout: 500 });
+        const result = await preparation;
+        expect(result?.tx.extrinsicType).toBe(ExtrinsicType.VaultSetBitcoinLockDelegate);
+        expect(pending.hasPendingPostProcessing).toBe(true);
+        expect(pending.tx.isFinalized).toBe(false);
+        const submitted = submitAndWatch.mock.calls[0][0];
+        expect(submitted.followOnFrom).toBe(pending);
+        const command = submitted.tx as SubmittableExtrinsic;
+        expect(command.method.section).toBe('vaults');
+        expect(command.method.method).toBe('setDelegateAccount');
+        expect(command.method.args[0].toString()).toBe(delegate.address);
+        expect(association).toHaveBeenCalledTimes(1);
+      } finally {
+        completion.resolve();
+        getClient.mockRestore();
+        association.mockRestore();
+      }
+    },
+  );
+
   it('does not submit an empty member invite setup batch', async () => {
     const getMainchainClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue({
       query: { system: { account: async () => ({ data: { free: targetVaultDelegateBalance } }) } },
@@ -2581,6 +2743,182 @@ describe('MyVault cosign recovery', () => {
 
     getMainchainClient.mockRestore();
   });
+
+  it.each(['success', 'failure', 'registration-race', 'unfinalized-registration'] as const)(
+    'continues account setup after another signer’s association (%s)',
+    async outcome => {
+      const walletKeys = createMockWalletKeys('//PendingAssociation');
+      const delegate = await walletKeys.getVaultDelegateSigner();
+      const feeWallets = await Promise.all([
+        walletKeys.getOperationalSigner(),
+        walletKeys.getMiningBotSigner(),
+        walletKeys.getVaultDelegateSigner(),
+        walletKeys.getMiningBidProxySigner(),
+      ]);
+      const pending = createTxInfo({
+        accountAddress: walletKeys.miningBotAddress,
+        extrinsicType: ExtrinsicType.AccountSecurityLinkFeeWallets,
+        metadataJson: { group: walletKeys.defaultArgonAddress, feeWallets: feeWallets.map(wallet => wallet.address) },
+      });
+      const completion = pending.createPostProcessor();
+      const configured = createTxInfo({ id: 2, extrinsicType: ExtrinsicType.VaultSetBitcoinLockDelegate });
+      const submitAndWatch = vi.fn(async (_args: Parameters<TransactionTracker['submitAndWatch']>[0]) => configured);
+      const tracker = {
+        load: async () => undefined,
+        pendingBlockTxInfosAtLoad: [],
+        data: { txInfos: [pending] },
+        submitAndWatch,
+        findLatestTxAttempt: async () => undefined,
+        createIntentForFollowOnTx: (parent: TransactionInfo) => parent.registerDeferredFollowOnTx(),
+      } as unknown as TransactionTracker;
+      const registry = getOfflineRegistry();
+      const calls = decorateExtrinsics(registry, registry.metadata, 15);
+      const operator = registry.createType('Option<PalletOperationalAccountsOperationalAccount>', {
+        vaultAccount: walletKeys.defaultArgonAddress,
+        miningAccount: walletKeys.miningBotAddress,
+      });
+      let isRegistered = outcome !== 'registration-race';
+      let associationFinalized = false;
+      const client = runtimeClient({
+        registry,
+        tx: {
+          accountSecurity: { linkAccounts: calls.accountSecurity.linkAccounts },
+          vaults: {
+            setDelegateAccount: (...args: Parameters<typeof calls.vaults.setDelegateAccount>) =>
+              registry.createType('Extrinsic', calls.vaults.setDelegateAccount(...args)),
+          },
+        },
+        query: {
+          accountSecurity: {
+            managedWalletOwnerByAccount: async () => {
+              if (associationFinalized) return walletKeys.defaultArgonAddress;
+              return null;
+            },
+          },
+          system: { account: async () => ({ data: { free: targetVaultDelegateBalance } }) },
+          operationalAccounts: {
+            operationalAccounts: async (address: string) => {
+              if (isRegistered && address === walletKeys.operationalAddress) return operator;
+              return null;
+            },
+            operationalAccountBySubAccount: async () => null,
+          },
+        },
+      }) as unknown as AppsCore.ArgonClient;
+      let finalizedClient = client;
+      if (outcome === 'unfinalized-registration') {
+        finalizedClient = runtimeClient({
+          registry,
+          query: {
+            operationalAccounts: { operationalAccounts: async () => null },
+          },
+        }) as unknown as AppsCore.ArgonClient;
+      }
+      const getFinalized = vi.spyOn(mainchainStore, 'getFinalizedClient').mockResolvedValue(finalizedClient);
+      const getClient = vi.spyOn(mainchainStore, 'getMainchainClient').mockResolvedValue(client);
+      try {
+        const linking = new LinkFeeWallets(walletKeys, tracker);
+        const { myVault, globalCouncil } = createVault({
+          walletKeys,
+          transactionTracker: tracker,
+          linkFeeWallets: linking,
+        });
+        Object.assign(globalCouncil, { buildRegisterCouncilSignerTx: async () => undefined });
+        myVault.data.createdVault = createTestVault({
+          vaultId: 7,
+          operatorAccountId: walletKeys.vaultingAddress,
+          delegateAccountId: null,
+        });
+        const announced: TransactionInfo[] = [];
+        const onTransaction = (info: TransactionInfo) => {
+          announced.push(info);
+        };
+        let preparation: Promise<TransactionInfo | undefined>;
+        if (outcome === 'registration-race' || outcome === 'unfinalized-registration') {
+          preparation = ensureOperationalAccountRegistered({
+            client,
+            walletKeys,
+            transactionTracker: tracker,
+            linkFeeWallets: linking,
+            availableMicrogons: 0n,
+            accessProof: async () => {
+              if (outcome === 'unfinalized-registration')
+                throw new Error('An existing registration must not fetch another invite.');
+              isRegistered = true;
+              return null;
+            },
+            onTransaction,
+          });
+        } else {
+          preparation = myVault.ensureVaultDelegateReady({ onTransaction });
+        }
+        void preparation.catch(() => undefined);
+        if (outcome === 'unfinalized-registration') {
+          await expect(preparation).rejects.toThrow(
+            'Your Operations registration is still confirming. Try Again shortly.',
+          );
+          expect(announced).toEqual([]);
+          expect(submitAndWatch).not.toHaveBeenCalled();
+          return;
+        }
+        await vi.waitFor(() => expect(announced).toEqual([pending]), { timeout: 500 });
+        expect(pending.hasPendingPostProcessing).toBe(true);
+        expect(pending.tx.isFinalized).toBe(false);
+        expect(submitAndWatch).not.toHaveBeenCalled();
+
+        // Mining can reuse its own nonce lane while the vault caller waits outside the shared queue.
+        let reused: TransactionInfo | undefined;
+        const reuse = linking
+          .ensure({ client, feeWallets: [delegate], txSigner: await walletKeys.getMiningBotSigner() })
+          .then(info => {
+            reused = info;
+          });
+        await vi.waitFor(() => expect(reused).toBe(pending), { timeout: 500 });
+        await reuse;
+
+        if (outcome === 'failure') {
+          pending.txResult.submissionError = new Error('The association failed on Argon.');
+          completion.reject(pending.txResult.submissionError);
+          await expect(preparation).rejects.toThrow('The association failed on Argon.');
+          expect(submitAndWatch).not.toHaveBeenCalled();
+          return;
+        }
+
+        associationFinalized = true;
+        pending.tx.isFinalized = true;
+        pending.tx.status = TransactionStatus.Finalized;
+        completion.resolve();
+        if (outcome === 'registration-race') {
+          expect(await preparation).toBeUndefined();
+          expect(submitAndWatch).not.toHaveBeenCalled();
+          return;
+        }
+        expect(await preparation).toBe(configured);
+        const command = submitAndWatch.mock.calls[0][0].tx;
+        expect(command.method.section).toBe('vaults');
+        expect(command.method.method).toBe('setDelegateAccount');
+        expect(command.method.args[0].toString()).toBe(delegate.address);
+        expect(submitAndWatch).toHaveBeenCalledTimes(1);
+        await expect(
+          ensureOperationalAccountRegistered({
+            client,
+            walletKeys,
+            transactionTracker: tracker,
+            linkFeeWallets: linking,
+            availableMicrogons: 0n,
+            accessProof: async () => {
+              throw new Error('The upstream operator is unavailable.');
+            },
+          }),
+        ).resolves.toBeUndefined();
+        expect(submitAndWatch).toHaveBeenCalledTimes(1);
+      } finally {
+        completion.resolve();
+        getFinalized.mockRestore();
+        getClient.mockRestore();
+      }
+    },
+  );
 
   it.each([true, false])('loads independently of Bitcoin Lock readiness (owns vault: %s)', async ownsVault => {
     const db = await createTestDb();
@@ -4656,6 +4994,7 @@ function createVault(args?: {
   blockEvents?: unknown[];
   finalizedApi?: object;
   flexibleBonds?: ArgonBonds;
+  linkFeeWallets?: LinkFeeWallets;
 }) {
   const blockWatchEventOn = vi.fn(
     (_event: string, _callback: (headers: { blockNumber: number; blockHash: string }[]) => void | Promise<void>) =>
@@ -4899,7 +5238,7 @@ function createVault(args?: {
       if (!args?.flexibleBonds) throw new Error('Flexible-asset reads are not used by this fixture.');
       return args.flexibleBonds;
     },
-    feeWalletLink,
+    args?.linkFeeWallets ?? feeWalletLink,
   );
 
   return {

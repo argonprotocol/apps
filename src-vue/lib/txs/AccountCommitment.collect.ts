@@ -31,7 +31,7 @@ import {
 
 export interface AccountCommitmentCollectInput {
   txSigner: TxSigner;
-  terms: CommitmentTerms;
+  terms: CommitmentTerms | null;
   withdrawableArgons: bigint;
   withdrawableArgonots: bigint;
   accounts: readonly string[];
@@ -41,7 +41,7 @@ export interface AccountCommitmentCollectInput {
 }
 
 export interface AccountCommitmentCollectMetadata {
-  terms: CommitmentTerms;
+  terms: CommitmentTerms | null;
   withdrawableArgons: bigint;
   withdrawableArgonots: bigint;
   accounts: readonly string[];

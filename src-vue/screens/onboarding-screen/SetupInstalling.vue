@@ -51,6 +51,7 @@ const progressLabel = Vue.ref('Preparing your operator profile…');
 const errorMessage = Vue.ref('');
 
 let unsubscribeProgress: VoidFunction | undefined;
+let isUnmounted = false;
 
 async function activateMemberOnboarding() {
   try {
@@ -69,6 +70,7 @@ async function activateMemberOnboarding() {
       walletKeys,
       operatorName: props.operatorName?.trim() ?? '',
       onTransaction: async transaction => {
+        if (isUnmounted) return;
         if (!transaction) {
           progressPct.value = 100;
           return;
@@ -83,7 +85,6 @@ async function activateMemberOnboarding() {
           });
           errorMessage.value = error?.message ?? '';
         });
-        await transaction.waitForPostProcessing;
       },
     });
     controller.operatorName = setup.operatorName;
@@ -100,6 +101,7 @@ async function activateMemberOnboarding() {
 Vue.onMounted(activateMemberOnboarding);
 
 Vue.onUnmounted(() => {
+  isUnmounted = true;
   unsubscribeProgress?.();
 });
 </script>

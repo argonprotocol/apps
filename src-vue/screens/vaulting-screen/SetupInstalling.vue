@@ -7,6 +7,7 @@
 
       <p v-if="errorMessage != ''" data-testid="VaultIsInstalling.errorMessage" class="mx-auto w-140 pt-3 text-center font-light">
         There was an error setting up your vault: <span class="text-red-700">{{ errorMessage }}</span>
+        <button type="button" :disabled="isCreating" class="text-argon-600 mt-3 block cursor-pointer font-semibold underline disabled:opacity-50" @click="createVault">Retry Vault Setup</button>
       </p>
 
       <p v-else class="pt-1 pb-2 font-light text-center opacity-70">
@@ -33,7 +34,7 @@ import { getMyVault } from '../../stores/vaults.ts';
 import ProgressBar from '../../components/ProgressBar.vue';
 import { DEFAULT_MASTER_XPUB_PATH } from '../../lib/MyVault.ts';
 import VaultIcon from '../../assets/vault.svg?component';
-import { abbreviateAddress, generateProgressLabel } from '../../lib/Utils.ts';
+import { abbreviateAddress } from '../../lib/Utils.ts';
 import { getWalletKeys } from '../../stores/wallets.ts';
 import { VaultingSetupStatus } from '../../interfaces/IConfig.ts';
 import type { TransactionInfo } from '../../lib/TransactionInfo.ts';
@@ -44,32 +45,31 @@ const myVault = getMyVault();
 
 const progressPct = Vue.ref(0);
 const errorMessage = Vue.ref('');
-
-const blockConfirmations = Vue.ref(-1);
-
-let expectedConfirmations = 0;
-
-const progressLabel = Vue.computed(() => {
-  return generateProgressLabel(blockConfirmations.value, expectedConfirmations, {
-    prefix: 'Submitted Vault',
-    blockType: 'Argon',
-  });
-});
+const progressLabel = Vue.ref('Preparing your vault…');
+const isCreating = Vue.ref(false);
 
 let unsubscribeCreation: (() => void) | null = null;
+let isUnmounted = false;
 
 async function createVault() {
-  await myVault.load();
+  if (isCreating.value) return;
+  isCreating.value = true;
+  errorMessage.value = '';
+  progressPct.value = 0;
+  progressLabel.value = 'Preparing your vault…';
+  unsubscribeCreation?.();
 
   try {
+    await myVault.load();
     let txInfo: TransactionInfo | undefined;
     if (myVault.createdVault) {
-      txInfo = await myVault.ensureVaultDelegateReady();
+      txInfo = await myVault.ensureVaultDelegateReady({ onTransaction: trackTransaction });
     } else {
       txInfo = await myVault.createNew({
         vaultSetup: config.vaultSetup,
         masterXpubPath: DEFAULT_MASTER_XPUB_PATH,
         config: config as Config,
+        onTransaction: trackTransaction,
       });
     }
     if (!txInfo) {
@@ -78,21 +78,7 @@ async function createVault() {
       return;
     }
 
-    unsubscribeCreation = txInfo.subscribeToProgress(
-      (
-        args: { progressPct: number; confirmations: number; expectedConfirmations: number },
-        error: Error | undefined,
-      ) => {
-        console.log(`Vault creation progress: Step ${args.progressPct}% - ${args.confirmations} confirmations`);
-        blockConfirmations.value = args.confirmations;
-        progressPct.value = args.progressPct;
-        expectedConfirmations = args.expectedConfirmations;
-        if (error) {
-          console.error('Error creating vault:', error);
-          errorMessage.value = error.message || 'Unknown error occurred while creating vault.';
-        }
-      },
-    );
+    trackTransaction(txInfo);
     void txInfo.waitForCompletion.then(finalizeVault).catch(error => {
       console.error('Error finalizing vault setup:', error);
       errorMessage.value = error instanceof Error ? error.message : String(error);
@@ -100,7 +86,19 @@ async function createVault() {
   } catch (error) {
     console.error('Error creating vault:', error);
     errorMessage.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    isCreating.value = false;
   }
+}
+
+function trackTransaction(transaction: TransactionInfo) {
+  if (isUnmounted) return;
+  unsubscribeCreation?.();
+  unsubscribeCreation = transaction.subscribeToProgress((progress, error) => {
+    progressPct.value = progress.progressPct;
+    progressLabel.value = progress.progressMessage;
+    if (error) errorMessage.value = error.message;
+  });
 }
 
 function finalizeVault() {
@@ -117,6 +115,7 @@ function finalizeVault() {
 }
 
 Vue.onUnmounted(() => {
+  isUnmounted = true;
   if (unsubscribeCreation) {
     unsubscribeCreation();
     unsubscribeCreation = null;

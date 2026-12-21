@@ -60,6 +60,7 @@
     "maxCurrentHourPriceAgeTicks": "number",
     "maxDowntimeTicksBeforeReset": "number",
     "maxNoticeFrames": "number",
+    "treasuryFullRewardNoticeFrames": "number",
     "maxPriceAgeTicks": "number",
     "metaUpdatedTick": "number",
     "miningAnnualPercentRate": "FixedU128",

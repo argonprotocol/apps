@@ -1,3 +1,6 @@
+import type { Option } from '@polkadot/types-codec';
+import type { PalletAccountCommitmentsCommitmentTerms } from '@polkadot/types/lookup';
+import type { PreviousRuntimeSpec } from '../src/runtimeCompatibility.js';
 import BigNumber from 'bignumber.js';
 import { runtimeClient } from '@argonprotocol/runtime-client';
 import { describe, expect, it } from 'vitest';
@@ -315,4 +318,91 @@ describe('account commitments', () => {
     expect(accountCommitmentRewardShareAtFrame(serving, 276)).toBe(settled.rewardShareParts);
     expect(accountCommitmentRewardShareAtFrame(serving, 400)).toBe(settled.rewardShareParts);
   });
+});
+
+it('uses the notice-only curve and serves reduced notice without circulation changes releasing it', () => {
+  const rules = { ...rewardSettings, baseRewardShareParts: 500_000, treasuryFullRewardNoticeFrames: 90 };
+  for (const [noticeFrames, expected] of [
+    [0, 500_000],
+    [1, 505_556],
+    [45, 750_000],
+    [90, 1_000_000],
+    [365, 1_000_000],
+  ]) {
+    for (const circulationAtFrameStart of [null, openingCirculation, programExitCirculation]) {
+      expect(
+        commitmentRewardShareParts({
+          ...rules,
+          terms: noticeFrames ? { noticeFrames } : null,
+          circulationAtFrameStart,
+        }),
+      ).toBe(expected);
+    }
+  }
+  const snapshot = summarizeAccountCommitment({
+    account: 'synthetic-treasury',
+    defaultAccount: 'synthetic-treasury',
+    frameId: 10,
+    record: {
+      commitment: { initial: { noticeFrames: 90 }, changedAtFrame: 10, change: { type: 'Rolling' } },
+      reservedWithdrawableValueInMicrogons: 0n,
+      transferInValueInMicrogons: 100n,
+      transferOutValueInMicrogons: 0n,
+      forfeitedEarningsInMicrogons: 0n,
+      investmentHistoryBackfilledToBlock: 0,
+    },
+    circulationAtFrameStart: null,
+    notices: [],
+    ...rules,
+  });
+  const exit = previewAccountCommitmentChange(snapshot, null);
+  expect(exit.pendingChange).toEqual({ kind: 'replace', requestedTerms: null, effectiveAtFrame: 100 });
+  const serving = { ...snapshot, currentTerms: exit.effectiveTerms, pendingChange: exit.pendingChange };
+  expect(accountCommitmentRewardShareAtFrame(serving, 55)).toBe(750_000);
+  expect(accountCommitmentRewardShareAtFrame(serving, 100)).toBe(500_000);
+  expect(commitmentRewardShareParts({ ...rules, terms: null, circulationAtFrameStart: 0n, programEnded: true })).toBe(
+    1_000_000,
+  );
+  expect(() => previewAccountCommitmentChange({ ...snapshot, isOperator: true }, null)).toThrow(
+    'managed automatically',
+  );
+});
+
+it('encodes commitment commands with the real deployed and candidate argument surfaces', async () => {
+  const { Metadata, TypeRegistry } = await import('@polkadot/types');
+  const { decorateExtrinsics } = await import('@polkadot/types/metadata/decorate');
+  const { getOfflineRegistry } = await import('@argonprotocol/mainchain');
+  const { readRuntimeSource } = await import('@argonprotocol/runtime-client/generation/readRuntimeSource');
+  const { buildSetAccountCommitment } = await import('../src/AccountCommitments.js');
+  for (const deployed of [true, false]) {
+    const registry = deployed ? new TypeRegistry() : getOfflineRegistry();
+    if (deployed)
+      registry.setMetadata(
+        new Metadata(registry, JSON.parse((await readRuntimeSource('1.8.2')).metadataSource!).result),
+      );
+    const calls = decorateExtrinsics(registry, registry.metadata, 15);
+    const call = calls.accountCommitments.setCommitment;
+    const setCommitment = Object.assign(
+      (...args: Parameters<typeof call>) => registry.createType('Extrinsic', call(...args)),
+      { meta: call.meta },
+    );
+    const client = {
+      registry,
+      tx: { accountCommitments: { setCommitment } },
+    } as unknown as import('../src/MainchainClients.js').ArgonClient;
+    const terms = deployed ? { noticeFrames: 90, exitCirculation: programExitCirculation } : { noticeFrames: 90 };
+    const tx = buildSetAccountCommitment({ client, terms, withdrawableArgons: 0n, withdrawableArgonots: 0n });
+    expect(tx.method.args).toHaveLength(deployed ? 3 : 1);
+    const encoded = registry
+      .createType<
+        Option<PalletAccountCommitmentsCommitmentTerms | PreviousRuntimeSpec.PalletAccountCommitmentsCommitmentTerms>
+      >('Option<PalletAccountCommitmentsCommitmentTerms>', tx.method.args[0])
+      .unwrap();
+    expect(encoded.noticeFrames.toNumber()).toBe(90);
+    if ('exitCirculation' in encoded) expect(encoded.exitCirculation.toBigInt()).toBe(programExitCirculation);
+    if (!deployed)
+      expect(() =>
+        buildSetAccountCommitment({ client, terms, withdrawableArgons: 1n, withdrawableArgonots: 0n }),
+      ).toThrow('Starting-capital exclusions');
+  }
 });

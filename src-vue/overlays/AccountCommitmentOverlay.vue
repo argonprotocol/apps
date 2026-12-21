@@ -24,7 +24,7 @@
       </p>
 
       <div class="flex flex-col gap-4 rounded-lg border border-slate-200 p-4">
-        <div class="flex flex-col gap-2">
+        <div v-if="snapshot.treasuryFullRewardNoticeFrames === undefined" class="flex flex-col gap-2">
           <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <span id="commitment-circulation-label" class="font-semibold">
@@ -73,30 +73,38 @@
           </span>
         </div>
 
-        <div class="flex flex-col gap-2 border-t border-slate-200 pt-4">
+        <div
+          class="flex flex-col gap-2"
+          :class="{ 'border-t border-slate-200 pt-4': snapshot.treasuryFullRewardNoticeFrames === undefined }"
+        >
           <div class="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div>
-              <span id="commitment-notice-label" class="font-semibold">Or to withdraw earlier, give</span>
+              <span id="commitment-notice-label" class="font-semibold">
+                <template v-if="snapshot.treasuryFullRewardNoticeFrames !== undefined">Withdrawal notice</template>
+                <template v-else>Or to withdraw earlier, give</template>
+              </span>
               <p class="mt-1 text-sm text-slate-500">The notice period starts when you request a withdrawal.</p>
             </div>
             <InputNumber
+              v-if="snapshot.treasuryFullRewardNoticeFrames === undefined"
               v-model="noticeDays"
               :disabled="isBusy"
               aria-labelledby="commitment-notice-label"
               :min="minimumTerms?.noticeFrames ?? 30"
-              :max="snapshot.maxNoticeFrames"
+              :max="snapshot.treasuryFullRewardNoticeFrames ?? snapshot.maxNoticeFrames"
               :dragBy="1"
               :dragByMin="1"
               :maxDecimals="0"
               suffix=" days' notice"
               class="w-full font-normal sm:w-48"
             />
+            <span v-else class="font-semibold">{{ noticeDays }} days</span>
           </div>
           <SliderRoot
             v-model="noticeSlider"
             :disabled="isBusy"
             :min="minimumTerms?.noticeFrames ?? 30"
-            :max="snapshot.maxNoticeFrames"
+            :max="snapshot.treasuryFullRewardNoticeFrames ?? snapshot.maxNoticeFrames"
             :step="1"
             class="relative mt-1 flex h-5 w-full touch-none items-center select-none"
           >
@@ -110,7 +118,7 @@
           </SliderRoot>
           <span class="flex justify-between text-xs text-slate-500">
             <span>{{ minimumTerms?.noticeFrames ?? 30 }} days</span>
-            <span>{{ snapshot.maxNoticeFrames }} days</span>
+            <span>{{ snapshot.treasuryFullRewardNoticeFrames ?? snapshot.maxNoticeFrames }} days</span>
           </span>
         </div>
       </div>
@@ -120,7 +128,10 @@
       </p>
 
       <div class="flex flex-col gap-4">
-        <section class="rounded-lg border border-slate-200">
+        <section
+          v-if="snapshot.treasuryFullRewardNoticeFrames === undefined"
+          class="rounded-lg border border-slate-200"
+        >
           <button
             type="button"
             :aria-expanded="showChart"
@@ -142,7 +153,7 @@
                 {{
                   selectedTerms.exitCirculation === snapshot.programExitCirculation
                     ? '1T'
-                    : `${formatUnits(selectedTerms.exitCirculation, 15)}B`
+                    : `${formatUnits(selectedTerms.exitCirculation ?? snapshot.programExitCirculation, 15)}B`
                 }}
                 target &middot; {{ selectedTerms.noticeFrames }} days &middot;
                 <FormattedPercent :value="selectedChartPoint.rewardShareParts / 10_000" />
@@ -248,12 +259,17 @@
 
         <section class="bg-argon-50 rounded-lg px-4 py-4">
           <h3 class="font-semibold">Your Release Terms</h3>
-          <p v-if="selectedTerms" class="mt-1 text-sm">
+          <p v-if="snapshot.treasuryFullRewardNoticeFrames !== undefined" class="mt-1 text-sm">
+            <template v-if="noticeDays === 0">No withdrawal notice. You keep 50% of eligible earnings.</template>
+            <template v-else>Give {{ noticeDays }} days' notice to withdraw funds from your account.</template>
+            Commitment restrictions end permanently at 1 trillion ARGN in network circulation.
+          </p>
+          <p v-else-if="selectedTerms" class="mt-1 text-sm">
             When network circulation reaches
             {{
               selectedTerms.exitCirculation === snapshot.programExitCirculation
                 ? '1T'
-                : `${formatUnits(selectedTerms.exitCirculation, 15)}B`
+                : `${formatUnits(selectedTerms.exitCirculation ?? snapshot.programExitCirculation, 15)}B`
             }}
             ARGN. To withdraw sooner, give {{ selectedTerms.noticeFrames }} days' notice.
           </p>
@@ -385,101 +401,6 @@
             Estimates cover settled earnings only. Some rewards are still pending settlement.
           </p>
         </section>
-
-        <!--        <section v-if="!snapshot.hasEnrolled" class="border-t border-slate-200 pt-4">-->
-        <!--          <h3 class="font-semibold">Exclude starting capital</h3>-->
-        <!--          <p class="mt-1 text-sm text-slate-600">-->
-        <!--            Keep these tokens ready to send when you first enroll. Add them to your commitment when you want to invest-->
-        <!--            them.-->
-        <!--          </p>-->
-        <!--          <div class="mt-3 grid gap-3 sm:grid-cols-2">-->
-        <!--            <div class="flex flex-col gap-1 text-sm font-semibold">-->
-        <!--              <label for="commitment-set-aside-argn">ARGN to keep available</label>-->
-        <!--              <span class="focus-within:outline-argon-button flex items-center rounded-md border border-slate-700/50 bg-white font-mono text-sm font-normal focus-within:outline-2 focus-within:-outline-offset-2">-->
-        <!--                <input-->
-        <!--                  id="commitment-set-aside-argn"-->
-        <!--                  v-model="withdrawableArgonsInput"-->
-        <!--                  type="text"-->
-        <!--                  inputmode="decimal"-->
-        <!--                  :disabled="isBusy || freeBalance.availableMicrogons === 0n"-->
-        <!--                  class="w-full rounded-md bg-transparent px-2 py-1 outline-none disabled:bg-slate-100"-->
-        <!--                />-->
-        <!--                <span class="pr-2 text-slate-500">ARGN</span>-->
-        <!--              </span>-->
-        <!--              <SliderRoot-->
-        <!--                v-model="argonSetAsideSlider"-->
-        <!--                :min="0"-->
-        <!--                :max="10000"-->
-        <!--                :step="1"-->
-        <!--                :disabled="isBusy || freeBalance.availableMicrogons === 0n"-->
-        <!--                class="relative mt-1 flex h-5 w-full touch-none items-center select-none"-->
-        <!--              >-->
-        <!--                <SliderTrack class="relative h-2 grow rounded-full bg-gray-500/30">-->
-        <!--                  <SliderRange class="bg-argon-600/50 absolute h-full rounded-full" />-->
-        <!--                </SliderTrack>-->
-        <!--                <SliderThumb-->
-        <!--                  aria-label="ARGN to keep available slider"-->
-        <!--                  class="block h-5 w-5 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none"-->
-        <!--                />-->
-        <!--              </SliderRoot>-->
-        <!--              <span class="flex justify-between text-xs font-normal text-slate-500">-->
-        <!--                <span>0</span>-->
-        <!--                <span>-->
-        <!--                  <FormattedMoney-->
-        <!--                    symbol=""-->
-        <!--                    :microgons="freeBalance.availableMicrogons"-->
-        <!--                    :fixedCurrency="UnitOfMeasurement.ARGN"-->
-        <!--                    :decimals="6"-->
-        <!--                    :trimDecimals="true"-->
-        <!--                  />-->
-        <!--                  ARGN free-->
-        <!--                </span>-->
-        <!--              </span>-->
-        <!--            </div>-->
-        <!--            <div class="flex flex-col gap-1 text-sm font-semibold">-->
-        <!--              <label for="commitment-set-aside-argnot">ARGNOT to keep available</label>-->
-        <!--              <span class="focus-within:outline-argon-button flex items-center rounded-md border border-slate-700/50 bg-white font-mono text-sm font-normal focus-within:outline-2 focus-within:-outline-offset-2">-->
-        <!--                <input-->
-        <!--                  id="commitment-set-aside-argnot"-->
-        <!--                  v-model="withdrawableArgonotsInput"-->
-        <!--                  type="text"-->
-        <!--                  inputmode="decimal"-->
-        <!--                  :disabled="isBusy || freeBalance.availableMicronots === 0n"-->
-        <!--                  class="w-full rounded-md bg-transparent px-2 py-1 outline-none disabled:bg-slate-100"-->
-        <!--                />-->
-        <!--                <span class="pr-2 text-slate-500">ARGNOT</span>-->
-        <!--              </span>-->
-        <!--              <SliderRoot-->
-        <!--                v-model="argonotSetAsideSlider"-->
-        <!--                :min="0"-->
-        <!--                :max="10000"-->
-        <!--                :step="1"-->
-        <!--                :disabled="isBusy || freeBalance.availableMicronots === 0n"-->
-        <!--                class="relative mt-1 flex h-5 w-full touch-none items-center select-none"-->
-        <!--              >-->
-        <!--                <SliderTrack class="relative h-2 grow rounded-full bg-gray-500/30">-->
-        <!--                  <SliderRange class="bg-argon-600/50 absolute h-full rounded-full" />-->
-        <!--                </SliderTrack>-->
-        <!--                <SliderThumb-->
-        <!--                  aria-label="ARGNOT to keep available slider"-->
-        <!--                  class="block h-5 w-5 rounded-full border border-gray-400 bg-white shadow-sm focus:outline-none"-->
-        <!--                />-->
-        <!--              </SliderRoot>-->
-        <!--              <span class="flex justify-between text-xs font-normal text-slate-500">-->
-        <!--                <span>0</span>-->
-        <!--                <span>-->
-        <!--                  <FormattedMoney-->
-        <!--                    :micronots="freeBalance.availableMicronots"-->
-        <!--                    :fixedCurrency="UnitOfMeasurement.ARGNOT"-->
-        <!--                    :decimals="6"-->
-        <!--                    :trimDecimals="true"-->
-        <!--                  />-->
-        <!--                  ARGNOT free-->
-        <!--                </span>-->
-        <!--              </span>-->
-        <!--            </div>-->
-        <!--          </div>-->
-        <!--        </section>-->
       </div>
 
       <p v-if="submissionError || transactionError" role="alert" class="text-argon-error">
@@ -542,13 +463,14 @@ import { getTransactionTracker } from '../stores/transactions.ts';
 import { ExtrinsicType } from '../interfaces/ITransactionRecord.ts';
 import { getTransactionFailureMessage } from '../lib/TransactionInfo.ts';
 import { trackTransactionProgress } from '../lib/TransactionProgress.ts';
+import type { FeeWalletLinkMetadata } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
 import { calculateCollectionEarnings, projectCollectionPayout } from '../lib/financials/CollectionEarnings.ts';
 
 const props = withDefaults(
   defineProps<{
     snapshot: AccountCommitmentReady;
     freeBalance: Pick<IArgonAccountBalance, 'availableMicrogons' | 'availableMicronots'>;
-    initialSelection?: { terms: CommitmentTerms; withdrawableArgons: bigint; withdrawableArgonots: bigint };
+    initialSelection?: { terms: CommitmentTerms | null; withdrawableArgons: bigint; withdrawableArgonots: bigint };
     fromCollect?: boolean;
     submission?: Promise<unknown>;
     submissionError?: string;
@@ -557,8 +479,10 @@ const props = withDefaults(
 );
 const emit = defineEmits<{
   close: [];
-  continueToCollect: [selection: { terms: CommitmentTerms; withdrawableArgons: bigint; withdrawableArgonots: bigint }];
-  submit: [selection: { terms: CommitmentTerms; withdrawableArgons: bigint; withdrawableArgonots: bigint }];
+  continueToCollect: [
+    selection: { terms: CommitmentTerms | null; withdrawableArgons: bigint; withdrawableArgonots: bigint },
+  ];
+  submit: [selection: { terms: CommitmentTerms | null; withdrawableArgons: bigint; withdrawableArgonots: bigint }];
 }>();
 
 const earnings = useEarnings();
@@ -589,12 +513,11 @@ const transactionError = Vue.computed(() => {
 });
 const activeTransactions = Vue.computed(() =>
   tracker.data.txInfos.filter(info => {
-    if (info.tx.accountAddress !== props.snapshot.account || getTransactionFailureMessage(info)) return false;
-    if (
-      info !== latestAttempt.value &&
-      !(props.submission && info.tx.extrinsicType === ExtrinsicType.AccountSecurityLinkFeeWallets)
-    )
-      return false;
+    if (getTransactionFailureMessage(info)) return false;
+    if (props.submission && info.tx.extrinsicType === ExtrinsicType.AccountSecurityLinkFeeWallets) {
+      const metadata = info.tx.metadataJson as FeeWalletLinkMetadata;
+      if ((metadata.group ?? info.tx.accountAddress) !== props.snapshot.account) return false;
+    } else if (info !== latestAttempt.value) return false;
     return !info.tx.isFinalized || info.hasPendingPostProcessing;
   }),
 );
@@ -615,6 +538,7 @@ Vue.watch(
   { immediate: true },
 );
 const minimumTerms = Vue.computed<CommitmentTerms | null>(() => {
+  if (props.snapshot.treasuryFullRewardNoticeFrames !== undefined) return { noticeFrames: 0 };
   const supply = props.snapshot.circulationAtFrameStart ?? 0n;
   if (supply >= props.snapshot.programExitCirculation || props.snapshot.maxNoticeFrames < 30) return null;
 
@@ -631,15 +555,22 @@ const minimumTerms = Vue.computed<CommitmentTerms | null>(() => {
 });
 
 const noticeDays = Vue.ref(
-  props.initialSelection?.terms.noticeFrames ??
-    props.snapshot.pendingChange?.requestedTerms?.noticeFrames ??
-    props.snapshot.currentTerms?.noticeFrames ??
+  props.snapshot.currentTerms?.noticeFrames ??
+    props.snapshot.treasuryFullRewardNoticeFrames ??
     props.snapshot.maxNoticeFrames,
 );
+if (props.initialSelection) {
+  noticeDays.value = props.initialSelection.terms?.noticeFrames ?? 0;
+} else if (props.snapshot.pendingChange) {
+  noticeDays.value = props.snapshot.pendingChange.requestedTerms?.noticeFrames ?? 0;
+}
+if (props.snapshot.treasuryFullRewardNoticeFrames !== undefined) {
+  noticeDays.value = Math.min(noticeDays.value, props.snapshot.treasuryFullRewardNoticeFrames);
+}
 const exitBillions = Vue.ref(
   Number(
     formatUnits(
-      props.initialSelection?.terms.exitCirculation ??
+      props.initialSelection?.terms?.exitCirculation ??
         props.snapshot.pendingChange?.requestedTerms?.exitCirculation ??
         props.snapshot.currentTerms?.exitCirculation ??
         props.snapshot.programExitCirculation,
@@ -663,29 +594,6 @@ const noticeSlider = Vue.computed({
   },
 });
 
-const argonSetAsideSlider = Vue.computed({
-  get: () => {
-    if (props.freeBalance.availableMicrogons === 0n) return [0];
-
-    const value = Number(((withdrawableArgons.value ?? 0n) * 10_000n) / props.freeBalance.availableMicrogons);
-    return [Math.min(10_000, value)];
-  },
-  set: ([value = 0]: number[]) => {
-    withdrawableArgonsInput.value = formatUnits((props.freeBalance.availableMicrogons * BigInt(value)) / 10_000n, 6);
-  },
-});
-const argonotSetAsideSlider = Vue.computed({
-  get: () => {
-    if (props.freeBalance.availableMicronots === 0n) return [0];
-
-    const value = Number(((withdrawableArgonots.value ?? 0n) * 10_000n) / props.freeBalance.availableMicronots);
-    return [Math.min(10_000, value)];
-  },
-  set: ([value = 0]: number[]) => {
-    withdrawableArgonotsInput.value = formatUnits((props.freeBalance.availableMicronots * BigInt(value)) / 10_000n, 6);
-  },
-});
-
 const minimumExitBillions = Vue.computed(() =>
   Math.max(1, Number(formatUnits(minimumTerms.value?.exitCirculation ?? 0n, 15))),
 );
@@ -705,14 +613,22 @@ const exitBillionsSlider = Vue.computed({
   },
 });
 
-const previewState = Vue.computed(() => {
+const previewState = Vue.computed<{
+  terms?: CommitmentTerms | null;
+  preview?: ReturnType<typeof previewAccountCommitmentChange>;
+  error?: string;
+}>(() => {
   try {
+    if (props.snapshot.treasuryFullRewardNoticeFrames !== undefined) {
+      const terms = noticeDays.value === 0 ? null : { noticeFrames: noticeDays.value };
+      return { terms, preview: previewAccountCommitmentChange(props.snapshot, terms) };
+    }
     const terms = { noticeFrames: noticeDays.value, exitCirculation: parseUnits(exitBillions.value.toFixed(2), 15) };
 
     if (!minimumTerms.value) throw new Error('The commitment program has ended.');
     if (terms.noticeFrames < minimumTerms.value.noticeFrames)
       throw new Error('Choose at least 30 days of withdrawal notice.');
-    if (terms.exitCirculation < minimumTerms.value.exitCirculation)
+    if (terms.exitCirculation < (minimumTerms.value.exitCirculation ?? 0n))
       throw new Error('Choose a circulation target above the current minimum.');
 
     return { terms, preview: previewAccountCommitmentChange(props.snapshot, terms) };
@@ -760,7 +676,7 @@ const payoutInputs = Vue.computed(() => {
 
 const proposedPayout = Vue.computed(() => {
   const terms = previewState.value.terms;
-  if (!terms) return;
+  if (!preview.value || terms === undefined) return;
   return projectCollectionPayout({ ...payoutInputs.value, selection: { account: props.snapshot.account, terms } });
 });
 const proposedCollectReturns = Vue.computed(() => {
@@ -824,7 +740,15 @@ function submitSelection(): void {
   const terms = previewState.value.terms;
   const argons = withdrawableArgons.value;
   const argonots = withdrawableArgonots.value;
-  if (isBusy.value || !terms || argons === undefined || argonots === undefined || setAsideError.value) return;
+  if (
+    isBusy.value ||
+    !preview.value ||
+    terms === undefined ||
+    argons === undefined ||
+    argonots === undefined ||
+    setAsideError.value
+  )
+    return;
 
   releaseChartDrag();
   const selection = { terms, withdrawableArgons: argons, withdrawableArgonots: argonots };
@@ -966,15 +890,15 @@ function exitBillionsForShare({
   return closest;
 }
 
-function collectShareTimeline(pending: AccountCommitmentReady['pendingChange'], terms?: CommitmentTerms) {
+function collectShareTimeline(pending: AccountCommitmentReady['pendingChange'], terms?: CommitmentTerms | null) {
   if (!pending) return [];
 
   const remainingDays = Math.max(0, pending.effectiveAtFrame - props.snapshot.frameId);
   const days = [...new Set([0, Math.floor(remainingDays / 2), Math.max(0, remainingDays - 1), remainingDays])];
   const points: { days: number; rewardShareParts: number }[] = [];
-  const selection = terms ? { account: props.snapshot.defaultAccount, terms } : undefined;
+  const selection = terms !== undefined ? { account: props.snapshot.defaultAccount, terms } : undefined;
   let commitment = props.snapshot;
-  if (terms) {
+  if (terms !== undefined) {
     const change = previewAccountCommitmentChange(props.snapshot, terms);
     commitment = { ...commitment, currentTerms: change.effectiveTerms, pendingChange: change.pendingChange };
   }

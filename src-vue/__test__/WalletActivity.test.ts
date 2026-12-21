@@ -32,7 +32,8 @@ import {
   createMiningBidCommitment,
   type ArgonClient as PolkadotArgonClient,
 } from '@argonprotocol/mainchain';
-import { Metadata } from '@polkadot/types';
+import { Metadata, TypeRegistry } from '@polkadot/types';
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
 import { decorateExtrinsics } from '@polkadot/types/metadata/decorate';
 import type { IObservedTransactionRecord } from '../lib/db/ObservedTransactionsTable.ts';
 import { createCrosschainTransferProgress } from '../lib/CrosschainTransferProgress.ts';
@@ -1597,9 +1598,11 @@ describe('WalletActivity', () => {
     }
   });
 
-  it('decodes retained funding calls and recovered whole-bond purchases with their real call shapes', () => {
-    const registry = getOfflineRegistry();
-    const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
+  it('decodes retained funding calls and recovered whole-bond purchases with their real call shapes', async () => {
+    const registry = new TypeRegistry();
+    const source = await readRuntimeSource('1.8.2');
+    const metadata = new Metadata(registry, JSON.parse(source.metadataSource!).result);
+    registry.setMetadata(metadata);
     const tx = decorateExtrinsics(registry, metadata.asLatest, metadata.version);
     const [bond] = buildWalletActivity({
       transfers: [],

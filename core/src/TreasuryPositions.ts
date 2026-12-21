@@ -2,7 +2,8 @@ import type { LiveQueryRecord, RuntimeQueryResult, CurrentRuntimeQueries } from 
 import type { ArgonClient, ArgonCurrentQueryClient } from './MainchainClients.js';
 import type { RuntimeEvent } from './TxResult.js';
 import { bigIntMax, bigIntMin, bigNumberToBigInt } from './utils.js';
-import { FIXED_U128_ONE, U128_MAX, fixedU128Divide, fixedU128Multiply, fixedU128Rational } from './FixedU128.js';
+import { FIXED_U128_ONE, U128_MAX, fixedU128Divide, fixedU128Rational } from './FixedU128.js';
+import { readAccountCommitmentProgramState, summarizeAccountCommitment } from './AccountCommitments.js';
 import { JsonExt } from './JsonExt.js';
 
 type Position = NonNullable<LiveQueryRecord<'treasuryPositions', 'positionsByAccount'>>;
@@ -32,7 +33,7 @@ export type CollectionEstimateBasis = {
   settledGross: CollectAmounts;
   withheldToDate: CollectAmounts;
   pendingBidCostRecovery: CollectAmounts;
-  /** Exclusive earning-frame boundary of the mining profit already held for Collect. */
+  /** Exclusive earning-frame boundary of the mining profit included in the Collect estimate. */
   miningSettledThroughFrame?: number;
   partialReasons: readonly CollectionEstimatePartialReason[];
 };
@@ -70,7 +71,7 @@ export function sumCollectedEarnings(events: readonly RuntimeEvent[]): CollectAm
   return amounts;
 }
 
-/** Project only settled gross earnings. The caller supplies the share from the same runtime snapshot. */
+/** Project gross earnings ready for settlement. The caller supplies the share from the same runtime snapshot. */
 export function estimateCollectionPayout(basis: CollectionEstimateBasis, rewardShareParts: number) {
   const payableFromSettled = { ...emptyCollectAmounts() };
   const withheldFromSettled = { ...emptyCollectAmounts() };
@@ -186,7 +187,7 @@ export class TreasuryPositions {
     this.poolPositions = new Map(accounts.map((account, index) => [account, poolPositions[index] ?? []]));
     const pendingRewards = positions.map(position => {
       const pending = position && 'pendingMiningRewards' in position ? position.pendingMiningRewards : undefined;
-      return pending && 'frameId' in pending ? [pending] : (pending ?? []);
+      return pending ?? [];
     });
     const hasPoolPositions = poolPositions.some(owned => owned.length);
     if (
@@ -208,12 +209,17 @@ export class TreasuryPositions {
       if (!accounts.includes(account)) this.indexedEarnings.delete(account);
     }
 
+    const closedMiningFrame = Math.min(
+      (frameId ?? 0) - 1,
+      Math.max(mintIndex.lastProcessedFrame ?? -1, (frameId ?? 0) - 2),
+    );
     const dependencies: EarningsDependencies = { watchesCurrentPrice: false };
     const mining = await this.readMiningEarnings(client, {
       positions,
       pendingRewards,
       mintIndex,
       frameId,
+      closedMiningFrame,
       tick,
       dependencies,
     });
@@ -265,15 +271,11 @@ export class TreasuryPositions {
         const pendingMints =
           bigIntMax(0n, mintIndex.microgonsPerSeat - position.miningMintCheckpoint) * BigInt(position.miningSeats);
 
-        const settledGross = { ...position.collectAccrued };
-        for (const category of collectCategories) settledGross[category] += indexed.result.available[category];
+        const settledGross = { ...available, ...mining[index] };
         const pendingBidCostRecovery = { ...emptyCollectAmounts() };
         let withheldToDate = emptyCollectAmounts();
         if ('uncollectedMiningProfit' in position) {
           const profit = position.uncollectedMiningProfit;
-          settledGross.miningEarnings = profit.blockRewardMicrogons;
-          settledGross.miningMints = profit.expansionMintMicrogons;
-          settledGross.miningMicronots = profit.blockRewardMicronots;
           pendingBidCostRecovery.miningEarnings = bigIntMax(
             0n,
             position.collectAccrued.miningEarnings - profit.blockRewardMicrogons,
@@ -298,10 +300,12 @@ export class TreasuryPositions {
         if (poolSettlement.has(accounts[index])) partialReasons.push('pending-pool-settlement');
         if (settledGross.vaultEarnings > 0n) partialReasons.push('vault-collection');
         if (pendingRewards[index].some(Boolean)) partialReasons.push('pending-mining-rewards');
+        const settledMiningFrame = hasMiningProfit(position) ? closedMiningFrame : (frameId ?? 0) - 1;
+        const unsettledMiningFrames = pendingRewards[index].flatMap(reward =>
+          reward && reward.frameId > settledMiningFrame ? [reward.frameId] : [],
+        );
         const miningSettledThroughFrame =
-          frameId === undefined || pendingMints > 0n
-            ? undefined
-            : Math.min(frameId, ...pendingRewards[index].flatMap(reward => (reward ? [reward.frameId] : [])));
+          frameId === undefined || pendingMints > 0n ? undefined : Math.min(frameId, ...unsettledMiningFrames);
         const collectionEstimateBasis: CollectionEstimateBasis = {
           settledGross,
           withheldToDate,
@@ -358,12 +362,18 @@ export class TreasuryPositions {
       const dependencies = earnings ? this.snapshotDependencies.get(earnings) : undefined;
       const owns = (account?: string) => account !== undefined && dependencies?.rewardOwners?.has(account) === true;
       if (event.section === 'accountCommitments') {
+        if (event.method === 'ProgramEnded') return true;
         if (event.method === 'Activated') return dependencies?.watchesActivation === true;
         return event.method === 'CommitmentChanged' && owns(event.data.defaultAccount);
       }
       if (event.section === 'accountSecurity') {
         if (event.method === 'GroupLinked') return owns(event.data.defaultAccount);
-        return event.method === 'FeeWalletsLinked' && (owns(event.data.account) || event.data.wallets.some(owns));
+        return (
+          (event.method === 'FeeWalletsLinked' ||
+            event.method === 'AccountsLinked' ||
+            event.method === 'AccountsUnlinked') &&
+          (owns(event.data.account) || event.data.wallets.some(owns))
+        );
       }
       if (event.section === 'operationalAccounts' && event.method === 'OperationalAccountRegistered') {
         const { operationalAccount, vaultAccount, miningAccount } = event.data;
@@ -441,6 +451,7 @@ export class TreasuryPositions {
       pendingRewards,
       mintIndex,
       frameId,
+      closedMiningFrame,
       tick,
       dependencies,
     }: {
@@ -448,6 +459,7 @@ export class TreasuryPositions {
       pendingRewards: readonly (readonly (MiningReward | null)[])[];
       mintIndex: MintIndex;
       frameId?: number;
+      closedMiningFrame: number;
       tick?: number;
       dependencies: EarningsDependencies;
     },
@@ -500,12 +512,8 @@ export class TreasuryPositions {
           frameEndIndex = bigIntMax(0n, frameEndIndex - mint.microgonsPerSeat);
         }
       }
-      const closedThrough = Math.min(
-        (frameId ?? 0) - 1,
-        Math.max(mintIndex.lastProcessedFrame ?? -1, (frameId ?? 0) - 2),
-      );
       for (const reward of pending.values()) {
-        if (reward.frameId <= closedThrough) frames.push({ ...reward, mints: 0n });
+        if (reward.frameId <= closedMiningFrame) frames.push({ ...reward, mints: 0n });
       }
       const basis = 'miningCostBasisMicrogons' in position ? position.miningCostBasisMicrogons : 0n;
       const cost = basis === 0n ? 0n : basis / BigInt(Math.max(1, client.consts.miningSlot.framesPerMiningTerm));
@@ -583,14 +591,16 @@ export class TreasuryPositions {
   ): Promise<Map<string, bigint>> {
     const shares = new Map<string, bigint>();
     if (!accounts.length) return shares;
-    if (!(await client.query.accountCommitments.activated())) {
+    if ((await readAccountCommitmentProgramState(client)) !== 'Active') {
       dependencies.watchesActivation = true;
       return shares;
     }
     const constants = client.consts.accountCommitments;
     const base = bigNumberToBigInt(constants.baseRewardShare.times(1_000_000));
+    const fullNotice =
+      'treasuryFullRewardNoticeFrames' in constants ? constants.treasuryFullRewardNoticeFrames : undefined;
     const supply = await client.query.accountCommitments.circulationAtFrameStart();
-    if (supply === null || supply >= constants.programExitCirculation) {
+    if (fullNotice === undefined && (supply === null || supply >= constants.programExitCirculation)) {
       for (const account of accounts) shares.set(account, supply === null ? base : 1_000_000n);
       return shares;
     }
@@ -624,38 +634,25 @@ export class TreasuryPositions {
     dependencies.rewardOwners = new Set([...accounts, ...primaries, ...missingOwners, ...owners]);
     const records = await client.query.accountCommitments.commitmentsByDefaultAccount.multi(owners);
     if (records === null) throw new Error('Account reward commitments are temporarily unavailable.');
-    const commitments = new Map(owners.map((owner, index) => [owner, records[index].commitment]));
+    const commitments = new Map(owners.map((owner, index) => [owner, records[index]]));
     if (frameId === undefined && records.some(record => record.commitment !== null))
       frameId = (await client.query.miningSlot.nextFrameId()) - 1;
 
     for (const account of accounts) {
-      shares.set(account, base);
       const owner = defaults.get(primaryByAccount.get(account)!)!;
-      const commitment = commitments.get(owner);
-      if (!commitment) continue;
-      const { initial, changedAtFrame, change } = commitment;
-      const remaining = Math.max(0, initial.noticeFrames - Math.max(0, frameId! - changedAtFrame));
-      let notice = initial.noticeFrames;
-      let exit = initial.exitCirculation;
-      if (change.type === 'Shorten') notice = Math.max(remaining, change.value.noticeFrames);
-      if (change.type === 'Replace') {
-        if (remaining > 0) notice = remaining;
-        else if (change.value) ({ noticeFrames: notice, exitCirculation: exit } = change.value);
-        else continue;
-      }
-      if (supply >= bigIntMin(exit, constants.programExitCirculation)) continue;
-      const noticeStrength = fixedU128Rational(
-        BigInt(Math.min(notice, constants.maxNoticeFrames)),
-        BigInt(constants.maxNoticeFrames),
-      );
-      const exitStrength = fixedU128Rational(
-        bigIntMin(exit, constants.programExitCirculation),
-        constants.programExitCirculation,
-      );
-      const strength = bigIntMax((base * FIXED_U128_ONE) / 1_000_000n, fixedU128Multiply(noticeStrength, exitStrength));
-      const progress = fixedU128Rational(supply, constants.programExitCirculation);
-      const share = strength + fixedU128Multiply(FIXED_U128_ONE - strength, progress);
-      shares.set(account, (share * 1_000_000n + FIXED_U128_ONE / 2n) / FIXED_U128_ONE);
+      const snapshot = summarizeAccountCommitment({
+        account,
+        defaultAccount: owner,
+        frameId: frameId ?? 0,
+        record: commitments.get(owner)!,
+        notices: [],
+        circulationAtFrameStart: supply,
+        maxNoticeFrames: constants.maxNoticeFrames,
+        programExitCirculation: constants.programExitCirculation,
+        baseRewardShareParts: Number(base),
+        treasuryFullRewardNoticeFrames: fullNotice,
+      });
+      shares.set(account, BigInt(snapshot.rewardShareParts));
     }
     return shares;
   }

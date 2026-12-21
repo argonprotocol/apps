@@ -17,7 +17,7 @@ import { readArgonSpecVersion } from '../runtime-client/src/history/runtimeSourc
 
 const RUNTIME_PACKAGES = ['@argonprotocol/mainchain', '@argonprotocol/testing', '@argonprotocol/bitcoin'] as const;
 const AUTHORITATIVE_RUNTIME_PACKAGE = '@argonprotocol/mainchain' as const;
-const USAGE = 'Usage: yarn mainchain:pin <dev|tag-or-commit-hash|sha-commit-hash|main>';
+const USAGE = 'Usage: yarn mainchain:pin <dev|tag-or-commit-hash|sha-commit-hash|main> [--client-only]';
 const REPO_ROOT = Path.resolve(import.meta.dirname, '..');
 const ROOT_PACKAGE_JSON_PATH = Path.join(REPO_ROOT, 'package.json');
 const ARGON_ENV_PATH = Path.join(REPO_ROOT, 'e2e/argon/.env');
@@ -26,7 +26,9 @@ const SERVER_MAINNET_ENV_PATH = Path.join(REPO_ROOT, 'server/.env.mainnet');
 const SERVER_TESTNET_ENV_PATH = Path.join(REPO_ROOT, 'server/.env.testnet');
 const RUNTIME_COMPATIBILITY_PATH = Path.join(REPO_ROOT, 'core/src/runtimeCompatibility.ts');
 const MAINCHAIN_GIT_REPO = 'https://github.com/argonprotocol/mainchain.git';
-const WORKSPACE_MAINCHAIN_PATH = Path.resolve(REPO_ROOT, '../mainchain');
+const WORKSPACE_MAINCHAIN_PATH = process.env.ARGON_MAINCHAIN_PATH
+  ? Path.resolve(process.env.ARGON_MAINCHAIN_PATH)
+  : Path.resolve(REPO_ROOT, '../mainchain');
 const DEV_RUNTIME_PACKAGE_PATHS: Record<RuntimePackage, string> = {
   '@argonprotocol/mainchain': Path.join(WORKSPACE_MAINCHAIN_PATH, 'client/nodejs/package.json'),
   '@argonprotocol/testing': Path.join(WORKSPACE_MAINCHAIN_PATH, 'testing/nodejs/package.json'),
@@ -56,12 +58,13 @@ async function main(): Promise<void> {
     console.info(USAGE);
     return;
   }
-  const args = process.argv.slice(2);
+  const args = process.argv.slice(2).filter(arg => arg !== '--client-only');
   if (args.length !== 1) {
     throw new Error(USAGE);
   }
 
   const ref = normalizeRef(args[0]);
+  if (process.argv.includes('--client-only') && ref !== 'dev') throw new Error('--client-only requires dev');
   const isTagPin = isSemverLike(ref);
   const resolvedPin = resolveRuntimePin(ref);
   const runtimeSpecVersion = await resolvePinnedRuntimeSpecVersion(resolvedPin.mainRepoCommitHash);
@@ -117,7 +120,7 @@ async function main(): Promise<void> {
   });
 
   const compatibilityResult = await updateRuntimeCompatibilityTypes(rootPackageJsonRaw);
-  if (resolvedPin.runtimePackageResolutions) snapshotDevRuntimePackages();
+  if (resolvedPin.runtimePackageResolutions) snapshotDevRuntimePackages(resolvedPin.runtimePackageResolutions);
 
   if (envResult.changedKeys.length) {
     Fs.writeFileSync(ARGON_ENV_PATH, envResult.next, 'utf8');
@@ -451,10 +454,18 @@ function resolveRuntimePin(ref: string): {
   mainRepoCommitHash?: string;
 } {
   if (ref === 'dev') {
+    const runtimePackageVersions = readDevRuntimePackageVersions();
+    let runtimePackageResolutions = DEV_RUNTIME_PACKAGE_RESOLUTIONS;
+    if (process.argv.includes('--client-only')) {
+      runtimePackageResolutions = {
+        ...runtimePackageVersions,
+        '@argonprotocol/mainchain': DEV_RUNTIME_PACKAGE_RESOLUTIONS['@argonprotocol/mainchain'],
+      };
+    }
     return {
       dockerVersion: 'dev',
-      runtimePackageVersions: readDevRuntimePackageVersions(),
-      runtimePackageResolutions: DEV_RUNTIME_PACKAGE_RESOLUTIONS,
+      runtimePackageVersions,
+      runtimePackageResolutions,
     };
   }
 
@@ -525,21 +536,26 @@ async function resolvePinnedRuntimeSpecVersion(commitHash?: string): Promise<num
   throw new Error(`Unable to read Argon runtime spec at ${commitHash}`);
 }
 
-function snapshotDevRuntimePackages(): void {
-  const packages = RUNTIME_PACKAGES.map(runtimePackage => {
-    const directory = Path.dirname(DEV_RUNTIME_PACKAGE_PATHS[runtimePackage]);
-    const { files } = JSON.parse(Fs.readFileSync(Path.join(directory, 'package.json'), 'utf8')) as {
-      files: string[];
-    };
-    if (!Fs.existsSync(Path.join(directory, 'lib/index.js'))) {
-      throw new Error(`Build ${runtimePackage} in ../mainchain before running yarn mainchain:pin dev.`);
-    }
-    return {
-      directory,
-      files: Fs.globSync(['package.json', ...files], { cwd: directory }),
-      snapshotDirectory: Path.resolve(REPO_ROOT, DEV_RUNTIME_PACKAGE_RESOLUTIONS[runtimePackage].slice('file:'.length)),
-    };
-  });
+function snapshotDevRuntimePackages(resolutions: Record<RuntimePackage, string>): void {
+  const packages = RUNTIME_PACKAGES.filter(runtimePackage => resolutions[runtimePackage].startsWith('file:')).map(
+    runtimePackage => {
+      const directory = Path.dirname(DEV_RUNTIME_PACKAGE_PATHS[runtimePackage]);
+      const { files } = JSON.parse(Fs.readFileSync(Path.join(directory, 'package.json'), 'utf8')) as {
+        files: string[];
+      };
+      if (!Fs.existsSync(Path.join(directory, 'lib/index.js'))) {
+        throw new Error(`Build ${runtimePackage} in ../mainchain before running yarn mainchain:pin dev.`);
+      }
+      return {
+        directory,
+        files: Fs.globSync(['package.json', ...files], { cwd: directory }),
+        snapshotDirectory: Path.resolve(
+          REPO_ROOT,
+          DEV_RUNTIME_PACKAGE_RESOLUTIONS[runtimePackage].slice('file:'.length),
+        ),
+      };
+    },
+  );
 
   // Copy only package contents: sibling node_modules would introduce a second codec installation.
   for (const { directory, files, snapshotDirectory } of packages) {
