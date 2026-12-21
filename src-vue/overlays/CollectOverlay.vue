@@ -189,8 +189,8 @@
               >
                 <p>
                   <strong>{{ request.ownerName }}</strong>
-                  <template v-if="request.kind === 'Rollover'">is renewing</template>
-                  <template v-else>is returning</template>
+                  <template v-if="request.kind === 'Rollover'">&nbsp;is renewing&nbsp;</template>
+                  <template v-else>&nbsp;is returning&nbsp;</template>
                   <strong>
                     {{
                       satToBtcNm(

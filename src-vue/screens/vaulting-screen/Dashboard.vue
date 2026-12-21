@@ -264,9 +264,9 @@
                       >
                         <span class="whitespace-nowrap">
                           <FormattedPercent :value="slice.data.percent" />
-                          <template v-if="slice.data.key === 'locked'">Used</template>
-                          <template v-else-if="slice.data.key === 'awaiting'">Awaiting</template>
-                          <template v-else>Unused</template>
+                          <template v-if="slice.data.key === 'locked'">&nbsp;Used</template>
+                          <template v-else-if="slice.data.key === 'awaiting'">&nbsp;Awaiting</template>
+                          <template v-else>&nbsp;Unused</template>
                         </span>
                         <span class="block">
                           (<FormattedMoney :microgons="slice.data.microgons" />)

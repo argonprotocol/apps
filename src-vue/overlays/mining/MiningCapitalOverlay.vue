@@ -106,7 +106,7 @@
               ARGN
             </template>
             <template v-if="funding.additionalMicronotsNeeded > 0n">
-              <span v-if="funding.additionalMicrogonsNeeded > 0n">and</span>
+              <span v-if="funding.additionalMicrogonsNeeded > 0n">and&nbsp;</span>
               <FormattedMoney
                 :decimals="6"
                 trimDecimals
