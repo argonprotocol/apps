@@ -38,7 +38,7 @@
         <DropdownMenuPortal>
           <DropdownMenuContent
             side="top"
-            align="end"
+            align="end" :alignOffset="-8"
             :sideOffset="8"
             :collisionPadding="10"
             :style="floatingZIndex"

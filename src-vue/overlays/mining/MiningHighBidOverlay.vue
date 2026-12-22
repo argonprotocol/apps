@@ -76,6 +76,7 @@
                 </span>
               </span>
             </div>
+            <!-- prettier-ignore -->
             <p v-if="lowBid !== roundedLowBid" class="mt-1 text-sm text-slate-500">
               Rounded up to the bid increment:
               <FormattedMoney
@@ -83,8 +84,7 @@
                 :fixedCurrency="UnitOfMeasurement.ARGN"
                 :decimals="6"
                 :trimDecimals="true"
-              />
-              .
+              />.
             </p>
           </template>
         </div>
@@ -157,6 +157,7 @@
               </span>
             </span>
           </div>
+          <!-- prettier-ignore -->
           <p v-if="highBid !== roundedHighBid" class="mt-1 text-sm text-slate-500">
             Rounded to the bid increment:
             <FormattedMoney
@@ -164,8 +165,7 @@
               :fixedCurrency="UnitOfMeasurement.ARGN"
               :decimals="6"
               :trimDecimals="true"
-            />
-            .
+            />.
           </p>
         </div>
         <dl class="grid grid-cols-3 gap-3">

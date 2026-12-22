@@ -231,7 +231,7 @@
               <div class="w-1/3">
                 <header class="font-bold opacity-40">PROJECTED EARNINGS</header>
                 <div class="text-3xl text-argon-600 font-bold py-1">
-                  <template v-if="projectedEarnings !== undefined">+<FormattedMoney :microgons="projectedEarnings" /></template>
+                  <FormattedMoney v-if="projectedEarnings !== undefined" :microgons="projectedEarnings" showSign />
                   <template v-else>&mdash;</template>
                 </div>
                 <div class="font-light opacity-80">Modeled Over One Year<sup>&dagger;</sup></div>

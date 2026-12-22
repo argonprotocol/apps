@@ -17,6 +17,7 @@ import {
   MoveToken,
   NetworkConfig,
   readAccountCommitment,
+  readAccountCommitmentProgramState,
   Vault,
 } from '@argonprotocol/apps-core';
 import {
@@ -72,6 +73,7 @@ import {
 } from '../../e2e/devEthereumRuntimeSetup.ts';
 import { LinkFeeWallets } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
 import { SetAccountCommitment } from '../lib/txs/AccountCommitment.set.ts';
+import { RequestWithdrawableFunds } from '../lib/txs/AccountCommitment.requestWithdrawable.ts';
 
 vi.mock('../lib/Env.ts', async () => {
   const actual = await vi.importActual<typeof import('../lib/Env.ts')>('../lib/Env.ts');
@@ -823,7 +825,7 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
           }
 
           if (committed) {
-            if (!(await client.query.accountCommitments.activated())) {
+            if ((await readAccountCommitmentProgramState(await getCurrentFinalizedClient(client))) === 'Inactive') {
               await sudoSubmitAndFinalize(client, client.tx.accountCommitments.activate());
             }
             const historyStart = await client.query.accountCommitments.investmentHistoryBackfilledToBlock();
@@ -835,13 +837,30 @@ describe.skipIf(skipE2E || !TestEthereum.isInstalled())('EthereumCrosschain inte
               client,
               txSigner: sender,
               terms: {
-                noticeFrames: client.consts.accountCommitments.maxNoticeFrames,
+                noticeFrames: 1,
                 exitCirculation: client.consts.accountCommitments.programExitCirculation,
               },
-              withdrawableArgons: moveToken === MoveToken.ARGN ? heldAmount : 0n,
-              withdrawableArgonots: moveToken === MoveToken.ARGNOT ? heldAmount : 0n,
+              withdrawableArgons: 0n,
+              withdrawableArgonots: 0n,
             });
             await enrollment.waitForPostProcessing;
+
+            const withdrawal = await new RequestWithdrawableFunds(transactionTracker).submit({
+              client,
+              txSigner: sender,
+              asset,
+              amount: heldAmount,
+            });
+            await withdrawal.waitForPostProcessing;
+            await vi.waitFor(async () => {
+              const commitment = await readAccountCommitment(await getCurrentFinalizedClient(client), sender.address);
+              expect(commitment).toEqual(
+                expect.objectContaining({
+                  status: 'ready',
+                  held: expect.objectContaining({ [asset]: { total: heldAmount, eligible: heldAmount } }),
+                }),
+              );
+            }, 60_000);
 
             const fees = await senderTracker.estimateArgonFees({
               amount: heldAmount,

@@ -16,7 +16,7 @@
           @mouseleave="onMouseLeave"
           @pointerDownOutside="clickOutside"
           :align="'end'"
-          :alignOffset="-5"
+          :alignOffset="-8"
           :sideOffset="-3"
           :style="floatingZIndex"
           class="data-[side=bottom]:animate-slideUpAndFade data-[side=right]:animate-slideLeftAndFade data-[side=left]:animate-slideRightAndFade data-[side=top]:animate-slideDownAndFade data-[state=open]:transition-all"

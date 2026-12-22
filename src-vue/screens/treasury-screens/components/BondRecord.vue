@@ -22,16 +22,9 @@
           </span>
           <span v-if="vaultLabel" class="font-light text-slate-400">·</span>
           <span v-if="vaultLabel" class="font-light text-slate-500">{{ vaultLabel }}</span>
-          <div v-if="bondLot && isReleasing" class="text-sm text-amber-700">
-            Releasing
-            <span class="font-semibold">
-              <template v-if="programType === 'Argonot'">
-                {{ micronotToArgonotNm(bondLot.returningBondMicrogons).format('0,0.00') }} ARGNOT
-              </template>
-              <template v-else>
-                {{ currency.symbol }}{{ microgonToMoneyNm(bondLot.returningBondMicrogons).format('0,0.00') }}
-              </template>
-            </span>
+          <span v-if="bondLot && isReleasing" class="font-light text-slate-400">·</span>
+          <div v-if="bondLot && isReleasing" class="font-light text-amber-700">
+            Releases
             <CountdownClock
               :time="dayjs.utc(miningFrames.getFrameDate(bondLot.releaseFrameId!))"
               v-slot="{ hours, minutes, seconds, days }"

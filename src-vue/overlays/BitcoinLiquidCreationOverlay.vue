@@ -299,6 +299,7 @@
           </div>
           <div class="mt-2 text-sm text-gray-600/70">
             One-time fee of
+            <!-- prettier-ignore -->
             <template v-if="couponCreditMicrogons">
               <span class="line-through">
                 <FormattedMoney
@@ -308,8 +309,7 @@
               </span>
 
               <FormattedMoney :microgons="feeMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
-              (
-              <FormattedMoney :microgons="couponCreditMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+              (<FormattedMoney :microgons="couponCreditMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
               gifted from {{ config.upstreamOperator?.name ?? 'your upstream operator' }})
             </template>
             <template v-else>
@@ -386,8 +386,7 @@
             <div class="w-1/3 px-3">
               <header class="text-sm font-bold opacity-40">PROJECTED EARNINGS</header>
               <div class="text-argon-600 py-1 text-3xl font-bold">
-                +
-                <FormattedMoney :microgons="projectedEarningsMicrogons" />
+                <FormattedMoney :microgons="projectedEarningsMicrogons" showSign />
               </div>
               <div class="text-sm font-light opacity-80">Modeled Over One Year</div>
             </div>

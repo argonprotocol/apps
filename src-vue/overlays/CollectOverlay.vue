@@ -199,9 +199,9 @@
                   </strong>
                   {{ ' ' }}
                   <strong>BTC</strong>
+                  <!-- prettier-ignore -->
                   <span v-if="request.kind !== 'Rollover'" class="text-slate-600">
-                    (
-                    <FormattedMoney :microgons="request.securitizationReleased ?? 0n" />
+                    (<FormattedMoney :microgons="request.securitizationReleased ?? 0n" />
                     securitization)
                   </span>
                 </p>

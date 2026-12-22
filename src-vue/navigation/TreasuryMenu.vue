@@ -12,17 +12,17 @@
       </slot>
     </DropdownMenuTrigger>
     <DropdownMenuPortal>
-      <DropdownMenuContent align="end" :alignOffset="-5" :sideOffset="4" :style="floatingZIndex">
+      <DropdownMenuContent align="end" :alignOffset="-8" :sideOffset="4" :style="floatingZIndex">
         <!-- prettier-ignore -->
-        <div class="bg-argon-menu-bg flex min-w-52 flex-col rounded p-1 text-base font-light text-slate-700 shadow-lg ring-1 ring-gray-900/20">
-          <DropdownMenuItem @select="addBitcoinLiquid">Create Bitcoin Liquid</DropdownMenuItem>
+        <div class="bg-argon-menu-bg flex min-w-52 flex-col rounded p-1 text-sm/6 font-semibold text-gray-900 shadow-lg ring-1 ring-gray-900/20">
+          <DropdownMenuItem @select="addBitcoinLiquid"><span>Create Bitcoin Liquid</span><BitcoinIcon class="size-4 shrink-0" aria-hidden="true" /></DropdownMenuItem>
           <DropdownMenuSeparator class="my-0.5 h-px bg-slate-400/30" />
-          <DropdownMenuItem @select="basicEmitter.emit('openBondPurchaseOverlay')">Buy Argon Bonds</DropdownMenuItem>
+          <DropdownMenuItem @select="basicEmitter.emit('openBondPurchaseOverlay')"><span>Buy Argon Bonds</span><ArgonBondIcon class="size-4 shrink-0" aria-hidden="true" /></DropdownMenuItem>
           <DropdownMenuSeparator class="my-0.5 h-px bg-slate-400/30" />
-          <DropdownMenuItem @select="basicEmitter.emit('openStakePurchaseOverlay')">Buy Argonot Stakes</DropdownMenuItem>
+          <DropdownMenuItem @select="basicEmitter.emit('openStakePurchaseOverlay')"><span>Buy Argonot Stakes</span><ArgonotBondIcon class="size-4 shrink-0" aria-hidden="true" /></DropdownMenuItem>
           <template v-if="showDocumentation">
             <DropdownMenuSeparator class="my-0.5 h-px bg-slate-400/30" />
-            <DropdownMenuItem @select="openDocumentation">View Documentation</DropdownMenuItem>
+            <DropdownMenuItem @select="openDocumentation"><span>View Documentation</span><BookOpenIcon class="size-4 shrink-0" aria-hidden="true" /></DropdownMenuItem>
           </template>
         </div>
         <DropdownMenuArrow :width="22" :height="12" class="fill-white stroke-gray-300" />
@@ -45,6 +45,10 @@ import {
 import { NetworkConfig } from '@argonprotocol/apps-core';
 import { open as tauriOpenUrl } from '@tauri-apps/plugin-shell';
 import MoreIcon from '../assets/more.svg';
+import BitcoinIcon from '../assets/wallets/bitcoin.svg';
+import ArgonBondIcon from '../assets/wallets/tokens/argon.svg';
+import ArgonotBondIcon from '../assets/wallets/tokens/argonot.svg';
+import { BookOpenIcon } from '@heroicons/vue/24/outline';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import { TopTab } from '../interfaces/IConfig.ts';
 import { useFloatingZIndex } from '../overlays/helpers/OverlayZIndex.ts';
@@ -70,6 +74,6 @@ function openDocumentation() {
 @reference "../main.css";
 
 [data-reka-collection-item] {
-  @apply hover:bg-argon-menu-hover focus:bg-argon-menu-hover cursor-pointer rounded px-2 py-1 text-right whitespace-nowrap focus:outline-none;
+  @apply hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none;
 }
 </style>

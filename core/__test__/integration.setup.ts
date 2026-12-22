@@ -88,7 +88,15 @@ aroundEach(async (runTest, { task }) => {
   }
   if (!task.tags?.includes('exclusive-argon-network')) {
     releaseNetworkAccess ??= await acquireIntegrationNetworkAccess('shared', session.lockDirectory);
-    await runTest();
+    try {
+      await runTest();
+    } finally {
+      if (!task.concurrent) {
+        await releaseNetworkAccess();
+        releaseNetworkAccess = undefined;
+        releaseNetworkAccess = await acquireIntegrationNetworkAccess('shared', session.lockDirectory);
+      }
+    }
     return;
   }
 

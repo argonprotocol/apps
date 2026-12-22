@@ -21,6 +21,7 @@
             per seat. The auction may settle at a lower price, which would improve your return.
           </p>
 
+          <!-- prettier-ignore -->
           <p>
             Regardless of price, each seat in today's auction is guaranteed to earn an average of
             <FormattedMoney
@@ -41,8 +42,7 @@
                   calculatorData.microgonExchangeRateTo.ARGNOT,
                 )
               "
-            />
-            . This provides the safety of a profit minimum.
+            />. This provides the safety of a profit minimum.
           </p>
 
           <p>
@@ -61,12 +61,9 @@
                 <td class="text-argon-800/40 w-5/12 pl-5 text-right font-sans font-light">Expected Growth</td>
               </tr>
               <tr class="text-argon-600 h-1/3 font-mono font-bold">
-                <td
-                  class="text-argon-800/40 border-t border-dashed border-slate-300 pr-10 pl-2 text-left font-sans font-light"
-                >
-                  Maximum Bid (
-                  <FormattedMoney :microgons="maximumBidAmount" />
-                  )
+                <!-- prettier-ignore -->
+                <td class="text-argon-800/40 border-t border-dashed border-slate-300 pr-10 pl-2 text-left font-sans font-light">
+                  Maximum Bid (<FormattedMoney :microgons="maximumBidAmount" />)
                 </td>
                 <td class="border-t border-dashed border-slate-300 text-right">
                   <Returns metric="APY" :returns="{ apy: maximumBidAPY }" :showLabel="false" />

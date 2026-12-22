@@ -1,6 +1,6 @@
 <!-- prettier-ignore -->
 <template>
-  {{ integer }}<template v-if="fraction">.<span :class="{ 'opacity-40': dimDecimals }">{{ fraction }}</span></template><template v-if="value !== undefined">%</template>
+  <span class="whitespace-nowrap">{{ integer }}<template v-if="fraction">.<span :class="{ 'opacity-40': dimDecimals }">{{ fraction }}</span></template><template v-if="value !== undefined">%</template></span>
 </template>
 
 <script setup lang="ts">

@@ -36,13 +36,13 @@
                 {{ card.addressLabel }}
               </span>
             </span>
+            <!-- prettier-ignore -->
             <span class="whitespace-nowrap text-gray-400">
               <FormattedMoney
                 :microgons="
                   card.block.microgons + currency.convertMicronotTo(card.block.micronots, UnitOfMeasurement.Microgon)
                 "
-              />
-              ,
+              />,
               <template v-if="card.ageSeconds < 60">{{ card.ageSeconds }}s ago</template>
               <template v-else-if="card.ageSeconds < 3600">{{ Math.floor(card.ageSeconds / 60) }}m ago</template>
               <template v-else-if="card.ageSeconds < 86400">{{ Math.floor(card.ageSeconds / 3600) }}h ago</template>

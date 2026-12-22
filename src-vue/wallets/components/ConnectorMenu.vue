@@ -5,7 +5,7 @@
       <DropdownMenuContent
         :data-wallet-connector-id="props.connectorId"
         align="end"
-        :alignOffset="-5"
+        :alignOffset="-8"
         :sideOffset="-3"
         :collisionPadding="30"
         :style="floatingZIndex"

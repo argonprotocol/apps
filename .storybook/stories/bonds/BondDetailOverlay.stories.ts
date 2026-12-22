@@ -1,6 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
-import { mocked, userEvent, within } from 'storybook/test';
-import { getArgonBonds } from '../../../src-vue/stores/argonBonds.ts';
+import * as Vue from 'vue';
+import { fn, mocked, userEvent, within } from 'storybook/test';
+import { createScenarioTransactionInfo } from '../../scenarios/setupBitcoinOverlayScenario.ts';
+import { ExtrinsicType } from '../../../src-vue/interfaces/ITransactionRecord.ts';
+import type { IBondLotReleaseMetadata } from '../../../src-vue/lib/txs/BondLot.release.ts';
+import { getArgonBonds, getBondTransactionOperations } from '../../../src-vue/stores/argonBonds.ts';
 import { getMyVault } from '../../../src-vue/stores/vaults.ts';
 import { BondLot } from '@argonprotocol/apps-core';
 import { setupBondPortfolioScenario, setupBondArchiveScenario } from '../../scenarios/setupBondPortfolioScenario.ts';
@@ -13,15 +17,17 @@ let position: ReturnType<typeof setupBondPortfolioScenario>['positions'][number]
 
 const meta = {
   title: 'Bonds/Details',
-  render: () => ({
+  render: (_args, { parameters }) => ({
     components: { BondDetailOverlay },
-    setup: () => ({ bondLot, position }),
+    setup: () => ({ bondLot, position, isOpen: Vue.ref(true), interactive: parameters.interactive === true }),
     template: `
-      <div class="fixed top-2 right-3 z-[10000] rounded-full border border-slate-400/40 bg-white/90 px-2.5 py-1 text-xs font-semibold text-slate-600 shadow-sm">Fixed state preview</div>
+      <div class="fixed top-2 right-3 z-[10000] rounded-full border border-slate-400/40 bg-white/90 px-2.5 py-1 text-xs font-semibold text-slate-600 shadow-sm">{{ interactive ? 'Interactive synthetic preview' : 'Fixed state preview' }}</div>
       <BondDetailOverlay
+        v-if="isOpen"
         :bondLot="bondLot"
         :position="position"
-        inert
+        :inert="!interactive"
+        @close="isOpen = false"
       />
     `,
   }),
@@ -265,5 +271,37 @@ export const VaultOperatorDailyEarnings: Story = {
     bondLot = lots[1];
     position = positions[1];
     mocked(getMyVault, { partial: true }).mockReturnValue({ vaultId: bondLot.vaultId });
+  },
+};
+
+export const LiquidationReview: Story = {
+  parameters: { interactive: true },
+  beforeEach: () => {
+    const { lots, positions } = setupBondPortfolioScenario('Vault');
+    bondLot = lots[0];
+    position = positions[0];
+    getBondTransactionOperations().bondLotRelease.submit = fn(async () => {
+      throw new Error('Unable to submit liquidation. Please try again.');
+    });
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body);
+    await userEvent.click(canvas.getByRole('button', { name: 'Lot options' }));
+    await userEvent.click(await canvas.findByRole('menuitem', { name: 'Liquidate Bond Lot' }));
+  },
+};
+
+export const LiquidationInProgress: Story = {
+  parameters: { interactive: true },
+  beforeEach: () => {
+    const { lots, positions } = setupBondPortfolioScenario('Vault');
+    bondLot = lots.find(lot => lot.isReleasing)!;
+    position = positions[2];
+    const info = createScenarioTransactionInfo<IBondLotReleaseMetadata>({
+      extrinsicType: ExtrinsicType.TreasuryReleaseBondLot,
+      metadata: { bondLotId: bondLot.id, releasedBondMicrogons: bondLot.bondMicrogons },
+      progress: { progressPct: 35, confirmations: 1, expectedConfirmations: 4 },
+    });
+    getBondTransactionOperations().bondLotRelease.getPendingForLot = fn(() => info);
   },
 };

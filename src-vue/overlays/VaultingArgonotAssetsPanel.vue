@@ -7,10 +7,10 @@
       class="bg-argon-600 mb-1 flex items-center gap-3 px-3 py-2 text-sm text-white"
     >
       <AlertIcon class="size-6 shrink-0" aria-hidden="true" />
+      <!-- prettier-ignore -->
       <p class="grow">
         OVERFILLED by
-        <FormattedMoney :microgons="overflowMicrogons" />
-        . Maximize your earnings by adding securitization.
+        <FormattedMoney :microgons="overflowMicrogons" />. Maximize your earnings by adding securitization.
       </p>
       <button
         type="button"

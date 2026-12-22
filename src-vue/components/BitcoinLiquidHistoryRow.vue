@@ -4,12 +4,7 @@
       <div class="min-w-0 grow">
         <div v-if="entry.kind === 'closed'" class="flex items-baseline gap-x-2">
           <strong v-if="entry.repaymentAmount !== undefined" class="text-slate-700">
-            <FormattedMoney
-              :microgons="entry.repaymentAmount"
-              :fixedCurrency="UnitOfMeasurement.ARGN"
-              :decimals="6"
-              :trimDecimals="true"
-            />
+            <FormattedMoney :microgons="entry.repaymentAmount" :fixedCurrency="UnitOfMeasurement.ARGN" />
             repaid
           </strong>
           <strong v-else class="text-slate-500">Repayment unavailable</strong>
@@ -22,18 +17,8 @@
             <FormattedMoney :microgons="liquidityState.liabilityAfter" :fixedCurrency="UnitOfMeasurement.ARGN" />
           </strong>
           <strong v-else class="text-slate-500">Amount unavailable</strong>
-          <span v-if="liquidityChangePercent !== undefined" class="text-sm text-slate-400">
-            <template v-if="entry.kind === 'paydown'">
-              (
-              <FormattedPercent :value="liquidityChangePercent" />
-              )
-            </template>
-            <template v-else>
-              ({{ liquidityChangePercent > 0 ? '+' : '' }}
-              <FormattedPercent :value="liquidityChangePercent" />
-              )
-            </template>
-          </span>
+          <!-- prettier-ignore -->
+          <span v-if="liquidityChangePercent !== undefined" class="text-sm text-slate-400">(<FormattedPercent :value="liquidityChangePercent" :showSign="entry.kind !== 'paydown'" />)</span>
           <span class="text-sm text-slate-400">
             {{ entry.blockTime ? dayjs(entry.blockTime).format('MMM D, YYYY') : `Block ${entry.blockNumber}` }}
           </span>
@@ -80,8 +65,11 @@
               <template v-else>
                 <span v-if="entry.kind !== 'created' && entry.liquidityUnlocked">
                   <span class="text-argon-700">
-                    +
-                    <FormattedMoney :microgons="entry.liquidityUnlocked" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                    <FormattedMoney
+                      :microgons="entry.liquidityUnlocked"
+                      :fixedCurrency="UnitOfMeasurement.ARGN"
+                      showSign
+                    />
                     unlocked
                   </span>
                 </span>
@@ -137,10 +125,10 @@
     </div>
 
     <p v-if="entry.kind === 'closed'" class="mt-1 text-sm text-slate-500">
+      <!-- prettier-ignore -->
       <template v-if="entry.totalCloseCost !== undefined">
         Total close cost was
-        <FormattedMoney :microgons="entry.totalCloseCost" :decimals="6" :trimDecimals="true" />
-        , including transaction fees.
+        <FormattedMoney :microgons="entry.totalCloseCost" />, including transaction fees.
       </template>
       <template v-else>This Liquid closed; its total close cost is unavailable.</template>
     </p>
@@ -167,13 +155,13 @@
     <p v-else-if="entry.liquidityUnlocked && entry.pocketed" class="mt-1 text-sm text-slate-500">
       Some locked Bitcoin unlocked more liquidity while other allocations reset to the lower floor.
     </p>
+    <!-- prettier-ignore -->
     <p v-else-if="entry.liquidityUnlocked" class="mt-1 text-sm text-slate-500">
       Bitcoin's higher price unlocked more liquidity; the Liquid amount increased by
       <FormattedMoney
         :microgons="entry.liabilityAfter - entry.liabilityBefore"
         :fixedCurrency="UnitOfMeasurement.ARGN"
-      />
-      .
+      />.
     </p>
     <p v-else-if="entry.pocketed" class="mt-1 text-sm text-slate-500">
       The lower floor made

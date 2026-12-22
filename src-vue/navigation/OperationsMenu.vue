@@ -7,9 +7,9 @@
       <MoreIcon class="h-4" aria-hidden="true" />
     </DropdownMenuTrigger>
     <DropdownMenuPortal>
-      <DropdownMenuContent align="end" :alignOffset="-5" :sideOffset="4" :style="floatingZIndex">
+      <DropdownMenuContent align="end" :alignOffset="-8" :sideOffset="4" :style="floatingZIndex">
         <!-- prettier-ignore -->
-        <div class="bg-argon-menu-bg flex min-w-52 flex-col rounded p-1 text-base font-light text-slate-700 shadow-lg ring-1 ring-gray-900/20">
+        <div class="bg-argon-menu-bg flex min-w-52 flex-col rounded p-1 text-sm/6 font-semibold text-gray-900 shadow-lg ring-1 ring-gray-900/20">
 <!--          <div-->
 <!--            v-if="config.isLoaded && config.hasExtensionOperations"-->
 <!--            :class="[controller.selectedTab === TopTab.Mining && bot.isSyncing ? 'pointer-events-none' : 'pointer-events-auto']"-->
@@ -17,18 +17,21 @@
 <!--            <ServerMenu ref="serverMenuRef" />-->
 <!--          </div>-->
           <DropdownMenuItem @select="openCloudMachine">
-            {{ config.isServerAdded ? 'Open' : 'Connect' }} Cloud Machine
+            <span>{{ config.isServerAdded ? 'Open' : 'Connect' }} Cloud Machine</span>
+            <CloudServerIcon class="size-4 shrink-0" aria-hidden="true" />
           </DropdownMenuItem>
           <DropdownMenuSeparator class="my-0.5 h-px bg-slate-400/30" />
           <DropdownMenuItem @select="openMining">
-            {{ config.miningSetupStatus === MiningSetupStatus.Finished ? 'Manage Mining Capital' : 'Set Up Mining Operation' }}
+            <span>{{ config.miningSetupStatus === MiningSetupStatus.Finished ? 'Manage Mining Capital' : 'Set Up Mining Operation' }}</span>
+            <MiningOilIcon class="size-4 shrink-0" aria-hidden="true" />
           </DropdownMenuItem>
           <DropdownMenuSeparator class="my-0.5 h-px bg-slate-400/30" />
           <DropdownMenuItem @select="openVaulting">
-            {{ myVault.createdVault ? 'Manage Vault Capital' : 'Set Up Stabilization Vault' }}
+            <span>{{ myVault.createdVault ? 'Manage Vault Capital' : 'Set Up Stabilization Vault' }}</span>
+            <VaultIcon class="size-4 shrink-0" aria-hidden="true" />
           </DropdownMenuItem>
           <DropdownMenuSeparator class="my-0.5 h-px bg-slate-400/30" />
-          <DropdownMenuItem @select="openDocumentation">View Documentation</DropdownMenuItem>
+          <DropdownMenuItem @select="openDocumentation"><span>View Documentation</span><BookOpenIcon class="size-4 shrink-0" aria-hidden="true" /></DropdownMenuItem>
         </div>
         <DropdownMenuArrow :width="22" :height="12" class="fill-white stroke-gray-300" />
       </DropdownMenuContent>
@@ -49,6 +52,10 @@ import {
 import { NetworkConfig } from '@argonprotocol/apps-core';
 import { open as tauriOpenUrl } from '@tauri-apps/plugin-shell';
 import MoreIcon from '../assets/more.svg';
+import CloudServerIcon from '../assets/cloud-server-outline.svg';
+import MiningOilIcon from '../assets/mining-oil.svg';
+import VaultIcon from '../assets/vault-small.svg';
+import { BookOpenIcon } from '@heroicons/vue/24/outline';
 import basicEmitter, { type IWalletGuidanceContext } from '../emitters/basicEmitter.ts';
 import { MiningSetupStatus, TopTab, VaultingSetupStatus } from '../interfaces/IConfig.ts';
 import { useFloatingZIndex } from '../overlays/helpers/OverlayZIndex.ts';
@@ -113,6 +120,6 @@ function openDocumentation() {
 @reference "../main.css";
 
 [data-reka-collection-item] {
-  @apply hover:bg-argon-menu-hover focus:bg-argon-menu-hover cursor-pointer rounded px-2 py-1 text-right whitespace-nowrap focus:outline-none;
+  @apply hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none;
 }
 </style>

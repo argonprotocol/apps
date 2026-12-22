@@ -1,8 +1,6 @@
+<!-- prettier-ignore -->
 <template>
-  <span :title="exactAmount">{{ integer }}</span>
-  <!-- prettier-ignore -->
-  <span v-if="!isLoaded || fraction" :title="exactAmount" :class="{ 'opacity-40': isLoaded && dimDecimals }">.{{ fraction }}</span>
-  <span v-if="showTokenUnit" :title="exactAmount">{{ ` ${fixedCurrency ?? currency.key}` }}</span>
+  <span :title="exactAmount" class="whitespace-nowrap">{{ integer }}<span v-if="!isLoaded || fraction" :class="{ 'opacity-40': isLoaded && dimDecimals }">.{{ fraction }}</span><span v-if="showTokenUnit">{{ ` ${fixedCurrency ?? currency.key}` }}</span></span>
 </template>
 
 <script setup lang="ts">
@@ -108,8 +106,14 @@ const formattedMoney = Vue.computed(() => {
 
   let amount = money.value.toFormat(decimals, BigNumber.ROUND_HALF_CEIL);
   if (trimDecimals && amount.includes('.')) amount = amount.replace(/\.?0+$/, '');
-  if (props.showSign && money.value.gt(0)) amount = `+${amount}`;
-  return `${symbol}${amount}`;
+  let sign = '';
+  if (amount.startsWith('-')) {
+    sign = '-';
+    amount = amount.slice(1);
+  } else if (props.showSign && money.value.gt(0)) {
+    sign = '+';
+  }
+  return `${sign}${symbol}${amount}`;
 });
 const integer = Vue.computed(() => formattedMoney.value.split('.')[0]);
 const fraction = Vue.computed(() => formattedMoney.value.split('.')[1]);

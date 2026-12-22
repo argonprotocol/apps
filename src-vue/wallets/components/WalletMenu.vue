@@ -26,7 +26,7 @@
           @mouseleave="onMouseLeave"
           @pointerDownOutside="clickOutside"
           :align="'end'"
-          :alignOffset="-5"
+          :alignOffset="-8"
           :sideOffset="-3"
           :style="floatingZIndex"
           class="data-[side=bottom]:animate-slideUpAndFade data-[side=right]:animate-slideLeftAndFade data-[side=left]:animate-slideRightAndFade data-[side=top]:animate-slideDownAndFade data-[state=open]:transition-all"
@@ -74,7 +74,7 @@
               <DropdownMenuItem MenuItem @select="isOpen = false; basicEmitter.emit('openTransactionsOverlay')">
                 <div ItemWrapper>
                   <header>Transactions</header>
-                  <ListBulletIcon class="w-4 h-4" />
+                  <ReceiptIcon class="w-4 h-4" aria-hidden="true" />
                 </div>
               </DropdownMenuItem>
               <DropdownMenuSeparator divider class="my-1 h-[1px] w-full bg-slate-400/30" />
@@ -107,7 +107,8 @@ import {
 import type { PointerDownOutsideEvent } from 'reka-ui';
 import basicEmitter from '../../emitters/basicEmitter.ts';
 import { type IWallet, WalletType } from '../../lib/Wallet.ts';
-import { ListBulletIcon, ShieldCheckIcon, WindowIcon } from '@heroicons/vue/24/outline';
+import { ShieldCheckIcon, WindowIcon } from '@heroicons/vue/24/outline';
+import ReceiptIcon from '../../assets/receipt.svg';
 import { useFloatingZIndex } from '../../overlays/helpers/OverlayZIndex.ts';
 import { useWallets } from '../../stores/wallets.ts';
 import CopyToClipboard from '../../components/CopyToClipboard.vue';

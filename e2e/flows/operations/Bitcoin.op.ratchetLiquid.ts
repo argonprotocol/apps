@@ -42,9 +42,7 @@ export default new Operation<IBitcoinFlowContext, ILiquidRatchetState>(import.me
       }),
       flow.isVisible('BitcoinLiquidDetailOverlay'),
       flow.isVisible('BitcoinLiquidDetailOverlay.openRatchetReview'),
-      flow.isVisible({
-        selector: '[data-testid="BitcoinLiquidDetailOverlay.openRatchetReview"][data-state="open"]',
-      }),
+      flow.isVisible('BitcoinLiquidDetailOverlay.ratchetReview'),
       flow.isVisible('BitcoinLiquidDetailOverlay.confirmRatchet()'),
     ]);
     const current = chainState ?? {
@@ -120,6 +118,7 @@ export default new Operation<IBitcoinFlowContext, ILiquidRatchetState>(import.me
     );
     await flow.waitFor('BitcoinLiquidDetailOverlay', { state: 'missing', timeoutMs: 10_000 });
     await flow.click('Dashboard.openLiquidDetails(liquid)', { timeoutMs: 20_000 });
+    await flow.waitFor('BitcoinLiquidDetailOverlay', { timeoutMs: 20_000 });
     state = await flow.poll<ILiquidRatchetState>(latest => latest.uiState.ratchetReviewEnabled, {
       pollMs: 1_000,
       timeoutMs: 45_000,

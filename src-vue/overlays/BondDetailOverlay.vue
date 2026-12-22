@@ -1,7 +1,8 @@
 <template>
   <OverlayBase
     :isOpen="true"
-    class="BondDetailOverlay min-h-60 w-240"
+    :title="programType === 'Argonot' ? 'Stake Details' : 'Bond Details'"
+    class="BondDetailOverlay min-h-60 w-240 text-sm"
     data-testid="BondDetailOverlay"
     @close="emit('close')"
     @pressEsc="emit('close')"
@@ -26,222 +27,269 @@
       </div>
     </template>
 
-    <div class="px-10 py-5">
-      <div class="flex flex-wrap items-baseline gap-x-2">
-        <h1 class="text-2xl font-bold text-slate-700">
-          {{ numeral(bondCount).format('0,0') }} {{ programType === 'Argonot' ? 'Stakes' : 'Bonds' }}
-        </h1>
-        <template v-if="displayContext === 'portfolio' && programType === 'Vault'">
-          <span class="text-2xl font-light text-slate-400">&middot;</span>
-          <span class="text-2xl font-light text-slate-500">Vault: {{ bondVaultLabel }}</span>
-        </template>
-      </div>
-
-      <div class="mt-1 flex items-center gap-1 text-xs font-semibold tracking-wide text-slate-400 uppercase">
-        <template v-if="displayedLot?.isFlexible">
-          <span data-testid="Bond.details.flexible">Flexible</span>
-          <template v-if="isVaultOperator">
-            <span>&middot;</span>
-            <span data-testid="Bond.details.flexibleDisplacement">
-              <template v-if="flexibleBondDisplacementPercent === undefined">Displacement unavailable</template>
-              <template v-else>
-                <FormattedPercent :value="flexibleBondDisplacementPercent" />
-                displaced
-              </template>
-            </span>
-            <Tooltip
-              :asChild="true"
-              content="Flexible bonds yield capacity to regular bonds. Current displacement applies when the next frame locks its earnings terms."
-              side="top"
+    <template #actions="{ floatingZIndex }">
+      <DropdownMenuRoot v-if="canLiquidate || isLiquidating || liquidationError" :modal="false">
+        <DropdownMenuTrigger
+          ref="actionsMenuTrigger"
+          NotDraggable
+          data-testid="BondDetailOverlay.openActionsMenu"
+          aria-label="Lot options"
+          class="z-10 flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-md border border-slate-400/60 text-sm/6 font-semibold text-[#B74CBA] hover:border-slate-500/60 hover:bg-[#f1f3f7] focus:outline-none"
+          @click.stop
+          @pointerdown.stop
+          @mousedown.stop
+        >
+          <MoreIcon class="h-5 w-5" aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent
+            align="end"
+            :alignOffset="-8"
+            :sideOffset="4"
+            :collisionPadding="24"
+            :style="{ zIndex: floatingZIndex }"
+            class="bg-argon-menu-bg flex min-w-48 flex-col rounded p-1 text-sm/6 text-gray-900 shadow-lg ring-1 ring-gray-900/20"
+            @closeAutoFocus="liquidationPopoverOpen && $event.preventDefault()"
+          >
+            <DropdownMenuItem
+              data-testid="BondDetailOverlay.openLiquidationReview"
+              class="hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none"
+              @select="liquidationPopoverOpen = true"
             >
-              <button type="button" aria-label="Explain flexible bond displacement" class="cursor-help">
-                <InformationCircleIcon class="size-3.5" />
-              </button>
-            </Tooltip>
-          </template>
-          <span>&middot;</span>
-        </template>
-        <span>Purchased {{ purchasedAtLabel }}</span>
-      </div>
-
-      <section class="border-argon-600/30 mt-6 rounded-md border">
-        <div class="flex flex-row py-6 text-center">
-          <div class="w-1/3 px-3">
-            <header class="text-sm font-bold opacity-40">COST BASIS</header>
-            <div data-testid="Bond.details.costBasis" class="py-1 text-2xl font-bold text-slate-600">
-              <template v-if="costBasis !== undefined">
-                <FormattedMoney :microgons="costBasis" />
+              <template v-if="isLiquidating">
+                Liquidating {{ programType === 'Argonot' ? 'Stake' : 'Bond' }} Lot
               </template>
-              <template v-else>&mdash;</template>
-            </div>
-            <div class="text-sm text-slate-500">At purchase</div>
-          </div>
-          <div class="min-h-full min-w-px bg-slate-600/20" />
-          <div class="w-1/3 px-3">
-            <header class="text-sm font-bold opacity-40">LIFETIME DISTRIBUTIONS</header>
-            <div data-testid="Bond.details.distributions" class="py-1 text-2xl font-bold text-slate-600">
-              <template v-if="lifetimeEarnings !== undefined">
-                <FormattedMoney :microgons="lifetimeEarnings" />
-              </template>
-              <template v-else>&mdash;</template>
-            </div>
-            <div class="text-sm text-slate-500">Recorded earnings</div>
-          </div>
-          <div class="min-h-full min-w-px bg-slate-600/20" />
-          <div class="w-1/3 px-3">
-            <header class="text-sm font-bold opacity-40">{{ config.returnMetric }}</header>
-            <div data-testid="Bond.details.return" class="py-1 text-2xl font-bold text-slate-600">
-              <Returns :returns="bondReturns" :showLabel="false" />
-            </div>
-            <div class="text-sm text-slate-500">
-              <template v-if="positionReturn?.isStale">Last complete calculation; updating</template>
-              <template v-else-if="isBondHistoryRecovering && (displayedLot?.isOwn || history)">
-                Restoring history
-              </template>
-              <template v-else-if="position?.returnIsComplete === false">
-                History incomplete; run Find Missing Data
-              </template>
-              <template v-else>Since purchase</template>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <div
-        v-if="displayedLot?.isReleasing && releaseAtLabel"
-        class="mt-3 flex flex-row items-start gap-6 text-sm text-slate-600"
-      >
-        <div class="text-amber-700">
-          Returning
-          <span class="font-semibold">
-            <template v-if="programType === 'Argonot'">
-              <FormattedMoney
-                :micronots="displayedLot.returningBondMicrogons"
-                :fixedCurrency="UnitOfMeasurement.ARGNOT"
-              />
-              ARGNOT
+              <template v-else>Liquidate {{ programType === 'Argonot' ? 'Stake' : 'Bond' }} Lot</template>
+              <ArrowPathIcon v-if="isLiquidating" class="size-4 shrink-0 animate-spin" aria-hidden="true" />
+              <TrashIcon v-else class="size-4 shrink-0" aria-hidden="true" />
+            </DropdownMenuItem>
+            <DropdownMenuArrow :width="22" :height="12" class="fill-argon-menu-bg stroke-gray-300" />
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenuRoot>
+      <PopoverRoot v-model:open="liquidationPopoverOpen">
+        <PopoverPortal>
+          <PopoverContent
+            :reference="actionsMenuTrigger?.$el"
+            :aria-label="programType === 'Argonot' ? 'Stake liquidation' : 'Bond liquidation'"
+            @closeAutoFocus.prevent="actionsMenuTrigger?.$el.focus()"
+            side="bottom"
+            align="end"
+            :alignOffset="-8"
+            :sideOffset="4"
+            :collisionPadding="24"
+            :style="{ zIndex: floatingZIndex }"
+            class="w-110 rounded-md border border-gray-800/20 bg-white px-5 py-4 text-sm text-slate-600 shadow-xl"
+          >
+            <template v-if="isLiquidating">
+              <h2 class="font-bold text-slate-700">
+                Liquidating {{ programType === 'Argonot' ? 'Stake' : 'Bond' }} Lot
+              </h2>
+              <TransactionProgress :progress="liquidationProgressPct" :label="liquidationProgressLabel" class="mt-3" />
             </template>
             <template v-else>
-              <FormattedMoney :microgons="displayedLot.returningBondMicrogons" />
+              <h2 class="font-bold text-slate-700">Review liquidation</h2>
+              <p class="mt-2">
+                Liquidate this {{ programType === 'Argonot' ? 'stake' : 'bond' }} lot to schedule its return.
+              </p>
+              <p v-if="liquidationError" role="alert" class="mt-3 text-red-700">{{ liquidationError }}</p>
+              <button
+                type="button"
+                data-testid="BondDetailOverlay.confirmLiquidation"
+                :disabled="!canLiquidate || isLiquidating"
+                class="bg-argon-600 hover:bg-argon-700 mt-4 w-full cursor-pointer rounded-md px-5 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
+                @click="liquidateBondLot"
+              >
+                {{ liquidationError ? 'Try Again' : 'Confirm Liquidation' }}
+              </button>
             </template>
-          </span>
-          on {{ releaseAtLabel }}
-        </div>
-      </div>
-      <p v-if="history" class="mt-3 text-sm text-slate-500">
-        Archived
-        <template v-if="history.releaseBlockTime">
-          · Returned {{ dayjs(history.releaseBlockTime).format('M/D/YYYY [at] h:mm a') }}
-        </template>
-      </p>
+            <PopoverArrow :width="24" :height="12" class="-mt-px fill-white stroke-gray-400/30" />
+          </PopoverContent>
+        </PopoverPortal>
+      </PopoverRoot>
+    </template>
 
-      <section v-if="displayedLot?.isOwn || history" class="mt-6 border-t border-slate-200 pt-4">
-        <h2 class="font-bold text-slate-700">Daily Earnings</h2>
-        <p v-if="isBondHistoryRecovering" class="mt-1 text-sm text-slate-500">
-          Restoring daily earnings. Records will appear when recovery finishes.
-        </p>
-        <p v-else-if="!earningsHistory.isComplete" class="mt-1 text-sm text-slate-500">
-          Daily history is incomplete. Run Find Missing Data to recover available records.
-        </p>
-        <p v-if="!dailyEarnings.length && !isBondHistoryRecovering" class="mt-3 text-sm text-slate-500">
-          No daily earnings recorded yet.
-        </p>
-        <table v-if="dailyEarnings.length" class="mt-3 w-full text-sm tabular-nums">
-          <thead class="border-b border-slate-200 text-slate-500">
-            <tr>
-              <th class="py-2 text-left font-medium">Date</th>
-              <th v-if="showDisplacedBonds" class="py-2 text-right font-medium">
-                <span class="inline-flex items-center gap-1">
-                  Displaced
-                  <Tooltip
-                    :asChild="true"
-                    content="Flexible bonds displaced by other bonds during this frame. Displaced bonds do not earn for that frame."
-                    side="top"
-                  >
-                    <button type="button" aria-label="Explain displaced bonds" class="cursor-help">
-                      <InformationCircleIcon class="size-3.5" />
-                    </button>
-                  </Tooltip>
-                </span>
-              </th>
-              <th class="py-2 text-right font-medium">Daily Earnings</th>
-              <th class="py-2 text-right font-medium">APY</th>
-              <th class="py-2 text-right font-medium">Lifetime</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100 text-slate-600">
-            <tr
-              v-for="record in showAllEarnings ? dailyEarnings : dailyEarnings.slice(0, 5)"
-              :key="record.frameId"
-              :data-testid="`Bond.earnings-${record.frameId}`"
-            >
-              <td class="py-2">{{ dayjs(miningFrames.getFrameDate(record.frameId + 1)).format('M/D/YYYY') }}</td>
-              <td v-if="showDisplacedBonds" class="py-2 text-right">
-                <template v-if="record.displacedMicrogons != null">
-                  <FormattedMoney :microgons="record.displacedMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+    <template #default>
+      <div class="px-10 py-5">
+        <div class="flex flex-wrap items-baseline gap-x-2">
+          <h1 class="text-2xl font-bold text-slate-700">
+            {{ numeral(bondCount).format('0,0') }} {{ programType === 'Argonot' ? 'Stakes' : 'Bonds' }}
+          </h1>
+          <template v-if="displayContext === 'portfolio' && programType === 'Vault'">
+            <span class="text-2xl font-light text-slate-400">&middot;</span>
+            <span class="text-2xl font-light text-slate-500">Vault: {{ bondVaultLabel }}</span>
+          </template>
+        </div>
+
+        <div class="mt-3 flex flex-wrap items-center gap-x-2 text-sm font-semibold text-slate-500">
+          <template v-if="displayedLot?.isFlexible">
+            <span data-testid="Bond.details.flexible">Flexible</span>
+            <template v-if="isVaultOperator">
+              <span>&middot;</span>
+              <span data-testid="Bond.details.flexibleDisplacement">
+                <template v-if="flexibleBondDisplacementPercent === undefined">Displacement unavailable</template>
+                <template v-else>
+                  <FormattedPercent :value="flexibleBondDisplacementPercent" />
+                  displaced
+                </template>
+              </span>
+              <Tooltip
+                :asChild="true"
+                content="Flexible bonds yield capacity to regular bonds. Current displacement applies when the next frame locks its earnings terms."
+                side="top"
+              >
+                <button type="button" aria-label="Explain flexible bond displacement" class="cursor-help">
+                  <InformationCircleIcon class="size-3.5" />
+                </button>
+              </Tooltip>
+            </template>
+            <span>&middot;</span>
+          </template>
+          <span>Purchased {{ purchasedAtLabel }}</span>
+        </div>
+
+        <section class="border-argon-600/30 mt-6 rounded-md border">
+          <div class="flex flex-row py-6 text-center">
+            <div class="w-1/3 px-3">
+              <header class="text-sm font-bold opacity-40">COST BASIS</header>
+              <div data-testid="Bond.details.costBasis" class="py-1 text-2xl font-bold text-slate-600">
+                <template v-if="costBasis !== undefined">
+                  <FormattedMoney :microgons="costBasis" />
                 </template>
                 <template v-else>&mdash;</template>
-              </td>
-              <td class="py-2 text-right">
-                <template v-if="record.earningsMicrogons != null">
-                  <FormattedMoney :microgons="record.earningsMicrogons" />
-                </template>
-                <template v-else>Unavailable</template>
-              </td>
-              <td class="py-2 text-right">
-                <Returns :returns="{ apy: record.apy }" metric="APY" :showLabel="false" />
-              </td>
-              <td class="py-2 text-right">
-                <template v-if="record.cumulativeEarningsMicrogons !== undefined">
-                  <FormattedMoney :microgons="record.cumulativeEarningsMicrogons" />
+              </div>
+              <div class="text-sm text-slate-500">At purchase</div>
+            </div>
+            <div class="min-h-full min-w-px bg-slate-600/20" />
+            <div class="w-1/3 px-3">
+              <header class="text-sm font-bold opacity-40">LIFETIME DISTRIBUTIONS</header>
+              <div data-testid="Bond.details.distributions" class="py-1 text-2xl font-bold text-slate-600">
+                <template v-if="lifetimeEarnings !== undefined">
+                  <FormattedMoney :microgons="lifetimeEarnings" />
                 </template>
                 <template v-else>&mdash;</template>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <button
-          v-if="dailyEarnings.length > 5"
-          type="button"
-          class="text-argon-600 mt-3 cursor-pointer text-sm"
-          @click="showAllEarnings = !showAllEarnings"
+              </div>
+              <div class="text-sm text-slate-500">Recorded earnings</div>
+            </div>
+            <div class="min-h-full min-w-px bg-slate-600/20" />
+            <div class="w-1/3 px-3">
+              <header class="text-sm font-bold opacity-40">{{ config.returnMetric }}</header>
+              <div data-testid="Bond.details.return" class="py-1 text-2xl font-bold text-slate-600">
+                <Returns :returns="bondReturns" :showLabel="false" />
+              </div>
+              <div class="text-sm text-slate-500">
+                <template v-if="positionReturn?.isStale">Last complete calculation; updating</template>
+                <template v-else-if="isBondHistoryRecovering && (displayedLot?.isOwn || history)">
+                  Restoring history
+                </template>
+                <template v-else-if="position?.returnIsComplete === false">
+                  History incomplete; run Find Missing Data
+                </template>
+                <template v-else>Since purchase</template>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div
+          v-if="displayedLot?.isReleasing && releaseAtLabel"
+          class="mt-3 flex flex-row items-start gap-6 text-sm text-slate-600"
         >
-          {{ showAllEarnings ? 'Collapse earnings' : 'Show all earnings' }}
-        </button>
-      </section>
-    </div>
-
-    <div class="sticky bottom-0 z-10 shrink-0 bg-white">
-      <div
-        v-if="canLiquidate && !isLiquidating"
-        class="flex items-start justify-between gap-4 border-t border-slate-200 px-10 py-4"
-      >
-        <div class="text-sm text-slate-500">
-          Liquidate this {{ programType === 'Argonot' ? 'stake' : 'bond' }} lot to schedule its return.
+          <div class="text-amber-700">Returns on {{ releaseAtLabel }}</div>
         </div>
+        <p v-if="history" class="mt-3 text-sm text-slate-500">
+          Archived
+          <template v-if="history.releaseBlockTime">
+            · Returned {{ dayjs(history.releaseBlockTime).format('M/D/YYYY [at] h:mm a') }}
+          </template>
+        </p>
+
+        <section v-if="displayedLot?.isOwn || history" class="mt-6 border-t border-slate-200 pt-4">
+          <h2 class="font-bold text-slate-700">Daily Earnings</h2>
+          <p v-if="isBondHistoryRecovering" class="mt-1 text-sm text-slate-500">
+            Restoring daily earnings. Records will appear when recovery finishes.
+          </p>
+          <p v-else-if="!earningsHistory.isComplete" class="mt-1 text-sm text-slate-500">
+            Daily history is incomplete. Run Find Missing Data to recover available records.
+          </p>
+          <p v-if="!dailyEarnings.length && !isBondHistoryRecovering" class="mt-3 text-sm text-slate-500">
+            No daily earnings recorded yet.
+          </p>
+          <table v-if="dailyEarnings.length" class="mt-3 w-full text-sm tabular-nums">
+            <thead class="border-b border-slate-200 text-slate-500">
+              <tr>
+                <th class="py-2 text-left font-medium">Date</th>
+                <th v-if="showDisplacedBonds" class="py-2 text-right font-medium">
+                  <span class="inline-flex items-center gap-1">
+                    Displaced
+                    <Tooltip
+                      :asChild="true"
+                      content="Flexible bonds displaced by other bonds during this frame. Displaced bonds do not earn for that frame."
+                      side="top"
+                    >
+                      <button type="button" aria-label="Explain displaced bonds" class="cursor-help">
+                        <InformationCircleIcon class="size-3.5" />
+                      </button>
+                    </Tooltip>
+                  </span>
+                </th>
+                <th class="py-2 text-right font-medium">Daily Earnings</th>
+                <th class="py-2 text-right font-medium">APY</th>
+                <th class="py-2 text-right font-medium">Lifetime</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 text-slate-600">
+              <tr
+                v-for="record in showAllEarnings ? dailyEarnings : dailyEarnings.slice(0, 5)"
+                :key="record.frameId"
+                :data-testid="`Bond.earnings-${record.frameId}`"
+              >
+                <td class="py-2">{{ dayjs(miningFrames.getFrameDate(record.frameId + 1)).format('M/D/YYYY') }}</td>
+                <td v-if="showDisplacedBonds" class="py-2 text-right">
+                  <template v-if="record.displacedMicrogons != null">
+                    <FormattedMoney :microgons="record.displacedMicrogons" :fixedCurrency="UnitOfMeasurement.ARGN" />
+                  </template>
+                  <template v-else>&mdash;</template>
+                </td>
+                <td class="py-2 text-right">
+                  <template v-if="record.earningsMicrogons != null">
+                    <FormattedMoney :microgons="record.earningsMicrogons" />
+                  </template>
+                  <template v-else>Unavailable</template>
+                </td>
+                <td class="py-2 text-right">
+                  <Returns :returns="{ apy: record.apy }" metric="APY" :showLabel="false" />
+                </td>
+                <td class="py-2 text-right">
+                  <template v-if="record.cumulativeEarningsMicrogons !== undefined">
+                    <FormattedMoney :microgons="record.cumulativeEarningsMicrogons" />
+                  </template>
+                  <template v-else>&mdash;</template>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <button
+            v-if="dailyEarnings.length > 5"
+            type="button"
+            class="text-argon-600 mt-3 cursor-pointer text-sm"
+            @click="showAllEarnings = !showAllEarnings"
+          >
+            {{ showAllEarnings ? 'Collapse earnings' : 'Show all earnings' }}
+          </button>
+        </section>
+      </div>
+
+      <div class="sticky bottom-0 z-10 flex shrink-0 justify-end border-t border-slate-200 bg-white px-10 py-4">
         <button
           type="button"
-          class="bg-argon-button hover:bg-argon-button-hover shrink-0 rounded px-5 py-2 text-sm font-semibold text-white"
-          @click="liquidateBondLot"
+          class="cursor-pointer rounded-md border border-slate-300 px-6 py-2 font-semibold text-slate-600 hover:bg-slate-50"
+          @click="emit('close')"
         >
-          Liquidate {{ programType === 'Argonot' ? 'Stake' : 'Bond' }} Lot
+          Done
         </button>
       </div>
-
-      <div v-if="liquidationError" class="border-t border-slate-200 px-10 py-4">
-        <div class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-          {{ liquidationError }}
-        </div>
-      </div>
-
-      <div v-if="isLiquidating" class="space-y-3 border-t border-slate-200 px-10 py-5">
-        <div class="text-sm font-medium text-slate-600">
-          Liquidating {{ programType === 'Argonot' ? 'stake' : 'bond' }} lot...
-        </div>
-        <ProgressBar :progress="liquidationProgressPct" :hasError="!!liquidationError" />
-        <div class="text-xs text-slate-500">{{ liquidationProgressLabel }}</div>
-      </div>
-    </div>
+    </template>
   </OverlayBase>
 </template>
 
@@ -250,13 +298,26 @@ import FormattedMoney from '../components/FormattedMoney.vue';
 import FormattedPercent from '../components/FormattedPercent.vue';
 import { UnitOfMeasurement } from '@argonprotocol/apps-core';
 import * as Vue from 'vue';
+import {
+  DropdownMenuArrow,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuTrigger,
+  PopoverRoot,
+  PopoverPortal,
+  PopoverContent,
+  PopoverArrow,
+} from 'reka-ui';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc.js';
-import { InformationCircleIcon } from '@heroicons/vue/24/outline';
+import { TrashIcon, ArrowPathIcon, InformationCircleIcon } from '@heroicons/vue/24/outline';
 import numeral from '../lib/numeral.ts';
+import MoreIcon from '../assets/more.svg';
 import OverlayBase from './OverlayBase.vue';
 import Tooltip from '../components/Tooltip.vue';
-import ProgressBar from '../components/ProgressBar.vue';
+import TransactionProgress from '../components/TransactionProgress.vue';
 
 import { getMiningFrames } from '../stores/mainchain.ts';
 import { getMyVault, getVaults } from '../stores/vaults.ts';
@@ -304,10 +365,13 @@ const emit = defineEmits<{
   (e: 'submitted'): void;
 }>();
 
+const liquidationPopoverOpen = Vue.ref(false);
+const actionsMenuTrigger = Vue.ref<InstanceType<typeof DropdownMenuTrigger>>();
 const isLiquidating = Vue.ref(false);
 const liquidationError = Vue.ref('');
 const liquidationProgressPct = Vue.ref(0);
 const liquidationProgressLabel = Vue.ref('');
+
 const showAllEarnings = Vue.ref(false);
 
 let unsubscribeLiquidationProgress: VoidFunction | undefined;
@@ -425,6 +489,10 @@ const flexibleBondDisplacementPercent = Vue.computed(() => {
 
 const canLiquidate = Vue.computed(() => {
   return props.bondLot?.canRelease && !props.bondLot.isReleasing;
+});
+
+Vue.watch([isLiquidating, liquidationError], ([pending, error]) => {
+  if (pending || error) liquidationPopoverOpen.value = true;
 });
 
 function trackLiquidationTxInfo(info: TransactionInfo) {

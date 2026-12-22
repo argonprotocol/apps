@@ -24,10 +24,10 @@
           class="size-6 shrink-0"
           aria-hidden="true"
         />
+        <!-- prettier-ignore -->
         <p v-if="vaultingBreakdown.bitcoinLiquidSpace.state === 'overflow'" class="grow">
           OVERFILLED by
-          <FormattedMoney :microgons="vaultingBreakdown.bitcoinLiquidSpace.overflowMicrogons" />
-          . Maximize your earnings by adding securitization.
+          <FormattedMoney :microgons="vaultingBreakdown.bitcoinLiquidSpace.overflowMicrogons" />. Maximize your earnings by adding securitization.
         </p>
         <p v-else-if="vaultingBreakdown.bitcoinLiquidSpace.state === 'underfilled'" class="grow">
           <FormattedMoney :microgons="vaultingBreakdown.bitcoinLiquidSpace.remainingMicrogons" />
@@ -135,10 +135,10 @@
                   </dd>
                 </div>
               </dl>
+              <!-- prettier-ignore -->
               <p v-if="item.key === bitcoinMapOverflow.lock?.id" class="mt-2 max-w-xs text-yellow-800">
                 Bitcoin exceeds your vault's capacity by
-                <FormattedMoney :microgons="bitcoinMapOverflow.microgons" />
-                . Add securitization to cover it.
+                <FormattedMoney :microgons="bitcoinMapOverflow.microgons" />. Add securitization to cover it.
               </p>
             </div>
           </template>
@@ -169,10 +169,10 @@
                 <AlertIcon class="size-4 shrink-0" />
                 {{ bitcoinMapOverflow.lock?.label }} · {{ bitcoinMapOverflow.lock?.displayValue }}
               </div>
+              <!-- prettier-ignore -->
               <template #content>
                 Bitcoin exceeds your vault’s capacity by
-                <FormattedMoney :microgons="bitcoinMapOverflow.microgons" />
-                . Add securitization to cover it.
+                <FormattedMoney :microgons="bitcoinMapOverflow.microgons" />. Add securitization to cover it.
               </template>
             </Tooltip>
           </template>
@@ -191,9 +191,9 @@
             <template v-if="vaultingBreakdown.flexibleBitcoinDisplacementPercent === undefined">
               (displacement unavailable)
             </template>
+            <!-- prettier-ignore -->
             <template v-else>
-              (
-              <FormattedPercent :value="vaultingBreakdown.flexibleBitcoinDisplacementPercent" />
+              (<FormattedPercent :value="vaultingBreakdown.flexibleBitcoinDisplacementPercent" />
               displaced)
             </template>
           </span>
