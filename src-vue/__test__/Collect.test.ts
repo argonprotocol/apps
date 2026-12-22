@@ -30,8 +30,162 @@ import { createTestDb } from './helpers/db.ts';
 import { createMockWalletKeys, createTestCall } from './helpers/wallet.ts';
 import { getMainchainClient } from '../stores/mainchain.ts';
 import { getCollectAlertNotice } from '../lib/Alerts.ts';
+import { buildWalletActivity } from '../lib/WalletActivity.ts';
+import { decodeWalletActivity, groupConsecutiveTransactionRows } from '../lib/TransactionDetails.ts';
+import type { IVaultCollectMetadata } from '../lib/VaultCollectBuilder.ts';
 
 vi.mock('../stores/mainchain.ts', () => ({ getMainchainClient: vi.fn() }));
+
+it.each([15n, 0n])('groups old separate Collect submissions with %s mining ARGN and ARGNOT', async miningEarnings => {
+  const db = await createTestDb();
+  const keys = createMockWalletKeys();
+  const blockHash = `0x${'11'.repeat(32)}`;
+  const blockTime = new Date('2026-01-11T00:00:00Z');
+  const amounts = [
+    { ...emptyCollectAmounts(), vaultEarnings: 40n },
+    { ...emptyCollectAmounts(), miningEarnings, miningMicronots: 3n },
+  ];
+  try {
+    for (const [index, collected] of amounts.entries()) {
+      let metadata: IAccountCollectMetadata | Partial<IVaultCollectMetadata> = { accounts: [keys.miningBotAddress] };
+      if (index === 0) metadata = { vaultId: 1, actionType: 'collectRevenue', expectedCollectRevenue: 40n };
+      const record = await db.transactionsTable.insert({
+        extrinsicHash: `0x${String(index + 1).repeat(64)}`,
+        extrinsicMethodJson: { section: 'treasuryPositions', method: index === 0 ? 'collect' : 'collectFor' },
+        extrinsicType: index === 0 ? ExtrinsicType.VaultCollect : ExtrinsicType.EarningsCollect,
+        accountAddress: keys.defaultArgonAddress,
+        submittedAtBlockHeight: 9,
+        submittedAtTime: blockTime,
+        txNonce: index,
+        metadataJson: metadata,
+      });
+      const events: RuntimeSystemEventRecord['event'][] = [
+        {
+          section: 'treasuryPositions',
+          method: 'Collected',
+          data: {
+            account: index === 0 ? keys.defaultArgonAddress : keys.miningBotAddress,
+            recipient: keys.defaultArgonAddress,
+            amounts: collected,
+          },
+        },
+      ];
+      if (index === 0) {
+        events.unshift({
+          section: 'vaults',
+          method: 'VaultCollected',
+          data: { vaultId: 1, collectedRevenueMicrogons: 40n, grossRevenueMicrogons: 40n },
+        });
+      }
+      await db.transactionsTable.recordInBlock(record, {
+        blockNumber: 10,
+        blockHash,
+        blockTime,
+        extrinsicIndex: index,
+        tip: 0n,
+        feePlusTip: BigInt(index + 3),
+        transactionEvents: events,
+      });
+      await db.transactionsTable.markFinalized(record);
+    }
+    const transactions = await db.transactionsTable.fetchAll();
+    const activities = buildWalletActivity({
+      transfers: [],
+      transactions,
+      collections: amounts.map((collected, index) => ({
+        account: index === 0 ? keys.defaultArgonAddress : keys.miningBotAddress,
+        recipient: keys.defaultArgonAddress,
+        amounts: collected,
+        blockNumber: 10,
+        blockHash,
+        blockTime,
+        extrinsicIndex: index,
+        collectionIndex: 0,
+      })),
+    });
+    const rows = activities.map(activity => ({ key: activity.id, activity, details: decodeWalletActivity(activity) }));
+    const groups = groupConsecutiveTransactionRows(rows);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].details.title).toBe('Collected earnings');
+    expect(groups[0].details.amounts).toEqual({ ARGN: 40n + miningEarnings, ARGNOT: 3n });
+    expect(groups[0].argonFees).toBe(7n);
+    expect(groups[0].feesAreComplete).toBe(true);
+    expect(groups[0].rows).toEqual(rows);
+    const mining = rows.find(row => row.activity.transaction?.extrinsicType === ExtrinsicType.EarningsCollect)!;
+    expect(mining.details.title).toBe('Collected mining earnings');
+    expect(
+      decodeWalletActivity({
+        ...mining.activity,
+        collections: mining.activity.collections?.map(receipt => ({
+          ...receipt,
+          amounts: { ...receipt.amounts, bondEarnings: 5n },
+        })),
+      }).title,
+    ).not.toBe('Collected mining earnings');
+    expect(new Set(groups[0].rows.map(row => row.details.trackUrl)).size).toBe(2);
+    expect(await db.transactionsTable.fetchAll()).toEqual(transactions);
+
+    const renamed = rows.map((row, index) => ({
+      ...row,
+      details: { ...row.details, title: `Different title ${index}`, amountLabel: `Different label ${index}` },
+    }));
+    expect(groupConsecutiveTransactionRows(renamed)).toHaveLength(1);
+    const withoutReceipts = activities.map(activity => {
+      const retained = { ...activity, collections: [] };
+      return { key: retained.id, activity: retained, details: decodeWalletActivity(retained) };
+    });
+    const retainedGroup = groupConsecutiveTransactionRows(withoutReceipts);
+    expect(retainedGroup).toHaveLength(1);
+    expect(retainedGroup[0].details.amounts).toEqual({ ARGN: 40n + miningEarnings, ARGNOT: 3n });
+    expect(
+      withoutReceipts.find(row => row.activity.transaction?.extrinsicType === ExtrinsicType.EarningsCollect)?.details
+        .title,
+    ).toBe('Collected mining earnings');
+
+    const signingOnly = withoutReceipts.map(row => {
+      const transaction = row.activity.transaction!;
+      if (transaction.extrinsicType !== ExtrinsicType.VaultCollect) return row;
+      return {
+        ...row,
+        activity: {
+          ...row.activity,
+          transaction: {
+            ...transaction,
+            metadataJson: { ...transaction.metadataJson, actionType: 'cosignBitcoin' },
+            blockExtrinsicEventsJson: [],
+          },
+        },
+      };
+    });
+    expect(groupConsecutiveTransactionRows(signingOnly)).toHaveLength(2);
+
+    const settled = activities.map(activity => ({
+      ...activity,
+      collections: activity.collections?.map(receipt => ({
+        ...receipt,
+        withheld: receipt.amounts,
+        amounts: emptyCollectAmounts(),
+      })),
+    }));
+    const settledGroup = groupConsecutiveTransactionRows(
+      settled.map(activity => ({
+        key: activity.id,
+        activity,
+        details: decodeWalletActivity(activity),
+      })),
+    );
+    expect(settledGroup).toHaveLength(1);
+    expect(settledGroup[0].details.title).toBe('Earnings settled');
+    expect(settledGroup[0].details.amounts).toEqual({});
+
+    const pending = { ...rows[0], details: { ...rows[0].details, status: 'Pending' } };
+    expect(groupConsecutiveTransactionRows([pending, rows[1]])).toHaveLength(2);
+    const failed = { ...rows[0], details: { ...rows[0].details, status: 'Failed' } };
+    expect(groupConsecutiveTransactionRows([failed, rows[1]])).toHaveLength(2);
+  } finally {
+    await db.close();
+  }
+});
 
 it('retries a linked collection publication without another payment and retains the receipt after restart', async () => {
   const db = await createTestDb();

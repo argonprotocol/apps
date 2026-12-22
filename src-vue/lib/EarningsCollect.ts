@@ -145,8 +145,10 @@ export class EarningsCollect {
 
   public async collectVault({
     moveTo,
+    accounts = [],
   }: {
     moveTo: MoveTo;
+    accounts?: readonly string[];
   }): Promise<TransactionInfo<IVaultCollectMetadata | AccountCommitmentCollectMetadata> | undefined> {
     await this.waitForCommitment();
 
@@ -160,10 +162,10 @@ export class EarningsCollect {
       }
 
       try {
-        const prepared = await this.vaultCollect.prepare({ moveTo });
+        const prepared = await this.vaultCollect.prepare({ moveTo, accounts });
         let operation = this.vaultCollect;
         if (prepared.metadata.actionType === 'approveCouncil') operation = this.councilCollect;
-        return await operation.submit({ moveTo }, prepared);
+        return await operation.submit({ moveTo, accounts }, prepared);
       } catch (error) {
         if (error instanceof NoVaultCollectWork) return;
         throw error;
@@ -199,23 +201,11 @@ export class EarningsCollect {
     const pendingVaultCollect =
       this.vaultCollect.getPending({ moveTo: MoveTo.DefaultArgon }) ??
       this.councilCollect.getPending({ moveTo: MoveTo.DefaultArgon });
-    const submittedAccounts = new Set<string>();
-    const accountsToCollect: string[] = [];
-    if (
-      this.myVault.createdVault &&
-      (pendingVaultCollect ||
-        (notice && (notice.collectRevenue > 0n || notice.signatureCount > 0 || notice.councilApprovalCount > 0)))
-    ) {
-      const info = await this.collectVault({
-        moveTo: MoveTo.DefaultArgon,
-      });
-      if (info) {
-        transactions.push(info);
-        if ('actionType' in info.tx.metadataJson && info.tx.metadataJson.actionType === 'collectRevenue')
-          submittedAccounts.add(this.myVault.walletKeys.defaultArgonAddress);
-      }
+    const submittedAccounts = new Set(pendingVaultCollect?.tx.metadataJson.accounts ?? []);
+    if (pendingVaultCollect?.tx.metadataJson.actionType === 'collectRevenue') {
+      submittedAccounts.add(this.myVault.walletKeys.defaultArgonAddress);
     }
-
+    const accountsToCollect: string[] = [];
     for (const account of accounts) {
       const { address, earnings } = account;
       if (!earnings || submittedAccounts.has(address)) continue;
@@ -226,14 +216,31 @@ export class EarningsCollect {
         if (!transactions.includes(pending)) transactions.push(pending);
         continue;
       }
-      if (!hasAccountCollectWork(account)) continue;
-
-      accountsToCollect.push(address);
+      if (hasAccountCollectWork(account)) accountsToCollect.push(address);
     }
 
-    if (accountsToCollect.length) {
+    if (
+      this.myVault.createdVault &&
+      (pendingVaultCollect ||
+        (notice && (notice.collectRevenue > 0n || notice.signatureCount > 0 || notice.councilApprovalCount > 0)))
+    ) {
+      const info = await this.collectVault({
+        moveTo: MoveTo.DefaultArgon,
+        accounts: accountsToCollect,
+      });
+      if (info) {
+        transactions.unshift(info);
+        const metadata = info.tx.metadataJson;
+        for (const address of metadata.accounts ?? []) submittedAccounts.add(address);
+        if ('actionType' in info.tx.metadataJson && info.tx.metadataJson.actionType === 'collectRevenue')
+          submittedAccounts.add(this.myVault.walletKeys.defaultArgonAddress);
+      }
+    }
+
+    const remainingAccounts = accountsToCollect.filter(address => !submittedAccounts.has(address));
+    if (remainingAccounts.length) {
       const txSigner = await this.myVault.walletKeys.getDefaultArgonSigner();
-      const info = await this.accountCollect.submit({ txSigner, accounts: accountsToCollect });
+      const info = await this.accountCollect.submit({ txSigner, accounts: remainingAccounts });
       if (!transactions.includes(info)) transactions.push(info);
     }
     return transactions;

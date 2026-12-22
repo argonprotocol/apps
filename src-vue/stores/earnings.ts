@@ -18,6 +18,7 @@ import { getTransactionFailureMessage } from '../lib/TransactionInfo.ts';
 import { getAccountCommitmentCollect, getLinkFeeWallets } from './transactionOperations.ts';
 import type { IAccountCollectMetadata } from '../lib/txs/Earnings.collect.ts';
 import type { AccountCommitmentCollectMetadata } from '../lib/txs/AccountCommitment.collect.ts';
+import type { IVaultCollectMetadata } from '../lib/VaultCollectBuilder.ts';
 
 let collectOperation: EarningsCollect | undefined;
 export function getCollect(): EarningsCollect {
@@ -71,6 +72,11 @@ export const useEarnings = defineStore('earnings', () => {
   const pendingCollections = Vue.computed(() =>
     transactionTracker.data.txInfos.filter(info => {
       if (
+        info.tx.extrinsicType === ExtrinsicType.VaultCollect ||
+        info.tx.extrinsicType === ExtrinsicType.CrosschainTransferApproveCouncil
+      ) {
+        if (!(info.tx.metadataJson as IVaultCollectMetadata).accounts?.length) return false;
+      } else if (
         info.tx.extrinsicType !== ExtrinsicType.EarningsCollect &&
         info.tx.extrinsicType !== ExtrinsicType.AccountCommitmentCollect
       ) {
@@ -110,7 +116,8 @@ export const useEarnings = defineStore('earnings', () => {
         info.tx.extrinsicType === ExtrinsicType.VaultCollect ||
         info.tx.extrinsicType === ExtrinsicType.CrosschainTransferApproveCouncil
       ) {
-        work.push('vault');
+        const metadata = info.tx.metadataJson as IVaultCollectMetadata;
+        work.push('vault', ...(metadata.accounts ?? []).map(account => `earnings:${account}`));
       } else {
         continue;
       }

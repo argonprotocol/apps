@@ -12,8 +12,13 @@ import { readVaultCollectedRevenue } from '../recovery/MyVault.ts';
 
 export class NoVaultCollectWork extends Error {}
 
+interface IVaultCollectInput {
+  moveTo: MoveTo;
+  accounts?: readonly string[];
+}
+
 export class VaultCollect extends TransactionOperation<
-  { moveTo: MoveTo },
+  IVaultCollectInput,
   IVaultCollectMetadata,
   TransactionOperationBuild<IVaultCollectMetadata>
 > {
@@ -30,11 +35,11 @@ export class VaultCollect extends TransactionOperation<
     });
   }
 
-  protected getOperationKey({ moveTo }: { moveTo: MoveTo }): string {
+  protected getOperationKey({ moveTo }: IVaultCollectInput): string {
     return `${this.myVault.walletKeys.vaultingAddress}:${moveTo}`;
   }
 
-  protected matches(_input: { moveTo: MoveTo }, info: TransactionInfo<IVaultCollectMetadata>): boolean {
+  protected matches(_input: IVaultCollectInput, info: TransactionInfo<IVaultCollectMetadata>): boolean {
     return info.tx.accountAddress === this.myVault.walletKeys.vaultingAddress;
   }
 
@@ -42,7 +47,7 @@ export class VaultCollect extends TransactionOperation<
     return info.tx.accountAddress === this.myVault.walletKeys.vaultingAddress;
   }
 
-  protected async build({ moveTo }: { moveTo: MoveTo }) {
+  protected async build({ moveTo, accounts = [] }: IVaultCollectInput) {
     if (!this.myVault.createdVault) throw new Error('No vault created to collect revenue');
     if (!this.myVault.metadata) throw new Error('No metadata available to collect revenue');
     const finalizedClient = await getFinalizedClient();
@@ -60,11 +65,33 @@ export class VaultCollect extends TransactionOperation<
       }
       throw new NoVaultCollectWork();
     }
+
+    const txSigner = await this.myVault.walletKeys.getVaultingSigner();
+    const collectAccounts = [...new Set(accounts)].filter(account => {
+      return account !== txSigner.address || submission.metadata.actionType !== 'collectRevenue';
+    });
+    if (collectAccounts.length) {
+      await TreasuryPositions.validateCollectAccounts(client, {
+        recipient: txSigner.address,
+        accounts: collectAccounts,
+      });
+    }
+    const txs = [
+      ...submission.txs,
+      ...collectAccounts.map(account => {
+        if (account === txSigner.address) return TreasuryPositions.buildCollectTx(client);
+        return TreasuryPositions.buildCollectTx(client, { account });
+      }),
+    ];
     return {
       client,
-      txs: submission.txs,
-      txSigner: await this.myVault.walletKeys.getVaultingSigner(),
-      metadata: { ...submission.metadata, collectionPublicationVersion: 1 as const },
+      txs,
+      txSigner,
+      metadata: {
+        ...submission.metadata,
+        ...(accounts.length ? { accounts: [...new Set(accounts)] } : {}),
+        collectionPublicationVersion: 1 as const,
+      },
     };
   }
 
@@ -82,6 +109,7 @@ export class VaultCollect extends TransactionOperation<
     const restored: TransactionInfo<IVaultCollectMetadata>[] = [];
     const pendingAtLoad = new Set(this.transactionTracker.pendingBlockTxInfosAtLoad);
     const completed = await this.myVault.getCompletedCollectTransactions();
+    const receipts = await this.wallets.readCollectionHistory();
     for (const info of transactions) {
       if (info.tx.accountAddress !== this.myVault.walletKeys.vaultingAddress) continue;
       if (
@@ -89,7 +117,12 @@ export class VaultCollect extends TransactionOperation<
         info.tx.extrinsicType !== ExtrinsicType.CrosschainTransferApproveCouncil
       )
         continue;
-      if (getTransactionFailureMessage(info) || completed.has(info.tx.id)) continue;
+      if (getTransactionFailureMessage(info)) continue;
+      if (completed.has(info.tx.id)) {
+        if (!info.tx.metadataJson.accounts?.length) continue;
+        await this.transactionTracker.ensureStoredEvents(info);
+        if (!hasMissingCollectionReceipt(info, receipts)) continue;
+      }
       if (!pendingAtLoad.has(info)) {
         const metadata = info.tx.metadataJson;
         const nativeReceipt = info.tx.blockExtrinsicEventsJson?.some(

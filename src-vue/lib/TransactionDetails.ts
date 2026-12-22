@@ -34,6 +34,7 @@ import type { SetAccountCommitmentMetadata } from './txs/AccountCommitment.set.t
 import type { RequestWithdrawableFundsInput } from './txs/AccountCommitment.requestWithdrawable.ts';
 import type { IBitcoinResecuritizationMetadata } from './txs/BitcoinLock.resecuritize.ts';
 import type { IBitcoinRequestLockMetadata } from './BitcoinLocks.ts';
+import type { IVaultCollectMetadata } from './VaultCollectBuilder.ts';
 import type {
   IVaultCommittedArgonotsMetadata,
   IVaultIncreaseAllocationMetadata,
@@ -90,10 +91,15 @@ export function groupConsecutiveTransactionRows(
     }
     const canStack = row.details.status === 'Finalized' && !row.progress && !row.status;
     const sameMiningAction = row.details.category === 'mining' && previous?.details.category === 'mining';
+    const isCollection = isCollectionActivity(row.activity);
+    const previousIsCollection = previous ? isCollectionActivity(previous.activity) : false;
     let sameAction =
       previous?.details.title === row.details.title &&
       previous.details.category === row.details.category &&
       previous.details.amountLabel === row.details.amountLabel;
+    if (isCollection || previousIsCollection) {
+      sameAction = isCollection && previousIsCollection;
+    }
     if (row.details.category === 'mining' || previous?.details.category === 'mining') sameAction = !!sameMiningAction;
     const matchesPrevious =
       previous &&
@@ -102,6 +108,7 @@ export function groupConsecutiveTransactionRows(
       !previous.status &&
       sameAction &&
       (sameMiningAction ||
+        isCollection ||
         Object.keys(previous.details.amounts).sort().join() === Object.keys(row.details.amounts).sort().join());
     if (canStack && matchesPrevious) groups.at(-1)!.push(row);
     else groups.push([row]);
@@ -158,10 +165,21 @@ export function groupConsecutiveTransactionRows(
       else miningResult = cohorts.find(cohort => cohort.id === frameId);
       if (miningResult) displayedAuctions.add(frameId);
     }
+
+    let details = priceRow.details;
+    if (members.length > 1 && isCollectionActivity(priceRow.activity)) {
+      const amounts: typeof details.amounts = {};
+      for (const token of Object.values(MoveToken)) {
+        const amount = amountRanges[token]?.minimum;
+        if (amount !== undefined) amounts[token] = amount;
+      }
+      details = { ...details, amounts };
+      if (Object.keys(amounts).length) details.title = 'Collected earnings';
+    }
     return {
       key: members.at(-1)!.key,
       rows: members,
-      details: priceRow.details,
+      details,
       amountRanges,
       miningResult,
       argonFees: fees.size ? [...fees.values()].reduce((sum, fee) => sum + fee, 0n) : undefined,
@@ -475,7 +493,23 @@ export function decodeWalletActivity(
   if (activity.transactions?.some(record => record.extrinsicType === ExtrinsicType.MiningBidProxySetup)) {
     title = transaction?.title ?? title;
   }
-  if (activity.collections?.length && !Object.keys(amounts).length) title = 'Earnings settled';
+  let collectedCategories: CollectCategory[] = [];
+  if (activity.collections?.length) {
+    if (!Object.keys(amounts).length) title = 'Earnings settled';
+    collectedCategories = collectCategories.filter(category => {
+      return activity.collections?.some(receipt => receipt.amounts[category] > 0n);
+    });
+  } else if (activity.transaction && isCollectionActivity(activity)) {
+    const payments = readRecordedEvents(activity.transaction).filter(event => {
+      return event.section === 'treasuryPositions' && event.method === 'Collected';
+    });
+    collectedCategories = collectCategories.filter(category => {
+      return payments.some(event => event.data.amounts[category] > 0n);
+    });
+  }
+  if (collectedCategories.length && collectedCategories.every(category => category.startsWith('mining'))) {
+    title = 'Collected mining earnings';
+  }
 
   let status = activity.isFinalized ? 'Finalized' : 'Pending';
   switch (activity.transaction?.status) {
@@ -958,6 +992,21 @@ export function getTransactionReceiptChanges(
     });
   }
   return [...changes.values()];
+}
+
+function isCollectionActivity(activity: TransactionActivity): boolean {
+  if (!('activityType' in activity)) return false;
+  if (activity.collections?.length) return true;
+
+  const transaction = activity.transaction;
+  if (
+    transaction?.extrinsicType === ExtrinsicType.EarningsCollect ||
+    transaction?.extrinsicType === ExtrinsicType.AccountCommitmentCollect
+  ) {
+    return true;
+  }
+  if (transaction?.extrinsicType !== ExtrinsicType.VaultCollect) return false;
+  return (transaction.metadataJson as IVaultCollectMetadata).actionType === 'collectRevenue';
 }
 
 function getTransactionCategory(type: ExtrinsicType): string {
@@ -1774,7 +1823,10 @@ function readTransactionAmounts(transaction: ITransactionRecord): Partial<Record
       return { ARGNOT: bigIntAbs(metadata.committedMicronots) };
     }
     case ExtrinsicType.EarningsCollect: {
-      const amounts = sumCollectedEarnings(transaction.blockExtrinsicEventsJson);
+      const payments = readRecordedEvents(transaction).filter(event => {
+        return event.section === 'treasuryPositions' && event.method === 'Collected';
+      });
+      const amounts = sumCollectedEarnings(payments);
       return assetAmounts(totalCollectArgons(amounts), amounts.miningMicronots);
     }
     case ExtrinsicType.Transfer: {
