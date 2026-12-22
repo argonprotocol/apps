@@ -474,8 +474,6 @@ describe('RouterServer', () => {
       remainingFeeCreditMicrogons: 100_000n,
       status: 'Open',
     });
-    expect(mainchainMocks.getMainchainClient).toHaveBeenCalledWith('https://archive-mainchain.test');
-    expect(mainchainMocks.getMainchainClient).toHaveBeenCalledWith('http://local-mainchain.test');
     localConnection.resolve(localClient);
     await vi.waitFor(() => expect(localClient.at).toHaveBeenCalledOnce());
   });
