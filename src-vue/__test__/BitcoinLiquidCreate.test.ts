@@ -12,9 +12,11 @@ import type { UpstreamOperatorClient } from '../lib/UpstreamOperatorClient.ts';
 import { BitcoinLiquidCreate, BitcoinLiquidCreateStateChangedError } from '../lib/txs/BitcoinLiquid.create.ts';
 import type { BitcoinLockResecuritize } from '../lib/txs/BitcoinLock.resecuritize.ts';
 
-describe('Liquid Bitcoin rate freshness', () => {
+describe('Liquid creation quotes', () => {
   let operation: BitcoinLiquidCreate;
   let client: ArgonClient;
+  let vault: Vault;
+  let specVersion: number;
   let currentTick: number;
   let priceIndexTick: number;
   let rateHistory: [bigint, bigint][];
@@ -25,6 +27,7 @@ describe('Liquid Bitcoin rate freshness', () => {
   const lock = { lockId: 7 } as IBitcoinLockRecord;
 
   beforeEach(() => {
+    specVersion = 165;
     currentTick = 100;
     priceIndexTick = 100;
     rateHistory = [
@@ -60,6 +63,9 @@ describe('Liquid Bitcoin rate freshness', () => {
     const registry = getOfflineRegistry();
     const snapshot = {
       registry,
+      get runtimeVersion() {
+        return registry.createType('RuntimeVersion', { specVersion });
+      },
       query: {
         ticks: { currentTick: async () => currentTick },
         priceIndex: {
@@ -111,17 +117,16 @@ describe('Liquid Bitcoin rate freshness', () => {
     }) as unknown as ArgonClient;
 
     // Only the external vault read is replaced; coverage, collateral and rate selection stay real.
-    vi.spyOn(Vault, 'get').mockResolvedValue(
-      Object.assign(Object.create(Vault.prototype) as Vault, {
-        vaultId: 1,
-        operatorAccountId: 'synthetic-vault-operator',
-        securitization: 2_400_000n,
-        securitizationLocked: 2_280_000n,
-        flexibleSecuritizationLocked: 0n,
-        reservedSecuritizationSpace: 0n,
-        terms: { bitcoinBaseFee: 0n, bitcoinAnnualPercentRate: new BigNumber(0.01) },
-      }),
-    );
+    vault = Object.assign(Object.create(Vault.prototype) as Vault, {
+      vaultId: 1,
+      operatorAccountId: 'synthetic-vault-operator',
+      securitization: 2_400_000n,
+      securitizationLocked: 2_280_000n,
+      flexibleSecuritizationLocked: 0n,
+      reservedSecuritizationSpace: 0n,
+      terms: { bitcoinBaseFee: 0n, bitcoinAnnualPercentRate: new BigNumber(0.01) },
+    });
+    vi.spyOn(Vault, 'get').mockResolvedValue(vault);
     const blockWatch = {
       getLatestFinalizedSnapshot: async () => ({
         block: { blockHash: `0x${'01'.repeat(32)}` },
@@ -140,6 +145,20 @@ describe('Liquid Bitcoin rate freshness', () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+
+  it('uses paid Lock coverage for a partial Liquid at a full vault starting in runtime 166', async () => {
+    vault.securitization = vault.securitizationLocked;
+    const input = { allocations: [{ lock, satoshis: 100n }], txSigner, client };
+
+    await expect(operation.preview(input)).rejects.toMatchObject({ maximumSatoshisByLockId: { 7: 0n } });
+
+    specVersion = 166;
+    await expect(operation.preview(input)).resolves.toMatchObject({
+      maximumSatoshisByLockId: { 7: 1_090n },
+      liquidityMicrogons: 110_000n,
+      totalSecurityFeeMicrogons: 0n,
+    });
+  });
 
   it('quotes new Liquids after the price of an existing Fission guarantee expires', async () => {
     const input = { allocations: [{ lock, satoshis: 100n }], txSigner, client };
