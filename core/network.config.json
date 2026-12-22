@@ -55,7 +55,7 @@
     },
     "tickMillis": 60000,
     "bitcoinBlockMillis": 600000,
-    "esploraHost": "http://bitcoin-node0.testnet.argonprotocol.org:3002",
+    "esploraHost": "https://electrs.testnet.argonprotocol.org:3003",
     "indexerHost": "https://indexer.testnet.argonprotocol.org",
     "websiteHost": "https://staging.argon.network",
     "ethereumNetwork": {

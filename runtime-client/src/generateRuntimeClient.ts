@@ -113,20 +113,27 @@ async function generateRuntimeClient(): Promise<void> {
 
   if (!installedContents.genesisSource) throw new Error('The installed Mainchain SDK has no bundled genesis hashes');
   const genesis = JSON.parse(installedContents.genesisSource) as Record<string, string>;
-  // Published Argon snapshots contain mainnet constants; canary uses its own node's metadata.
+  // Canary has different network constants and uses its own connected metadata.
   const genesisHashes = [genesis.mainnet];
   const metadataBySpecVersion: Record<number, HexString> = {};
   for (const [rawVersion] of Object.entries(effectiveRegistry)) {
     const specVersion = Number(rawVersion);
+    let sourcesForSpec = runtimeSources.filter(source => source.specVersion === specVersion);
+    if (specVersion === deployedRuntime.specVersion) {
+      // The finalized mainnet provenance resolves development snapshots that reused this spec.
+      const deployedSource = sourcesForSpec.find(
+        source => source.source === sourceLabel(deployedRuntime.clientVersion),
+      );
+      if (!deployedSource) throw new Error(`Missing deployed runtime source ${deployedRuntime.clientVersion}`);
+      sourcesForSpec = [deployedSource];
+    }
     const metadataVariants = new Set(
-      runtimeSources
-        .filter(source => source.specVersion === specVersion)
-        .map(source => {
-          if (!source.metadataSource) throw new Error(`Missing metadata for ${source.source}`);
-          const { result } = JSON.parse(source.metadataSource) as { result: HexString };
-          // Parse the actual SCALE payload before admitting it to the shipped bundle.
-          return new Metadata(new TypeRegistry(), result).toHex();
-        }),
+      sourcesForSpec.map(source => {
+        if (!source.metadataSource) throw new Error(`Missing metadata for ${source.source}`);
+        const { result } = JSON.parse(source.metadataSource) as { result: HexString };
+        // Parse the actual SCALE payload before admitting it to the shipped bundle.
+        return new Metadata(new TypeRegistry(), result).toHex();
+      }),
     );
     if (metadataVariants.size === 1) {
       metadataBySpecVersion[specVersion] = [...metadataVariants][0];

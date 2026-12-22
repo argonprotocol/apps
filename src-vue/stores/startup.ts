@@ -23,7 +23,7 @@ import Installer from '../lib/Installer.ts';
 import { Bot } from '../lib/Bot.ts';
 import { type EncryptionAuthentication } from '../lib/EncryptionSecret.ts';
 import { getEthereumOutboundTransferTracker } from './moveToEthereum.ts';
-import { restoreTransactions } from './transactionOperations.ts';
+import { getLinkFeeWallets, restoreTransactions } from './transactionOperations.ts';
 import { waitForLoad } from '@argonprotocol/mainchain';
 import type { IWalletRecord } from '../lib/db/WalletsTable.ts';
 
@@ -135,6 +135,10 @@ export const useStartupStore = defineStore('startup', () => {
           isAppUpdateBlockingInstall: isAppUpdateBlockingServerInstall,
           publishOwnServer,
           publishOwnServerEndpoint,
+          checkFeeWalletHistory: async () => {
+            const proxy = await walletKeys.getMiningBidProxySigner();
+            await getLinkFeeWallets().assertHistoryReady({ feeWallets: [proxy] });
+          },
           ensureMiningBidProxy: () => getMiningSetup().ensureProxyReady(),
         }),
       );

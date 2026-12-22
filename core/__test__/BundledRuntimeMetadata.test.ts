@@ -1,8 +1,7 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { once } from 'node:events';
 import { WebSocketServer } from 'ws';
 import { Metadata, TypeRegistry } from '@polkadot/types';
-import type { HexString } from '@polkadot/util/types';
 import { getBundledMetadata, toHistoricalEvent } from '@argonprotocol/runtime-client';
 import { getMainchainClient } from '../src/MainchainRpcProvider.ts';
 // Unmodified runtime descriptors from the published 1.4.12 and 1.4.13 SDK source maps.
@@ -12,36 +11,14 @@ import runtime159 from '../../runtime-client/__test__/fixtures/runtime-159.json'
 const mainnetGenesis = '0xee11bf2ff8838fcb0832c09085c5319a08ba6111c225ecd899fe659872d9d45d';
 const testnetGenesis = '0x66dc4e5ff85faddb0311b768eb73a58d9a00c65f06056ffaa370a1b1354d7411';
 
-const originalMetadata = vi.hoisted(() => ({ bySpec: {} as Record<number, HexString> }));
-
-vi.mock('../../runtime-client/src/RuntimeMetadata.generated.ts', async importOriginal => {
-  const { compressedRuntimeMetadata } = await importOriginal<{ compressedRuntimeMetadata: string }>();
-  const { deflateSync, inflateSync } = await import('node:zlib');
-  const bundle = JSON.parse(inflateSync(Buffer.from(compressedRuntimeMetadata, 'base64')).toString()) as {
-    genesisHashes: string[];
-    metadataBySpecVersion: Record<number, HexString>;
-  };
-  originalMetadata.bySpec = bundle.metadataBySpecVersion;
-  // Keep the node's published schemas intact while shipping an older schema under its current spec.
-  return {
-    compressedRuntimeMetadata: deflateSync(
-      Buffer.from(
-        JSON.stringify({
-          ...bundle,
-          metadataBySpecVersion: { ...originalMetadata.bySpec, 159: originalMetadata.bySpec[158] },
-        }),
-      ),
-    ).toString('base64'),
-  };
-});
-
 it.each([
   { network: 'mainnet', genesis: mainnetGenesis, bundled: true },
   { network: 'testnet', genesis: testnetGenesis, bundled: false },
   { network: 'unknown', genesis: `0x${'99'.repeat(32)}`, bundled: false },
-])('decodes current and upgrade-block events on $network with a stale current bundle', async ({ genesis, bundled }) => {
-  const metadata = originalMetadata.bySpec;
-  expect(getBundledMetadata()[`${mainnetGenesis}-159`]).toBe(metadata[158]);
+])('decodes current and upgrade-block events on $network', async ({ genesis, bundled }) => {
+  const metadata = Object.fromEntries(
+    [158, 159].map(spec => [spec, getBundledMetadata()[`${mainnetGenesis}-${spec}`]]),
+  );
   const registries = new Map<number, TypeRegistry>();
   const encodedEvents = new Map<number, string>();
   for (const specVersion of [158, 159]) {
@@ -66,7 +43,7 @@ it.each([
   const nextHeader = registries.get(159)!.createType('Header', { number: 11, parentHash: upgradeHeader.hash });
   const followingHeader = registries.get(159)!.createType('Header', { number: 12, parentHash: nextHeader.hash });
   let metadataUnavailable = true;
-  let currentMetadataUnavailable = false;
+  let currentMetadataUnavailable = bundled;
   const metadataRequests = { current: 0, historical: 0 };
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(server, 'listening');
@@ -225,10 +202,14 @@ it.each([
         vaultId: 3,
       });
     }
-    expect(metadataRequests.current).toBe(bundled ? 2 : 1);
+    expect(metadataRequests.current).toBe(bundled ? 0 : 1);
 
     currentMetadataUnavailable = true;
-    await expect(getMainchainClient(`ws://127.0.0.1:${address.port}`)).rejects.toThrow('Current metadata unavailable');
+    if (!bundled) {
+      await expect(getMainchainClient(`ws://127.0.0.1:${address.port}`)).rejects.toThrow(
+        'Current metadata unavailable',
+      );
+    }
     currentMetadataUnavailable = false;
     const retried = await getMainchainClient(`ws://127.0.0.1:${address.port}`);
     clients.push(retried);
@@ -237,7 +218,7 @@ it.each([
       vaultId: 3,
       releaseNumber: 2,
     });
-    expect(metadataRequests.current).toBe(bundled ? 4 : 3);
+    expect(metadataRequests.current).toBe(bundled ? 0 : 3);
   } finally {
     await Promise.all(clients.map(client => client.disconnect()));
     for (const socket of server.clients) socket.terminate();

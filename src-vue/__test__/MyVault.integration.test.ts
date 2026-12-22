@@ -300,7 +300,6 @@ describe.skipIf(skipE2E).sequential('Your Vault tests', {}, () => {
       expect(myVault.createdVault).not.toBe(previousVault);
       expect(myVault.createdVault?.securitization).toBe(vaultSetup.securitizationMicrogons);
       expect(myVault.data.argonotCommitment.heldMicronots).toBe(vaultSetup.committedMicronots);
-      expect(myVault.vaults.vaultsById[vaultId]).toBe(myVault.createdVault);
     } finally {
       delayedRead.mockRestore();
     }

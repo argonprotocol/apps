@@ -11,6 +11,7 @@
  * so transient RPC failures do not become permanent client state.
  */
 import type { ArgonClient } from '@argonprotocol/mainchain';
+import type { ApiOptions } from '@polkadot/api/types';
 import { MainchainApi } from '@argonprotocol/runtime-client';
 import { HttpProvider, WsProvider } from '@polkadot/rpc-provider';
 import { stringify } from '@polkadot/util';
@@ -20,10 +21,10 @@ import { RpcStats } from './RpcStats.js';
 type RpcCacheOptions = Pick<LRUCache.OptionsMaxLimit<string, Promise<unknown>, unknown>, 'max' | 'ttl'>;
 const defaultCacheOptions: RpcCacheOptions = { max: 1024, ttl: 30_000 };
 
-export async function getMainchainClient(host: string): Promise<ArgonClient> {
+export async function getMainchainClient(host: string, metadata?: ApiOptions['metadata']): Promise<ArgonClient> {
   const provider = host.startsWith('http') ? new MainchainHttpProvider(host) : new MainchainWsProvider(host);
   try {
-    const client = await MainchainApi.create({ provider, noInitWarn: true, throwOnConnect: true });
+    const client = await MainchainApi.create({ provider, metadata, noInitWarn: true, throwOnConnect: true });
     for (const [section, queries] of Object.entries(client.query)) {
       for (const [method, query] of Object.entries(queries)) {
         provider.rpcStats.nameStorage(query.keyPrefix(), `${section}.${method}`);
@@ -32,6 +33,10 @@ export async function getMainchainClient(host: string): Promise<ArgonClient> {
     return client;
   } catch (error) {
     await provider.disconnect();
+    if (metadata && Object.keys(metadata).length) {
+      // Retry without the optional cache; its owner repairs the connected entry on success.
+      return getMainchainClient(host);
+    }
     throw error;
   }
 }

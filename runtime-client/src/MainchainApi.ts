@@ -9,15 +9,15 @@ import { strFromU8, unzlibSync } from 'fflate';
 import { compressedRuntimeMetadata } from './RuntimeMetadata.generated.js';
 
 /**
- * ApiPromise loads the connected runtime's metadata. Use the public registry lookup
- * boundary to supply bundled snapshots only for older runtimes, retaining native
- * lookup for unknown chains, runtime names, and versions without an unambiguous snapshot.
+ * Native startup uses the generated mainnet bundle or previously connected metadata.
+ * Historical registry lookup also reuses those snapshots. Unknown chains and versions
+ * retain native metadata lookup, including canary's different network constants.
  */
 export class MainchainApi extends ApiPromise {
   private readonly registriesByRuntime = new Map<string, VersionedRegistry<'promise'>>();
 
   constructor(options: ApiOptions = {}) {
-    super(options);
+    super({ ...options, metadata: { ...options.metadata, ...getBundledMetadata() } });
 
     const resolveRegistry = async (blockHash: Uint8Array): Promise<VersionedRegistry<'promise'>> => {
       try {

@@ -39,6 +39,9 @@
       "allow": [
         {
           "url": "https://*"
+        },
+        {
+          "url": "https://electrs.testnet.argonprotocol.org:3003/*"
         }
       ],
       "deny": []
