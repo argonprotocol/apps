@@ -1,5 +1,25 @@
 export type RuntimeSourceRegistry = Readonly<Record<number, readonly string[]>>;
 
+export interface RuntimeCompatibilityProvenance {
+  clientVersion: string;
+  finalizedBlockHash: string;
+  specVersion: number;
+}
+
+export function readRuntimeCompatibilityProvenance(contents: string): RuntimeCompatibilityProvenance | null {
+  const match =
+    /^\/\/ Runtime compatibility source: mainnet spec (\d+) at (0x[a-f0-9]+), @argonprotocol\/mainchain@([^\s]+)$/im.exec(
+      contents,
+    );
+  if (!match) return null;
+
+  return {
+    specVersion: Number(match[1]),
+    finalizedBlockHash: match[2],
+    clientVersion: match[3],
+  };
+}
+
 export function upsertCurrentRuntimeSource(
   registry: RuntimeSourceRegistry,
   input: { specVersion: number; source: string },

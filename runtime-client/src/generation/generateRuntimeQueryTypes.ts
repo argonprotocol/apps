@@ -17,6 +17,7 @@ type QueryVariant = RuntimeQueryDeclaration & {
 
 export function generateRuntimeQueryTypes(
   sources: readonly RuntimeQuerySource[],
+  liveSpecs: readonly number[],
   typeOverrides: RuntimeTypeOverrides = { fields: {}, queries: {}, queryArgs: {} },
 ): string {
   const declarations = collectQueryVariants(sources, typeOverrides);
@@ -26,7 +27,6 @@ export function generateRuntimeQueryTypes(
   const liveSections: string[] = [];
   const typeSections: string[] = [];
   const currentSpec = Math.max(...sources.map(source => source.specVersion));
-  const liveSpecs = [...new Set(sources.map(source => source.specVersion))].sort((a, b) => b - a).slice(0, 2);
   const supportedSpecCount = new Set(sources.map(source => source.specVersion)).size;
 
   for (const [section, methods] of sortedEntries(declarations)) {
@@ -164,7 +164,7 @@ export type LiveQueryRecord<
     ? Result
     : never;
 
-export const liveRuntimeSpecs = ${JSON.stringify(liveSpecs.sort((a, b) => a - b))} as const;
+export const liveRuntimeSpecs = ${JSON.stringify(liveSpecs)} as const;
 
 interface RuntimeQueryTypes {
   ${typeSections.join('\n  ')}

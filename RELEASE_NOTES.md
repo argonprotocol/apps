@@ -3,6 +3,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.3] - 2026-12-21
+- See transaction progress and details in wallet history
+- Review bond and stake liquidation before submitting and reopen progress from an action already underway
+- Improve how financial amounts and repayment history are displayed
+- Support Mainchain 1.8.4, including reuse of paid guarantees when recreating a repaid Bitcoin Liquid
+
 ## [2.9.2] - 2026-12-18
 - Simplify Network Commitments with clearer release terms and collection previews
 - Compare today’s collectible earnings and APY with their values at 100% eligibility

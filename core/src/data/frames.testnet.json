@@ -6334,5 +6334,32 @@
     "firstBlockSpecVersion": 164,
     "frameStartTick": 29959491,
     "dateStart": "2026-12-18T04:51:00.000Z"
+  },
+  {
+    "frameId": 692,
+    "firstBlockNumber": 1104231,
+    "firstBlockHash": "0x9c2d08851356a2b0ec8c00e332fe377ea5982b3193112d760cd57c2e0cd24fb6",
+    "firstBlockTick": 29960931,
+    "firstBlockSpecVersion": 164,
+    "frameStartTick": 29960931,
+    "dateStart": "2026-12-19T04:51:00.000Z"
+  },
+  {
+    "frameId": 693,
+    "firstBlockNumber": 1105671,
+    "firstBlockHash": "0x72ca1c1930962d4966fdcc651a702c90173e0280e6952c3d53e46696feeddc2b",
+    "firstBlockTick": 29962371,
+    "firstBlockSpecVersion": 164,
+    "frameStartTick": 29962371,
+    "dateStart": "2026-12-20T04:51:00.000Z"
+  },
+  {
+    "frameId": 694,
+    "firstBlockNumber": 1107111,
+    "firstBlockHash": "0x9addd4f6ccfd834658efc8a038a2ff766695eb2e7564de9fad556b38d4826a4b",
+    "firstBlockTick": 29963811,
+    "firstBlockSpecVersion": 164,
+    "frameStartTick": 29963811,
+    "dateStart": "2026-12-21T04:51:00.000Z"
   }
 ]

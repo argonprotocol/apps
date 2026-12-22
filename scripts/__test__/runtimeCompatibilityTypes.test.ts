@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  createRuntimeCompatibilityModule,
-  readRuntimeCompatibilityProvenance,
-  type RuntimeInterfaceSources,
-} from '../runtimeCompatibilityTypes.ts';
+import { readRuntimeCompatibilityProvenance } from '../../runtime-client/src/history/runtimeSources.ts';
+import { createRuntimeCompatibilityModule, type RuntimeInterfaceSources } from '../runtimeCompatibilityTypes.ts';
 
 const provenance = {
   clientVersion: '1.4.11',

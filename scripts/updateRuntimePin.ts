@@ -8,12 +8,11 @@ import { getClient } from '@argonprotocol/mainchain';
 import { format, resolveConfig } from 'prettier';
 import * as Semver from 'semver';
 import {
-  createRuntimeCompatibilityModule,
+  readArgonSpecVersion,
   readRuntimeCompatibilityProvenance,
   type RuntimeCompatibilityProvenance,
-  type RuntimeInterfaceSources,
-} from './runtimeCompatibilityTypes.ts';
-import { readArgonSpecVersion } from '../runtime-client/src/history/runtimeSources.ts';
+} from '../runtime-client/src/history/runtimeSources.ts';
+import { createRuntimeCompatibilityModule, type RuntimeInterfaceSources } from './runtimeCompatibilityTypes.ts';
 
 const RUNTIME_PACKAGES = ['@argonprotocol/mainchain', '@argonprotocol/testing', '@argonprotocol/bitcoin'] as const;
 const AUTHORITATIVE_RUNTIME_PACKAGE = '@argonprotocol/mainchain' as const;
