@@ -445,6 +445,7 @@ export class BitcoinLiquidCreate extends TransactionOperation<
     );
     const vaultsById = new Map(vaults.map(vault => [vault.vaultId, vault]));
     const currentBitcoinHeight = bitcoinTip?.blockHeight ?? 0;
+    const runtimeSpecVersion = snapshotClient.runtimeVersion.specVersion.toNumber();
     const remainingCapacityByVaultId = new Map<number, Vault>();
     const maximumSatoshisByLockId: Record<number, bigint> = Object.fromEntries(
       currentLocks.flatMap((lock, index) => {
@@ -481,6 +482,7 @@ export class BitcoinLiquidCreate extends TransactionOperation<
         eligibleRates,
         lockFissions: currentFissions.filter(fission => fission.lockId === lockId),
         currentBitcoinHeight,
+        runtimeSpecVersion,
       });
       if ('error' in quote) {
         const vaultName = this.vaults.operatorNamesByVaultId[vault.vaultId] ?? `Vault ${vault.vaultId}`;

@@ -380,11 +380,19 @@ export class BitcoinLock implements IBitcoinLock {
     eligibleRates: NonNullable<LiveQueryRecord<'bitcoinLocks', 'microgonPerBtcHistory'>>;
     lockFissions: readonly BitcoinFission[];
     currentBitcoinHeight: number;
+    runtimeSpecVersion: number;
   }): IBitcoinFissionCreationQuote | { error: string; maximumSatoshis?: bigint } {
     const { lockId, lock: runtimeLock, ...quoteArgs } = args;
     const lock = BitcoinLock.fromRuntime(lockId, runtimeLock);
 
-    const { satoshis: requestedSatoshis, vault, priceIndex, microgonsAtTargetPerBtc, currentBitcoinHeight } = quoteArgs;
+    const {
+      satoshis: requestedSatoshis,
+      vault,
+      priceIndex,
+      microgonsAtTargetPerBtc,
+      currentBitcoinHeight,
+      runtimeSpecVersion,
+    } = quoteArgs;
     const availableCollateral = vault.availableSecuritizationSpace(lock.ownerAccount, lock.isFlexible);
     const availableSatoshis = bigIntMax(lock.fundedSatoshis - lock.fissionedSatoshis, 0n);
     const fitsVaultCapacity = (amount: bigint) => {
@@ -393,7 +401,7 @@ export class BitcoinLock implements IBitcoinLock {
         satoshis: amount,
         microgonsAtTargetPerBtc,
       });
-      return coverage <= lock.transferredFissionCoverage(amount) + availableCollateral;
+      return coverage <= lock.transferredFissionCoverage(amount, runtimeSpecVersion) + availableCollateral;
     };
     let maximumSatoshis = BitcoinLock.maximumSatoshisWithinVaultCapacity(availableSatoshis, fitsVaultCapacity);
     let satoshis = bigIntMin(requestedSatoshis, availableSatoshis);
@@ -405,7 +413,7 @@ export class BitcoinLock implements IBitcoinLock {
     }
 
     const liquidityPromised = BitcoinLock.calculateLiquidityPromised({ priceIndex, satoshis, microgonsAtTargetPerBtc });
-    const currentCoverageMicrogons = lock.transferredFissionCoverage(satoshis);
+    const currentCoverageMicrogons = lock.transferredFissionCoverage(satoshis, runtimeSpecVersion);
     const additionalCollateral = bigIntMax(liquidityPromised - currentCoverageMicrogons, 0n);
     if (additionalCollateral > availableCollateral) {
       return {
@@ -929,13 +937,16 @@ export class BitcoinLock implements IBitcoinLock {
     });
   }
 
-  private transferredFissionCoverage(satoshis: bigint): bigint {
+  private transferredFissionCoverage(satoshis: bigint, runtimeSpecVersion: number): bigint {
     const guarantee = this.cosignerGuarantee;
     if (!guarantee || guarantee.basis.satoshis === 0n) return 0n;
 
-    const remainingSatoshis = this.fundedSatoshis - this.fissionedSatoshis - satoshis;
-    const transferredSatoshis =
-      this.securitizedSatoshis > remainingSatoshis ? this.securitizedSatoshis - remainingSatoshis : 0n;
+    let transferredSatoshis = bigIntMin(satoshis, this.securitizedSatoshis);
+    if (runtimeSpecVersion < 166) {
+      // Earlier runtimes keep existing coverage on the Lock for its remaining Bitcoin first.
+      const remainingSatoshis = this.fundedSatoshis - this.fissionedSatoshis - satoshis;
+      transferredSatoshis = bigIntMax(this.securitizedSatoshis - remainingSatoshis, 0n);
+    }
     return (guarantee.guaranteedMicrogons * transferredSatoshis) / guarantee.basis.satoshis;
   }
 

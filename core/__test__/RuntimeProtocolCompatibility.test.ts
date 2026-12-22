@@ -236,6 +236,7 @@ describe.each([162, 163])('runtime %s protocol normalization', spec => {
       eligibleRates: [[13n, 200_000_000n] as const],
       lockFissions: [],
       currentBitcoinHeight: 0,
+      runtimeSpecVersion: spec,
     };
     const quote = BitcoinLock.quoteFissionCreation(quoteArgs);
     expect(quote).not.toHaveProperty('error');
@@ -326,6 +327,7 @@ describe.each([162, 163])('runtime %s protocol normalization', spec => {
       eligibleRates: [],
       lockFissions: [],
       currentBitcoinHeight: 0,
+      runtimeSpecVersion: spec,
     };
 
     // Remaining Bitcoin keeps all existing coverage, so this partial allocation needs a new purchase.
