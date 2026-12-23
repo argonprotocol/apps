@@ -62,7 +62,7 @@ export async function loadBotSigningOptions(): Promise<BotSigningOptions> {
 }
 
 async function loadKeypair(path: string): Promise<KeyringPair> {
-  const json = JSON.parse(await Fs.readFile(path.replace('~', os.homedir()), 'utf-8'));
+  const json = JSON.parse(await Fs.readFile(path.replace(/^~(?=[\\/]|$)/, os.homedir()), 'utf-8'));
   const pair = new Keyring().createFromJson(json);
   pair.decodePkcs8('');
   return pair;

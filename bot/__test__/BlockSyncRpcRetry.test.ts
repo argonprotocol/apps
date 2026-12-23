@@ -20,10 +20,11 @@ import { loadBotSigningOptions } from '../src/utils.ts';
 
 const outcomes = ['recovery', 'shutdown', 'finalized-lag', 'finalized-lag-shutdown', 'keyless'] as const;
 
-it('requires both wallets and the mining session secret for active startup', async () => {
-  const datadir = await fs.mkdtemp(Path.join(os.tmpdir(), 'bot-missing-wallet-'));
+it('requires both wallets and the mining session secret with literal tildes in their paths', async () => {
+  const datadir = await fs.mkdtemp(Path.join(os.tmpdir(), 'bot-missing-wallet~-'));
   const miningWallet = Path.join(datadir, 'walletMiningBot.json');
   const vaultWallet = Path.join(datadir, 'walletVaultDelegate.json');
+  const home = vi.spyOn(os, 'homedir').mockReturnValue(datadir);
   vi.stubEnv('BIDDER_KEYPAIR_PATH', miningWallet);
   vi.stubEnv('VAULT_DELEGATE_KEYPAIR_PATH', vaultWallet);
   vi.stubEnv('BOT_WATCH_ONLY', undefined);
@@ -35,7 +36,17 @@ it('requires both wallets and the mining session secret for active startup', asy
     await expect(loadBotSigningOptions()).rejects.toMatchObject({ code: 'ENOENT', path: vaultWallet });
     await fs.writeFile(vaultWallet, JSON.stringify(keyringFromSuri('//Bob').toJson('')));
     await expect(loadBotSigningOptions()).rejects.toThrow('SESSION_MINI_SECRET');
+
+    vi.stubEnv('BIDDER_KEYPAIR_PATH', '~/walletMiningBot.json');
+    vi.stubEnv('VAULT_DELEGATE_KEYPAIR_PATH', '~/walletVaultDelegate.json');
+    vi.stubEnv('SESSION_MINI_SECRET', 'synthetic-session-secret');
+    await expect(loadBotSigningOptions()).resolves.toMatchObject({
+      bidderKeypair: { address: keyringFromSuri('//Alice').address },
+      bitcoinInitializerDelegateKeypair: { address: keyringFromSuri('//Bob').address },
+      sessionMiniSecret: 'synthetic-session-secret',
+    });
   } finally {
+    home.mockRestore();
     vi.unstubAllEnvs();
     await fs.rm(datadir, { recursive: true });
   }

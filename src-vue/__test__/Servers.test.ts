@@ -44,7 +44,7 @@ it('publishes replacement progress, retains it while offline, and retires an old
       sshPort: 2223,
       type: ServerType.LocalComputer,
       localVmId: 'replacement',
-      workDir: root,
+      workDir: '.',
     },
     serverAdd,
   });
@@ -81,7 +81,8 @@ it('publishes replacement progress, retains it while offline, and retires an old
       failureRequested();
       await failureReleased;
     }
-    const result = spawnSync('/bin/bash', ['-c', command], { encoding: 'utf8' });
+    const result = spawnSync('bash', ['-c', command], { cwd: root, encoding: 'utf8' });
+    if (result.error) throw result.error;
     return [result.stdout + result.stderr, result.status ?? 1];
   });
 

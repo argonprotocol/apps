@@ -9,6 +9,9 @@ import {
   ServerMaintenanceSnapshotSchema,
 } from '@argonprotocol/apps-core';
 
+// This harness executes Ubuntu scripts with POSIX paths, executables and file permissions.
+const scriptTest = it.skipIf(process.platform === 'win32');
+
 let root: string;
 let script: string;
 let env: NodeJS.ProcessEnv;
@@ -201,7 +204,7 @@ function run(mode: 'start' | 'status') {
   }
 }
 
-it.each(['success', 'partial failure', 'index failure'])(
+scriptTest.each(['success', 'partial failure', 'index failure'])(
   'executes the staged shell file with the default Ubuntu policy and reports %s',
   outcome => {
     nativeState({ partialFailure: outcome === 'partial failure', indexFailure: outcome === 'index failure' });
@@ -237,7 +240,7 @@ it.each(['success', 'partial failure', 'index failure'])(
   },
 );
 
-it('reproduces default-policy rejection when the manager expands raw source arguments', () => {
+scriptTest('reproduces default-policy rejection when the manager expands raw source arguments', () => {
   nativeState({ rawSource: true });
   expect(run('start').status).toBe(0);
   const status = SecurityUpdatesSchema.parse(JSON.parse(run('status').stdout));
@@ -246,7 +249,7 @@ it('reproduces default-policy rejection when the manager expands raw source argu
   expect(nativeState().indexMutations).toBeUndefined();
 });
 
-it('rejects broader named origins and enabled automatic reboot before APT mutations', () => {
+scriptTest('rejects broader named origins and enabled automatic reboot before APT mutations', () => {
   const file = path.join(root, 'policy');
   const policy = fs.readFileSync(file, 'utf8');
   fs.writeFileSync(file, policy + '\nunattended-upgrade::allowed-origins::custom\tUbuntu:noble-updates');
@@ -261,7 +264,7 @@ it('rejects broader named origins and enabled automatic reboot before APT mutati
   expect(nativeState().launches).toBe(0);
 });
 
-it('retains one invocation, refuses transitional recycling and recovers journal results after reboot', () => {
+scriptTest('retains one invocation, refuses transitional recycling and recovers journal results after reboot', () => {
   nativeState({ defer: true });
   expect(run('start').status).toBe(0);
   expect(run('start').status).toBe(0);
