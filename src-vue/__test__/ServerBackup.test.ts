@@ -50,8 +50,8 @@ vi.mock('@tauri-apps/plugin-fs', () => ({
   remove: async (path: string) => await fs.promises.rm(path),
 }));
 
-const gnuTar = ['/opt/homebrew/bin/gtar', '/usr/local/bin/gtar'].find(path => fs.existsSync(path));
-const scriptTest = it.skipIf(process.platform === 'win32' || (process.platform === 'darwin' && !gnuTar));
+// These cases execute the deployed Linux scripts with their native filesystem and process tools.
+const scriptTest = it.skipIf(process.platform !== 'linux');
 
 let root: string;
 let dataDir: string;
@@ -91,13 +91,6 @@ esac
 `,
     { mode: 0o755 },
   );
-  if (process.platform === 'darwin' && gnuTar) fs.symlinkSync(gnuTar, Path.join(bin, 'tar'));
-  if (process.platform === 'darwin') {
-    const sqlite = ['/opt/homebrew/opt/sqlite/bin/sqlite3', '/usr/local/opt/sqlite/bin/sqlite3'].find(path =>
-      fs.existsSync(path),
-    );
-    if (sqlite) fs.symlinkSync(sqlite, Path.join(bin, 'sqlite3'));
-  }
   fs.writeFileSync(
     Path.join(bin, 'docker'),
     `#!/bin/bash
@@ -170,7 +163,11 @@ esac
   env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, BACKUP_TEST_ROOT: root };
 });
 
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetInstaller();
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 function backup(...args: string[]): string {
   return execFileSync('/bin/bash', [script, ...args], { env, encoding: 'utf8' });
@@ -264,8 +261,6 @@ scriptTest('creates and downloads a live server backup without opting into maint
     expect(servers.isRunning).toBe(false);
   } finally {
     if (db.isOpen) db.close();
-    resetInstaller();
-    vi.restoreAllMocks();
     await desktopDb.close();
   }
 });
@@ -365,8 +360,6 @@ scriptTest(
       expect(execFileSync('tar', ['-tzf', archive], { env, encoding: 'utf8' })).not.toContain('router.sqlite');
       expect(fs.existsSync(Path.join(root, 'server'))).toBe(false);
     } finally {
-      vi.restoreAllMocks();
-      resetInstaller();
       await desktopDb.close();
     }
   },
@@ -616,8 +609,6 @@ if [[ "$1" == install ]]; then ln -s "$BACKUP_TEST_SQLITE" "$(dirname "$0")/sqli
     expect(restoredRouter.prepare('SELECT id FROM Sessions').all()).toEqual([{ id: 'saved-session' }]);
     restoredRouter.close();
   } finally {
-    resetInstaller();
-    vi.restoreAllMocks();
     await db.close();
   }
 });
@@ -859,11 +850,17 @@ scriptTest('rejects a second backup while another operation owns the data lock',
   fs.writeFileSync(Path.join(dataDir, 'bot-state.json'), '{"lastProcessedBlockNumber":104}');
   const owner = spawn(
     '/bin/bash',
-    ['-c', `exec 9>"$BACKUP_TEST_ROOT/backups/.backup.lock"; flock 9; echo locked; read -r release`],
+    ['-ec', `exec 9>"$BACKUP_TEST_ROOT/backups/.backup.lock"; flock 9; echo locked; read -r release`],
     { env },
   );
+  const ownerExit = once(owner, 'exit');
   try {
-    await new Promise<void>(resolve => owner.stdout.once('data', () => resolve()));
+    await Promise.race([
+      once(owner.stdout, 'data'),
+      ownerExit.then(([code]) => {
+        throw new Error(`Backup lock owner exited before acquiring the lock (exit ${code})`);
+      }),
+    ]);
     expect(() => backup('create')).toThrow();
     expect(fs.readFileSync(Path.join(root, 'docker.log'), 'utf8')).toBe('');
     expect(fs.readdirSync(Path.join(root, 'backups'))).toEqual(['.backup.lock', 'backup.log']);
@@ -872,7 +869,7 @@ scriptTest('rejects a second backup while another operation owns the data lock',
     expect(log).toContain('Finished backup action: create (exit 1)');
   } finally {
     owner.stdin.end();
-    await new Promise<void>(resolve => owner.once('exit', () => resolve()));
+    await ownerExit;
   }
 });
 
@@ -1413,13 +1410,11 @@ scriptTest.each([ServerType.CustomServer, ServerType.LocalComputer])(
     } finally {
       currentData.close();
       await db.close();
-      vi.restoreAllMocks();
-      resetInstaller();
     }
   },
 );
 
-scriptTest('probing another SSH address leaves default operations on the configured server', async () => {
+it('probing another SSH address leaves default operations on the configured server', async () => {
   const db = await createTestDb();
   const config = new Config(Promise.resolve(db));
   await config.load();
@@ -1448,7 +1443,6 @@ scriptTest('probing another SSH address leaves default operations on the configu
     expect(await other.runCommandWithTimeout('hostname', 1000)).toEqual(['replacement-host', 0]);
     expect((await db.configTable.fetchAllAsObject()).servers).toContain(current.ipAddress);
   } finally {
-    vi.restoreAllMocks();
     await db.close();
   }
 });
