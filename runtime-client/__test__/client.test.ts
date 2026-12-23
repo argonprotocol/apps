@@ -6,8 +6,23 @@ import { getBundledMetadata } from '../src/index.ts';
 import { describe, expect, it, vi } from 'vitest';
 import { runtimeClient } from '../src/client.ts';
 import { getOfflineRegistry } from '@argonprotocol/mainchain';
+import { readFileSync } from 'node:fs';
+import { readRuntimeCompatibilityProvenance } from '../src/history/runtimeSources.ts';
+import { readRuntimeSource } from '../src/generation/readRuntimeSource.ts';
 
 describe('runtimeClient', () => {
+  it('bundles the declared mainnet release when other sources share its spec', async () => {
+    const deployed = readRuntimeCompatibilityProvenance(
+      readFileSync(new URL('../../core/src/runtimeCompatibility.ts', import.meta.url), 'utf8'),
+    )!;
+    const key = `0xee11bf2ff8838fcb0832c09085c5319a08ba6111c225ecd899fe659872d9d45d-${deployed.specVersion}`;
+    const bytes = getBundledMetadata()[key];
+    expect(bytes).toBeDefined();
+    const published = await readRuntimeSource(deployed.clientVersion);
+    const expected = new Metadata(new TypeRegistry(), JSON.parse(published.metadataSource!).result);
+    expect(new Metadata(new TypeRegistry(), bytes).eq(expected)).toBe(true);
+  });
+
   it.each([161, 162])('reads native constants and bond IDs from runtime %s metadata', async spec => {
     const registry = spec === 162 ? getOfflineRegistry() : new TypeRegistry();
     let metadata: Metadata;

@@ -49,6 +49,7 @@ type InstallerFns = {
   isAppUpdateBlockingInstall?: () => boolean | Promise<boolean>;
   publishOwnServer?: () => Promise<void>;
   publishOwnServerEndpoint?: () => Promise<void>;
+  checkFeeWalletHistory?: () => Promise<void>;
   ensureMiningBidProxy?: () => Promise<MiningProxySetupResult>;
 };
 
@@ -362,6 +363,11 @@ export default class Installer {
       if (!this.isRunning) return;
 
       installPhase = InstallStepErrorType.FileUpload;
+      if (!this.isFreshInstall && this.config.miningSetupStatus === MiningSetupStatus.Finished) {
+        await this.fns.checkFeeWalletHistory?.();
+      }
+      if (await this.pauseForAppUpdate()) return;
+
       let composeProjectName: string | undefined;
       if (this.remoteFilesNeedUpdating) {
         // Keep the deployment identity across the upload and configuration replacement.

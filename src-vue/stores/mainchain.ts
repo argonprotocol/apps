@@ -10,7 +10,8 @@ import {
   Mining,
   MiningFrames,
 } from '@argonprotocol/apps-core';
-import { runtimeClient } from '@argonprotocol/runtime-client';
+import { getBundledMetadata, runtimeClient } from '@argonprotocol/runtime-client';
+import type { ApiOptions } from '@polkadot/api/types';
 import { INSTANCE_NAME, LOG_DEBUG, NETWORK_NAME, NETWORK_URL } from '../lib/Env.ts';
 import { getConfig } from './config';
 import { botEmitter } from '../lib/Bot.ts';
@@ -109,7 +110,35 @@ export function setMainchainClients(clients: MainchainClients) {
 
 export function getMainchainClients(): MainchainClients {
   if (!mainchainClients) {
-    mainchainClients = new MainchainClients(NETWORK_URL, () => __LOG_DEBUG__ || LOG_DEBUG);
+    const metadata: NonNullable<ApiOptions['metadata']> = {};
+    const metadataStorageKey = `argon-runtime-metadata:${NETWORK_NAME}`;
+    try {
+      const saved = JSON.parse(localStorage.getItem(metadataStorageKey) ?? '{}') as Record<string, unknown>;
+      for (const [key, bytes] of Object.entries(saved).slice(-2)) {
+        if (/^0x[\da-f]{64}-\d+$/.test(key) && typeof bytes === 'string' && /^0x[\da-f]+$/.test(bytes)) {
+          metadata[key] = bytes as `0x${string}`;
+        }
+      }
+    } catch {
+      // Invalid or unavailable storage must not block the native metadata lookup.
+    }
+
+    mainchainClients = new MainchainClients(NETWORK_URL, () => __LOG_DEBUG__ || LOG_DEBUG, metadata);
+    mainchainClients.events.on('runtime-ready', client => {
+      const key = `${client.genesisHash.toHex()}-${client.runtimeVersion.specVersion.toString()}`;
+      if (getBundledMetadata()[key]) return;
+      const bytes = client.runtimeMetadata.toHex();
+      if (metadata[key] === bytes) return;
+
+      delete metadata[key];
+      metadata[key] = bytes;
+      for (const oldKey of Object.keys(metadata).slice(0, -2)) delete metadata[oldKey];
+      try {
+        localStorage.setItem(metadataStorageKey, JSON.stringify(metadata));
+      } catch {
+        // Keep in-memory reuse when persistence is unavailable or full.
+      }
+    });
 
     botEmitter.on('status-changed', status => {
       if (status === BotStatus.Ready && !mainchainClients.prunedClientPromise) {

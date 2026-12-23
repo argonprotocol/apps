@@ -1,4 +1,5 @@
 import { type ApiDecoration, type ArgonClient as PolkadotArgonClient } from '@argonprotocol/mainchain';
+import type { ApiOptions } from '@polkadot/api/types';
 import {
   runtimeClient,
   type LiveRuntimeQueries,
@@ -88,9 +89,12 @@ export class MainchainClients {
   constructor(
     archiveUrl: string,
     private enableApiLogging = () => true,
+    private readonly metadata?: ApiOptions['metadata'],
   ) {
     this.archiveUrl = archiveUrl;
-    this.archiveClientPromise = getMainchainClient(archiveUrl).then(client => this.wrapClient(client, 'archive'));
+    this.archiveClientPromise = getMainchainClient(archiveUrl, this.metadata).then(client =>
+      this.wrapClient(client, 'archive'),
+    );
   }
 
   public async setArchiveClient(url: string) {
@@ -104,7 +108,9 @@ export class MainchainClients {
     }
     const previousClientPromise = this.archiveClientPromise;
     this.archiveUrl = url;
-    this.archiveClientPromise = getMainchainClient(url).then(client => this.wrapClient(client, 'archive'));
+    this.archiveClientPromise = getMainchainClient(url, this.metadata).then(client =>
+      this.wrapClient(client, 'archive'),
+    );
     const connectedClient = await this.archiveClientPromise;
     void previousClientPromise.then(previousClient => previousClient.disconnect()).catch(() => undefined);
     return connectedClient;
@@ -123,7 +129,7 @@ export class MainchainClients {
     this.stopPrunedStateProbe();
     const ready = createDeferred<ArgonClient>(false);
     void ready.promise.catch(() => undefined);
-    const connection = getMainchainClient(url).then(async client => {
+    const connection = getMainchainClient(url, this.metadata).then(async client => {
       if (this.prunedCandidate?.ready !== ready) {
         await client.disconnect();
         throw new Error('Pruned client was replaced before it connected');
