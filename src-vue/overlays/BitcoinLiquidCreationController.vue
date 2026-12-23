@@ -24,6 +24,7 @@ import type { BitcoinLiquid } from '../lib/BitcoinLiquid.ts';
 import { getTransactionFailureMessage, type TransactionInfo } from '../lib/TransactionInfo.ts';
 import { trackTransactionProgress } from '../lib/TransactionProgress.ts';
 import {
+  BitcoinLiquidCreateCouponChangedError,
   BitcoinLiquidCreateStateChangedError,
   type BitcoinLiquidCreateAllocation,
   type IBitcoinLiquidCreateMetadata,
@@ -260,20 +261,29 @@ async function refreshPreview(requestedSatoshis: bigint): Promise<boolean> {
 
   try {
     let preview;
+    let changedGiftMessage = '';
     try {
       preview = await previewLiquid(allocations);
     } catch (error) {
       if (!(error instanceof BitcoinLiquidCreateStateChangedError)) throw error;
-      if (!Object.keys(error.maximumSatoshisByLockId).length) throw error;
       if (runId !== previewRunId) return false;
 
-      maximumSatoshisByLockId.value = {
-        ...maximumSatoshisByLockId.value,
-        ...error.maximumSatoshisByLockId,
-      };
+      if (error instanceof BitcoinLiquidCreateCouponChangedError) {
+        await bitcoinLockCoupons.refresh();
+        if (runId !== previewRunId) return false;
+
+        couponsAreCurrent = true;
+        changedGiftMessage = error.message;
+      } else {
+        if (!Object.keys(error.maximumSatoshisByLockId).length) throw error;
+        maximumSatoshisByLockId.value = {
+          ...maximumSatoshisByLockId.value,
+          ...error.maximumSatoshisByLockId,
+        };
+        state.preview = undefined;
+      }
       allocations = allocate(requestedSatoshis);
       selectedSatoshis.value = allocations.reduce((total, allocation) => total + allocation.satoshis, 0n);
-      state.preview = undefined;
       state.sources = createSourcesForAllocations(allocations);
       if (!allocations.length) {
         const constrainedVaultIds = [
@@ -299,7 +309,7 @@ async function refreshPreview(requestedSatoshis: bigint): Promise<boolean> {
     }
     if (runId !== previewRunId) return false;
 
-    errorMessage.value = '';
+    errorMessage.value = changedGiftMessage;
     maximumSatoshisByLockId.value = {
       ...maximumSatoshisByLockId.value,
       ...preview.maximumSatoshisByLockId,
@@ -309,7 +319,7 @@ async function refreshPreview(requestedSatoshis: bigint): Promise<boolean> {
     quoteTick = preview.microgonsAtTargetPerBtcTick;
     state.sources = createSourcesForAllocations(allocations);
     await updateTreasuryCertificationRequirement(preview.microgonsAtTargetPerBtc);
-    return true;
+    return !changedGiftMessage;
   } catch (error) {
     if (runId === previewRunId) {
       errorMessage.value = error instanceof Error ? error.message : 'Unable to refresh Liquid terms.';
@@ -324,8 +334,7 @@ async function submit(satoshis: bigint): Promise<void> {
   isSubmitting.value = true;
   errorMessage.value = '';
   try {
-    await refreshPreview(satoshis);
-    if (errorMessage.value) {
+    if (!(await refreshPreview(satoshis))) {
       isSubmitting.value = false;
       return;
     }

@@ -128,6 +128,16 @@ fi
 
 finish "FileUpload"
 
+# Publish OS facts even when an unsupported release cannot finish updating its packages.
+run_command "mkdir -p \"$HOME_DIR/maintenance-status\""
+unit_suffix="$(printf '%s' "$SCRIPT_PATH" | cksum | awk '{print $1}')"
+status_unit="argon-server-status-$unit_suffix"
+run_command "sed 's|@SERVER_DIR@|$SERVER_DIR|g' \"$SCRIPTS_DIR/conf/argon-server-status.service\" | sudo tee \"/etc/systemd/system/$status_unit.service\" >/dev/null"
+run_command "sed 's|@STATUS_UNIT@|$status_unit|g' \"$SCRIPTS_DIR/conf/argon-server-status.timer\" | sudo tee \"/etc/systemd/system/$status_unit.timer\" >/dev/null"
+run_command "sudo systemctl daemon-reload"
+run_command "sudo systemctl enable --now \"$status_unit.timer\""
+run_command "sudo systemctl start --no-block \"$status_unit.service\""
+
 ########################################################################################
 if ! (already_ran "UbuntuCheck"); then
     start "UbuntuCheck"
@@ -156,7 +166,7 @@ if ! (already_ran "UbuntuCheck"); then
 
     run_command "sudo apt update"
 
-    run_command "sudo apt install -y ufw curl jq bc rsync"
+    run_command "sudo apt install -y ufw curl jq bc rsync sqlite3 ubuntu-pro-client"
 
     command_output=$(run_command "sudo ufw app list | sudo grep -q '^OpenSSH$' && echo 'OpenSSH found' || echo 'OpenSSH not found'")
     if echo "$command_output" | grep -q 'OpenSSH found'; then
@@ -316,27 +326,39 @@ if ! (already_ran "DockerInstall"); then
     run_compose "sudo docker network inspect ${network_name} >/dev/null 2>&1 || sudo docker network create ${network_name}"
 
     router_db="$HOME_DIR/data/argon/router.sqlite"
-    if [[ ! -f "$router_db" ]]; then
-      latest_database_backup=""
-      for database_backup in "$HOME_DIR"/backups/argon-server-databases-*.tar.gz; do
-        if [[ ! -f "$database_backup" ]]; then
-          continue
-        fi
-        if [[ -z "$latest_database_backup" || "$database_backup" -nt "$latest_database_backup" ]]; then
-          latest_database_backup="$database_backup"
-        fi
-      done
+    router_dir="$HOME_DIR/data/argon/router"
+    run_command "sudo mkdir -p \"$router_dir\""
+    if sudo test -f "$router_db" && ! sudo test -f "$router_dir/router.sqlite"; then
+      run_compose "sudo docker compose stop router"
+      # Recover any journal left at shutdown before moving the database file.
+      run_command "sudo sqlite3 \"$router_db\" 'PRAGMA wal_checkpoint(TRUNCATE)'"
+      run_command "sudo mv \"$router_db\" \"$router_dir/router.sqlite\""
+    fi
 
-      if [[ -n "$latest_database_backup" ]]; then
-        echo "Restoring router database from $latest_database_backup"
-        run_command "tar -xzf \"$latest_database_backup\" -C \"$HOME_DIR\" data/argon/router.sqlite"
-      fi
+    if [[ -n "${ARGON_RESTORE_ARCHIVE:-}" ]]; then
+      run_command "sudo bash \"$SERVER_DIR/scripts/server_backup.sh\" restore \"$ARGON_RESTORE_ARCHIVE\" --replace"
     fi
 
     run_compose "sudo docker compose up router -d --build"
 
     echo "-----------------------------------------------------------------"
     echo "PREPARING GATEWAY CERTIFICATES"
+
+    gateway="$HOME_DIR/gateway"
+    copy_complete="$gateway/.copied-from-config"
+
+    # Copy once. Certbot can renew in the new directory even if nginx startup needs a retry.
+    if [[ -d "$HOME_DIR/config/letsencrypt" || -d "$HOME_DIR/config/nginx-certs" ]] && [[ ! -f "$copy_complete" ]]; then
+      run_compose "sudo docker compose stop gateway-certbot"
+      run_command "mkdir -p \"$gateway\""
+      for name in letsencrypt nginx-certs; do
+        installed="$HOME_DIR/config/$name"
+        if [[ -d "$installed" && ! "$installed" -ef "$gateway/$name" ]]; then
+          run_command "sudo cp -a \"$installed/.\" \"$gateway/$name\""
+        fi
+      done
+      run_command "sudo touch \"$copy_complete\""
+    fi
 
     if [ "${GATEWAY_CERTBOT_ENABLED:-false}" = "true" ]; then
       run_compose "sudo docker compose up gateway-certbot -d --build --wait"
@@ -348,6 +370,11 @@ if ! (already_ran "DockerInstall"); then
     run_compose "sudo docker compose build nginx"
     run_compose "sudo docker compose run --rm --no-deps nginx nginx -t"
     run_compose "sudo docker compose up nginx -d --build --wait"
+
+    if [[ -f "$copy_complete" ]]; then
+      run_command "sudo rm -rf \"$HOME_DIR/config/letsencrypt\" \"$HOME_DIR/config/nginx-certs\""
+      run_command "sudo rm \"$copy_complete\""
+    fi
 
     finish "DockerInstall" "$command_output"
 fi
@@ -523,6 +550,12 @@ echo "STARTING BOT ON $ARGON_CHAIN"
 
 run_command "bash \"$SCRIPTS_DIR/prepare_bidding_rules.sh\" \"$HOME_DIR/config\""
 run_compose "sudo docker compose build bot"
+if [[ -f "$HOME_DIR/data/argon/bot-state.json" && ! -f "$HOME_DIR/data/argon/bot.sqlite" ]]; then
+    running_json_bot="$(sudo docker compose --profile=all ps --status running -q bot)" || failed "Could not check the running bot."
+    if [[ -n "$running_json_bot" ]]; then
+        run_command "sudo bash \"$SERVER_DIR/scripts/server_backup.sh\" stop-bot"
+    fi
+fi
 if compose_service_hash_changed bot; then
   echo "Bot config changed → recreating container"
   run_compose "sudo docker compose up bot -d --force-recreate"

@@ -13,8 +13,33 @@ import { BlockWatch } from '@argonprotocol/apps-core/src/BlockWatch.ts';
 import { BlockSync } from '../src/BlockSync.ts';
 import { Storage } from '../src/Storage.ts';
 import runtimeVersion from '../../runtime-client/__test__/fixtures/runtime-159.json' with { type: 'json' };
+import Bot from '../src/Bot.ts';
+import { DockerStatus } from '../src/DockerStatus.ts';
+import { startServer } from '../src/server.ts';
+import { loadBotSigningOptions } from '../src/utils.ts';
 
-const outcomes = ['recovery', 'shutdown', 'finalized-lag', 'finalized-lag-shutdown'] as const;
+const outcomes = ['recovery', 'shutdown', 'finalized-lag', 'finalized-lag-shutdown', 'keyless'] as const;
+
+it('requires both wallets and the mining session secret for active startup', async () => {
+  const datadir = await fs.mkdtemp(Path.join(os.tmpdir(), 'bot-missing-wallet-'));
+  const miningWallet = Path.join(datadir, 'walletMiningBot.json');
+  const vaultWallet = Path.join(datadir, 'walletVaultDelegate.json');
+  vi.stubEnv('BIDDER_KEYPAIR_PATH', miningWallet);
+  vi.stubEnv('VAULT_DELEGATE_KEYPAIR_PATH', vaultWallet);
+  vi.stubEnv('BOT_WATCH_ONLY', undefined);
+  vi.stubEnv('SESSION_MINI_SECRET', undefined);
+
+  try {
+    await expect(loadBotSigningOptions()).rejects.toMatchObject({ code: 'ENOENT', path: miningWallet });
+    await fs.writeFile(miningWallet, JSON.stringify(keyringFromSuri('//Alice').toJson('')));
+    await expect(loadBotSigningOptions()).rejects.toMatchObject({ code: 'ENOENT', path: vaultWallet });
+    await fs.writeFile(vaultWallet, JSON.stringify(keyringFromSuri('//Bob').toJson('')));
+    await expect(loadBotSigningOptions()).rejects.toThrow('SESSION_MINI_SECRET');
+  } finally {
+    vi.unstubAllEnvs();
+    await fs.rm(datadir, { recursive: true });
+  }
+});
 
 it.each(outcomes)('handles %s while local RPC state recovers', async outcome => {
   NetworkConfig.setNetwork('dev-docker');
@@ -246,13 +271,66 @@ it.each(outcomes)('handles %s while local RPC state recovers', async outcome => 
     });
     blockSync = new BlockSync(accountset, storage, clients, miningFrames, blockWatch, 0);
     // A valid saved checkpoint still needs its historical API during startup.
-    await storage.botStateFile().mutate(state => {
+    storage.updateBotState(state => {
       state.lastProcessedBlockNumber = 9;
       state.lastProcessedBlockHash = bestHeader.hash.toHex();
       state.lastFinalizedProcessedBlockNumber = 8;
       state.lastFinalizedProcessedBlockHash = finalizedHeader.hash.toHex();
     });
-    const savedCheckpoint = await storage.botStateFile().get();
+    const savedCheckpoint = storage.getBotState();
+
+    if (outcome === 'keyless') {
+      headerIsMissing = false;
+      prunedFinalizedHash = bestHeader.hash.toHex();
+      const bidder = keyringFromSuri('//Bob').address;
+      vi.stubEnv('BOT_WATCH_ONLY', 'true');
+      const signingOptions = await loadBotSigningOptions();
+      vi.unstubAllEnvs();
+      const bot = new Bot({
+        datadir: botDataDir,
+        fundingAccountId: keyringFromSuri('//Alice').address,
+        bidderAccountId: bidder,
+        ...signingOptions,
+        vaultOperatorAddress: keyringFromSuri('//Charlie').address,
+        localRpcUrl: prunedUrl,
+        archiveRpcUrl: archiveUrl,
+        oldestFrameIdToSync: 0,
+        shouldSkipDockerSync: true,
+      });
+      const api = startServer(bot, 0);
+      const argonStatus = vi
+        .spyOn(DockerStatus, 'getArgonBlockNumbers')
+        .mockResolvedValue({ localNode: 9, mainNode: 9 });
+      const bitcoinStatus = vi
+        .spyOn(DockerStatus, 'getBitcoinBlockNumbers')
+        .mockResolvedValue({ localNode: 1, mainNode: 1, localNodeBlockTime: 1 });
+      try {
+        await bot.start();
+        await vi.waitFor(() => expect(bot.isSyncing).toBe(false), { timeout: 10_000 });
+        const state = await bot.state();
+        expect(state).toMatchObject({ isReady: true, isBiddingOpen: false, isBidInProgress: false });
+        expect(bot.accountset.txSigner.address).toBe(bidder);
+        expect(() => bot.accountset.txSigner.sign(new Uint8Array([1]))).toThrow();
+        expect(bot.storage.getBotState().lastFinalizedProcessedBlockNumber).toBe(9);
+        await api.waitForListening();
+        const { host, port } = api.getAddress();
+        for (const route of [
+          'bitcoin-lock-fee-coupons/sign',
+          'treasury-member-proofs/sign',
+          'ethereum-relay-request',
+        ]) {
+          const response = await fetch(`http://${host}:${port}/${route}`, { method: 'POST', body: '{}' });
+          expect(response.status).toBe(503);
+          expect(await response.json()).toMatchObject({ error: 'This server has no vault delegate signing key.' });
+        }
+      } finally {
+        await api.close();
+        await bot.shutdown();
+        argonStatus.mockRestore();
+        bitcoinStatus.mockRestore();
+      }
+      return;
+    }
 
     if (outcome === 'finalized-lag' || outcome === 'finalized-lag-shutdown') {
       headerIsMissing = false;
@@ -262,7 +340,7 @@ it.each(outcomes)('handles %s while local RPC state recovers', async outcome => 
       void readiness.catch(() => undefined);
       await vi.waitFor(() => expect(archiveAheadHeaderRequested).toBe(true));
       await expect(Promise.race([readiness.then(() => 'ready'), setImmediate('pending')])).resolves.toBe('pending');
-      expect(await storage.botStateFile().get()).toEqual(savedCheckpoint);
+      expect(storage.getBotState()).toEqual(savedCheckpoint);
 
       if (outcome === 'finalized-lag') {
         for (const socket of prunedSockets) socket.terminate();
@@ -301,12 +379,12 @@ it.each(outcomes)('handles %s while local RPC state recovers', async outcome => 
       }
 
       await expect(readiness).resolves.toBeUndefined();
-      expect(await storage.botStateFile().get()).toEqual(savedCheckpoint);
+      expect(storage.getBotState()).toEqual(savedCheckpoint);
       return;
     }
 
     await expect(blockSync.load()).rejects.toThrow('Unable to retrieve header and parent from supplied hash');
-    expect(await storage.botStateFile().get()).toEqual(savedCheckpoint);
+    expect(storage.getBotState()).toEqual(savedCheckpoint);
 
     headerIsMissing = false;
     prunedFinalizedHash = bestHeader.hash.toHex();
@@ -319,7 +397,7 @@ it.each(outcomes)('handles %s while local RPC state recovers', async outcome => 
     const load = blockSync.load();
     void load.catch(() => undefined);
     await expect(Promise.race([load.then(() => 'complete'), setImmediate('pending')])).resolves.toBe('pending');
-    expect(await storage.botStateFile().get()).toEqual(savedCheckpoint);
+    expect(storage.getBotState()).toEqual(savedCheckpoint);
 
     if (outcome === 'shutdown') {
       // Shutdown cannot depend on local RPC recovery: the bot disconnects its clients only after this stop.
@@ -332,13 +410,13 @@ it.each(outcomes)('handles %s while local RPC state recovers', async outcome => 
       );
       await expect(load).rejects.toThrow('Block sync is stopping');
       await expect(blockSync.ensureCurrentStateReady()).rejects.toThrow('Block sync is stopping');
-      expect(await storage.botStateFile().get()).toEqual(savedCheckpoint);
+      expect(storage.getBotState()).toEqual(savedCheckpoint);
 
       prunedStateIsMissing = false;
       await expect(clients.setPrunedClient(prunedUrl)).resolves.toBe(localClient);
       await blockSync.start();
       expect(blockSync.calculateSyncProgress()).toBe(0);
-      expect(await storage.botStateFile().get()).toEqual(savedCheckpoint);
+      expect(storage.getBotState()).toEqual(savedCheckpoint);
       return;
     }
 
@@ -350,16 +428,16 @@ it.each(outcomes)('handles %s while local RPC state recovers', async outcome => 
     expect(blockSync.calculateSyncProgress()).toBe(100);
     await vi.waitFor(() => expect(blockWatch.finalizedBlockHeader.blockNumber).toBe(9));
     await blockSync.start();
-    await storage.close();
+    storage.close();
     const reopenedStorage = new Storage(botDataDir);
     try {
-      const saved = await reopenedStorage.botStateFile().get();
+      const saved = reopenedStorage.getBotState();
       expect(saved.lastProcessedBlockNumber).toBe(9);
       expect(saved.lastProcessedBlockHash).toBe(bestHeader.hash.toHex());
       expect(saved.lastFinalizedProcessedBlockNumber).toBe(9);
       expect(saved.lastFinalizedProcessedBlockHash).toBe(bestHeader.hash.toHex());
     } finally {
-      await reopenedStorage.close();
+      reopenedStorage.close();
     }
 
     clients.clearPrunedClient();
@@ -369,7 +447,7 @@ it.each(outcomes)('handles %s while local RPC state recovers', async outcome => 
     await miningFrames.stop();
     blockWatch.destroy();
     await clients.disconnect();
-    await storage.close();
+    storage.close();
     for (const socket of server.clients) socket.terminate();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await fs.rm(botDataDir, { recursive: true, force: true });

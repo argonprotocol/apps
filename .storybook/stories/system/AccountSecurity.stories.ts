@@ -1,7 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/vue3-vite';
 import * as Vue from 'vue';
-import { mocked, userEvent, within } from 'storybook/test';
+import { fn, mocked, userEvent, within } from 'storybook/test';
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
+import { appConfigDir, join } from '@tauri-apps/api/path';
+import { exists, readDir, stat } from '@tauri-apps/plugin-fs';
 import { cryptoWaitReady } from '@polkadot/util-crypto';
 import AccountSecurity from '../../../src-vue/overlays/security-settings/AccountSecurity.vue';
 import SecuritySettingsOverlay from '../../../src-vue/overlays/SecuritySettingsOverlay.vue';
@@ -20,9 +23,11 @@ import {
 import { WalletType } from '../../../src-vue/lib/Wallet.ts';
 import basicEmitter from '../../../src-vue/emitters/basicEmitter.ts';
 import { setupAppScenario } from '../../scenarios/setupAppScenario.ts';
-import { TopTab } from '../../../src-vue/interfaces/IConfig.ts';
+import { ServerType, TopTab } from '../../../src-vue/interfaces/IConfig.ts';
+import { INSTANCE_NAME, NETWORK_NAME } from '../../../src-vue/lib/Env.ts';
+import { getConfig } from '../../../src-vue/stores/config.ts';
 import App from '../../../src-vue/App.vue';
-import { useStartupStore } from '../../../src-vue/stores/startup.ts';
+import { getServers, useStartupStore } from '../../../src-vue/stores/startup.ts';
 import { useAppUpdater } from '../../../src-vue/stores/appUpdater.ts';
 
 const mnemonic = 'test test test test test test test test test test test junk';
@@ -119,6 +124,54 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Setup: Story = {};
+
+export const ServerDataBackup: Story = {
+  render: () => ({
+    components: { SecuritySettingsOverlay, AccountAuthenticationOverlay },
+    setup() {
+      Vue.onMounted(() => basicEmitter.emit('openSecuritySettingsOverlay'));
+    },
+    template: `
+      <div class="h-screen bg-slate-100">
+        <div class="fixed top-4 right-4 rounded-full border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-500">Interactive preview</div>
+        <SecuritySettingsOverlay />
+        <AccountAuthenticationOverlay />
+      </div>
+    `,
+  }),
+  beforeEach: async () => {
+    Object.assign(getConfig(), { isServerAdded: true });
+    getConfig().serverDetails = {
+      ipAddress: '203.0.113.10',
+      sshUser: 'root',
+      type: ServerType.CustomServer,
+      workDir: '~',
+    };
+    mocked(appConfigDir).mockResolvedValue('/storybook');
+    mocked(join).mockImplementation(async (...parts) => parts.join('/'));
+    mocked(exists).mockResolvedValue(true);
+    const directory = await join(await appConfigDir(), 'server-backups', NETWORK_NAME, INSTANCE_NAME);
+    const filenames: string[] = [];
+    mocked(readDir).mockImplementation(async () =>
+      filenames.map(name => ({ name, isFile: true, isDirectory: false, isSymlink: false })),
+    );
+    mocked(stat, { partial: true }).mockResolvedValue({ mtime: new Date('2026-12-09T12:00:00Z') });
+    Object.assign(getServers(), {
+      createBackup: fn(async () => {
+        const filename = 'argon-server-databases-2.8.0-20261209T120000Z.tar.gz';
+        if (!filenames.includes(filename)) filenames.push(filename);
+        return `${directory}/${filename}`;
+      }),
+    });
+    mocked(revealItemInDir).mockResolvedValue();
+  },
+  play: async () => {
+    const screen = within(document.body);
+    await userEvent.click(await screen.findByText('Server Data Backup'));
+    await userEvent.click(await screen.findByRole('button', { name: 'Create Server Backup' }));
+    await screen.findByRole('button', { name: 'Open Folder' });
+  },
+};
 
 export const TouchIdUnavailable: Story = {
   beforeEach: () => {

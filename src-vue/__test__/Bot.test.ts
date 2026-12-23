@@ -48,7 +48,7 @@ describe('Bot', () => {
     vi.restoreAllMocks();
   });
 
-  it('serves public bid fee identities through the existing client without changing stored bid files', async () => {
+  it('serves public bid fee identities through the existing client without changing stored auctions', async () => {
     const directory = await mkdtemp(Path.join(tmpdir(), 'bid-response-'));
     const storage = new Storage(directory);
     const bot = Object.assign(Object.create(MiningBot.prototype) as MiningBot, {
@@ -67,11 +67,12 @@ describe('Bot', () => {
     let client: BotWsClient | undefined;
     let server: BotServer | undefined;
     try {
-      await storage.bidsFile(10, 11).mutate(bids => {
-        bids.lastBlockNumber = 100;
-        bids.transactionFeesByBlock[100] = 6n;
-        bids.microgonsBidTotal = 25n;
-        bids.seatCountWon = 1;
+      storage.auctions.import({
+        ...storage.auctions.get(10, 11),
+        lastBlockNumber: 100,
+        transactionFeesByBlock: { 100: 6n },
+        microgonsBidTotal: 25n,
+        seatCountWon: 1,
       });
       server = startServer(bot, 0);
       await server.waitForListening();
@@ -88,15 +89,25 @@ describe('Bot', () => {
         transactionFeesByBlock: { 100: 6n },
         feePayerAddresses: ['5SyntheticFunding', '5SyntheticProxy'],
       });
-      expect(await storage.bidsFile(10, 11).get()).not.toHaveProperty('feePayerAddresses');
+      expect(storage.auctions.get(10, 11)).not.toHaveProperty('feePayerAddresses');
       Object.assign(bot, {
         options: { fundingAccountId: '5SyntheticFunding', bidderKeypair: { address: '5SyntheticFunding' } },
+      });
+      expect((await client.fetch('/bids', 10)).feePayerAddresses).toEqual(['5SyntheticFunding']);
+
+      Object.assign(bot, {
+        options: { watchOnly: true, fundingAccountId: '5SyntheticFunding', bidderAccountId: '5SyntheticProxy' },
+      });
+      expect((await client.fetch('/bids', 10)).feePayerAddresses).toEqual(['5SyntheticFunding', '5SyntheticProxy']);
+
+      Object.assign(bot, {
+        options: { watchOnly: true, fundingAccountId: '5SyntheticFunding' },
       });
       expect((await client.fetch('/bids', 10)).feePayerAddresses).toEqual(['5SyntheticFunding']);
     } finally {
       client?.dispose();
       await server?.close();
-      await storage.close();
+      storage.close();
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -247,7 +258,7 @@ describe('Bot', () => {
     } finally {
       timestamp.resolve(new Date('2026-01-01T00:00:00Z'));
       syncer?.dispose();
-      await storage.close();
+      storage.close();
       await rm(directory, { recursive: true, force: true });
       await db.close();
     }
@@ -316,7 +327,7 @@ describe('Bot', () => {
       expect((await activities.snapshot()).biddingRules!.highBidOverride?.microgonsPerSeat).toBe(600_000n);
       expect(config.biddingRules.highBidOverride?.microgonsPerSeat).toBe(600_000n);
     } finally {
-      await storage.close();
+      storage.close();
       await rm(directory, { recursive: true, force: true });
       await db.close();
     }
@@ -429,7 +440,7 @@ describe('Bot', () => {
       expect(bot.miningActivities.capital!.transfers.map(item => item.legIndex)).toEqual([0, 1]);
       expect(bot.miningActivities.capital!.revision).toBeGreaterThan(acceptedRevision);
     } finally {
-      await storage.close();
+      storage.close();
       await rm(directory, { recursive: true, force: true });
     }
   });

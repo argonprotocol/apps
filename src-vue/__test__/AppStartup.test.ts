@@ -237,9 +237,7 @@ it.each(['none', 'wallet write', 'database write'] as const)(
         encryptedSecret: await secret.encrypt(privateKey),
       });
       await db.configTable.insertOrReplace({
-        serverAdd: JsonExt.stringify({
-          digitalOcean: { encryptedApiKey: await secret.encrypt('synthetic service token') },
-        }),
+        digitalOceanAccount: JsonExt.stringify({ encryptedApiKey: await secret.encrypt('synthetic service token') }),
       });
       instanceChecks.delete(Config.prototype.constructor);
       const config = new Config(Promise.resolve(db));
@@ -342,7 +340,7 @@ it.each(['none', 'wallet write', 'database write'] as const)(
       expect(loadedWallet.record?.encryptedSecret).toBe(persisted.encryptedSecret);
       expect(loadedWallet.record?.encryptedSecret).not.toBe(imported.encryptedSecret);
       expect(loadedWallet.data.availableMicrogons).toBe(5n);
-      const service = config.serverAdd!.digitalOcean!.encryptedApiKey!;
+      const service = config.digitalOceanAccount!.encryptedApiKey!;
       expect(await secret.decrypt([persisted.encryptedSecret!, service], { passcode })).toEqual([
         privateKey,
         'synthetic service token',
@@ -708,14 +706,14 @@ it.each([false, true])(
       const config = new Config(Promise.resolve(db));
       await config.load();
       if (plaintext) {
-        config.serverAdd = { digitalOcean: { apiKey: 'synthetic-service-token' } };
+        config.digitalOceanAccount = { apiKey: 'synthetic-service-token' };
         await config.save();
       }
       const { walletKeys: keys } = await WalletKeys.load({ db, config }, new AccountSecurity());
       if (plaintext) {
         expect(config.digitalOceanApiKey).toBe('synthetic-service-token');
-        expect((await db.configTable.fetchAllAsObject()).serverAdd).not.toContain('synthetic-service-token');
-        const ciphertext = config.serverAdd!.digitalOcean!.encryptedApiKey!;
+        expect((await db.configTable.fetchAllAsObject()).digitalOceanAccount).not.toContain('synthetic-service-token');
+        const ciphertext = config.digitalOceanAccount!.encryptedApiKey!;
         expect(await new EncryptionSecret().decrypt([ciphertext])).toEqual(['synthetic-service-token']);
       }
       const phrase = await keys.exposeMasterMnemonic();
@@ -1380,12 +1378,21 @@ it.each([true, false])(
 
 it('loads a copied local-server configuration without activating the server', async () => {
   const dbPromise = createMockedDbPromise({
-    serverDetails: JsonExt.stringify({
-      ipAddress: '127.0.0.1',
-      sshPort: 55116,
-      sshUser: 'argon',
-      type: ServerType.LocalComputer,
-      workDir: '/app',
+    servers: JsonExt.stringify({
+      activeId: 'initial',
+      records: [
+        {
+          id: 'initial',
+          details: {
+            ipAddress: '127.0.0.1',
+            sshPort: 55116,
+            sshUser: 'argon',
+            type: ServerType.LocalComputer,
+            workDir: '/app',
+          },
+          serverAdd: {},
+        },
+      ],
     }),
     serverAdd: JsonExt.stringify({ localComputer: {} }),
     isServerInstalled: 'true',
@@ -1403,12 +1410,21 @@ it('loads a copied local-server configuration without activating the server', as
 
 it('refreshes the local-server port while recovering an interrupted install', async () => {
   const dbPromise = createMockedDbPromise({
-    serverDetails: JsonExt.stringify({
-      ipAddress: '127.0.0.1',
-      sshPort: 55116,
-      sshUser: 'argon',
-      type: ServerType.LocalComputer,
-      workDir: '/app',
+    servers: JsonExt.stringify({
+      activeId: 'initial',
+      records: [
+        {
+          id: 'initial',
+          details: {
+            ipAddress: '127.0.0.1',
+            sshPort: 55116,
+            sshUser: 'argon',
+            type: ServerType.LocalComputer,
+            workDir: '/app',
+          },
+          serverAdd: {},
+        },
+      ],
     }),
     serverAdd: JsonExt.stringify({ localComputer: {} }),
     isServerInstalling: 'true',
@@ -1422,18 +1438,28 @@ it('refreshes the local-server port while recovering an interrupted install', as
   await new AppStartup(config, walletKeys, startupClients).initialize();
 
   expect(config.serverDetails.sshPort).toBe(55222);
-  expect(save).toHaveBeenCalledWith(expect.objectContaining({ serverDetails: expect.stringContaining('55222') }));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ servers: expect.stringContaining('55222') }));
 });
 
 it('returns a configured local server to installation when its VM no longer exists', async () => {
   const dbPromise = createMockedDbPromise({
     serverAdd: JsonExt.stringify({ localComputer: {} }),
-    serverDetails: JsonExt.stringify({
-      ipAddress: '127.0.0.1',
-      sshPort: 55116,
-      sshUser: 'argon',
-      type: ServerType.LocalComputer,
-      workDir: '/app',
+    servers: JsonExt.stringify({
+      activeId: 'initial',
+      records: [
+        {
+          id: 'initial',
+          details: {
+            ipAddress: '127.0.0.1',
+            sshPort: 55116,
+            sshUser: 'argon',
+            type: ServerType.LocalComputer,
+            workDir: '/app',
+            localVmId: 'replacement',
+          },
+          serverAdd: {},
+        },
+      ],
     }),
     isServerInstalled: 'true',
   });
@@ -1446,7 +1472,8 @@ it('returns a configured local server to installation when its VM no longer exis
   await new AppStartup(config, walletKeys, startupClients).initialize();
 
   expect(config.serverAdd).toEqual({ localComputer: {} });
-  expect(config.serverDetails).toEqual(Config.getDefault('serverDetails'));
+  expect(config.serverDetails).toMatchObject(Config.getDefault('serverDetails') as Config['serverDetails']);
+  expect(config.serverDetails.localVmId).toBe('replacement');
   expect(config.isServerInstalled).toBe(false);
-  expect(activate).toHaveBeenCalledOnce();
+  expect(activate).toHaveBeenCalledExactlyOnceWith('replacement');
 });

@@ -12,9 +12,19 @@ import {
 import { Config } from './Config';
 import Installer from './Installer';
 import { IInstallStepStatuses, InstallStepStatusType, ServerAdmin } from './ServerAdmin';
-import { ServerApiClient } from './ServerApiClient.ts';
+import { ServerApiClient, type ServerGatewayDetails } from './ServerApiClient.ts';
 
 dayjs.extend(utc);
+
+const estimatedStepMinutes: Record<InstallStepKey, number> = {
+  [InstallStepKey.ServerConnect]: 1,
+  [InstallStepKey.FileUpload]: 1,
+  [InstallStepKey.UbuntuCheck]: 1,
+  [InstallStepKey.DockerInstall]: 5,
+  [InstallStepKey.BitcoinInstall]: 10,
+  [InstallStepKey.ArgonInstall]: 10,
+  [InstallStepKey.MiningLaunch]: 0.2,
+};
 
 export class InstallerCheck {
   public shouldUseCachedInstallSteps = false;
@@ -107,19 +117,9 @@ export class InstallerCheck {
     console.log('serverInstallStepStatuses', serverInstallStepStatuses);
     const serverInstallerPending = Config.getDefault('serverInstaller') as IConfigServerInstallDetails;
 
-    const stepsToProcess: Record<InstallStepKey, number> = {
-      [InstallStepKey.ServerConnect]: 1,
-      [InstallStepKey.FileUpload]: 1,
-      [InstallStepKey.UbuntuCheck]: 1,
-      [InstallStepKey.DockerInstall]: 5,
-      [InstallStepKey.BitcoinInstall]: 10,
-      [InstallStepKey.ArgonInstall]: 10,
-      [InstallStepKey.MiningLaunch]: 0.2,
-    };
-
     let prevStep: IConfigInstallStep | null = null;
 
-    for (const [stepKey, estimatedMinutes] of Object.entries(stepsToProcess) as [InstallStepKey, number][]) {
+    for (const stepKey of Object.values(InstallStepKey)) {
       const stepNewData = serverInstallerPending[stepKey];
       const stepOldData = this.config.serverInstaller[stepKey];
       const prevStepHasCompleted = !prevStep || prevStep.status === InstallStepStatus.Completed;
@@ -133,16 +133,11 @@ export class InstallerCheck {
           stepNewData.progress = 100;
           stepNewData.status = InstallStepStatus.Completed;
         } else {
-          if (this.installer.isRunning || stepKey === InstallStepKey.MiningLaunch) {
-            stepNewData.progress = await InstallerCheck.calculateFinishedStepProgress(stepNewData);
-          }
-          if (stepNewData.progress >= 100 && stepOldData.status === InstallStepStatus.Working) {
-            stepNewData.status = InstallStepStatus.Completing;
-          } else if (stepNewData.progress >= 100) {
-            stepNewData.status = InstallStepStatus.Completed;
-          } else {
-            stepNewData.status = InstallStepStatus.Working;
-          }
+          await InstallerCheck.advanceFinishedStep(
+            stepNewData,
+            stepOldData.status,
+            this.installer.isRunning || stepKey === InstallStepKey.MiningLaunch,
+          );
         }
       } else if (prevStepHasCompleted && filenameStatus === InstallStepStatusType.Failed) {
         stepNewData.status = InstallStepStatus.Failed;
@@ -159,7 +154,7 @@ export class InstallerCheck {
         stepNewData.status = InstallStepStatus.Working;
         stepNewData.startDate = stepOldData.startDate || dayjs.utc().toDate();
         stepNewData.progress = stepOldData.progress;
-        stepNewData.progress = await this.calculateWorkingStepProgress(stepKey, stepNewData, estimatedMinutes);
+        stepNewData.progress = await this.calculateWorkingStepProgress(stepKey, stepNewData);
       } else if (prevStepHasCompleted) {
         Object.assign(stepNewData, stepOldData);
       } else {
@@ -203,6 +198,56 @@ export class InstallerCheck {
     this.cachedInstallStepStatuses = {};
   }
 
+  public static async calculateServerStepProgress(
+    stepName: InstallStepKey,
+    step: IConfigInstallStep,
+    serverDetails?: ServerGatewayDetails,
+    onUnavailable?: () => Promise<void>,
+  ): Promise<number> {
+    const estimate = this.calculateStepProgress(dayjs.utc(step.startDate), estimatedStepMinutes[stepName]);
+    const isSyncStep =
+      stepName === InstallStepKey.BitcoinInstall ||
+      stepName === InstallStepKey.ArgonInstall ||
+      stepName === InstallStepKey.MiningLaunch;
+    // Reserve only the first 5% for startup; measured sync owns the rest.
+    let progress = isSyncStep ? estimate * 0.05 : estimate;
+
+    if (serverDetails?.ipAddress && isSyncStep) {
+      try {
+        let measured: number;
+        if (stepName === InstallStepKey.BitcoinInstall) {
+          measured = await ServerApiClient.getBitcoinInstallProgress(serverDetails);
+        } else if (stepName === InstallStepKey.ArgonInstall) {
+          measured = await ServerApiClient.getArgonInstallProgress(serverDetails);
+        } else {
+          measured = await ServerApiClient.getBotInstallProgress(serverDetails);
+        }
+        progress = Math.max(progress, measured);
+      } catch {
+        await onUnavailable?.().catch(() => undefined);
+      }
+    }
+
+    // A working step stays below completion until its Finished marker arrives.
+    return Math.min(Math.max(step.progress, progress, 0.1), 99);
+  }
+
+  public static async advanceFinishedStep(
+    step: IConfigInstallStep,
+    previousStatus: InstallStepStatus,
+    animate = true,
+  ): Promise<void> {
+    step.startDate ||= dayjs.utc().toDate();
+    if (animate) step.progress = await this.calculateFinishedStepProgress(step);
+    if (step.progress >= 100 && previousStatus === InstallStepStatus.Working) {
+      step.status = InstallStepStatus.Completing;
+    } else if (step.progress >= 100) {
+      step.status = InstallStepStatus.Completed;
+    } else {
+      step.status = InstallStepStatus.Working;
+    }
+  }
+
   private extractFilenameStatus(
     stepName: InstallStepKey,
     serverInstallStepStatuses: IInstallStepStatuses,
@@ -240,42 +285,16 @@ export class InstallerCheck {
   private async calculateWorkingStepProgress(
     stepName: InstallStepKey,
     stepPending: IConfigInstallStep,
-    estimatedMinutes: number,
   ): Promise<number> {
     if (stepName === InstallStepKey.ServerConnect) {
       return this.installer.serverConnectProgress;
     } else if (stepName === InstallStepKey.FileUpload) {
       return this.installer.fileUploadProgress;
-    } else if (stepName === InstallStepKey.BitcoinInstall) {
-      if (!this.config.serverDetails.ipAddress) return stepPending.progress;
-      return await ServerApiClient.getBitcoinInstallProgress(this.config.serverDetails).catch(async () => {
-        await this.installer.refreshLocalGatewayPort().catch(() => undefined);
-        return stepPending.progress;
-      });
-    } else if (stepName === InstallStepKey.ArgonInstall) {
-      if (!this.config.serverDetails.ipAddress) return stepPending.progress;
-      return await ServerApiClient.getArgonInstallProgress(this.config.serverDetails).catch(async () => {
-        await this.installer.refreshLocalGatewayPort().catch(() => undefined);
-        return stepPending.progress;
-      });
     }
 
-    if (stepName === InstallStepKey.MiningLaunch) {
-      const startDate = dayjs.utc(stepPending.startDate);
-      // Reserve the first 5% for container startup. Only a Finished marker reaches 100%.
-      const startupProgress = InstallerCheck.calculateStepProgress(startDate, estimatedMinutes) * 0.05;
-      const syncProgress = this.config.serverDetails.ipAddress
-        ? await ServerApiClient.getBotInstallProgress(this.config.serverDetails).catch(async () => {
-            await this.installer.refreshLocalGatewayPort().catch(() => undefined);
-            return undefined;
-          })
-        : undefined;
-
-      return Math.min(Math.max(stepPending.progress, startupProgress, syncProgress ?? 0), 99);
-    }
-
-    const startDate = dayjs.utc(stepPending.startDate);
-    return InstallerCheck.calculateStepProgress(startDate, estimatedMinutes);
+    return InstallerCheck.calculateServerStepProgress(stepName, stepPending, this.config.serverDetails, () =>
+      this.installer.refreshLocalGatewayPort(),
+    );
   }
 
   private static async calculateFinishedStepProgress(stepPending: IConfigInstallStep): Promise<number> {

@@ -28,37 +28,73 @@ type ICreateDropletResponse = {
 type IDropletNetworkV4 = { ip_address: string; netmask: string; gateway: string; type: string };
 type IDroplet = {
   id: string;
+  name: string;
   status: string;
+  region: { slug: string };
   networks: { v4: IDropletNetworkV4[] };
 };
 
+type ISetupOptions = { createAdditionalServer?: boolean; serverRecordId?: string };
+
 export class MiningMachine {
   public static async setup(
-    config: Config,
+    config: Pick<Config, 'serverAdd' | 'serverDetails' | 'digitalOceanApiKey' | 'userJurisdiction'>,
     walletKeys: WalletKeys,
     progressFn?: (pct: number) => void,
+    options: ISetupOptions = {},
   ): Promise<IConfigServerDetails> {
-    const sshPublicKey = walletKeys.sshPublicKey;
+    const { createAdditionalServer = false } = options;
 
     if (config.serverAdd?.digitalOcean) {
       const digitalOceanApiKey = config.digitalOceanApiKey;
       if (!digitalOceanApiKey)
         throw new MiningMachineError('Reconnect your DigitalOcean API key before creating a server.');
 
-      return await this.setupDigitalOcean(
-        digitalOceanApiKey,
-        sshPublicKey,
-        walletKeys.miningBotAddress,
-        config.userJurisdiction,
-        progressFn,
-      );
+      return await this.setupDigitalOcean(digitalOceanApiKey, walletKeys, config, options, progressFn);
     } else if (config.serverAdd?.customServer) {
-      return await this.setupCustomServer(config.serverAdd.customServer, walletKeys.miningBotAddress, progressFn);
+      return await this.setupCustomServer(
+        config.serverAdd.customServer,
+        walletKeys.miningBotAddress,
+        progressFn,
+        createAdditionalServer,
+      );
     } else if (config.serverAdd?.localComputer) {
-      return await this.setupLocalComputer(walletKeys.sshPublicKey, progressFn);
+      return await this.setupLocalComputer(walletKeys.sshPublicKey, progressFn, {
+        localVmId: options.serverRecordId ?? config.serverDetails.localVmId,
+        certificateSourceVmId: config.serverDetails.localVmId,
+      });
     } else {
       throw new MiningMachineError('No server creation data found');
     }
+  }
+
+  public static async deleteDigitalOceanServer(apiKey: string, dropletId: string): Promise<void> {
+    const response = await fetch(`https://api.digitalocean.com/v2/droplets/${encodeURIComponent(dropletId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    });
+    if (response.status !== 204) {
+      throw new MiningMachineError(`DigitalOcean could not delete the server (HTTP ${response.status}).`);
+    }
+  }
+
+  public static async findDigitalOceanDropletId(
+    apiKey: string,
+    tag: string,
+    ipAddress?: string,
+  ): Promise<string | undefined> {
+    const response = await fetch(`https://api.digitalocean.com/v2/droplets?tag_name=${encodeURIComponent(tag)}`, {
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    });
+    if (!response.ok) throw new MiningMachineError('Could not read DigitalOcean server details.');
+    const { droplets } = (await response.json()) as { droplets: IDroplet[] };
+    const matches = droplets.filter(
+      droplet =>
+        !ipAddress ||
+        droplet.networks.v4.some(network => network.type === 'public' && network.ip_address === ipAddress),
+    );
+    if (matches.length !== 1) return;
+    return String(matches[0].id);
   }
 
   public static async testDigitalOcean(apiKey: string) {
@@ -123,26 +159,68 @@ export class MiningMachine {
 
   private static async setupDigitalOcean(
     apiKey: string,
-    sshPublicKey: string,
-    miningBotAccountAddress: string,
-    userLocation: { latitude: string; longitude: string },
+    walletKeys: Pick<WalletKeys, 'sshPublicKey' | 'miningBotAddress'>,
+    config: Pick<Config, 'userJurisdiction' | 'serverDetails'>,
+    setupOptions: ISetupOptions,
     progressFn?: (pct: number) => void,
   ): Promise<IConfigServerDetails> {
+    const { sshPublicKey, miningBotAddress: miningBotAccountAddress } = walletKeys;
+    const { userJurisdiction: userLocation, serverDetails } = config;
+    const { ipAddress: currentIpAddress } = serverDetails;
+    const { createAdditionalServer = false, serverRecordId } = setupOptions;
+
     progressFn?.(5);
-    const existing = await this.findExistingDigitalOceanDroplet(apiKey, miningBotAccountAddress);
+    const listRes = await fetch(`https://api.digitalocean.com/v2/droplets?tag_name=${miningBotAccountAddress}`, {
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+    });
+    const { droplets } = (await listRes.json()) as { droplets: IDroplet[] };
+    let candidates = droplets;
+    if (serverRecordId) {
+      const response = await fetch(
+        `https://api.digitalocean.com/v2/droplets?tag_name=argon-server-${encodeURIComponent(serverRecordId)}`,
+        {
+          headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+        },
+      );
+      if (!response.ok) throw new MiningMachineError('Could not check the saved DigitalOcean server.');
+      candidates = ((await response.json()) as { droplets: IDroplet[] }).droplets;
+    }
+    const existing = await this.findExistingDigitalOceanDroplet(
+      apiKey,
+      candidates,
+      currentIpAddress,
+      createAdditionalServer,
+    );
     if (existing) {
       progressFn?.(100);
       return existing;
     }
 
-    const options = await this.getDigitalOceanDropletOptions(apiKey, userLocation);
-    const dropletName = `Argonot-Operator-${NETWORK_NAME}-${INSTANCE_NAME.replace(/\s+/g, '-')}`.toLowerCase();
+    let currentRegion: string | undefined;
+    if (createAdditionalServer && serverDetails.type === ServerType.DigitalOcean) {
+      const current = droplets.find(droplet =>
+        droplet.networks.v4.some(network => network.type === 'public' && network.ip_address === currentIpAddress),
+      );
+      currentRegion = current?.region.slug;
+    }
+    const dropletOptions = await this.getDigitalOceanDropletOptions(apiKey, userLocation, currentRegion);
+    const baseName = `Argonot-Operator-${NETWORK_NAME}-${INSTANCE_NAME.replace(/\s+/g, '-')}`.toLowerCase();
+    let dropletName = baseName;
+    if (createAdditionalServer) {
+      let serverNumber = 2;
+      while (droplets.some(droplet => droplet.name === `${baseName}-${serverNumber}`)) serverNumber++;
+      dropletName = `${baseName}-${serverNumber}`;
+    }
     const sshKey = await this.setupSshKeyOnDigitalOcean(dropletName, apiKey, sshPublicKey);
     progressFn?.(25);
     progressFn?.(40);
 
     let createData: ICreateDropletResponse | undefined;
-    for (const { region, size } of options) {
+    for (const { region, size } of dropletOptions) {
       const createRes = await fetch('https://api.digitalocean.com/v2/droplets', {
         method: 'POST',
         headers: {
@@ -156,7 +234,7 @@ export class MiningMachine {
           size,
           image: DEFAULT_DIGITALOCEAN_IMAGE,
           ssh_keys: [sshKey],
-          tags: [miningBotAccountAddress],
+          tags: [miningBotAccountAddress, ...(serverRecordId ? [`argon-server-${serverRecordId}`] : [])],
         }),
       });
       const responseData = (await createRes.json()) as ICreateDropletResponse;
@@ -218,8 +296,9 @@ export class MiningMachine {
   private static async getDigitalOceanDropletOptions(
     apiKey: string,
     userLocation: { latitude: string; longitude: string },
+    currentRegion?: string,
   ): Promise<{ region: string; size: string }[]> {
-    const preferredRegion = await this.chooseBestDigitalOceanRegion(userLocation);
+    const fastestRegion = await this.chooseBestDigitalOceanRegion(userLocation);
     const regions = await fetch('https://api.digitalocean.com/v2/regions?per_page=200', {
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -239,7 +318,8 @@ export class MiningMachine {
     };
 
     const regionSlugs = new Set([
-      preferredRegion,
+      currentRegion ?? fastestRegion,
+      fastestRegion,
       ...this.findClosestRegions({ lat: Number(userLocation.latitude), long: Number(userLocation.longitude) }),
     ]);
     const preferences = ['s-4vcpu-8gb', 's-4vcpu-8gb-amd', 's-4vcpu-8gb-intel'];
@@ -323,23 +403,29 @@ export class MiningMachine {
 
   private static async findExistingDigitalOceanDroplet(
     apiKey: string,
-    miningBotAccountAddress: string,
+    droplets: IDroplet[],
+    currentIpAddress?: string,
+    createAdditionalServer = false,
   ): Promise<IConfigServerDetails | null> {
-    const res = await fetch(`https://api.digitalocean.com/v2/droplets?tag_name=${miningBotAccountAddress}`, {
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-    });
-    const data = (await res.json()) as { droplets: IDroplet[] };
-    if (data.droplets.length === 0) return null;
+    if (currentIpAddress) {
+      const current = droplets.find(droplet =>
+        droplet.networks.v4.some(network => network.ip_address === currentIpAddress),
+      );
+      if (createAdditionalServer) {
+        droplets = droplets.filter(droplet => droplet !== current);
+      } else if (current) {
+        droplets = [current];
+      }
+    }
+    if (droplets.length === 0) return null;
+    if (droplets.length > 1)
+      throw new MiningMachineError('Several servers belong to this account. Connect using the server IP address.');
 
-    const serverDetails = this.extractDigitalOceanServerDetails(data.droplets[0]);
+    const serverDetails = this.extractDigitalOceanServerDetails(droplets[0]);
     if (serverDetails) {
       return serverDetails;
     }
-    return this.fetchDigitalOceanDroplet(apiKey, data.droplets[0].id);
+    return this.fetchDigitalOceanDroplet(apiKey, droplets[0].id);
   }
 
   private static extractDigitalOceanServerDetails(droplet: IDroplet): IConfigServerDetails | null {
@@ -350,6 +436,7 @@ export class MiningMachine {
 
     return {
       type: ServerType.DigitalOcean,
+      digitalOceanDropletId: String(droplet.id),
       sshUser: 'root',
       ipAddress: publicNetwork.ip_address,
       sshPort: 22,
@@ -373,6 +460,7 @@ export class MiningMachine {
   public static async setupLocalComputer(
     sshPublicKey: string,
     progressFn?: (pct: number) => void,
+    options: Parameters<typeof LocalMachine.create>[1] = {},
   ): Promise<IConfigServerDetails> {
     const newServerDetails: IConfigServerDetails = {
       type: ServerType.LocalComputer,
@@ -380,6 +468,7 @@ export class MiningMachine {
       sshPort: 0,
       sshUser: 'argon',
       workDir: '/app',
+      localVmId: options.localVmId,
     };
 
     progressFn?.(5);
@@ -390,7 +479,7 @@ export class MiningMachine {
 
     progressFn?.(25);
     try {
-      const { sshPort } = await LocalMachine.create(sshPublicKey);
+      const { sshPort } = await LocalMachine.create(sshPublicKey, options);
       newServerDetails.sshPort = sshPort;
     } catch (err) {
       throw new MiningMachineError(
@@ -411,6 +500,7 @@ export class MiningMachine {
     customServer: IConfigServerAddCustomServer,
     miningBotAccountAddress: string,
     progressFn?: (pct: number) => void,
+    createAdditionalServer = false,
   ): Promise<IConfigServerDetails> {
     const { port, sshUser, ipAddress, hasRunningBot } = customServer;
     const newServerDetails: IConfigServerDetails = {
@@ -420,6 +510,12 @@ export class MiningMachine {
       ipAddress: ipAddress,
       workDir: '~',
     };
+
+    // Additional provisioning validates the host over its own connection.
+    if (createAdditionalServer) {
+      progressFn?.(100);
+      return newServerDetails;
+    }
 
     const serverMeta = await (async () => {
       if (hasRunningBot) return {} as ITryServerData;

@@ -13,16 +13,12 @@ export type ITryServerData = Awaited<ReturnType<ServerAdmin['downloadConfigState
 };
 
 export class SSH {
-  public static connection?: SSHConnection;
   private static config: Config;
   private static walletKeys: WalletKeys;
 
   public static setConfig(config: Config, walletKeys: WalletKeys): void {
     this.config = config;
     this.walletKeys = walletKeys;
-    if (this.connection && !this.connection.matchesServer(config.serverDetails)) {
-      void this.closeConnection();
-    }
   }
 
   public static async getIpAddress(): Promise<string> {
@@ -30,31 +26,28 @@ export class SSH {
     return this.config.serverDetails.ipAddress;
   }
 
-  public static async getOrCreateConnection(retries = 3): Promise<SSHConnection> {
+  public static async getOrCreateConnection(
+    serverDetails: IConfigServerDetails = this.config.serverDetails,
+    retries = 3,
+  ): Promise<SSHConnection> {
     if (!this.walletKeys.canAccessServer) throw new Error('Server access is unavailable');
     await this.config.isLoadedPromise;
-
-    // A failed enrollment can leave a connection to the candidate server cached.
-    if (this.connection && !this.connection.matchesServer(this.config.serverDetails)) {
-      await this.closeConnection();
+    // Native SSH owns the connection cache, keyed by address.
+    const configured = this.config.serverDetails;
+    if (
+      serverDetails.ipAddress === configured.ipAddress &&
+      (serverDetails.sshPort ?? 22) === (configured.sshPort ?? 22)
+    ) {
+      serverDetails = { ...serverDetails, sshHostKey: configured.sshHostKey };
     }
-
-    this.connection ??= new SSHConnection({ ...this.config.serverDetails }, this.walletKeys);
-    const connection = this.connection;
-
+    const connection = new SSHConnection({ ...serverDetails }, this.walletKeys);
     try {
       await connection.connect(retries);
-      if (connection.isDestroyed) throw new Error('SSH connection was closed');
-
-      if (!connection.matchesServer(this.config.serverDetails)) {
-        throw new Error('Configured SSH server changed while connecting');
-      }
-
-      if (connection.serverHostKey && this.config.serverDetails.sshHostKey !== connection.serverHostKey) {
-        await this.config.saveServerHostKey(connection.serverHostKey);
+      if (connection.serverHostKey && connection.serverHostKey !== serverDetails.sshHostKey) {
+        await this.config.saveServerHostKey(connection.serverHostKey, serverDetails);
       }
     } catch (error) {
-      if (this.connection === connection) this.connection = undefined;
+      await connection.close(true).catch(() => undefined);
       throw error;
     }
     return connection;
@@ -72,32 +65,16 @@ export class SSH {
     await connection.connect(0);
     const server = new ServerAdmin(connection, serverDetails);
     const walletAddress = await server.downloadAccountAddress();
-    if (this.connection) {
-      void this.connection.close(true);
-    }
-    this.connection = connection; // save the working connection
-
     if (!walletAddress) {
       const availableDiskBytes = await server.getAvailableDiskBytes().catch(() => undefined);
-
       return {
         walletAddress: undefined,
         sshHostKey: connection.serverHostKey,
         biddingRules: undefined,
-        oldestFrameIdToSync: undefined,
-        ethereumBeaconApiUrl: undefined,
-        ethereumExecutionRpcUrl: undefined,
         availableDiskBytes,
       };
     }
-
-    const configState = await server.downloadConfigState();
-
-    return {
-      walletAddress,
-      sshHostKey: connection.serverHostKey,
-      ...configState,
-    };
+    return { walletAddress, sshHostKey: connection.serverHostKey, ...(await server.downloadConfigState()) };
   }
 
   private static shouldReconnect(error: Error): boolean {
@@ -164,34 +141,27 @@ export class SSH {
     await connection.uploadEmbeddedFileWithTimeout(localRelativePath, remotePath, progressCallback, 120 * 1e3);
   }
 
-  public static async closeConnection(): Promise<void> {
-    if (this.connection) {
-      const connection = this.connection;
-      this.connection = undefined;
-      await connection.close(true);
-    }
+  public static async closeConnection(serverDetails = this.config.serverDetails): Promise<void> {
+    await new SSHConnection(serverDetails, this.walletKeys).close(true);
   }
 
   public static async resetHostKey(): Promise<void> {
-    await this.connection?.isConnectedPromise?.catch(() => undefined);
-    this.connection ??= new SSHConnection({ ...this.config.serverDetails }, this.walletKeys);
-    const connection = this.connection;
-    await connection.close();
-    const previousKey = this.config.serverDetails.sshHostKey;
-    connection.serverHostKey = undefined;
+    const details = { ...this.config.serverDetails };
+    await this.closeConnection(details);
+    const connection = new SSHConnection({ ...details, sshHostKey: undefined }, this.walletKeys);
     try {
-      await this.getOrCreateConnection(0);
+      await connection.connect(0);
+      if (!connection.serverHostKey) throw new Error('The server did not return its SSH identity.');
+      await this.config.saveServerHostKey(connection.serverHostKey, details);
     } catch (error) {
-      await connection.close().catch(() => undefined);
-      connection.serverHostKey = previousKey;
-      this.connection = connection;
+      await connection.close(true).catch(() => undefined);
       throw error;
     }
   }
 
   private static async reconnect(): Promise<void> {
-    await this.connection?.close();
-    await this.connection?.connect();
+    await this.closeConnection();
+    await this.getOrCreateConnection();
   }
 }
 

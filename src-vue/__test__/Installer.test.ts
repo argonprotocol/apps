@@ -43,17 +43,50 @@ beforeEach(() => {
   resetInstaller();
 });
 
+it('paces completed steps through working and completing before advancing', async () => {
+  vi.useFakeTimers();
+  const step = (Config.getDefault('serverInstaller') as Config['serverInstaller']).FileUpload;
+  try {
+    await InstallerCheck.advanceFinishedStep(step, step.status);
+    expect(step.status).toBe(InstallStepStatus.Working);
+    expect(step.progress).toBeLessThan(1);
+
+    vi.advanceTimersByTime(500);
+    await InstallerCheck.advanceFinishedStep(step, step.status);
+    expect(step.status).toBe(InstallStepStatus.Working);
+    expect(step.progress).toBeGreaterThan(0);
+    expect(step.progress).toBeLessThan(100);
+
+    vi.advanceTimersByTime(500);
+    await InstallerCheck.advanceFinishedStep(step, step.status);
+    expect(step.status).toBe(InstallStepStatus.Completing);
+    await InstallerCheck.advanceFinishedStep(step, step.status);
+    expect(step.status).toBe(InstallStepStatus.Completed);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('settles startup without checking or publishing a configured server when access is unavailable', async () => {
   const { walletKeys } = createTestWallet('//Alice', { canAccessServer: false });
   const config = new Config(
     createMockedDbPromise({
       isServerInstalled: 'true',
-      serverDetails: JSON.stringify({
-        ipAddress: '203.0.113.10',
-        sshPort: 22,
-        sshUser: 'root',
-        type: ServerType.CustomServer,
-        workDir: '~',
+      servers: JSON.stringify({
+        activeId: 'initial',
+        records: [
+          {
+            id: 'initial',
+            details: {
+              ipAddress: '203.0.113.10',
+              sshPort: 22,
+              sshUser: 'root',
+              type: ServerType.CustomServer,
+              workDir: '~',
+            },
+            serverAdd: {},
+          },
+        ],
       }),
     }),
   );
@@ -92,12 +125,21 @@ it('keeps the installer loadable when a server check fails and clears the error 
   const config = new Config(
     createMockedDbPromise({
       isServerInstalled: 'true',
-      serverDetails: JSON.stringify({
-        ipAddress: '143.198.226.10',
-        sshPort: 22,
-        sshUser: 'root',
-        type: ServerType.DigitalOcean,
-        workDir: '~',
+      servers: JSON.stringify({
+        activeId: 'initial',
+        records: [
+          {
+            id: 'initial',
+            details: {
+              ipAddress: '143.198.226.10',
+              sshPort: 22,
+              sshUser: 'root',
+              type: ServerType.DigitalOcean,
+              workDir: '~',
+            },
+            serverAdd: {},
+          },
+        ],
       }),
     }),
   );
@@ -135,12 +177,21 @@ it('attributes a reload failure to the install step already in progress', async 
   const config = new Config(
     createMockedDbPromise({
       isServerInstalling: 'true',
-      serverDetails: JSON.stringify({
-        ipAddress: '127.0.0.1',
-        sshPort: 56285,
-        sshUser: 'argon',
-        type: ServerType.LocalComputer,
-        workDir: '/app',
+      servers: JSON.stringify({
+        activeId: 'initial',
+        records: [
+          {
+            id: 'initial',
+            details: {
+              ipAddress: '127.0.0.1',
+              sshPort: 56285,
+              sshUser: 'argon',
+              type: ServerType.LocalComputer,
+              workDir: '/app',
+            },
+            serverAdd: {},
+          },
+        ],
       }),
     }),
   );
@@ -525,7 +576,7 @@ it('uploads the mining bid proxy wallet while keeping the mining bot as the fund
     uploadVaultDelegateWallet: vi.fn<ServerAdmin['uploadVaultDelegateWallet']>().mockResolvedValue(undefined),
     uploadBiddingRules: vi.fn().mockResolvedValue(undefined),
     uploadEnvState: vi.fn().mockResolvedValue(undefined),
-    uploadEnvSecurity: vi.fn().mockResolvedValue(undefined),
+    uploadMiningSessionConfig: vi.fn().mockResolvedValue(undefined),
   };
   // @ts-ignore - keep the test focused on upload payloads
   installer.getServer = vi.fn().mockResolvedValue(server);
@@ -551,7 +602,7 @@ it('uploads the mining bid proxy wallet while keeping the mining bot as the fund
       routerBootstrapEndpointSecret: miniSecretFromUri(`${mnemonic}//bootstrap-endpoint//0`),
     }),
   );
-  expect(server.uploadEnvSecurity).toHaveBeenCalledWith({
+  expect(server.uploadMiningSessionConfig).toHaveBeenCalledWith({
     sessionMiniSecret: miniSecretFromUri(`${mnemonic}//mining//sessions`),
   });
 });
@@ -636,7 +687,6 @@ it('preserves the completed connection through overlapping polling and an upload
       await manifestUploaded.promise;
     }),
     downloadInstallStepStatuses: vi.fn(() => remoteStatuses.promise),
-    getComposeProjectName: vi.fn().mockResolvedValue('mainnet-default'),
     uploadAccountAddress: vi.fn().mockResolvedValue(undefined),
     removeLogStep: vi.fn().mockResolvedValue(undefined),
   };
@@ -772,170 +822,6 @@ it('does not let an in-flight status check erase a local installer failure', asy
   expect(config.serverInstaller.FileUpload.status).toBe(InstallStepStatus.Failed);
 });
 
-it.each([
-  { state: 'installed server', dockerInstalled: true, bundlePresent: true, running: true, stopFails: false },
-  { state: 'interrupted first upload', dockerInstalled: false, bundlePresent: false, running: false, stopFails: false },
-  {
-    state: 'interrupted bundle replacement',
-    dockerInstalled: true,
-    bundlePresent: false,
-    running: true,
-    stopFails: false,
-  },
-  { state: 'stopped incomplete server', dockerInstalled: true, bundlePresent: false, running: false, stopFails: false },
-  { state: 'running bot that cannot stop', dockerInstalled: true, bundlePresent: true, running: true, stopFails: true },
-])(
-  'repairs core files for $state while preserving the account and Compose project',
-  async ({ dockerInstalled, bundlePresent, running, stopFails }) => {
-    const dbPromise = createTestDb();
-    const walletKeys = createMockWalletKeys();
-    const config = new Config(dbPromise);
-    await config.load();
-
-    const installer = new Installer(config, walletKeys);
-    await installer.load();
-    config.serverDetails = {
-      ...config.serverDetails,
-      ipAddress: '127.0.0.1',
-    };
-
-    let oldBotRunning = running;
-    let newBundleUploaded = false;
-    const remoteFiles = new Map<string, string>();
-    const commands: string[] = [];
-    const server = new ServerAdmin(
-      {
-        runCommandWithTimeout: async (command: string) => {
-          commands.push(command);
-          if (command.includes('docker compose stop bot')) {
-            if (!dockerInstalled) return ['docker: command not found', 127];
-            if (!bundlePresent) return ['no configuration file provided', 1];
-            if (stopFails) return ['Docker stop failed', 1];
-            oldBotRunning = false;
-          }
-          if (command === 'sudo docker stop abcdef123456') {
-            if (stopFails) return ['Docker stop failed', 1];
-            oldBotRunning = false;
-          }
-          if (command.includes('docker ps')) return [oldBotRunning ? 'abcdef123456' : '', dockerInstalled ? 0 : 127];
-          if (command.includes('docker exec')) return ['undefined', 0];
-          if (command.includes('/server/bot/package.json'))
-            return [JSON.stringify(newBundleUploaded ? { biddingRulesVersion: 2 } : {}), 0];
-          if (command.includes('/server/.env')) return ['COMPOSE_PROJECT_NAME=mainnet-default', 0];
-          if (command.includes('/account')) return [walletKeys.miningBotAddress, 0];
-          return ['', 0];
-        },
-        uploadFileWithTimeout: async (content: string, path: string) => {
-          remoteFiles.set(path, content);
-        },
-      } as any,
-      config.serverDetails,
-    );
-    vi.spyOn(installer as any, 'uploadCoreFiles').mockImplementation(async () => {
-      newBundleUploaded = true;
-    });
-
-    // The remote account survives an interrupted upload before Docker/Compose exists.
-    vi.spyOn(installer as any, 'getLocalShasum').mockResolvedValue('synthetic-server-sha');
-    vi.spyOn(installer as any, 'getServer').mockResolvedValue(server);
-    const installerCheck = Reflect.get(installer, 'installerCheck') as InstallerCheck;
-    vi.spyOn(installerCheck, 'updateInstallStatus').mockResolvedValue(undefined);
-    // @ts-expect-error - derive retry classification from the real remote account/checksum reader
-    const checks = await installer.extractTmpInstallChecks();
-    expect(checks).toMatchObject({ isFreshInstall: false, remoteFilesNeedUpdating: true });
-
-    // @ts-ignore - exercise the upgrade path directly
-    installer.calculateIsRunning = vi.fn().mockResolvedValue(false);
-    // @ts-ignore - exercise the upgrade path directly
-    installer.calculateIsReadyToRun = vi.fn().mockResolvedValue(true);
-    // @ts-ignore - avoid real server setup in this unit test
-    installer.getServer = vi.fn().mockResolvedValue(server);
-    // @ts-ignore - avoid port polling in this unit test
-    installer.saveLocalGatewayPortWhenReady = vi.fn().mockResolvedValue(undefined);
-    // @ts-ignore - drive the upload branch directly
-    installer.remoteFilesNeedUpdating = checks.remoteFilesNeedUpdating;
-    // @ts-ignore - this scenario upgrades an existing server
-    installer.isFreshInstall = checks.isFreshInstall;
-    // @ts-ignore - avoid log cleanup in this unit test
-    installer.clearStepFiles = vi.fn().mockResolvedValue(undefined);
-    // @ts-ignore - avoid background polling in this unit test
-    installer.installerCheck.start = vi.fn();
-    // @ts-ignore - avoid background polling in this unit test
-    installer.installerCheck.activateServer = vi.fn();
-    // @ts-ignore - avoid background polling in this unit test
-    installer.installerCheck.noThrowWaitForInstallToComplete = vi.fn().mockResolvedValue(undefined);
-
-    await installer.run(false);
-
-    const restoredConfig = new Config(dbPromise);
-    await restoredConfig.load();
-    if (stopFails) {
-      expect(newBundleUploaded).toBe(false);
-      expect(oldBotRunning).toBe(true);
-      expect([...remoteFiles.keys()].some(path => path.endsWith('/config/biddingRules.json'))).toBe(false);
-      expect(restoredConfig.serverInstaller.errorType).toBe(InstallStepErrorType.FileUpload);
-      expect(restoredConfig.serverInstaller.errorMessage).toContain('Docker stop failed');
-      return;
-    }
-
-    const uploadedRules = [...remoteFiles.entries()].find(([path]) => path.endsWith('/config/biddingRules.json'))?.[1];
-    expect(uploadedRules).toBeDefined();
-    expect(JsonExt.parse(uploadedRules!)).toMatchObject({ minimumTenDayReturnPct: 50 });
-    expect(oldBotRunning).toBe(false);
-    expect(newBundleUploaded).toBe(true);
-    expect(remoteFiles.get(`${config.serverDetails.workDir}/account`)).toBe(walletKeys.miningBotAddress);
-    expect(restoredConfig.serverInstaller.errorType).toBeNull();
-    expect(commands.some(command => command.includes('COMPOSE_PROJECT_NAME=mainnet-default'))).toBe(true);
-  },
-);
-
-it.skipIf(process.platform === 'win32')(
-  'retains the deployment identity when the connection drops after clearing the old bundle',
-  async () => {
-    const workDir = fs.mkdtempSync(Path.join(tmpdir(), 'argon-upgrade-'));
-    try {
-      const serverDir = Path.join(workDir, 'server');
-      fs.mkdirSync(Path.join(serverDir, 'obsolete'), { recursive: true });
-      const env = 'COMPOSE_PROJECT_NAME=mainnet-original\nGATEWAY_PORT=443\n';
-      fs.writeFileSync(Path.join(serverDir, '.env'), env);
-      fs.writeFileSync(Path.join(serverDir, 'obsolete', 'bundle.js'), 'old bundle');
-      fs.writeFileSync(Path.join(serverDir, '.obsolete'), 'old bundle metadata');
-      fs.mkdirSync(Path.join(workDir, 'data'));
-      fs.writeFileSync(Path.join(workDir, 'data', 'keep'), 'durable server data');
-
-      const config = new Config(createMockedDbPromise({}));
-      await config.load();
-      config.serverDetails = { ...config.serverDetails, workDir };
-      const installer = new Installer(config, createMockWalletKeys());
-      vi.spyOn(installer as any, 'getLocalShasum').mockResolvedValue('synthetic-sha server-test.tar.gz');
-      vi.spyOn(SSH, 'runCommand').mockImplementation(async command => {
-        execFileSync('/bin/sh', ['-c', command]);
-        throw new Error('Connection lost after bundle cleanup');
-      });
-
-      // @ts-expect-error - exercise the real upload boundary without running the rest of provisioning
-      await expect(installer.uploadCoreFiles()).rejects.toThrow('Connection lost after bundle cleanup');
-
-      expect(fs.readdirSync(serverDir)).toEqual(['.env']);
-      expect(fs.readFileSync(Path.join(serverDir, '.env'), 'utf8')).toBe(env);
-      expect(fs.readFileSync(Path.join(workDir, 'data', 'keep'), 'utf8')).toBe('durable server data');
-
-      const resumedServer = new ServerAdmin(
-        {
-          runCommandWithTimeout: async (command: string) => [
-            execFileSync('/bin/sh', ['-c', command], { encoding: 'utf8' }),
-            0,
-          ],
-        } as any,
-        config.serverDetails,
-      );
-      await expect(resumedServer.getComposeProjectName()).resolves.toBe('mainnet-original');
-    } finally {
-      fs.rmSync(workDir, { recursive: true, force: true });
-    }
-  },
-);
-
 it('uses a brief startup estimate until bot sync progress is available', async () => {
   const walletKeys = createMockWalletKeys();
   const config = new Config(createMockedDbPromise({}));
@@ -951,7 +837,6 @@ it('uses a brief startup estimate until bot sync progress is available', async (
   const calculateWorkingStepProgress = Reflect.get(installerCheck, 'calculateWorkingStepProgress') as (
     stepName: InstallStepKey,
     stepPending: IConfigInstallStep,
-    estimatedMinutes: number,
   ) => Promise<number>;
   vi.spyOn(ServerApiClient, 'getBotInstallProgress')
     .mockRejectedValueOnce(new Error('Bot gateway is starting'))
@@ -959,27 +844,38 @@ it('uses a brief startup estimate until bot sync progress is available', async (
   vi.spyOn(installer, 'refreshLocalGatewayPort').mockResolvedValue(undefined);
 
   await expect(
-    calculateWorkingStepProgress.call(
-      installerCheck,
-      InstallStepKey.MiningLaunch,
-      config.serverInstaller.MiningLaunch,
-      0.2,
-    ),
+    calculateWorkingStepProgress.call(installerCheck, InstallStepKey.MiningLaunch, config.serverInstaller.MiningLaunch),
   ).resolves.toBe(5);
   await expect(
-    calculateWorkingStepProgress.call(
-      installerCheck,
-      InstallStepKey.MiningLaunch,
-      config.serverInstaller.MiningLaunch,
-      0.2,
-    ),
+    calculateWorkingStepProgress.call(installerCheck, InstallStepKey.MiningLaunch, config.serverInstaller.MiningLaunch),
   ).resolves.toBe(37.5);
 });
 
+it.each([InstallStepKey.BitcoinInstall, InstallStepKey.ArgonInstall])(
+  'keeps %s visibly moving during startup without estimating sync completion',
+  async stepName => {
+    vi.useFakeTimers();
+    const step = (Config.getDefault('serverInstaller') as Config['serverInstaller'])[stepName];
+    step.startDate = new Date();
+    try {
+      step.progress = await InstallerCheck.calculateServerStepProgress(stepName, step);
+      expect(step.progress).toBeGreaterThan(0);
+      vi.advanceTimersByTime(60_000);
+      const next = await InstallerCheck.calculateServerStepProgress(stepName, step);
+      expect(next).toBeGreaterThan(step.progress);
+      step.progress = next;
+      vi.advanceTimersByTime(60 * 60_000);
+      expect(await InstallerCheck.calculateServerStepProgress(stepName, step)).toBe(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it('persists SSH details before later installation work can fail', async () => {
-  const dbPromise = createMockedDbPromise({ serverAdd: '{ "localComputer": {} }' });
-  const db = await dbPromise;
-  const insertOrReplace = vi.spyOn(db.configTable, 'insertOrReplace');
+  const db = await createTestDb();
+  await db.configTable.insertOrReplace({ serverAdd: '{ "localComputer": {} }' });
+  const dbPromise = Promise.resolve(db);
   const walletKeys = createMockWalletKeys();
   const config = new Config(dbPromise);
   await config.load();
@@ -996,9 +892,10 @@ it('persists SSH details before later installation work can fail', async () => {
   let wereSshDetailsSavedBeforeFailure = false;
   // @ts-ignore - keep the failure after machine setup and before bot installation
   installer.getServer = vi.fn().mockImplementation(async () => {
-    wereSshDetailsSavedBeforeFailure = insertOrReplace.mock.calls.some(([data]) =>
-      data.serverDetails?.includes('"sshPort": 2222'),
-    );
+    const stored = await db.configTable.fetchAllAsObject();
+    const servers = JsonExt.parse<Config['servers']>(stored.servers!);
+    wereSshDetailsSavedBeforeFailure =
+      servers.records.find(server => server.id === servers.activeId)?.details?.sshPort === 2222;
     throw new Error('SSH server unavailable');
   });
   // @ts-ignore - avoid background status polling in this focused persistence test
@@ -1012,6 +909,7 @@ it('persists SSH details before later installation work can fail', async () => {
     sshPort: 2222,
     sshUser: 'argon',
   });
+  await db.close();
 });
 
 it('does not resume installer polling when the remote installer is no longer running', async () => {
@@ -1152,10 +1050,6 @@ it('shows proxy setup progress after uploading the bundle and before starting th
   vi.spyOn(ServerAdmin.prototype, 'downloadInstallStepStatuses').mockResolvedValue(
     Object.fromEntries(Object.values(InstallStepKey).map(key => [key, InstallStepStatusType.Finished])),
   );
-  vi.spyOn(ServerAdmin.prototype, 'getComposeProjectName').mockResolvedValue('synthetic-server');
-  vi.spyOn(ServerAdmin.prototype, 'stopBotDockerIfRunning').mockImplementation(async () => {
-    remote.botRunning = false;
-  });
   vi.spyOn(ServerAdmin.prototype, 'startInstallerScript').mockImplementation(async () => {
     remote.botRunning = true;
   });
@@ -1165,6 +1059,7 @@ it('shows proxy setup progress after uploading the bundle and before starting th
   vi.spyOn(installer, 'uploadCoreFiles').mockImplementation(
     async (progressFn?: Parameters<Installer['uploadCoreFiles']>[0]) => {
       progressFn?.(1, 1);
+      remote.botRunning = false;
       remote.bundle = 'replacement';
     },
   );
@@ -1230,9 +1125,6 @@ it('preserves the running bot after a fee-wallet history failure and completes t
   });
   const installer = new Installer(config, walletKeys, { checkFeeWalletHistory, ensureMiningBidProxy });
   const remote = { botRunning: true, bundle: 'original' };
-  const stopBot = vi.spyOn(ServerAdmin.prototype, 'stopBotDockerIfRunning').mockImplementation(async () => {
-    remote.botRunning = false;
-  });
   const startInstaller = vi.spyOn(ServerAdmin.prototype, 'startInstallerScript').mockImplementation(async () => {
     remote.botRunning = true;
   });
@@ -1243,11 +1135,11 @@ it('preserves the running bot after a fee-wallet history failure and completes t
   vi.spyOn(ServerAdmin.prototype, 'downloadInstallStepStatuses').mockResolvedValue(
     Object.fromEntries(Object.values(InstallStepKey).map(key => [key, InstallStepStatusType.Finished])),
   );
-  vi.spyOn(ServerAdmin.prototype, 'getComposeProjectName').mockResolvedValue('synthetic-server');
   // @ts-expect-error - replace the native bundled-file read
   vi.spyOn(installer, 'getLocalShasum').mockResolvedValue('new-sha server-2.9.0.tar.gz');
   // @ts-expect-error - replace the remote archive transfer
-  vi.spyOn(installer, 'uploadCoreFiles').mockImplementation(async () => {
+  const upload = vi.spyOn(installer, 'uploadCoreFiles').mockImplementation(async () => {
+    remote.botRunning = false;
     remote.bundle = 'replacement';
   });
   vi.spyOn(installer as any, 'uploadBotConfigFiles').mockResolvedValue(undefined);
@@ -1260,7 +1152,7 @@ it('preserves the running bot after a fee-wallet history failure and completes t
     await installer.load();
 
     expect(remote).toEqual({ botRunning: true, bundle: 'original' });
-    expect(stopBot).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
     expect(startInstaller).not.toHaveBeenCalled();
     expect(installer.isRunning).toBe(false);
     expect(config.isServerInstalled).toBe(true);
@@ -1279,7 +1171,7 @@ it('preserves the running bot after a fee-wallet history failure and completes t
     await installer.run(false);
 
     expect(remote).toEqual({ botRunning: true, bundle: 'replacement' });
-    expect(stopBot).toHaveBeenCalledOnce();
+    expect(upload).toHaveBeenCalledOnce();
     expect(startInstaller).toHaveBeenCalledOnce();
     expect(checkFeeWalletHistory).toHaveBeenCalledTimes(2);
     expect(ensureMiningBidProxy).toHaveBeenCalledOnce();
@@ -1312,7 +1204,6 @@ it('does not start the remote installer after an app update is installed', async
   const server = {
     downloadAccountAddress: vi.fn().mockResolvedValue(walletKeys.miningBotAddress),
     uploadInstallManifest: vi.fn().mockResolvedValue(undefined),
-    getComposeProjectName: vi.fn().mockResolvedValue('mainnet-default'),
     uploadAccountAddress: vi.fn().mockResolvedValue(undefined),
     createLogsDir: vi.fn().mockResolvedValue(undefined),
     startInstallerScript: vi.fn().mockResolvedValue(undefined),
@@ -1451,4 +1342,61 @@ it('does not fail installer proxy migration when the mining funding account is s
 
   expect(proxySetupSpy).toHaveBeenCalledOnce();
   expect(uploadBotConfigFiles).toHaveBeenCalledOnce();
+});
+
+it('saves an entered provider key outside server choices and preserves the previous credential when its write fails', async () => {
+  const db = await createTestDb();
+  const config = new Config(Promise.resolve(db));
+  await config.load();
+  config.digitalOceanAccount = { encryptedApiKey: 'previous-ciphertext' };
+  config.serverAdd = { customServer: { ipAddress: '203.0.113.10', port: 22, sshUser: 'root' } };
+  await config.save();
+  await config.unlock(new Map([['previous-ciphertext', 'previous-token']]), {});
+
+  // The native keychain and server provisioning are outside this credential-save boundary.
+  vi.spyOn(EncryptionSecret.prototype, 'info').mockResolvedValue({ method: 'none' });
+  const key = new Uint8Array(32).fill(7);
+  vi.spyOn(EncryptionSecret.prototype, 'encrypt').mockImplementation(async plaintext => {
+    const [ciphertext] = await EncryptionSecret.encryptWithKey(key, [plaintext]);
+    return ciphertext;
+  });
+  const { walletKeys } = createTestWallet('//Alice');
+  const installer = new Installer(config, walletKeys);
+  installer.isLoadedPromise = Promise.resolve();
+  vi.spyOn(installer, 'run').mockResolvedValue();
+  const security = new AccountSecurity();
+  const token = 'replacement-digitalocean-token';
+
+  try {
+    await db.sql.execute(`CREATE TRIGGER RejectCredentialSave BEFORE INSERT ON Config
+      WHEN NEW.key = 'digitalOceanAccount'
+      BEGIN SELECT RAISE(ABORT, 'Credential write failed'); END`);
+    await expect(installer.connect({ digitalOcean: {} }, security, token)).rejects.toThrow('Credential write failed');
+    expect(config.digitalOceanApiKey).toBe('previous-token');
+    expect(config.digitalOceanAccount).toEqual({ encryptedApiKey: 'previous-ciphertext' });
+    expect(config.serverAdd?.customServer?.ipAddress).toBe('203.0.113.10');
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).digitalOceanAccount!)).toEqual(
+      config.digitalOceanAccount,
+    );
+
+    await db.sql.execute('DROP TRIGGER RejectCredentialSave');
+    await installer.connect({ digitalOcean: {} }, security, token);
+    expect(config.digitalOceanApiKey).toBe(token);
+    expect(config.serverAdd).toEqual({ digitalOcean: {} });
+    const stored = await db.configTable.fetchAllAsObject();
+    expect(Object.values(stored).join()).not.toContain(token);
+    expect(JsonExt.parse(stored.serverAdd!)).toEqual({ digitalOcean: {} });
+
+    const restarted = new Config(Promise.resolve(db));
+    await restarted.load();
+    expect(restarted.digitalOceanApiKey).toBeUndefined();
+    const ciphertext = restarted.readEncryptedSecrets().digitalOceanApiKey!;
+    const [decrypted] = await EncryptionSecret.decryptWithKey(key, [ciphertext]);
+    await restarted.unlock(new Map([[ciphertext, decrypted]]), {});
+    expect(restarted.digitalOceanApiKey).toBe(token);
+  } finally {
+    vi.restoreAllMocks();
+    await db.close();
+    resetInstaller();
+  }
 });

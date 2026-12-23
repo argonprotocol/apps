@@ -60,7 +60,7 @@ it.skipIf(skipE2E)('starts at the first known frame block and resumes forward af
   await blockSync.load();
 
   expect(processed[0]).toBe(Math.max(1, miningFrames.framesById[historyStartingFrameId].firstBlockNumber!));
-  let checkpoint = await storage.botStateFile().get();
+  let checkpoint = storage.getBotState();
   expect(checkpoint.lastProcessedBlockNumber).toBeGreaterThan(0);
   expect(checkpoint.lastProcessedBlockHash).toBeTruthy();
   await blockSync.stop();
@@ -82,9 +82,9 @@ it.skipIf(skipE2E)('starts at the first known frame block and resumes forward af
     );
     await canonicalSync.load();
     await canonicalSync.stop();
-    checkpoint = await storage.botStateFile().get();
+    checkpoint = storage.getBotState();
   });
-  await storage.close();
+  storage.close();
 
   const restartedStorage = new Storage(botDataDir);
   const restartedClients = new MainchainClients(clientAddress);
@@ -105,9 +105,7 @@ it.skipIf(skipE2E)('starts at the first known frame block and resumes forward af
 
   expect(processedAfterRestart[0]).toBe(checkpoint.lastProcessedBlockNumber + 1);
   expect(processedAfterRestart.every(number => number > checkpoint.lastProcessedBlockNumber)).toBe(true);
-  expect((await restartedStorage.botStateFile().get()).lastProcessedBlockNumber).toBeGreaterThan(
-    checkpoint.lastProcessedBlockNumber,
-  );
+  expect(restartedStorage.getBotState().lastProcessedBlockNumber).toBeGreaterThan(checkpoint.lastProcessedBlockNumber);
   await restartedBlockSync.stop();
-  await restartedStorage.close();
+  restartedStorage.close();
 });

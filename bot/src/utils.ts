@@ -5,13 +5,14 @@ import { Keyring, type KeyringPair } from '@argonprotocol/mainchain';
 
 export function onExit(fn: () => void | Promise<void>) {
   const handler = async () => {
+    process.removeListener('SIGINT', handler);
+    process.removeListener('SIGTERM', handler);
     await fn();
     process.exit(0);
   };
 
   process.once('SIGINT', handler);
   process.once('SIGTERM', handler);
-  process.once('exit', () => fn());
 }
 
 export function requireEnv<K extends keyof (typeof process)['env']>(envVar: K): string {
@@ -41,7 +42,26 @@ export function jsonExt(data: any, response: express.Response) {
   response.status(200).type('application/json').send(json);
 }
 
-export async function loadKeypair(path: string): Promise<KeyringPair> {
+export type BotSigningOptions =
+  | { watchOnly: true }
+  | {
+      watchOnly?: false;
+      bidderKeypair: KeyringPair;
+      bitcoinInitializerDelegateKeypair: KeyringPair;
+      sessionMiniSecret: string;
+    };
+
+export async function loadBotSigningOptions(): Promise<BotSigningOptions> {
+  if (process.env.BOT_WATCH_ONLY === 'true') return { watchOnly: true };
+
+  return {
+    bidderKeypair: await loadKeypair(requireEnv('BIDDER_KEYPAIR_PATH')),
+    bitcoinInitializerDelegateKeypair: await loadKeypair(requireEnv('VAULT_DELEGATE_KEYPAIR_PATH')),
+    sessionMiniSecret: requireEnv('SESSION_MINI_SECRET'),
+  };
+}
+
+async function loadKeypair(path: string): Promise<KeyringPair> {
   const json = JSON.parse(await Fs.readFile(path.replace('~', os.homedir()), 'utf-8'));
   const pair = new Keyring().createFromJson(json);
   pair.decodePkcs8('');

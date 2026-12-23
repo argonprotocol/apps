@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Argon host maintenance status
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=15min
+Unit=@STATUS_UNIT@.service
+
+[Install]
+WantedBy=timers.target

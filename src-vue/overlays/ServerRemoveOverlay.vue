@@ -64,7 +64,7 @@ import { XMarkIcon } from '@heroicons/vue/24/outline';
 import BgOverlay from '../components/BgOverlay.vue';
 import { getConfig } from '../stores/config.ts';
 import { Config } from '../lib/Config.ts';
-import { type IConfigServerDetails, type IConfigServerInstallDetails, ServerType } from '../interfaces/IConfig.ts';
+import { type IConfigServerInstallDetails, ServerType } from '../interfaces/IConfig.ts';
 import { SSH } from '../lib/SSH.ts';
 import { invokeWithTimeout } from '../lib/tauriApi.ts';
 import { LocalMachine } from '../lib/LocalMachine.ts';
@@ -95,22 +95,23 @@ async function removeServer() {
   if (isRemoving.value) return;
   isRemoving.value = true;
 
+  const serverDetails = config.serverDetails;
   const isLocalDocker = config.serverDetails.type === ServerType.LocalComputer;
   config.isServerInstalled = false;
   config.isServerInstalling = false;
   config.serverAdd = undefined;
-  config.serverDetails = Config.getDefault('serverDetails') as IConfigServerDetails;
+  config.servers = { records: config.servers.records.filter(record => record.id !== config.servers.activeId) };
   config.serverInstaller = Config.getDefault('serverInstaller') as IConfigServerInstallDetails;
   await config.save();
   if (isLocalDocker) {
     try {
-      await LocalMachine.remove();
+      await LocalMachine.remove(serverDetails.localVmId);
     } catch (e) {
       console.error('Error removing local docker machine:', e);
     }
   }
 
-  await SSH.closeConnection();
+  await SSH.closeConnection(serverDetails);
 
   isRemoving.value = false;
   isOpen.value = false;

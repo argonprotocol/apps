@@ -199,6 +199,30 @@ async fn ssh_upload_embedded_file(
 }
 
 #[tauri::command]
+async fn ssh_upload_local_file(
+    app: AppHandle,
+    address: &str,
+    local_path: PathBuf,
+    remote_path: String,
+    event_progress_key: String,
+    timeout_ms: u64,
+) -> Result<(), String> {
+    let ssh = ssh_pool::get_connection(address)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("No SSH connection")?;
+    ssh.upload_local_file(
+        &app,
+        local_path,
+        &remote_path,
+        event_progress_key,
+        Duration::from_millis(timeout_ms),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn measure_latency(url: String) -> Result<u128, String> {
     let client = reqwest::Client::new();
     let start = Instant::now();
@@ -362,7 +386,7 @@ async fn collect_troubleshooting_os_profile(app: AppHandle) -> Result<String, St
 #[tauri::command]
 fn calculate_free_space(path: Option<String>) -> Result<u64, String> {
     let p = path
-        .map(std::path::PathBuf::from)
+        .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap());
     fs2::available_space(&p).map_err(|e| e.to_string())
 }
@@ -758,6 +782,7 @@ pub fn run() {
             ssh_upload_file,
             ssh_download_file,
             ssh_upload_embedded_file,
+            ssh_upload_local_file,
             read_embedded_file,
             backup_current_instance_database_for_import,
             run_db_migrations,
@@ -771,6 +796,7 @@ pub fn run() {
             vm::create_local_vm,
             vm::has_local_vm,
             vm::activate_local_vm,
+            vm::restart_local_vm,
             vm::remove_local_vm,
             vm::is_docker_running,
             vm::find_available_port,

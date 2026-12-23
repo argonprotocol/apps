@@ -2,6 +2,7 @@ import {
   getObjectStringProperty,
   JsonExt,
   fetchWithTimeout,
+  raceWithTimeout,
   type IBotStateStarting,
   type IEthereumGatewayCatchUpRequest,
   type IEthereumGatewayCatchUpResponse,
@@ -74,6 +75,7 @@ type RequestOptions = {
   init?: RequestInit;
   timeoutMs?: number;
   sessionId?: string;
+  parseExtendedJson?: boolean;
 };
 
 type ClientRequestOptions = Omit<RequestOptions, 'sessionId'> & {
@@ -94,6 +96,17 @@ export class ServerApiClient {
 
   public get canAccessServer(): boolean {
     return this.walletKeys.canAccessServer;
+  }
+
+  public async getMaintenanceStatus(): Promise<unknown> {
+    return await raceWithTimeout(
+      // Preserve the host report's native JSON timestamps for schema validation.
+      this.request('/server-maintenance', { adminOperatorAuth: true, timeoutMs: 10e3, parseExtendedJson: false }),
+      15e3,
+      () => {
+        throw new Error('Maintenance report request timed out. Open Troubleshooting to check the connection.');
+      },
+    );
   }
 
   public async getPendingBitcoinCooperativeReleases(): Promise<IBitcoinCooperativeReleaseMailboxRecord[] | undefined> {
@@ -379,7 +392,11 @@ export class ServerApiClient {
     let body: T | IRouterErrorResponse | string | undefined;
     if (rawBody) {
       try {
-        body = JsonExt.parse<T | IRouterErrorResponse>(rawBody);
+        if (options.parseExtendedJson === false) {
+          body = JSON.parse(rawBody) as T | IRouterErrorResponse;
+        } else {
+          body = JsonExt.parse<T | IRouterErrorResponse>(rawBody);
+        }
       } catch (error) {
         if (response.ok) throw error;
         body = rawBody;

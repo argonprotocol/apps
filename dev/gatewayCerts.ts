@@ -183,12 +183,22 @@ function getCertificateTargetDirs(options: DevGatewayCertOptions): string[] {
   );
   const appIds = getLocalAppIds();
   const appConfigBaseDir = getAppConfigBaseDir(env);
-  const targets = new Set<string>([Path.join(repoRoot, 'config', 'nginx-certs')]);
+  const targets = new Set<string>([Path.join(repoRoot, 'gateway', 'nginx-certs')]);
 
   for (const appId of appIds) {
-    targets.add(
-      Path.join(appConfigBaseDir, appId, network, instanceName, 'virtual-machine', 'app', 'config', 'nginx-certs'),
-    );
+    const instanceDir = Path.join(appConfigBaseDir, appId, network, instanceName);
+    const vmNames = new Set(['virtual-machine']);
+    if (Fs.existsSync(instanceDir)) {
+      for (const name of Fs.readdirSync(instanceDir)) {
+        if (name.startsWith('virtual-machine-')) vmNames.add(name);
+      }
+    }
+    for (const name of vmNames) {
+      const workDir = Path.join(instanceDir, name, 'app');
+      const installedCerts = Path.join(workDir, 'config', 'nginx-certs');
+      // Refresh an existing VM's certificates in place until its installer moves them.
+      targets.add(Fs.existsSync(installedCerts) ? installedCerts : Path.join(workDir, 'gateway', 'nginx-certs'));
+    }
   }
 
   return [...targets];

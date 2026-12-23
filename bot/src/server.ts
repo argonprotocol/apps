@@ -17,6 +17,7 @@ import { JsonExt } from '@argonprotocol/apps-core';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { Server } from 'node:http';
 import { requireBody, safeJsonRoute, sendJson } from './apiUtils.ts';
+import { HttpError } from './HttpError.ts';
 
 export class BotServer {
   public startupError = '';
@@ -48,10 +49,10 @@ export class BotServer {
       '/mining-frame': async frameId => await bot.getMiningFrameDetail(frameId),
       '/bids': async cohortBiddingFrameId => {
         const startingFrameId = cohortBiddingFrameId ?? bot.currentFrameId;
-        const bids = await bot.storage.bidsFile(startingFrameId, startingFrameId + 1).get();
+        const bids = bot.storage.auctions.get(startingFrameId, startingFrameId + 1);
         return { ...bids, feePayerAddresses: bot.miningFeePayerAddresses };
       },
-      '/earnings': async frameId => await bot.storage.earningsFile(frameId).get(),
+      '/earnings': async frameId => bot.storage.earnings.get(frameId),
       '/heartbeat': async () => null,
     };
   }
@@ -84,6 +85,7 @@ export class BotServer {
 
     app.post('/bitcoin-lock-fee-coupons/sign', express.text({ type: '*/*' }), async (req, res) => {
       await safeJsonRoute(res, async () => {
+        if (!bitcoinLockFeeCouponService) throw new HttpError('This server has no vault delegate signing key.', 503);
         return await bitcoinLockFeeCouponService.sign(requireBody<ISignBitcoinLockFeeCouponRequest>(req.body));
       });
     });
@@ -97,12 +99,14 @@ export class BotServer {
 
     app.get('/ethereum-relay-status', async (_req, res) => {
       await safeJsonRoute(res, async () => {
+        if (!ethereumGatewayProverService) throw new HttpError('This server has no vault delegate signing key.', 503);
         return await ethereumGatewayProverService.getRelayStatus();
       });
     });
 
     app.post('/ethereum-relay-request', express.text({ type: '*/*' }), async (req, res) => {
       await safeJsonRoute(res, async () => {
+        if (!ethereumGatewayProverService) throw new HttpError('This server has no vault delegate signing key.', 503);
         const request = requireBody<IEthereumGatewayCatchUpRequest>(req.body);
         return await ethereumGatewayProverService.runToCheckpoint(request);
       });
@@ -188,6 +192,7 @@ export class BotServer {
   }
 
   public async close() {
+    for (const client of this.wss.clients) client.terminate();
     this.wss.close();
     return new Promise<void>((resolve, reject) => {
       this.server.close(err => {

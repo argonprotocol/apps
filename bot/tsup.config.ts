@@ -20,6 +20,7 @@ export default defineConfig({
   splitting: false,
   treeshake: true,
   noExternal: [/.*/],
+  loader: { '.sql': 'text' },
   esbuildOptions(o) {
     o.banner ??= {};
     o.banner.js =

@@ -62,6 +62,7 @@
       <MintingAuthorityRequestOverlay />
       <GatewayRelayOverlay />
       <ServerSettingsOverlay />
+      <ReplaceServerOverlay />
       <ServerRemoveOverlay />
       <CertificationOverlay />
       <OperationalRewardsOverlay />
@@ -136,6 +137,7 @@ import VaultingArgonotCapitalOverlay from './overlays/VaultingArgonotCapitalOver
 import MintingAuthorityRequestOverlay from './overlays/MintingAuthorityRequestOverlay.vue';
 import GatewayRelayOverlay from './overlays/GatewayRelayOverlay.vue';
 import ServerSettingsOverlay from './overlays/ServerSettingsOverlay.vue';
+import ReplaceServerOverlay from './overlays/ReplaceServerOverlay.vue';
 import ServerOverlay from './overlays/ServerOverlay.vue';
 import CertificationOverlay from './overlays/CertificationOverlay.vue';
 import OperationalRewardsOverlay from './overlays/OperationalRewardsOverlay.vue';
@@ -157,7 +159,7 @@ import ArgonotStakes from './screens/ArgonotStakes.vue';
 import BondPurchaseOverlay from './overlays/BondPurchaseOverlay.vue';
 import StakePurchaseOverlay from './overlays/StakePurchaseOverlay.vue';
 import SponsorOverlay from './overlays/SponsorOverlay.vue';
-import { getBlockWatch, getMainchainClient } from './stores/mainchain.ts';
+import { getBlockWatch, getMainchainClient, getMining } from './stores/mainchain.ts';
 import { getMyVault } from './stores/vaults.ts';
 import { getArgonBonds } from './stores/argonBonds.ts';
 
@@ -261,6 +263,12 @@ function refreshFinalizedStateOnFocus() {
     await getBlockWatch()
       .refreshAfterResume()
       .catch(error => console.error('[App] Unable to repair block subscriptions after window focus', error));
+
+    if (startup.servers && startup.bot) {
+      void startup.servers
+        .rebootIfRequired({ mining: getMining(), blockWatch: getBlockWatch(), bot: startup.bot })
+        .catch(error => console.warn('[App] Unable to check for an automatic server reboot', error));
+    }
 
     const archiveClient = await getMainchainClient(true);
     const finalizedHash = await archiveClient.rpc.chain.getFinalizedHead();

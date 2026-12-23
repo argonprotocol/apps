@@ -36,13 +36,35 @@ pub fn find_available_port(starting_port: u16) -> Result<u16, String> {
 }
 
 #[tauri::command]
-pub async fn create_local_vm(app: AppHandle, env_text: String) -> Result<u16, String> {
-    let vm_path = get_vm_path(&app);
-    let work_dir = get_vm_work_dir(&app);
+pub async fn create_local_vm(
+    app: AppHandle,
+    env_text: String,
+    vm_id: Option<String>,
+    certificate_source_vm_id: Option<String>,
+) -> Result<u16, String> {
+    let vm_path = get_vm_path(&app, vm_id.as_deref())?;
+    let work_dir = vm_path.join("app");
+    let certificate_source = get_vm_path(&app, certificate_source_vm_id.as_deref())?.join("app");
     let chain_spec_path = Utils::get_server_env_vars(&app.config().identifier)?
         .get("ARGON_CHAIN_SPEC_PATH")
         .map(PathBuf::from);
     let vm = tauri::async_runtime::spawn_blocking(move || {
+        // Local replacements reuse the trusted localhost TLS certificate, never account keys.
+        if certificate_source != work_dir {
+            let certificates = ["gateway/nginx-certs", "config/nginx-certs"]
+                .map(|directory| certificate_source.join(directory));
+            if let Some(source) = certificates.iter().find(|directory| directory.is_dir()) {
+                let destination = work_dir.join("gateway/nginx-certs");
+                fs::create_dir_all(&destination).map_err(|e| e.to_string())?;
+                for name in ["fullchain.pem", "privkey.pem", "rootCA.pem"] {
+                    if source.join(name).is_file() {
+                        fs::copy(source.join(name), destination.join(name)).map_err(|e| {
+                            format!("Could not copy local gateway certificate: {e}")
+                        })?;
+                    }
+                }
+            }
+        }
         Vm::create(vm_path, work_dir, env_text, chain_spec_path)
     })
     .await
@@ -51,17 +73,20 @@ pub async fn create_local_vm(app: AppHandle, env_text: String) -> Result<u16, St
 }
 
 #[tauri::command]
-pub fn has_local_vm(app: AppHandle) -> bool {
-    has_vm_definition(&get_vm_path(&app))
+pub fn has_local_vm(app: AppHandle, vm_id: Option<String>) -> Result<bool, String> {
+    Ok(has_vm_definition(&get_vm_path(&app, vm_id.as_deref())?))
 }
 
 #[tauri::command]
-pub async fn activate_local_vm(app: AppHandle) -> Result<Option<u16>, String> {
-    let vm_path = get_vm_path(&app);
+pub async fn activate_local_vm(
+    app: AppHandle,
+    vm_id: Option<String>,
+) -> Result<Option<u16>, String> {
+    let vm_path = get_vm_path(&app, vm_id.as_deref())?;
     if !has_vm_definition(&vm_path) {
         return Ok(None);
     }
-    let work_dir = get_vm_work_dir(&app);
+    let work_dir = vm_path.join("app");
     let vm = tauri::async_runtime::spawn_blocking(move || Vm::activate(&vm_path, &work_dir))
         .await
         .map_err(|e| format!("Local VM activation failed: {e}"))??;
@@ -69,20 +94,38 @@ pub async fn activate_local_vm(app: AppHandle) -> Result<Option<u16>, String> {
 }
 
 #[tauri::command]
-pub async fn remove_local_vm(app: AppHandle) -> Result<(), String> {
-    let vm_path = get_vm_path(&app);
+pub async fn restart_local_vm(app: AppHandle, vm_id: Option<String>) -> Result<u16, String> {
+    let vm_path = get_vm_path(&app, vm_id.as_deref())?;
+    let vm = tauri::async_runtime::spawn_blocking(move || Vm::restart(&vm_path))
+        .await
+        .map_err(|e| format!("Local VM restart failed: {e}"))??;
+    Ok(vm.ssh_port)
+}
+
+#[tauri::command]
+pub async fn remove_local_vm(app: AppHandle, vm_id: Option<String>) -> Result<(), String> {
+    let vm_path = get_vm_path(&app, vm_id.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || Vm::destroy(&vm_path))
         .await
         .map_err(|e| format!("Local VM removal failed: {e}"))??;
     Ok(())
 }
 
-fn get_vm_path(app: &AppHandle) -> PathBuf {
-    Utils::get_absolute_config_instance_dir(app).join("virtual-machine")
-}
-
-fn get_vm_work_dir(app: &AppHandle) -> PathBuf {
-    get_vm_path(app).join("app")
+fn get_vm_path(app: &AppHandle, vm_id: Option<&str>) -> Result<PathBuf, String> {
+    let mut directory = "virtual-machine".to_string();
+    if let Some(id) = vm_id {
+        if id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        {
+            return Err("Invalid local VM ID".to_string());
+        }
+        directory.push('-');
+        directory.push_str(id);
+    }
+    Ok(Utils::get_absolute_config_instance_dir(app).join(directory))
 }
 
 fn has_vm_definition(vm_path: &Path) -> bool {
@@ -101,6 +144,12 @@ fn get_uid_gid() -> (u32, u32) {
 }
 
 impl Vm {
+    pub fn restart(vm_path: &Path) -> Result<Vm, String> {
+        let _operation = VM_OPERATIONS.lock().map_err(|e| e.to_string())?;
+        Self::run_compose_command(vm_path, &["restart", "--timeout", "120", "vm"])?;
+        Self::get_vm(vm_path)
+    }
+
     pub fn activate(vm_path: &Path, work_dir: &Path) -> anyhow::Result<Vm, String> {
         // Native commands survive webview reloads; serialize changes to the same VM and files.
         let _operation = VM_OPERATIONS.lock().map_err(|e| e.to_string())?;
@@ -180,9 +229,12 @@ impl Vm {
             .map_err(|e| format!("Error creating directory {}: {}", work_dir.display(), e))?;
 
         // Older creation attempts temporarily moved certificates out of the VM directory.
-        let nginx_certs_dir = work_dir.join("config").join("nginx-certs");
+        let nginx_certs_dir = work_dir.join("gateway/nginx-certs");
         let tmp_nginx_certs_dir = vm_path.with_file_name("nginx-certs.tmp");
-        if !nginx_certs_dir.exists() && tmp_nginx_certs_dir.exists() {
+        if tmp_nginx_certs_dir.exists()
+            && !nginx_certs_dir.exists()
+            && !work_dir.join("config/nginx-certs").exists()
+        {
             fs::create_dir_all(nginx_certs_dir.parent().unwrap()).map_err(|e| {
                 format!(
                     "Error creating nginx config directory for {}: {}",
@@ -224,12 +276,14 @@ impl Vm {
         if !vm_path.exists() {
             return Ok(());
         }
-        let server_path = vm_path.join("server");
-        if server_path.exists() {
-            Self::run_compose_command(&server_path, &["down", "--rmi", "all"])?;
+        let server_path = vm_path.join("app").join("server");
+        // An existing installation can retain a different Compose project name.
+        if server_path.join("docker-compose.yaml").is_file() && server_path.join(".env").is_file() {
+            Self::run_compose_command(&server_path, &["--profile", "*", "down", "--rmi", "local"])?;
         }
 
-        Self::run_compose_command(vm_path, &["down", "--rmi", "all"])?;
+        // The default dev project can also contain upstream services; leave those running.
+        Self::run_compose_command(vm_path, &["down", "--rmi", "local"])?;
         std::fs::remove_dir_all(vm_path)
             .map_err(|e| format!("Error removing VM directory {}: {}", vm_path.display(), e))?;
 
@@ -261,6 +315,8 @@ impl Vm {
         let started = Instant::now();
         log::info!("Starting docker compose {args:?}");
         let mut command = Command::new("docker");
+        // Each saved VM's .env owns its Compose project, including when launched from dev CLI.
+        command.env_remove("COMPOSE_PROJECT_NAME");
         command.arg("compose");
         if cfg!(debug_assertions) && args.contains(&"--build") {
             command.args(["--progress", "plain"]);
@@ -314,6 +370,7 @@ fn compose_build_progress(line: &str) -> Option<&str> {
 mod tests {
     use super::{Vm, compose_build_progress, has_vm_definition};
     use std::fs;
+    use std::process::Command;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -349,7 +406,7 @@ mod tests {
             "argon-vm-definition-{}-{unique_id}",
             std::process::id()
         ));
-        fs::create_dir_all(test_vm_path.join("app/config/nginx-certs")).unwrap();
+        fs::create_dir_all(test_vm_path.join("app/gateway/nginx-certs")).unwrap();
 
         assert!(!has_vm_definition(&test_vm_path));
 
@@ -467,7 +524,7 @@ mod tests {
 
     #[test]
     #[ignore = "Requires Docker and builds the local VM image"]
-    fn creation_retry_preserves_the_mounted_app_directory() {
+    fn creation_retry_preserves_app_data_until_the_vm_and_its_services_are_deleted() {
         let unique_id = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -475,7 +532,7 @@ mod tests {
         let project = format!("argon-vm-creation-{}-{unique_id}", std::process::id());
         let vm_path = std::env::temp_dir().join(&project);
         let work_dir = vm_path.join("app");
-        let certs_dir = work_dir.join("config/nginx-certs");
+        let certs_dir = work_dir.join("gateway/nginx-certs");
         fs::create_dir_all(&certs_dir).unwrap();
         fs::write(certs_dir.join("test.pem"), "synthetic certificate").unwrap();
         let env_text = format!("COMPOSE_PROJECT_NAME={project}\nSSH_PUBKEY=synthetic-test-key\n");
@@ -560,13 +617,44 @@ mod tests {
             );
         });
 
-        let cleanup = Vm::run_compose_command(
-            &vm_path,
-            &["down", "--remove-orphans", "--volumes", "--rmi", "local"],
-        );
+        let server_dir = work_dir.join("server");
+        fs::create_dir_all(&server_dir).unwrap();
+        let services_project = format!("{project}-services");
+        fs::write(
+            server_dir.join(".env"),
+            format!("COMPOSE_PROJECT_NAME={services_project}\nWORKER_PORT=8080\n"),
+        )
+        .unwrap();
+        fs::write(
+            server_dir.join("docker-compose.yaml"),
+            format!("services:\n  worker:\n    image: {project}-vm\n    entrypoint: [sleep, '300']\n    expose: ['${{WORKER_PORT:?port missing}}']\n    profiles: [miners]\n"),
+        )
+        .unwrap();
+        Vm::run_compose_command(&server_dir, &["up", "-d", "--wait", "worker"]).unwrap();
+        // An interrupted installer can leave the project name but lose values needed for startup.
+        fs::write(
+            server_dir.join(".env"),
+            format!("COMPOSE_PROJECT_NAME={services_project}\n"),
+        )
+        .unwrap();
+
+        Vm::destroy(&vm_path).unwrap();
         fs::remove_file(chain_spec_path).unwrap();
-        fs::remove_dir_all(&vm_path).unwrap();
-        cleanup.unwrap();
+        assert!(!vm_path.exists());
+        let remaining = Command::new("docker")
+            .args([
+                "ps",
+                "-aq",
+                "--filter",
+                &format!("label=com.docker.compose.project={services_project}"),
+            ])
+            .output()
+            .unwrap();
+        assert!(remaining.status.success());
+        assert!(
+            remaining.stdout.is_empty(),
+            "A server service survived deletion"
+        );
         if let Err(error) = result {
             std::panic::resume_unwind(error);
         }

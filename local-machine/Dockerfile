@@ -25,7 +25,8 @@ RUN rm -f /usr/sbin/policy-rc.d \
     /lib/systemd/system/systemd-update-utmp* && \
     systemctl mask getty@tty1.service
 
-RUN useradd -ms /bin/bash argon \
+RUN usermod --login argon --home /home/argon --move-home ubuntu \
+ && groupmod --new-name argon ubuntu \
  && echo "argon ALL=(ALL) NOPASSWD:ALL" >> /etc/sudoers
 
 COPY --chown=argon:argon argon-server.json /home/argon/.argon-server.json

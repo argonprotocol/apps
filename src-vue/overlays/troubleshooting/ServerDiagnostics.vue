@@ -1,7 +1,7 @@
 <template>
   <div
     ref="containerRef"
-    class="flex min-h-[90%] w-200 flex-col gap-4 overflow-x-hidden overflow-y-auto pt-3 pr-7 pb-5 pl-4"
+    class="flex min-h-[90%] w-full flex-col gap-4 overflow-x-hidden overflow-y-auto pt-3 pr-7 pb-5 pl-4"
   >
     <DiagnosticStep ref="step1" :run="() => diagnostics.isConnected()">
       <heading>Checking SSH connection to your server</heading>

@@ -43,11 +43,11 @@ it('retains bid funding identity through price changes, removal and file reload'
     });
     await history.handleShutdown();
   } finally {
-    await storage.close();
+    storage.close();
   }
   const restored = new Storage(directory);
   try {
-    const saved = await restored.historyFile(11).get();
+    const saved = restored.history.get(11);
     expect(
       saved.activities.filter(activity => activity.type === BotActivityType.BidReceived).map(activity => activity.data),
     ).toEqual([
@@ -69,7 +69,7 @@ it('retains bid funding identity through price changes, removal and file reload'
       },
     ]);
   } finally {
-    await restored.close();
+    restored.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -97,7 +97,7 @@ it('repairs historical funding from each finalized block, preserves removals, an
     });
   }
   await history.handleShutdown();
-  const original = await storage.historyFile(11).get();
+  const original = storage.history.get(11);
   const reads: number[] = [];
   const bot = createHistoryBot(directory, storage, async block => {
     reads.push(block);
@@ -116,22 +116,22 @@ it('repairs historical funding from each finalized block, preserves removals, an
     await expect
       .poll(async () => bidFunding(await bot.getHistoryForFrame(11)))
       .toEqual([funder, laterFunder, laterFunder]);
-    const repaired = await storage.historyFile(11).get();
+    const repaired = storage.history.get(11);
     expect(
       repaired.activities.map(activity => ({ ...activity, data: { ...activity.data, fundingAddress: undefined } })),
     ).toEqual(original.activities);
     expect(reads).toEqual([100, 101]);
-    await storage.close();
+    storage.close();
     storage = new Storage(directory);
     const restarted = createHistoryBot(directory, storage, async () => {
       throw new Error('A persisted repair must not read the chain again');
     });
     expect(bidFunding(await restarted.getHistoryForFrame(11))).toEqual([funder, laterFunder, laterFunder]);
-    expect(bidFunding(await storage.historyFile(11).get())).toEqual([funder, laterFunder, laterFunder]);
+    expect(bidFunding(storage.history.get(11))).toEqual([funder, laterFunder, laterFunder]);
     restarted.blockWatch.destroy();
   } finally {
     bot.blockWatch.destroy();
-    await storage.close();
+    storage.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -152,7 +152,7 @@ it('keeps valid history after a failed read, backs off, and merges a retry witho
     isReloadingInitialState: false,
   });
   await history.handleShutdown();
-  const original = await storage.historyFile(11).get();
+  const original = storage.history.get(11);
   let attempts = 0;
   let release!: () => void;
   const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -181,12 +181,10 @@ it('keeps valid history after a failed read, backs off, and merges a retry witho
       nextEntrants: [{ address: miner, fundingAddress: funder, bidMicrogons: 30n }],
       isReloadingInitialState: false,
     });
-    await expect
-      .poll(async () => (await storage.historyFile(11).get()).activities.length)
-      .toBe(original.activities.length + 1);
+    await expect.poll(() => storage.history.get(11).activities.length).toBe(original.activities.length + 1);
     release();
     await expect.poll(async () => bidFunding(await bot.getHistoryForFrame(11))).toEqual([funder, funder]);
-    const repaired = await storage.historyFile(11).get();
+    const repaired = storage.history.get(11);
     expect(repaired.activities[0]).toEqual({
       ...original.activities[0],
       data: { ...original.activities[0].data, fundingAddress: funder },
@@ -198,7 +196,7 @@ it('keeps valid history after a failed read, backs off, and merges a retry witho
   } finally {
     release?.();
     bot.blockWatch.destroy();
-    await storage.close();
+    storage.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

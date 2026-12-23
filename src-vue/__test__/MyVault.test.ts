@@ -146,7 +146,7 @@ it.each(['success', 'endpoint rejected'] as const)(
           ExtrinsicType.VaultCreate,
         ]);
         expect(config.serverDetails.bootstrapEndpointSequence).toBe(1);
-        expect((await db.configTable.fetchAllAsObject()).serverDetails).toContain('"bootstrapEndpointSequence": 1');
+        expect((await db.configTable.fetchAllAsObject()).servers).toContain('"bootstrapEndpointSequence": 1');
       }
     } finally {
       mainchain.mockRestore();

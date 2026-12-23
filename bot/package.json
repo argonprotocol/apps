@@ -3,9 +3,9 @@
   "private": true,
   "description": "A bot for managing mining bids",
   "scripts": {
-    "start": "tsx src/index.ts",
+    "start": "tsup && node ../server/bot/src/index.js",
     "build": "tsup",
-    "watch": "tsup --watch"
+    "watch": "tsup --watch src"
   },
   "type": "module",
   "main": "src/public.ts",

@@ -1,7 +1,7 @@
 import 'source-map-support/register';
 import { waitForLoad } from '@argonprotocol/mainchain';
 import { NetworkConfig } from '@argonprotocol/apps-core';
-import { loadKeypair, onExit, requireAll, requireEnv } from './utils.ts';
+import { loadBotSigningOptions, onExit, requireAll, requireEnv } from './utils.ts';
 import Bot from './Bot.ts';
 import { startServer } from './server.ts';
 import { configureNetwork } from './configureNetwork.ts';
@@ -16,38 +16,35 @@ await waitForLoad();
 
 const datadir = requireEnv('DATADIR');
 const archiveRpcUrl = requireEnv('ARCHIVE_NODE_URL');
-const bidderKeypair = await loadKeypair(requireEnv('BIDDER_KEYPAIR_PATH'));
-const bitcoinInitializerDelegateKeypair = await loadKeypair(requireEnv('VAULT_DELEGATE_KEYPAIR_PATH'));
+const signingOptions = await loadBotSigningOptions();
 await configureNetwork(archiveRpcUrl);
 const ethereumBeaconApiUrl =
   process.env.ETHEREUM_BEACON_API_URL?.trim() || NetworkConfig.get().ethereumNetwork.beaconApiUrl.trim() || undefined;
 const bot = new Bot({
   oldestFrameIdToSync: oldestFrameIdToSync,
-  bitcoinInitializerDelegateKeypair,
+  ...signingOptions,
+  bidderAccountId: process.env.MINING_BID_PROXY_ACCOUNT_ID,
+  biddingRulesPath: process.env.BIDDING_RULES_PATH,
   ethereumBeaconApiUrl,
   ...requireAll({
     datadir,
     fundingAccountId: requireEnv('MINING_FUNDING_ACCOUNT_ID'),
-    bidderKeypair,
     archiveRpcUrl,
     localRpcUrl: process.env.LOCAL_RPC_URL,
     vaultOperatorAddress: process.env.VAULT_OPERATOR_ADDRESS,
-    sessionMiniSecret: process.env.SESSION_MINI_SECRET,
-    biddingRulesPath: process.env.BIDDING_RULES_PATH,
   }),
 });
-onExit(() => bot.shutdown());
-
 const server = startServer(bot, process.env.PORT ?? 3000);
-onExit(() => server.close());
+let pendingStateBroadcast: ReturnType<typeof setTimeout> | undefined;
+
+onExit(async () => {
+  if (pendingStateBroadcast) clearTimeout(pendingStateBroadcast);
+  await Promise.all([bot.shutdown(), server.close()]);
+});
 
 try {
   await bot.start();
   let lastStateBroadcast = 0;
-  let pendingStateBroadcast: ReturnType<typeof setTimeout> | undefined;
-  onExit(() => {
-    if (pendingStateBroadcast) clearTimeout(pendingStateBroadcast);
-  });
   const broadcastInterval = Math.max(100, NetworkConfig.tickMillis / 60);
   function broadcastUpdate() {
     const now = Date.now();

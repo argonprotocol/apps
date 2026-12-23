@@ -101,6 +101,8 @@ export class BitcoinLiquidCreateStateChangedError extends Error {
   }
 }
 
+export class BitcoinLiquidCreateCouponChangedError extends BitcoinLiquidCreateStateChangedError {}
+
 export class BitcoinLiquidCreate extends TransactionOperation<
   BitcoinLiquidCreateInput,
   IBitcoinLiquidCreateMetadata,
@@ -382,9 +384,6 @@ export class BitcoinLiquidCreate extends TransactionOperation<
       throw new Error('This Liquid belongs to a different account.');
     }
 
-    const client = providedClient ?? (await getMainchainClient(false));
-    const { block, api: snapshotClient } = await this.blockWatch.getLatestFinalizedSnapshot();
-    const priceIndex = await Currency.fetchPriceIndex(snapshotClient);
     if (allocations.some(({ operatorCoupon }) => operatorCoupon)) {
       const currentCoupons = await this.upstreamOperatorClient.getBitcoinLockCoupons();
       allocations = allocations.map(allocation => {
@@ -393,13 +392,13 @@ export class BitcoinLiquidCreate extends TransactionOperation<
 
         const currentCoupon = currentCoupons.find(({ coupon }) => coupon.id === operatorCoupon.coupon.id);
         if (!currentCoupon) {
-          throw new BitcoinLiquidCreateStateChangedError('Your Bitcoin fee gift is no longer available.');
+          throw new BitcoinLiquidCreateCouponChangedError('Your Bitcoin fee gift is no longer available.');
         }
         if (
           currentCoupon.status !== operatorCoupon.status ||
           currentCoupon.remainingFeeCreditMicrogons !== operatorCoupon.remainingFeeCreditMicrogons
         ) {
-          throw new BitcoinLiquidCreateStateChangedError('Your Bitcoin fee gift changed. Review the updated fees.');
+          throw new BitcoinLiquidCreateCouponChangedError('Your Bitcoin fee gift changed. Review the updated fees.');
         }
         return { ...allocation, operatorCoupon: currentCoupon };
       });
@@ -407,6 +406,10 @@ export class BitcoinLiquidCreate extends TransactionOperation<
     if (allocations.some(({ lock }) => lock.lockId == null)) {
       throw new BitcoinLiquidCreateStateChangedError('Some of this Bitcoin is no longer available on Argon.');
     }
+
+    const client = providedClient ?? (await getMainchainClient(false));
+    const { block, api: snapshotClient } = await this.blockWatch.getLatestFinalizedSnapshot();
+    const priceIndex = await Currency.fetchPriceIndex(snapshotClient);
     const lockIds = allocations.map(({ lock }) => lock.lockId!);
     const [runtimeLocks, releaseRequests, bitcoinTip, nextFissionId, rateHistory, currentTick] = await Promise.all([
       snapshotClient.query.bitcoinLocks.locksById.multi(lockIds),

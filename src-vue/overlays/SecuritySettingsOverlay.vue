@@ -14,6 +14,7 @@
         @goTo="goTo"
       />
       <SecuritySettingsMnemonics v-if="currentScreen === 'mnemonics'" @close="closeOverlay" @goTo="goTo" />
+      <ServerBackup v-if="isOpen && currentScreen === 'serverBackup' && config.isServerAdded" @close="closeOverlay" />
       <KeepAlive v-if="isOpen">
         <AccountSecurity v-if="currentScreen === 'accountSecurity'" @close="closeOverlay" @goTo="goTo" />
       </KeepAlive>
@@ -27,10 +28,13 @@ import basicEmitter, { type SecuritySettingsScreen } from '../emitters/basicEmit
 import SecuritySettingsOverview from './security-settings/Overview.vue';
 import AccountSecurity from './security-settings/AccountSecurity.vue';
 import SecuritySettingsMnemonics from './security-settings/Mnemonics.vue';
+import ServerBackup from './security-settings/ServerBackup.vue';
 import OverlayBase from './OverlayBase.vue';
 import { useBasics } from '../stores/basics.ts';
+import { getConfig } from '../stores/config.ts';
 
 const basics = useBasics();
+const config = getConfig();
 const { mnemonicOnly = false } = defineProps<{ mnemonicOnly?: boolean }>();
 
 const isOpen = Vue.ref(false);
@@ -44,6 +48,8 @@ const title = Vue.computed(() => {
     return 'Account Security';
   } else if (currentScreen.value === 'mnemonics') {
     return 'Account Recovery Mnemonic';
+  } else if (currentScreen.value === 'serverBackup') {
+    return 'Server Data Backup';
   }
   throw new Error('Invalid screen name');
 });

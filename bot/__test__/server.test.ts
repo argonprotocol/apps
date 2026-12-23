@@ -1,14 +1,101 @@
 // server.test.ts
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import Path from 'node:path';
+import type { ArgonClient } from '@argonprotocol/mainchain';
 import WebSocket from 'ws';
 import { type BotServer, startServer } from '../src/server.ts';
-import type Bot from '../src/Bot.ts';
+import Bot from '../src/Bot.ts';
+import type { AutoBidder } from '../src/AutoBidder.ts';
+import { Storage } from '../src/Storage.ts';
+import { History } from '../src/History.ts';
 import {
+  BotActivityType,
   createDeferred,
   JsonExt,
+  NetworkConfig,
   type IEthereumGatewayRelayStatus,
   type JsonRpcResponse,
 } from '@argonprotocol/apps-core';
+
+it('drains persisted bot state before exiting on SIGTERM', async () => {
+  const directory = await fs.mkdtemp(Path.join(tmpdir(), 'bot-signal-shutdown-'));
+  const originalListeners = {
+    SIGINT: new Set(process.listeners('SIGINT')),
+    SIGTERM: new Set(process.listeners('SIGTERM')),
+  };
+  const exit = vi.spyOn(process, 'exit').mockReturnValue(undefined as never);
+  const serverModule = await import('../src/server.ts');
+  const serve = vi.spyOn(serverModule, 'startServer');
+  const rpc = await import('@argonprotocol/apps-core/src/MainchainRpcProvider.ts');
+  vi.spyOn(rpc, 'getMainchainClient').mockResolvedValue({
+    query: {},
+    on: () => undefined,
+    disconnect: async () => undefined,
+  } as unknown as ArgonClient);
+  let bot: Bot | undefined;
+  let stopping: unknown[] = [];
+
+  vi.stubEnv('DATADIR', directory);
+  vi.stubEnv('ARCHIVE_NODE_URL', 'ws://127.0.0.1:1');
+  vi.stubEnv('LOCAL_RPC_URL', 'ws://127.0.0.1:1');
+  vi.stubEnv('MINING_FUNDING_ACCOUNT_ID', 'synthetic-miner');
+  vi.stubEnv('VAULT_OPERATOR_ADDRESS', 'synthetic-operator');
+  vi.stubEnv('BOT_WATCH_ONLY', 'true');
+  vi.stubEnv('PORT', '0');
+  vi.doMock('../src/configureNetwork.ts', () => ({
+    configureNetwork: async () => NetworkConfig.setNetwork('dev-docker'),
+  }));
+  vi.spyOn(Bot.prototype, 'start').mockImplementation(async function (this: Bot) {
+    this.storage = new Storage(directory);
+    this.history = new History(this.storage, 11);
+    this.autobidder = {
+      stop: async () => undefined,
+      subscribeToUpdates: () => undefined,
+    } as unknown as AutoBidder;
+    this.history.handleReady();
+    await this.history.recent;
+    this.storage.updateMiningActivities(state => {
+      state.revision = 1;
+    });
+  });
+
+  try {
+    await import('../src/index.ts');
+    bot = (serve.mock.results[0]?.value as BotServer).bot;
+    const handlers = process.listeners('SIGTERM').filter(handler => !originalListeners.SIGTERM.has(handler));
+    stopping = handlers.map(handler => handler('SIGTERM'));
+    await vi.waitFor(() => expect(bot!.storage.sql.isOpen).toBe(false));
+    await Promise.all(stopping);
+    expect(exit).toHaveBeenCalledExactlyOnceWith(0);
+
+    const reopened = new Storage(directory);
+    try {
+      expect(reopened.history.get(11).activities.map(activity => activity.type)).toEqual([
+        BotActivityType.Ready,
+        BotActivityType.Shutdown,
+      ]);
+      expect(reopened.getMiningActivities().revision).toBe(1);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    await Promise.allSettled(stopping);
+    const server = serve.mock.results[0]?.value as BotServer | undefined;
+    await server?.close().catch(() => undefined);
+    bot?.storage.close();
+    for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+      for (const handler of process.listeners(signal)) {
+        if (!originalListeners[signal].has(handler)) process.removeListener(signal, handler);
+      }
+    }
+    vi.doUnmock('../src/configureNetwork.ts');
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
 
 function createMockBot(overrides: Record<string, any> = {}): Bot {
   // eslint-disable-next-line @typescript-eslint/no-unsafe-return

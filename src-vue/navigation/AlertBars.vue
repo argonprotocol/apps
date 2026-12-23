@@ -9,7 +9,7 @@
     <template #action>
       <button
         @click="restartDatabase"
-        :disabled="isRestarting">
+        :disabled="isRestarting || servers.isRestarting">
         Hard Reset
       </button>
     </template>
@@ -24,7 +24,7 @@
     <template #action>
       <button
         @click="restartBot"
-        :disabled="isRestarting">
+        :disabled="isRestarting || servers.isRestarting">
         {{ isRestarting ? 'Restarting...' : 'Restart' }}
       </button>
     </template>
@@ -273,7 +273,7 @@ import { PopoverAnchor, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigg
 import { getConfig } from '../stores/config.ts';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import type { IBitcoinLockRecord } from '../lib/db/BitcoinLocksTable.ts';
-import { getBot, getInstaller } from '../stores/startup.ts';
+import { getBot, getServers } from '../stores/startup.ts';
 import { createNumeralHelpers } from '../lib/numeral.ts';
 import Restarter from '../lib/Restarter.ts';
 import { getDbPromise } from '../stores/helpers/dbPromise.ts';
@@ -314,7 +314,7 @@ import type { SetAccountCommitmentMetadata } from '../lib/txs/AccountCommitment.
 const config = getConfig();
 const wallets = useWallets();
 const bot = getBot();
-const installer = getInstaller();
+const servers = getServers();
 const dbPromise = getDbPromise();
 const clients = getMainchainClients();
 const myVault = getMyVault();
@@ -428,6 +428,7 @@ async function restartDatabase() {
 }
 
 async function restartBot() {
+  if (servers.isRestarting) return;
   isRestarting.value = true;
   try {
     await bot.restart();

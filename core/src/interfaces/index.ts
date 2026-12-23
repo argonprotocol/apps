@@ -19,3 +19,4 @@ export * from './IVaultStats.js';
 export * from './IBotApiSpec.js';
 export * from './IBitcoinFeeRecord.js';
 export * from './IBitcoinPriceRecord.js';
+export * from './IServerMaintenance.js';

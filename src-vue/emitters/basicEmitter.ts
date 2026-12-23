@@ -9,9 +9,10 @@ import type { IWalletOverlayWallet, IWalletView } from '../wallets/walletOverlay
 import type { WalletForEthereum } from '../lib/WalletForEthereum.ts';
 import type { AccountAuthenticationPrompt } from '../lib/AccountSecurity.ts';
 import type { IStabilizerBuyOpportunity } from '../interfaces/IStabilizerBuyPurchase.ts';
+import type { IConfigServerAdd } from '../interfaces/IConfig.ts';
 
 export type IWalletGuidanceContext = 'mining' | 'vaulting';
-export type SecuritySettingsScreen = 'overview' | 'mnemonics' | 'accountSecurity';
+export type SecuritySettingsScreen = 'overview' | 'mnemonics' | 'accountSecurity' | 'serverBackup';
 export type VaultingAssetSection = 'all' | 'upstream' | 'argonots' | 'bonds' | 'bitcoin';
 
 export interface IAccountAuthenticationRequest extends AccountAuthenticationPrompt {
@@ -58,7 +59,7 @@ type IBasicEmitter = {
   openServerRemoveOverlay: void;
   openSecuritySettingsOverlay: { screen: SecuritySettingsScreen } | undefined;
   openProvisioningCompleteOverlay: void;
-  openServerConnectPanel: void;
+  openServerConnectPanel: 'replacement' | undefined;
   closeAllOverlays: void;
   openStabilizerBuyNotice: Pick<IStabilizerBuyOpportunity, 'key' | 'expiresAt'>;
   openAboutOverlay: void;
@@ -107,8 +108,9 @@ type IBasicEmitter = {
   openBondPurchaseOverlay: { vaultId: number } | undefined;
   openStakePurchaseOverlay: void;
 
-  openServerOverlay: void;
+  openServerOverlay: undefined;
   openServerSettingsOverlay: void;
+  openReplaceServerOverlay: IConfigServerAdd | undefined;
   openOperationalOverlay: OperationalStepId;
   openCertificationMenu: void;
   openOperationalRewardsOverlay: { screen?: 'activate' | 'congratulations' | 'claim' } | undefined;

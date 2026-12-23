@@ -83,10 +83,12 @@
               <header>Internal App Wallet</header>
             </NavigationMenuLink>
             <li divider class="my-1 h-[1px] w-full bg-slate-400/30" />
-            <NavigationMenuLink v-if="!isOperatorCommitment" MenuItem @click="basicEmitter.emit('openAccountCommitment')">
-              <header>Network Commitment</header>
-            </NavigationMenuLink>
-            <li divider class="my-1 h-[1px] w-full bg-slate-400/30" />
+            <template v-if="!isOperatorCommitment">
+              <NavigationMenuLink MenuItem @click="basicEmitter.emit('openAccountCommitment')">
+                <header>Network Commitment</header>
+              </NavigationMenuLink>
+              <li divider class="my-1 h-[1px] w-full bg-slate-400/30" />
+            </template>
             <template v-if="config?.isLoaded && config.experimental.addressBook">
               <NavigationMenuLink MenuItem @click="basicEmitter.emit('openAddressBookOverlay')">
                 <header>Address Book</header>

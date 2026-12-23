@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as Fs from 'node:fs';
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import Path from 'node:path';
@@ -74,7 +73,7 @@ describe('server mining activities', () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
-    await Promise.all(stores.splice(0).map(store => store.close()));
+    for (const store of stores.splice(0)) store.close();
     await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
   });
 
@@ -99,7 +98,7 @@ describe('server mining activities', () => {
       maximumBid: 3_000_000n,
       previousMaximum: 5_000_000n,
     });
-    await first.storage.close();
+    first.storage.close();
     const { activities } = await open(first.directory);
     expect((await activities.snapshot()).bid).toMatchObject({
       kind: 'decreasing-high-bid',
@@ -179,7 +178,7 @@ describe('server mining activities', () => {
       origin: 'bot',
       status: 'pending',
     });
-    await first.storage.close();
+    first.storage.close();
     const { activities } = await open(first.directory);
     await activities.observeBids({ facts: facts([owned(1_000_000n, 2_000_000n)]), blockNumber: 95, finalized: true });
     expect((await activities.snapshot()).bid?.status).toBe('complete');
@@ -235,7 +234,7 @@ describe('server mining activities', () => {
       applied: true,
     });
     expect((await first.activities.snapshot()).capital?.status).toBe('pending');
-    await first.storage.close();
+    first.storage.close();
     const { activities } = await open(first.directory);
     const second = {
       ...notice,
@@ -285,10 +284,11 @@ describe('server mining activities', () => {
   });
 
   it('does not acknowledge a change whose activity could not be persisted', async () => {
-    const { activities } = await open();
+    const { storage, activities } = await open();
     await activities.initializeRules(rules);
-    const rename = vi.spyOn(Fs.promises, 'rename');
-    rename.mockRejectedValueOnce(Object.assign(new Error('synthetic missing storage path'), { code: 'ENOENT' }));
+    const published: number[] = [];
+    storage.events.on('data:updated', () => published.push(storage.getMiningActivities().revision));
+    storage.sql.exec('PRAGMA query_only = ON');
     await expect(
       activities.acceptRules({
         rules: { ...rules, highBidOverride: { frameId: 11, microgonsPerSeat: 3_000_000n } },
@@ -297,7 +297,7 @@ describe('server mining activities', () => {
         maximumBid: 3_000_000n,
         policyPending: false,
       }),
-    ).rejects.toThrow('Could not persist the bid activity');
+    ).rejects.toThrow(/readonly|read-only/);
     expect((await activities.snapshot()).bid).toBeUndefined();
     const notice: IMiningCapitalNotice = {
       allocationId: 'synthetic-unpersisted',
@@ -315,11 +315,15 @@ describe('server mining activities', () => {
         },
       ],
     };
-    rename.mockRejectedValueOnce(Object.assign(new Error('synthetic missing storage path'), { code: 'ENOENT' }));
-    await expect(activities.notifyCapital(notice, 0)).rejects.toThrow('Could not persist the capital activity');
+    await expect(activities.notifyCapital(notice, 0)).rejects.toThrow(/readonly|read-only/);
     expect((await activities.snapshot()).capital).toBeUndefined();
+    expect(published).toEqual([]);
+    storage.sql.exec('PRAGMA query_only = OFF');
     await activities.notifyCapital(notice, 0);
     expect((await activities.snapshot()).capital?.status).toBe('pending');
+    expect(published).toHaveLength(1);
+    await activities.notifyCapital(notice, (await activities.snapshot()).capital!.revision);
+    expect(published).toHaveLength(1);
   });
 
   // This exercises the Linux server installer's native symlink behavior.
@@ -657,7 +661,13 @@ describe('server mining activities', () => {
       expectedRevision: pendingEdit.activities.biddingRulesRevision,
       biddingRules: pendingEdit.activities.biddingRules!,
     });
-    expect(repeatedEdit.activities.bid).toEqual(pendingEdit.activities.bid);
+    expect(repeatedEdit.activities.bid).toMatchObject({
+      revision: pendingEdit.activities.bid!.revision,
+      kind: pendingEdit.activities.bid!.kind,
+      target: pendingEdit.activities.bid!.target,
+      minimumBid: pendingEdit.activities.bid!.minimumBid,
+    });
+    expect(repeatedEdit.activities.biddingRulesRevision).toBe(pendingEdit.activities.biddingRulesRevision);
     await bot.reconcileMiningActivities();
 
     // A newly created bidder can submit during start, before the policy reload returns to the API.
@@ -712,7 +722,7 @@ describe('server mining activities', () => {
     });
     receipt.submissionError = new Error('Synthetic transport closed');
     await coordinator.stop();
-    await storage.close();
+    storage.close();
     const restoredActivities = await open(directory);
     expect((await restoredActivities.activities.snapshot()).bid).toMatchObject({
       kind: 'increasing-high-bid',
@@ -804,7 +814,7 @@ describe('server mining activities', () => {
       },
     });
     // The process stopped after broadcast and before saving the node's acknowledgment.
-    await first.storage.close();
+    first.storage.close();
     const restored = await open(first.directory);
     const bot = restoreBot(restored.activities);
     // @ts-expect-error exercise the real current receipt reconciliation with only node I/O replaced
@@ -843,11 +853,10 @@ describe('server mining activities', () => {
     watch.bestBlockHeader = BlockWatch.readHeader(blocks.get(103)!.block.header);
     // @ts-expect-error the ordinary retry clears only the verification failure, not a valid receipt
     await bot.reconcileBidTransactions();
-    expect((await restored.activities.snapshot()).bid?.transactions?.[0]).toMatchObject({
-      status: 'in-block',
-      error: undefined,
-      verificationError: undefined,
-    });
+    const retriedTransaction = (await restored.activities.snapshot()).bid?.transactions?.[0];
+    expect(retriedTransaction?.status).toBe('in-block');
+    expect(retriedTransaction?.error).toBeUndefined();
+    expect(retriedTransaction?.verificationError).toBeUndefined();
     blocks.set(
       101,
       registry.createType('SignedBlock', {
@@ -858,10 +867,10 @@ describe('server mining activities', () => {
     await bot.reconcileBidTransactions();
     expect((await restored.activities.snapshot()).bid?.transactions?.[0]).toMatchObject({
       status: 'pending',
-      inclusion: undefined,
       confirmations: 0,
       checkedThroughBlock: 100,
     });
+    expect((await restored.activities.snapshot()).bid?.transactions?.[0]?.inclusion).toBeUndefined();
     blocks.set(
       103,
       registry.createType('SignedBlock', {
@@ -884,7 +893,7 @@ describe('server mining activities', () => {
       inclusion: { blockNumber: 103 },
       confirmations: 2,
     });
-    await restored.storage.close();
+    restored.storage.close();
     const again = await open(first.directory);
     const finalizedRequests = requests.length;
     // @ts-expect-error a new bot instance retains terminal receipts without any chain reads
@@ -1041,15 +1050,24 @@ describe('server mining activities', () => {
       };
     });
     const counters: Record<string, number> = {};
+    const readStarted = createDeferred<void>();
+    const finishRead = createDeferred<void>();
+    let pauseRead = false;
     const count = (name: string) => {
       counters[name] = (counters[name] ?? 0) + 1;
     };
-    const archive = createArgonClient({
+    const nativeArchive = {
       registry,
       runtimeVersion: registry.createType('RuntimeVersion', { specVersion: 162 }),
+      on: () => undefined,
+      disconnect: async () => undefined,
       rpc: {
         chain: {
           getBlockHash: async (number: number) => {
+            if (pauseRead) {
+              readStarted.resolve();
+              await finishRead.promise;
+            }
             count('archive.chain_getBlockHash');
             return blocks[number - 100].block.header.hash;
           },
@@ -1075,7 +1093,8 @@ describe('server mining activities', () => {
         count('archive.at');
         return archive;
       },
-    } as unknown as Parameters<typeof createArgonClient>[0]);
+    } as unknown as Parameters<typeof createArgonClient>[0];
+    const archive = createArgonClient(nativeArchive);
     const clients = {
       events: createTypedEventEmitter(),
       archiveClientPromise: Promise.resolve(archive),
@@ -1084,15 +1103,28 @@ describe('server mining activities', () => {
     const watch = new BlockWatch(clients);
     watch.latestHeaders = [BlockWatch.readHeader(blocks[2].block.header, true)];
     Object.assign(watch, { activeSource: 'pruned' });
-    const bot = Object.create(Bot.prototype) as Bot;
-    Object.assign(bot, {
-      isReady: true,
-      autobidder: {},
-      miningFrames: { currentFrameId: 11 },
-      blockWatch: watch,
-      miningActivities: activities,
-      activityBlocks: new LRU(128),
-    });
+    const rpc = await import('@argonprotocol/apps-core/src/MainchainRpcProvider.ts');
+    vi.spyOn(rpc, 'getMainchainClient').mockResolvedValue(nativeArchive);
+    const restoreBot = (store: Storage, currentActivities: MiningActivities) => {
+      const bot = new Bot({
+        watchOnly: true,
+        datadir: directory,
+        fundingAccountId: source,
+        vaultOperatorAddress: destination,
+        localRpcUrl: 'ws://synthetic-local',
+        archiveRpcUrl: 'ws://synthetic-archive',
+      });
+      Object.assign(bot, {
+        isReady: true,
+        autobidder: { stop: async () => undefined },
+        miningFrames: { currentFrameId: 11 },
+        blockWatch: watch,
+        storage: store,
+        miningActivities: currentActivities,
+      });
+      return bot;
+    };
+    let bot = restoreBot(storage, activities);
     await bot.reconcileMiningActivities();
     expect(counters).toEqual({});
     const notice: IMiningCapitalNotice = {
@@ -1112,8 +1144,21 @@ describe('server mining activities', () => {
     await activities.notifyCapital(notice, 0);
     await bot.reconcileMiningActivities({ onlyBidReceipts: true });
     expect(counters).toEqual({});
-    await bot.reconcileMiningActivities();
-    expect((await activities.snapshot()).capital).toMatchObject({
+    pauseRead = true;
+    const reconciliation = bot.reconcileMiningActivities();
+    await readStarted.promise;
+    const stopping = bot.shutdown();
+    try {
+      await expect(bot.notifyMiningCapital({ notice, expectedRevision: 0 })).rejects.toThrow('shutting down');
+      expect(storage.sql.isOpen).toBe(true);
+    } finally {
+      finishRead.resolve();
+      await Promise.all([reconciliation, stopping]);
+    }
+    expect(storage.sql.isOpen).toBe(false);
+    const restored = await open(directory);
+    bot = restoreBot(restored.storage, restored.activities);
+    expect((await restored.activities.snapshot()).capital).toMatchObject({
       status: 'complete',
       completedLegs: [0, 1],
       completedAtBlock: 101,
@@ -1123,13 +1168,8 @@ describe('server mining activities', () => {
     const completedCounters = { ...counters };
     await bot.reconcileMiningActivities();
     expect(counters).toEqual(completedCounters);
-    // A restored observer must keep the completed snapshot and perform no replay reads.
-    await storage.close();
-    const restored = await open(directory);
-    bot.miningActivities = restored.activities;
-    await bot.reconcileMiningActivities();
     expect((await restored.activities.snapshot()).capital?.status).toBe('complete');
-    expect(counters).toEqual(completedCounters);
+    await bot.shutdown();
     console.log('Mining activity RPC profile (synthetic connections; baseline idle=0):', counters);
   });
 });

@@ -1,6 +1,10 @@
 <template>
-  <PopoverRoot as="div" @update:open="onOpen">
-    <PopoverTrigger type="button" class="inline-flex appearance-none bg-transparent p-0 text-left focus:outline-none">
+  <PopoverRoot v-model:open="isOpen">
+    <PopoverTrigger
+      ref="trigger"
+      type="button"
+      class="inline-flex appearance-none bg-transparent p-0 text-left focus:outline-none"
+    >
       <slot>
         <span
           class="border-argon-300 text-argon-600 hover:bg-argon-50/40 hover:border-argon-600 mt-10 cursor-pointer rounded border px-7 py-2 text-center text-lg font-bold whitespace-nowrap transition-all duration-300"
@@ -11,6 +15,8 @@
     </PopoverTrigger>
     <PopoverPortal>
       <PopoverContent
+        @openAutoFocus="onAutoFocus"
+        @closeAutoFocus="onAutoFocus"
         as="div"
         :side="popoverSide"
         align="center"
@@ -21,7 +27,7 @@
         class="group relative h-140 w-150 rounded-lg border border-gray-300 bg-white text-center text-lg font-bold shadow-lg"
       >
         <PopoverPanelArrow />
-        <div class="flex h-full max-w-full flex-col px-6 pt-4 pb-2 text-base">
+        <div ref="content" class="flex h-full max-w-full flex-col px-6 pt-4 pb-2 text-base">
           <h2 class="mb-2 text-left text-2xl font-bold">Recent Bitcoin Blocks</h2>
           <table class="text-md w-full max-w-full grow font-mono">
             <thead>
@@ -74,6 +80,7 @@ import { getBot } from '../stores/startup.ts';
 import { getConfig } from '../stores/config.ts';
 import PopoverPanelArrow from '../components/PopoverPanelArrow.vue';
 import { useFloatingZIndex } from './helpers/OverlayZIndex.ts';
+import { useHoverPopover } from './helpers/useHoverPopover.ts';
 
 const myMiningSeats = getMyMiningSeats();
 const bot = getBot();
@@ -85,11 +92,16 @@ const blocks = Vue.ref<IBitcoinBlockMeta[]>([]);
 const props = withDefaults(
   defineProps<{
     position?: 'left' | 'right' | 'top';
+    hover?: boolean;
   }>(),
   {
     position: 'top',
   },
 );
+
+const isOpen = Vue.ref(false);
+const { trigger, content, onAutoFocus } = useHoverPopover(isOpen, () => props.hover);
+Vue.watch(isOpen, onOpen);
 
 const popoverSide = Vue.computed(() => {
   if (props.position === 'left') {
@@ -109,14 +121,18 @@ async function onOpen(open: boolean) {
 
 let lastBlockNumber = 0;
 let watcher: WatchHandle | undefined;
+let loadGeneration = 0;
 
 async function load() {
+  const generation = ++loadGeneration;
   if (!config.isServerInstalled) {
     blocks.value = [];
     return;
   }
   const client = await bot.getClient();
-  blocks.value = await client.fetch('/bitcoin-recent-blocks');
+  const latestBlocks = await client.fetch('/bitcoin-recent-blocks');
+  if (generation !== loadGeneration) return;
+  blocks.value = latestBlocks;
   watcher = Vue.watch(
     myMiningSeats.serverState,
     async value => {
@@ -124,14 +140,17 @@ async function load() {
         return;
       }
       lastBlockNumber = value.bitcoinLocalNodeBlockNumber;
-      blocks.value = await client.fetch('/bitcoin-recent-blocks');
+      const latestBlocks = await client.fetch('/bitcoin-recent-blocks');
+      if (generation === loadGeneration) blocks.value = latestBlocks;
     },
     { deep: true },
   );
 }
 
 function unload() {
+  loadGeneration += 1;
   watcher?.stop();
+  watcher = undefined;
 }
 
 Vue.onBeforeUnmount(unload);

@@ -174,6 +174,20 @@ export class SSHConnection {
     }
   }
 
+  public async uploadLocalFileWithTimeout(localPath: string, remotePath: string, timeout: number): Promise<void> {
+    await invokeWithTimeout(
+      'ssh_upload_local_file',
+      {
+        address: this.address,
+        localPath,
+        remotePath,
+        eventProgressKey: 'backup_upload_progress',
+        timeoutMs: timeout,
+      },
+      timeout + 5_000,
+    );
+  }
+
   public async downloadFileWithTimeout(
     remotePath: string,
     downloadPath: string,

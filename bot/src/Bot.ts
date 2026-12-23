@@ -1,6 +1,5 @@
 import * as Fs from 'node:fs';
-import { promises as fs } from 'node:fs';
-import { type KeyringPair, type SignedBlock } from '@argonprotocol/mainchain';
+import { Keyring, type SignedBlock } from '@argonprotocol/mainchain';
 import { LRU } from 'tiny-lru';
 import { Storage } from './Storage.ts';
 import { AutoBidder } from './AutoBidder.ts';
@@ -48,21 +47,20 @@ import { History } from './History.ts';
 import { BlockWatch } from '@argonprotocol/apps-core/src/BlockWatch.ts';
 import { EthereumGatewayProverService } from './EthereumGatewayProverService.ts';
 import { DelegateSubmitLane } from './DelegateSubmitLane.ts';
+import type { BotSigningOptions } from './utils.ts';
 
-interface IBotOptions {
+type IBotOptions = BotSigningOptions & {
   datadir: string;
   fundingAccountId: string;
-  bidderKeypair: KeyringPair;
+  bidderAccountId?: string;
   vaultOperatorAddress: string;
   localRpcUrl: string;
   archiveRpcUrl: string;
-  biddingRulesPath: string;
-  sessionMiniSecret: string;
-  bitcoinInitializerDelegateKeypair: KeyringPair;
+  biddingRulesPath?: string;
   ethereumBeaconApiUrl?: string;
   oldestFrameIdToSync?: number;
   shouldSkipDockerSync?: boolean;
-}
+};
 
 export default class Bot {
   public autobidder!: AutoBidder;
@@ -72,8 +70,8 @@ export default class Bot {
   public miningFrames!: MiningFrames;
   public blockWatch!: BlockWatch;
   public miningFrameHistory!: MiningFrameHistory;
-  public bitcoinLockFeeCouponService: BitcoinLockFeeCouponService;
-  public ethereumGatewayProverService: EthereumGatewayProverService;
+  public bitcoinLockFeeCouponService?: BitcoinLockFeeCouponService;
+  public ethereumGatewayProverService?: EthereumGatewayProverService;
   public miningActivities?: MiningActivities;
 
   public isStarting: boolean = false;
@@ -96,7 +94,7 @@ export default class Bot {
   private biddingRulesJson: string | null = null;
   private localClient!: ArgonClient;
   private readonly mainchainClients!: MainchainClients;
-  private readonly delegateSubmitLane: DelegateSubmitLane;
+  private readonly delegateSubmitLane?: DelegateSubmitLane;
   private vaultIdPromise?: Promise<number>;
   private shutdownDeferred = createDeferred(false);
   private ethereumBeaconSyncService?: EthereumBeaconSyncService;
@@ -121,28 +119,33 @@ export default class Bot {
       Boolean(JSON.parse(process.env.ARGON_LOG_APIS ?? '0')),
     );
     this.blockWatch = new BlockWatch(this.mainchainClients, true);
-    this.delegateSubmitLane = new DelegateSubmitLane(new TxSigner(this.options.bitcoinInitializerDelegateKeypair));
-    this.bitcoinLockFeeCouponService = new BitcoinLockFeeCouponService(
-      this.mainchainClients,
-      this.options.vaultOperatorAddress,
-      this.delegateSubmitLane,
-    );
-    this.ethereumGatewayProverService = new EthereumGatewayProverService(
-      this.delegateSubmitLane,
-      this.blockWatch,
-      this.options.datadir,
-      {
-        shouldApplySharedRelayStagger: NetworkConfig.networkName !== 'dev-docker',
-        vaultOperatorAddress: this.options.vaultOperatorAddress,
-      },
-    );
+    if (!options.watchOnly) {
+      this.delegateSubmitLane = new DelegateSubmitLane(new TxSigner(options.bitcoinInitializerDelegateKeypair));
+      this.bitcoinLockFeeCouponService = new BitcoinLockFeeCouponService(
+        this.mainchainClients,
+        this.options.vaultOperatorAddress,
+        this.delegateSubmitLane,
+      );
+      this.ethereumGatewayProverService = new EthereumGatewayProverService(
+        this.delegateSubmitLane,
+        this.blockWatch,
+        this.options.datadir,
+        {
+          shouldApplySharedRelayStagger: NetworkConfig.networkName !== 'dev-docker',
+          vaultOperatorAddress: this.options.vaultOperatorAddress,
+        },
+      );
+    }
   }
 
   public get miningFeePayerAddresses(): string[] {
-    return [...new Set([this.options.fundingAccountId, this.options.bidderKeypair.address])];
+    let bidderAddress = this.options.bidderAccountId ?? this.options.fundingAccountId;
+    if (!this.options.watchOnly) bidderAddress = this.options.bidderKeypair.address;
+    return [...new Set([this.options.fundingAccountId, bidderAddress])];
   }
 
   public async signTreasuryMemberSeal(claim: IDiscordRoleClaim): Promise<ITreasuryMemberSeal> {
+    if (!this.delegateSubmitLane) throw new HttpError('This server has no vault delegate signing key.', 503);
     const client = await this.mainchainClients.get(false);
     this.vaultIdPromise ??= client.query.vaults
       .vaultIdByOperator(this.options.vaultOperatorAddress)
@@ -205,21 +208,15 @@ export default class Bot {
       } as IBotState;
     }
 
-    const [
-      argonBlockNumbers,
-      bitcoinBlockNumbers,
-      botStateData,
-      bidsInCurrentFrame,
-      bidsInPreviousFrame,
-      miningActivities,
-    ] = await Promise.all([
-      DockerStatus.getArgonBlockNumbers(),
-      DockerStatus.getBitcoinBlockNumbers(),
-      this.blockSync.botStateFile.get(),
-      currentBidder?.bidsAttempted ?? this.history.getSubmittedBidCount(currentFrameId + 1),
-      previousBidder?.bidsAttempted ?? this.history.getSubmittedBidCount(currentFrameId),
-      activitiesPromise,
-    ]);
+    const [argonBlockNumbers, bitcoinBlockNumbers, bidsInCurrentFrame, bidsInPreviousFrame, miningActivities] =
+      await Promise.all([
+        DockerStatus.getArgonBlockNumbers(),
+        DockerStatus.getBitcoinBlockNumbers(),
+        currentBidder?.bidsAttempted ?? this.history.getSubmittedBidCount(currentFrameId + 1),
+        previousBidder?.bidsAttempted ?? this.history.getSubmittedBidCount(currentFrameId),
+        activitiesPromise,
+      ]);
+    const botStateData = this.storage.getBotState();
     const finalizedFrameId = this.getFinalizedFrameId();
     const nextBid = currentBidder?.nextBid
       ? {
@@ -288,6 +285,7 @@ export default class Bot {
     const preceding = this.biddingRulesUpdates;
     let response!: IMiningBiddingRulesResponse;
     const update = preceding.then(async () => {
+      if (this.isShuttingDown) throw new Error('The bot is shutting down. Try again after it restarts.');
       if (!this.isReady || !this.miningActivities) throw new Error('The bot is not ready to accept bid changes.');
       if (frameId !== this.currentFrameId) throw new Error('The auction frame changed. Reopen the bid editor.');
       const snapshot = await this.miningActivities.snapshot();
@@ -343,6 +341,7 @@ export default class Bot {
     notice,
     expectedRevision,
   }: IMiningCapitalRequest): Promise<IMiningCapitalResponse> {
+    if (this.isShuttingDown) throw new Error('The bot is shutting down. Try again after it restarts.');
     if (!this.isReady || !this.miningActivities) throw new Error('The bot is not ready to track capital.');
     if (
       !Number.isSafeInteger(expectedRevision) ||
@@ -632,45 +631,49 @@ export default class Bot {
         }
       }
       this.errorMessage = null;
-      this.delegateSubmitLane.client = this.localClient;
       await this.blockWatch.start();
 
-      if (!this.ethereumBeaconSyncService) {
-        this.ethereumBeaconSyncService = new EthereumBeaconSyncService(this.localClient, {
+      if (this.delegateSubmitLane) {
+        this.delegateSubmitLane.client = this.localClient;
+        this.ethereumBeaconSyncService ??= new EthereumBeaconSyncService(this.localClient, {
           beaconApiUrl: this.options.ethereumBeaconApiUrl,
           submitLane: this.delegateSubmitLane,
         });
+        // Ethereum sync reports its own status without blocking bot readiness.
+        void this.ethereumBeaconSyncService.start();
+        void this.ethereumGatewayProverService?.start();
       }
 
-      // Ethereum sync should report its own status, but it should not block bot readiness.
-      void this.ethereumBeaconSyncService.start();
-      void this.ethereumGatewayProverService.start();
-
-      this.biddingRules = this.loadBiddingRules();
+      const signingKeys = this.options.watchOnly ? undefined : this.options;
+      if (signingKeys) this.biddingRules = this.loadBiddingRules();
       this.biddingRulesJson = this.biddingRules ? JsonExt.stringify(this.biddingRules) : null;
       if (this.biddingRules) await this.miningActivities.initializeRules(this.biddingRules);
-      const isProxyBidder = this.options.bidderKeypair.address !== this.options.fundingAccountId;
+      // Public-only keyring pairs preserve account attribution and cannot sign transactions.
+      const bidderKeypair =
+        signingKeys?.bidderKeypair ??
+        new Keyring().addFromAddress(this.options.bidderAccountId ?? this.options.fundingAccountId);
+      const isProxyBidder = bidderKeypair.address !== this.options.fundingAccountId;
       const commonAccountsetOptions = {
         client: this.localClient,
-        sessionMiniSecretOrMnemonic: this.options.sessionMiniSecret,
+        sessionMiniSecretOrMnemonic: signingKeys?.sessionMiniSecret,
         subaccountRange: getRange(0, this.localClient.consts.mint.maxPossibleMiners),
-        txSubmitter: new TxSigner(this.options.bidderKeypair),
+        txSubmitter: new TxSigner(bidderKeypair),
       };
-      const accountsetOptions: AccountsetOptions = isProxyBidder
-        ? {
-            ...commonAccountsetOptions,
-            fundingAccountId: this.options.fundingAccountId,
-            isProxy: true,
-          }
-        : commonAccountsetOptions;
+      let accountsetOptions: AccountsetOptions = commonAccountsetOptions;
+      if (isProxyBidder) {
+        accountsetOptions = {
+          ...commonAccountsetOptions,
+          fundingAccountId: this.options.fundingAccountId,
+          isProxy: true,
+        };
+      }
       this.accountset = new Accountset(accountsetOptions);
-      const miningFramesPath = this.storage.getPath('miningFrames.json');
       this.miningFrames = new MiningFrames(this.mainchainClients, this.blockWatch, {
-        read: () => fs.readFile(miningFramesPath, 'utf8').catch(() => '[]'),
-        write: data => fs.writeFile(miningFramesPath, data, 'utf8'),
+        read: async () => JsonExt.stringify(this.storage.frames.getHistory()),
+        write: async data => this.storage.frames.saveHistory(JsonExt.parse(data)),
       });
       await this.miningFrames.load();
-      await this.storage.migrate(this.miningFrames);
+      this.storage.migrate(this.miningFrames);
       this.autobidder = new AutoBidder(
         this.accountset,
         this.mainchainClients,
@@ -700,12 +703,11 @@ export default class Bot {
       this.isSyncing = true;
       this.history.handleStartedSyncing();
       const currentMiners = await this.accountset.miningSeatsAndBids();
-      await this.storage.botStateFile().mutate(state => {
+      this.storage.updateBotState(state => {
         state.hasMiningSeats ||= currentMiners.some(miner => miner.seat !== undefined);
         state.hasMiningBids ||= state.hasMiningSeats || currentMiners.some(miner => miner.hasWinningBid);
       });
 
-      console.log('Starting autobidder');
       if (
         this.biddingRules &&
         JsonExt.stringify((await this.miningActivities.snapshot()).biddingRules) !== this.biddingRulesJson
@@ -720,14 +722,12 @@ export default class Bot {
           previousMaximum: previous.bid?.maximumBid,
         });
       }
-      try {
+      if (signingKeys) {
+        console.log('Starting autobidder');
         await this.autobidder.start(this.options.localRpcUrl);
-      } catch (error) {
-        console.error('Error starting autobidder', error);
-        throw error;
+        this.watchBiddingRulesFile();
       }
 
-      this.watchBiddingRulesFile();
       this.history.handleReady();
       this.isReady = true;
       this.stopActivityFinalization = this.blockWatch.events.on('finalized', () => {
@@ -755,15 +755,18 @@ export default class Bot {
     if (this.options.biddingRulesPath) {
       Fs.unwatchFile(this.options.biddingRulesPath);
     }
-    await this.autobidder.stop();
+    await this.autobidder?.stop();
     await this.ethereumBeaconSyncService?.shutdown();
-    await this.ethereumGatewayProverService.shutdown();
+    await this.ethereumGatewayProverService?.shutdown();
     await this.blockSync?.stop?.();
     await this.historicalSync;
+    await this.biddingRulesUpdates;
+    await this.biddingRulesReload?.catch(() => undefined);
+    await this.activityReconciliation;
     this.blockWatch.stop();
     await this.miningFrames?.stop?.();
     await this.history?.handleShutdown?.();
-    await this.storage?.close?.();
+    this.storage?.close?.();
     await this.mainchainClients.disconnect();
     console.log('BOT SHUT DOWN');
     this.shutdownDeferred.resolve();
@@ -905,6 +908,7 @@ export default class Bot {
   }
 
   private async reloadBiddingRules(): Promise<void> {
+    if (this.isShuttingDown) return;
     if (this.biddingRulesReload) {
       await this.biddingRulesReload.catch(() => undefined);
       return this.reloadBiddingRules();
@@ -945,7 +949,7 @@ export default class Bot {
 
   private getEthereumSyncState(): IEthereumSyncStatus | undefined {
     const beaconSyncState = this.ethereumBeaconSyncService?.state();
-    const relayState = this.ethereumGatewayProverService.state();
+    const relayState = this.ethereumGatewayProverService?.state();
 
     if (!beaconSyncState) {
       return undefined;

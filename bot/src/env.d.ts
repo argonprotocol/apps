@@ -2,6 +2,7 @@ declare global {
   namespace NodeJS {
     interface ProcessEnv {
       PORT: string;
+      BOT_WATCH_ONLY?: string;
       BIDDER_KEYPAIR_PATH: string;
       MINING_FUNDING_ACCOUNT_ID: string;
       KEYPAIR_PASSPHRASE?: string;

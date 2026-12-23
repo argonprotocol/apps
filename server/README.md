@@ -234,10 +234,10 @@ nginx routes:
 The bot uses `LOCAL_RPC_URL=ws://argon-miner:9944` because mining key registration still needs unsafe RPC methods such
 as `author.insertKey` and `author.hasKey`. App traffic uses the nginx-routed safe RPC endpoint instead.
 
-Certificate material is prepared before nginx starts and copied into `config/nginx-certs`, which compose mounts at
+Certificate material is prepared before nginx starts and copied into `gateway/nginx-certs`, which compose mounts at
 `/etc/nginx/certs`. Local development uses `yarn dev:gateway-certs` to generate the localhost certificate into that
-folder. Production certificate provisioning uses Certbot standalone to write `fullchain.pem` and `privkey.pem` for nginx
-to serve.
+folder. Production certificate provisioning keeps Certbot's account and renewal state in `gateway/letsencrypt` and
+writes `fullchain.pem` and `privkey.pem` for nginx to serve.
 
 When a script needs the router's host-local port, it should ask Docker for the selected mapping:
 
@@ -306,3 +306,36 @@ docker compose logs -f bot
 # Stop the stack
 docker compose down
 ```
+
+## Temporary production rollback
+
+Before testing the SQLite backend on an existing JSON-based production server, close the desktop apps and wait for any installer to finish. Install both `scripts/server_backup.sh` and `scripts/server_rollback.sh` on the existing server first; this does not require upgrading its backend.
+
+Run preparation and restore through the same SSH account. `sudo` uses that account's connection manifest while leaving root's separate manifest unchanged.
+
+The original host needs the SQLite command-line tool for database snapshots. If it is not installed, install it before preparation:
+
+```bash
+sudo -n apt-get update
+sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y sqlite3
+```
+
+From the installed `server` directory:
+
+```bash
+sudo -n bash scripts/server_rollback.sh prepare
+```
+
+Preparation stops the bot, backs up its saved files, and restarts it if it was running. It uses `server_backup.sh create --cold`, which confirms the bot is stopped without requiring a clean shutdown or storage-completion log. Changes still in memory when the bot stops are not included. Ordinary application backups retain their shutdown checks.
+
+It saves the application data, server/configuration files, certificates, installer logs/status and connection manifest in a private `backups/rollback-*` directory. Bitcoin and Argon chain databases remain in place. Keep the printed snapshot path; the files include private configuration and keys.
+
+To return to that production version, close the test desktop, stop or wait for its installer, and run the script from the saved snapshot:
+
+```bash
+sudo -n bash /path/to/rollback-XXXXXXXX/server/scripts/server_rollback.sh restore /path/to/rollback-XXXXXXXX
+```
+
+Restore validates and stages the saved files, rebuilds the saved application source and checks the Argon image before stopping services. It then restores the original router database location and installer state, disables the test's maintenance timer, and recreates the originally running services. It waits for container health and bot readiness. Source builds may need registry/package access; a build failure leaves the running server untouched.
+
+The original snapshot remains available for retry. Replaced test files are retained separately under `backups/after-test-*`. This restores application source/configuration/data, not identical image bytes or OS packages. It is intended for this test with unchanged Bitcoin/Argon node versions; the chain databases are neither copied nor rewound.

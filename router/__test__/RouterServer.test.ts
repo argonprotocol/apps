@@ -12,6 +12,7 @@ import {
   signRouterAuthAccountBinding,
   signRouterAuthChallenge,
   signBitcoinCooperativeReleaseRequest,
+  ServerMaintenanceSchema,
   type ArgonCurrentQueryClient,
   type IBitcoinCooperativeReleaseRequest,
   type IBitcoinCooperativeReleaseMailboxRecord,
@@ -1084,6 +1085,143 @@ describe('RouterServer', () => {
     expect(session.restore?.bitcoinLockCoupons[0].coupon).toEqual(coupon);
   });
 
+  it('serves only the fixed host report to an admin and recovers after atomic file replacement', async () => {
+    routerDb = createDb('router-maintenance-');
+    const dir = Fs.mkdtempSync(Path.join(os.tmpdir(), 'host-maintenance-'));
+    const reportPath = Path.join(dir, 'status.json');
+    const operator = new Keyring({ type: 'sr25519' }).addFromUri('//RouterOperator');
+    const started = await startRouterServer(routerDb, () => ({ status: 503, body: {} }), {
+      adminOperatorAccountId: operator.address,
+      maintenanceStatusPath: reportPath,
+    });
+    routerServer = started.routerServer;
+    botServer = started.botServer;
+    const url = 'http://' + started.routerAddress.host + ':' + started.routerAddress.port + '/server-maintenance';
+
+    try {
+      expect((await fetch(url)).status).toBe(401);
+      const { session } = await login(started.routerAddress, operator);
+      const adminUrl = withSessionId(url, session.sessionId);
+      expect((await fetch(adminUrl)).status).toBe(503);
+
+      const report = {
+        osRelease: 'ID=ubuntu\nPRETTY_NAME="Ubuntu 24.04 LTS"\nVERSION_CODENAME=noble\n',
+        ubuntuReleases: 'series,eol,eol-server\nnoble,2099-05-31,2099-05-31\nplucky,2026-01-15,\n',
+        proVersion: '38ubuntu0~24.04',
+        generatedAt: '2026-11-30T09:00:00Z',
+        rebootRequired: true,
+        updates: {
+          _schema_version: 'v1',
+          result: 'success',
+          data: {
+            attributes: {
+              unattended_upgrades_running: true,
+              unattended_upgrades_last_run: null,
+              unattended_upgrades_disabled_reason: null,
+            },
+          },
+        },
+      };
+      Fs.writeFileSync(reportPath, JSON.stringify(report));
+      const response = await fetch(adminUrl + '&path=/etc/passwd');
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        osName: 'Ubuntu 24.04 LTS',
+        updates: { data: { attributes: { unattended_upgrades_running: true } } },
+        rebootRequired: true,
+      });
+      Fs.writeFileSync(
+        reportPath,
+        JSON.stringify({
+          ...report,
+          proVersion: '34ubuntu0',
+          osRelease: 'ID=ubuntu\nPRETTY_NAME="Ubuntu 25.04"\nVERSION_CODENAME=plucky\n',
+        }),
+      );
+      expect(await (await fetch(adminUrl)).json()).toMatchObject({
+        support: 'ended',
+        osName: 'Ubuntu 25.04',
+        updates: null,
+      });
+
+      Fs.writeFileSync(Path.join(dir, 'next.json'), JSON.stringify({ ...report, rebootRequired: false }));
+      Fs.renameSync(Path.join(dir, 'next.json'), reportPath);
+      expect(await (await fetch(adminUrl)).json()).toMatchObject({ rebootRequired: false });
+
+      const completed = {
+        state: 'completed',
+        invocation: 'check-one',
+        checkedAt: '2026-11-30T10:00:00Z',
+        packages: [{ name: 'example-lib', before: '1', after: '2' }],
+      };
+      const journal = 'ARGON_SECURITY_UPDATES ' + JSON.stringify(completed);
+      const currentReport = {
+        ...report,
+        upgradeStamp: String(Date.parse('2026-11-30T07:00:00Z') / 1000),
+        updates: {
+          ...report.updates,
+          data: {
+            attributes: { ...report.updates.data.attributes, unattended_upgrades_last_run: '2026-11-30T08:00:00' },
+          },
+        },
+        securityUpdates: {
+          unit: 'LoadState=loaded\nActiveState=active\nSubState=running\nInvocationID=check-one',
+          journal,
+        },
+      };
+      Fs.writeFileSync(reportPath, JSON.stringify(currentReport));
+      const completedResponse = await (await fetch(adminUrl)).json();
+      expect(completedResponse).toMatchObject({
+        securityUpdates: completed,
+        updates: { data: { attributes: { unattended_upgrades_last_run: '2026-11-30T07:00:00.000Z' } } },
+      });
+      // The previous Desktop schema ignores the additive update-result fields.
+      expect(
+        ServerMaintenanceSchema.omit({ securityUpdates: true, securityUpdatesError: true }).parse(completedResponse),
+      ).toMatchObject({ osName: 'Ubuntu 24.04 LTS', rebootRequired: true });
+
+      const failed = { state: 'failed', invocation: 'check-two', packages: [], error: 'Package refresh failed' };
+      Fs.writeFileSync(
+        reportPath,
+        JSON.stringify({
+          ...currentReport,
+          securityUpdates: {
+            unit: 'LoadState=not-found',
+            journal: 'ARGON_SECURITY_UPDATES ' + JSON.stringify(failed) + '\n' + journal,
+          },
+        }),
+      );
+      expect(await (await fetch(adminUrl)).json()).toMatchObject({
+        securityUpdates: { ...failed, checkedAt: completed.checkedAt },
+      });
+      for (const observation of [
+        { unit: '', journal: '', error: 'Could not read security update results. Retry Report.' },
+        { ...currentReport.securityUpdates, journal: 'ARGON_SECURITY_UPDATES {invalid' },
+      ]) {
+        Fs.writeFileSync(reportPath, JSON.stringify({ ...currentReport, securityUpdates: observation }));
+        const unavailable = ServerMaintenanceSchema.parse(await (await fetch(adminUrl)).json());
+        expect(unavailable).toMatchObject({
+          osName: 'Ubuntu 24.04 LTS',
+          rebootRequired: true,
+          securityUpdatesError: expect.any(String),
+        });
+        expect(unavailable.securityUpdates).toBeUndefined();
+      }
+
+      // A new router still serves an older collector's report without claiming Check now support.
+      Fs.writeFileSync(reportPath, JSON.stringify(report));
+      const olderReport = ServerMaintenanceSchema.parse(await (await fetch(adminUrl)).json());
+      expect(olderReport.securityUpdates).toBeUndefined();
+      expect(olderReport.securityUpdatesError).toBeUndefined();
+      Fs.writeFileSync(reportPath, '{invalid');
+      expect((await fetch(adminUrl)).status).toBe(503);
+      Fs.writeFileSync(reportPath, JSON.stringify(report));
+      expect((await fetch(adminUrl)).status).toBe(200);
+    } finally {
+      Fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('requires admin operator auth for invite management routes when auth is configured', async () => {
     routerDb = createDb('router-server-admin-auth-');
 
@@ -1182,6 +1320,13 @@ describe('RouterServer', () => {
       ),
     );
     expect(adminVerifyResponse.status).toBe(403);
+    const maintenanceResponse = await fetch(
+      withSessionId(
+        'http://' + started.routerAddress.host + ':' + started.routerAddress.port + '/server-maintenance',
+        session.sessionId,
+      ),
+    );
+    expect(maintenanceResponse.status).toBe(403);
 
     const listResponse = await fetch(
       withSessionId(`http://${started.routerAddress.host}:${started.routerAddress.port}/invites`, session.sessionId),
@@ -1645,12 +1790,14 @@ async function startRouterServer(
     localNodeUrl?: string;
     mainNodeUrl?: string;
     vaultOperatorAddress?: string;
+    maintenanceStatusPath?: string;
   },
 ): Promise<{ routerAddress: IRouterAddress; routerServer: RouterServer; botServer: Http.Server }> {
   const {
     localNodeUrl = 'ws://local-mainchain.test',
     mainNodeUrl = 'ws://archive-mainchain.test',
     vaultOperatorAddress,
+    maintenanceStatusPath,
     ...auth
   } = options ?? {};
   const botServer = Http.createServer(async (req, res) => {
@@ -1680,6 +1827,7 @@ async function startRouterServer(
     port: 0,
     vaultOperatorAddress,
     auth: options ? auth : undefined,
+    maintenanceStatusPath,
     localNodeUrl,
     mainNodeUrl,
   });

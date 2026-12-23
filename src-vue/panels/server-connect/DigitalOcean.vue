@@ -1,18 +1,78 @@
 <template>
-  <DialogDescription class="mt-4 pr-10 font-light opacity-80">
+  <div v-if="props.mode === 'existing'" class="mt-4">
+    <DialogDescription class="font-light">
+      Use your existing DigitalOcean account to create the backup server.
+    </DialogDescription>
+    <label :for="apiKeyInputId" class="mt-6 mb-2 block font-semibold">DigitalOcean API token</label>
+    <div
+      :class="hasApiKeyError ? 'border-red-400' : 'border-slate-300'"
+      class="relative rounded-md border bg-white px-4 py-3"
+    >
+      <button
+        v-if="hasApiKey && !apiKey.trim()"
+        @click="revealApiKey"
+        :disabled="isRevealing"
+        class="absolute top-3 right-3 z-10 cursor-pointer rounded-md border border-black/10 bg-white/75 px-2 py-1 text-xs font-semibold text-slate-600 backdrop-blur-sm hover:bg-white/90 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <template v-if="isRevealing">Unlocking…</template>
+        <template v-else-if="revealedApiKey">Hide</template>
+        <template v-else>Show</template>
+      </button>
+      <input
+        v-if="revealedApiKey"
+        :id="apiKeyInputId"
+        :value="revealedApiKey"
+        type="text"
+        autocomplete="off"
+        readonly
+        class="w-full pr-16 font-mono text-sm text-slate-900 outline-none"
+      />
+      <input
+        v-else
+        :id="apiKeyInputId"
+        v-model="apiKey"
+        type="password"
+        autocomplete="off"
+        :placeholder="hasApiKey ? 'Saved DigitalOcean API token' : 'Paste your DigitalOcean API token'"
+        :disabled="isRevealing"
+        :aria-invalid="hasApiKeyError"
+        :style="{ filter: hasApiKey && !apiKey.trim() ? 'blur(10px)' : 'none' }"
+        class="w-full pr-16 font-mono text-sm text-slate-900 transition-all outline-none"
+      />
+    </div>
+    <p v-if="hasApiKeyError" role="alert" class="mt-2 text-sm text-red-800">
+      <template v-if="hasInvalidApiKeyError">Enter a valid DigitalOcean API token.</template>
+      <template v-else>This token has expired or is no longer valid. Create a new token and try again.</template>
+    </p>
+    <p v-else-if="apiKey.trim()" class="mt-2 text-sm text-slate-500">This token will be checked when you continue.</p>
+    <p v-else-if="hasApiKey" class="mt-2 text-sm text-slate-500">
+      Your saved token will be checked when you continue. You don't need to set up your account again.
+    </p>
+    <p v-else class="mt-2 text-sm text-slate-500">No token is saved. Enter one to continue.</p>
+    <p v-if="revealError" role="alert" class="mt-2 text-sm text-red-800">{{ revealError }}</p>
+    <button
+      @click="showInstructions = !showInstructions"
+      :aria-expanded="showInstructions"
+      class="text-argon-600 mt-4 cursor-pointer underline"
+    >
+      <template v-if="showInstructions">Hide token instructions</template>
+      <template v-else>How to create a new API token</template>
+    </button>
+  </div>
+
+  <DialogDescription v-if="props.mode !== 'existing'" class="mt-4 pr-10 font-light opacity-80">
     This app is built to natively support Digital Ocean. All you need to do is create an account, and copy/paste the API
-    Key they give you. We'll then create the server, install all required software, and activate it for you. Simply
-    follow the steps below to get started. Or, you can select other server options using the tabs located at the top of
-    this overlay.
+    Key they give you. We'll then create the server and install all required software for you. Simply follow the steps
+    below to get started. Or, you can select other server options using the tabs located at the top of this overlay.
   </DialogDescription>
 
-  <div Recommendation>
+  <div v-if="props.mode !== 'existing'" Recommendation>
     <strong>RECOMMENDED:</strong>
     Digital Ocean is the preferred way to run your miner. It's inexpensive, easy to setup, and it doesn't require
     staying online 24/7.
   </div>
 
-  <div class="mt-10 mb-16 flex grow flex-row">
+  <div v-if="props.mode !== 'existing' || showInstructions" class="mt-10 mb-16 flex grow flex-row">
     <div class="flex w-[43%] flex-col py-1">
       <div Browser class="flex h-full w-full flex-col rounded-md border border-slate-800/20 shadow">
         <div TopBar class="-mb-px flex h-8 flex-row items-center border-b border-slate-800/20">
@@ -110,7 +170,7 @@
         :modelValue="accordionValue"
         @update:modelValue="setAccordionValue"
       >
-        <AccordionItem value="1" class="flex flex-col data-[state=open]:grow">
+        <AccordionItem v-if="props.mode !== 'existing'" value="1" class="flex flex-col data-[state=open]:grow">
           <AccordionHeader class="flex">
             <AccordionTrigger
               class="text-argon-700/40 hover:text-argon-600/70 group relative flex cursor-pointer flex-row items-center text-lg font-bold data-[state=open]:cursor-default data-[state=open]:text-slate-800/90"
@@ -217,7 +277,7 @@
           </AccordionContent>
         </AccordionItem>
 
-        <AccordionItem value="2" class="mt-2 flex flex-col data-[state=open]:grow">
+        <AccordionItem v-if="props.mode !== 'existing'" value="2" class="mt-2 flex flex-col data-[state=open]:grow">
           <AccordionHeader class="flex">
             <AccordionTrigger
               class="text-argon-700/40 hover:text-argon-600/70 group relative flex cursor-pointer flex-row items-center text-lg font-bold data-[state=open]:cursor-default data-[state=open]:text-slate-800/90"
@@ -304,21 +364,21 @@
             <AccordionTrigger
               class="text-argon-700/40 hover:text-argon-600/70 group relative flex cursor-pointer flex-row items-center text-lg font-bold data-[state=open]:cursor-default data-[state=open]:text-slate-800/90"
             >
-              <div class="relative h-8 w-8 -translate-x-1/2 rounded-full border-3 border-white bg-white">
+              <div
+                v-if="props.mode !== 'existing'"
+                class="relative h-8 w-8 -translate-x-1/2 rounded-full border-3 border-white bg-white"
+              >
                 <div
                   class="group-data-[state=open]:border-argon-700 group-data-[state=open]:bg-argon-500 absolute flex h-full w-full items-center justify-center rounded-full border border-slate-800/20 group-data-[state=open]:text-white"
                 >
                   3
                 </div>
               </div>
-              <span class="relative -left-2.5">Activate New API Key</span>
+              <span :class="props.mode === 'existing' ? 'ml-6' : 'relative -left-2.5'">Activate New API Key</span>
             </AccordionTrigger>
           </AccordionHeader>
           <AccordionContent class="AnimateAccordionContent mt-4 flex flex-col space-y-1 overflow-hidden font-light">
-            <p class="ml-6">
-              Digital Ocean requires all accounts -- even those with a free $200 -- to add a credit card before they can
-              start creating servers. Click the following link to go straight to the billing page:
-            </p>
+            <p class="ml-6">Create a new API token, then copy it into the API token field.</p>
 
             <div
               HoverableStep
@@ -379,15 +439,16 @@
                 &nbsp;
               </div>
               <div StepContent class="pr-4">
-                Copy your newly created personal access token and paste it into the field below:
+                Copy your newly created personal access token and paste it into the API token field.
                 <input
+                  v-if="props.mode !== 'existing'"
                   type="text"
                   v-model="apiKey"
                   :placeholder="hasApiKey ? 'Saved API key — leave blank to reuse' : 'Digital Ocean API Key'"
                   class="mt-3 mb-2 w-full rounded-md border border-slate-300 bg-white px-4 py-3"
                 />
                 <div
-                  v-if="hasInvalidApiKeyError || hasUnauthorizedApiKeyError"
+                  v-if="props.mode !== 'existing' && (hasInvalidApiKeyError || hasUnauthorizedApiKeyError)"
                   class="mt-1 mb-3 flex flex-row items-center"
                 >
                   <ExclamationTriangleIcon class="inline-block w-5 text-red-400" aria-hidden="true" />
@@ -395,7 +456,7 @@
                     {{
                       hasInvalidApiKeyError
                         ? 'This is an invalid API key.'
-                        : 'This API key does not have the correct permissions.'
+                        : 'This API token has expired or is no longer valid.'
                     }}
                   </div>
                 </div>
@@ -419,25 +480,120 @@ import {
   AccordionContent,
 } from 'reka-ui';
 import SecureIcon from '../../assets/secure.svg?component';
-import { IServerConnectChildExposed } from '../ServerConnectPanel.vue';
-import { IConfigServerAddDigitalOcean } from '../../interfaces/IConfig.ts';
 import { MiningMachine } from '../../lib/MiningMachine.ts';
 import { ExclamationTriangleIcon } from '@heroicons/vue/20/solid';
 import { getConfig } from '../../stores/config.ts';
+import { getAccountSecurity } from '../../stores/wallets.ts';
+import { EncryptionSecret } from '../../lib/EncryptionSecret.ts';
+import { confirm } from '@tauri-apps/plugin-dialog';
 
-const emit = defineEmits(['ready']);
+const props = withDefaults(defineProps<{ mode?: 'setup' | 'existing' | 'new' }>(), { mode: 'setup' });
+const emit = defineEmits<{ ready: [isReady: boolean] }>();
 
 const config = getConfig();
 
-const hasApiKey = !!(config.serverAdd?.digitalOcean?.encryptedApiKey || config.serverAdd?.digitalOcean?.apiKey);
-const accordionValue = Vue.ref(hasApiKey ? '3' : '1');
-const selectedStep = Vue.ref(hasApiKey ? 3.1 : 1.0);
+const hasApiKey = Vue.computed(() => {
+  if (props.mode === 'new') return false;
+  if (props.mode === 'existing') return !!config.digitalOceanApiKey;
+  return !!(config.digitalOceanAccount?.encryptedApiKey || config.digitalOceanAccount?.apiKey);
+});
+const accordionValue = Vue.ref(props.mode === 'existing' || hasApiKey.value ? '3' : '1');
+const selectedStep = Vue.ref(accordionValue.value === '3' ? 3.1 : 1.0);
 const hoveredStep = Vue.ref(0);
 const currentStep = Vue.computed(() => hoveredStep.value || selectedStep.value);
+const showInstructions = Vue.ref(false);
+const apiKeyInputId = Vue.useId();
 const apiKey = Vue.ref('');
 
-const hasInvalidApiKeyError = Vue.ref(false);
+const savedApiKeyRejected = Vue.ref(false);
 const hasUnauthorizedApiKeyError = Vue.ref(false);
+const hasInvalidApiKeyError = Vue.computed(() => {
+  const token = apiKey.value.trim();
+  return !!token && !/^dop_v1_[a-f0-9]{64}$/i.test(token);
+});
+const hasApiKeyError = Vue.computed(
+  () =>
+    hasInvalidApiKeyError.value ||
+    hasUnauthorizedApiKeyError.value ||
+    (!apiKey.value.trim() && savedApiKeyRejected.value),
+);
+const isReady = Vue.computed(() => {
+  if (apiKey.value.trim()) return !hasInvalidApiKeyError.value && !hasUnauthorizedApiKeyError.value;
+  return hasApiKey.value && !savedApiKeyRejected.value;
+});
+
+Vue.watch(apiKey, () => (hasUnauthorizedApiKeyError.value = false));
+Vue.watch(isReady, ready => emit('ready', ready), { immediate: true });
+
+const revealedApiKey = Vue.ref('');
+const isRevealing = Vue.ref(false);
+const revealError = Vue.ref('');
+let isUnmounted = false;
+Vue.onBeforeUnmount(() => {
+  isUnmounted = true;
+  revealedApiKey.value = '';
+  apiKey.value = '';
+});
+
+async function connect(): Promise<string | undefined> {
+  const enteredToken = apiKey.value.trim();
+  if (!enteredToken && props.mode === 'setup' && config.digitalOceanAccount) return;
+
+  let token = enteredToken;
+  if (!token && props.mode === 'existing') token = config.digitalOceanApiKey ?? '';
+  if (!token) {
+    throw new Error('Enter a DigitalOcean API token to continue.');
+  }
+
+  try {
+    await MiningMachine.testDigitalOcean(token);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Unauthorized') {
+      hasUnauthorizedApiKeyError.value = true;
+      if (!enteredToken) savedApiKeyRejected.value = true;
+      throw new Error('This DigitalOcean token has expired or is no longer valid. Create a new token and try again.');
+    }
+    throw error;
+  }
+
+  if (enteredToken) return enteredToken;
+}
+
+async function revealApiKey(): Promise<void> {
+  if (isRevealing.value) return;
+  if (revealedApiKey.value) {
+    revealedApiKey.value = '';
+    return;
+  }
+  const ciphertext = config.digitalOceanAccount?.encryptedApiKey;
+  if (!ciphertext) return;
+
+  isRevealing.value = true;
+  revealError.value = '';
+  try {
+    const encryption = new EncryptionSecret();
+    const protection = await encryption.info();
+    if (protection?.method === 'none') {
+      const approved = await confirm('Reveal your saved DigitalOcean API token?', {
+        title: 'Reveal API Token',
+        kind: 'warning',
+        okLabel: 'Reveal',
+        cancelLabel: 'Cancel',
+      });
+      if (!approved) return;
+    }
+    const [token] = await getAccountSecurity().request(
+      'reveal your DigitalOcean API token',
+      authentication => encryption.decrypt([ciphertext], authentication),
+      { promptSystemAuthentication: true },
+    );
+    if (!isUnmounted) revealedApiKey.value = token;
+  } catch (error) {
+    if (!isUnmounted) revealError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    isRevealing.value = false;
+  }
+}
 
 function setAccordionValue(value: string | string[] | undefined) {
   if (!value) return;
@@ -464,39 +620,7 @@ function toggle(step: number) {
   }
 }
 
-async function connect(): Promise<IConfigServerAddDigitalOcean> {
-  const token = apiKey.value.trim();
-  if (!token && config.serverAdd?.digitalOcean) return config.serverAdd.digitalOcean;
-  if (!token) {
-    throw new Error('API Key is required');
-  }
-
-  try {
-    await MiningMachine.testDigitalOcean(token);
-  } catch (error) {
-    if (error instanceof Error && error.message === 'Unauthorized') {
-      hasUnauthorizedApiKeyError.value = true;
-    }
-    throw error;
-  }
-
-  return { apiKey: token };
-}
-
-Vue.watch(
-  apiKey,
-  () => {
-    // DigitalOcean API key pattern: dop_v1_ followed by 64 hex characters
-    const digitalOceanApiKeyRegex = /^dop_v1_[a-f0-9]{64}$/i;
-    const isValid = digitalOceanApiKeyRegex.test(apiKey.value.trim());
-    hasInvalidApiKeyError.value = !!apiKey.value && !isValid;
-    hasUnauthorizedApiKeyError.value = false;
-    emit('ready', isValid || (!apiKey.value.trim() && hasApiKey));
-  },
-  { immediate: true },
-);
-
-defineExpose<IServerConnectChildExposed>({ connect });
+defineExpose({ connect });
 </script>
 
 <style scoped>

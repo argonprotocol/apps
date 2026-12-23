@@ -1,12 +1,18 @@
 <template>
-  <PopoverRoot as="div" @update:open="onOpen">
-    <PopoverTrigger type="button" class="inline-flex appearance-none bg-transparent p-0 text-left focus:outline-none">
+  <PopoverRoot v-model:open="isOpen">
+    <PopoverTrigger
+      ref="trigger"
+      type="button"
+      class="inline-flex appearance-none bg-transparent p-0 text-left focus:outline-none"
+    >
       <slot>
         <span class="text-argon-600/50 hover:text-argon-600 cursor-pointer">view sync details</span>
       </slot>
     </PopoverTrigger>
     <PopoverPortal>
       <PopoverContent
+        @openAutoFocus="onAutoFocus"
+        @closeAutoFocus="onAutoFocus"
         as="div"
         :side="popoverSide"
         align="center"
@@ -17,7 +23,7 @@
         class="group relative w-[560px] rounded-lg border border-gray-300 bg-white text-left text-base shadow-lg"
       >
         <PopoverPanelArrow />
-        <div class="px-5 pt-4 pb-3 text-slate-700">
+        <div ref="content" class="px-5 pt-4 pb-3 text-slate-700">
           <h2 class="pb-4 text-2xl font-bold">Ethereum Sync Status</h2>
 
           <div class="grid grid-cols-[170px_1fr] gap-x-6 gap-y-3">
@@ -81,12 +87,10 @@
 
           <div class="mt-5 flex items-center gap-2 border-t border-dashed border-slate-300 pt-3">
             <button
-              @click="refreshState"
-              :disabled="isRefreshing"
-              class="border-argon-600/50 text-argon-700 rounded border px-3 py-1 text-center disabled:cursor-not-allowed disabled:opacity-50"
+              @click="openSettings"
+              class="text-argon-700 cursor-pointer rounded border border-slate-300 px-3 py-1"
             >
-              <template v-if="isRefreshing">Refreshing…</template>
-              <template v-else>Refresh</template>
+              Ethereum Settings
             </button>
           </div>
         </div>
@@ -103,10 +107,13 @@ import CountupClock from '../components/CountupClock.vue';
 import PopoverPanelArrow from '../components/PopoverPanelArrow.vue';
 import { getBot } from '../stores/startup.ts';
 import { useFloatingZIndex } from './helpers/OverlayZIndex.ts';
+import { useHoverPopover } from './helpers/useHoverPopover.ts';
+import basicEmitter from '../emitters/basicEmitter.ts';
 
 const props = withDefaults(
   defineProps<{
     position?: 'left' | 'right' | 'top';
+    hover?: boolean;
   }>(),
   {
     position: 'top',
@@ -116,7 +123,11 @@ const floatingZIndex = useFloatingZIndex();
 
 const bot = getBot();
 
-const isRefreshing = Vue.ref(false);
+const isOpen = Vue.ref(false);
+const { trigger, content, onAutoFocus } = useHoverPopover(isOpen, () => props.hover);
+Vue.watch(isOpen, async open => {
+  if (open) await bot.refreshState();
+});
 
 const popoverSide = Vue.computed(() => {
   if (props.position === 'left') {
@@ -147,22 +158,9 @@ const executionBlockLag = Vue.computed<bigint | undefined>(() => {
     : 0n;
 });
 
-async function onOpen(open: boolean) {
-  if (!open) {
-    return;
-  }
-
-  await refreshState();
-}
-
-async function refreshState() {
-  isRefreshing.value = true;
-
-  try {
-    await bot.refreshState();
-  } finally {
-    isRefreshing.value = false;
-  }
+function openSettings() {
+  isOpen.value = false;
+  basicEmitter.emit('openServerSettingsOverlay');
 }
 
 function formatBigInt(value?: bigint) {

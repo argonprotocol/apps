@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { Storage } from '../src/Storage.ts';
 import Path from 'node:path';
-import { JsonExt, MiningFrames, NetworkConfig, type MainchainClients } from '@argonprotocol/apps-core';
+import { MiningFrames, NetworkConfig, type MainchainClients } from '@argonprotocol/apps-core';
 
 afterEach(teardown);
 afterAll(teardown);
@@ -17,7 +17,7 @@ it.each([true, false])(
     const miningFrames = new MiningFrames({ events: { on: () => () => undefined } } as unknown as MainchainClients);
     let storage = new Storage(botDataDir);
     try {
-      await storage.botStateFile().mutate(state => {
+      storage.updateBotState(state => {
         state.oldestFrameIdToSync = 3;
         state.hasMiningSeats = true;
         state.lastProcessedBlockNumber = 100;
@@ -25,7 +25,9 @@ it.each([true, false])(
         state.lastFinalizedProcessedBlockNumber = 90;
         state.lastFinalizedProcessedBlockHash = 'hash-90';
       });
-      await storage.earningsFile(7).mutate(file => {
+      storage.transaction(() => {
+        const file = storage.earnings.get(7);
+
         file.earningsByBlock[79] = {
           blockHash: 'hash-79',
           blockMinedAt: '',
@@ -36,6 +38,8 @@ it.each([true, false])(
           microgonFeesCollected: 0n,
           microgonsMinted: 10n,
         };
+
+        storage.earnings.import(file);
       });
       if (hasFrame)
         miningFrames.framesById[6] = {
@@ -47,7 +51,7 @@ it.each([true, false])(
           firstBlockTick: 70,
           firstBlockSpecVersion: 159,
         };
-      const earningsBefore = await storage.earningsFile(7).get();
+      const earningsBefore = storage.earnings.get(7);
       miningFrames.framesById[7] = {
         frameId: 7,
         frameStartTick: 79,
@@ -57,8 +61,8 @@ it.each([true, false])(
         firstBlockTick: 79,
         firstBlockSpecVersion: 117,
       };
-      await storage.migrate(miningFrames);
-      expect(await storage.botStateFile().get()).toMatchObject({
+      storage.migrate(miningFrames);
+      expect(storage.getBotState()).toMatchObject({
         oldestFrameIdToSync: 3,
         hasMiningSeats: true,
         lastProcessedBlockNumber: hasFrame ? 70 : 0,
@@ -66,26 +70,30 @@ it.each([true, false])(
         lastFinalizedProcessedBlockHash: '',
         lastFinalizedProcessedBlockNumber: 0,
       });
-      expect(await storage.earningsFile(7).get()).toEqual(earningsBefore);
+      expect(storage.earnings.get(7)).toEqual(earningsBefore);
 
-      await storage.earningsFile(7).mutate(file => {
+      storage.transaction(() => {
+        const file = storage.earnings.get(7);
+
         Object.assign(file.earningsByBlock[79], { microgonsMinted: 30n, microgonsMintedByCohort: { 5: 10n, 6: 20n } });
+
+        storage.earnings.import(file);
       });
-      await storage.botStateFile().mutate(state => {
+      storage.updateBotState(state => {
         state.lastProcessedBlockNumber = 101;
         state.lastProcessedBlockHash = 'hash-101';
       });
-      await storage.close();
+      storage.close();
       storage = new Storage(botDataDir);
-      await storage.migrate(miningFrames);
-      expect((await storage.botStateFile().get()).lastProcessedBlockNumber).toBe(101);
-      expect((await storage.earningsFile(7).get()).earningsByBlock[79].microgonsMintedByCohort).toEqual({
+      storage.migrate(miningFrames);
+      expect(storage.getBotState().lastProcessedBlockNumber).toBe(101);
+      expect(storage.earnings.get(7).earningsByBlock[79].microgonsMintedByCohort).toEqual({
         5: 10n,
         6: 20n,
       });
-      expect(JsonExt.parse(fs.readFileSync(storage.getPath('storage-version.json'), 'utf8')).version).toBe(2);
+      expect(storage.states.get('StorageVersion')?.version).toBe(2);
     } finally {
-      await storage.close();
+      storage.close();
       await fs.promises.rm(botDataDir, { recursive: true, force: true });
     }
   },
@@ -100,26 +108,26 @@ it('imports the previous processed checkpoint once and preserves later progress 
   const miningFrames = new MiningFrames({ events: { on: () => () => undefined } } as unknown as MainchainClients);
   let storage = new Storage(botDataDir);
   try {
-    await expect(storage.version).resolves.toBe(0);
-    await expect(storage.migrate(miningFrames)).resolves.toBeUndefined();
-    await expect(storage.version).resolves.toBe(2);
-    expect(await storage.botStateFile().get()).toMatchObject({
+    expect(storage.version).toBe(0);
+    storage.migrate(miningFrames);
+    expect(storage.version).toBe(2);
+    expect(storage.getBotState()).toMatchObject({
       lastProcessedBlockNumber: 119,
       lastProcessedBlockHash: 'hash-119',
     });
-    await storage.botStateFile().mutate(state => {
+    storage.updateBotState(state => {
       state.lastProcessedBlockNumber = 120;
       state.lastProcessedBlockHash = 'hash-120';
     });
-    await storage.close();
+    storage.close();
     storage = new Storage(botDataDir);
-    await storage.migrate(miningFrames);
-    expect(await storage.botStateFile().get()).toMatchObject({
+    storage.migrate(miningFrames);
+    expect(storage.getBotState()).toMatchObject({
       lastProcessedBlockNumber: 120,
       lastProcessedBlockHash: 'hash-120',
     });
   } finally {
-    await storage.close();
+    storage.close();
     await fs.promises.rm(botDataDir, { recursive: true, force: true });
   }
 });
@@ -135,34 +143,38 @@ it.each([
   const miningFrames = new MiningFrames({ events: { on: () => () => undefined } } as unknown as MainchainClients);
   let storage = new Storage(botDataDir);
   try {
-    await storage.botStateFile().mutate(state => {
+    storage.updateBotState(state => {
       state.oldestFrameIdToSync = 3;
       state.hasMiningSeats = true;
     });
-    await storage.earningsFile(3).mutate(earnings => {
+    storage.transaction(() => {
+      const earnings = storage.earnings.get(3);
+
       earnings.firstBlockNumber = 110;
       earnings.lastBlockNumber = 119;
+
+      storage.earnings.import(earnings);
     });
-    const state = await storage.botStateFile().get();
-    const earnings = await storage.earningsFile(3).get();
-    await expect(storage.migrate(miningFrames)).resolves.toBeUndefined();
-    await expect(storage.version).resolves.toBe(2);
-    expect(await storage.botStateFile().get()).toEqual(state);
-    expect(await storage.earningsFile(3).get()).toEqual(earnings);
+    const state = storage.getBotState();
+    const earnings = storage.earnings.get(3);
+    storage.migrate(miningFrames);
+    expect(storage.version).toBe(2);
+    expect(storage.getBotState()).toEqual(state);
+    expect(storage.earnings.get(3)).toEqual(earnings);
     expect(fs.readFileSync(checkpointPath, 'utf8')).toBe(contents);
 
-    await storage.close();
+    storage.close();
     storage = new Storage(botDataDir);
-    await storage.migrate(miningFrames);
-    expect(await storage.botStateFile().get()).toMatchObject({
+    storage.migrate(miningFrames);
+    expect(storage.getBotState()).toMatchObject({
       oldestFrameIdToSync: 3,
       hasMiningSeats: true,
       lastProcessedBlockNumber: 0,
       lastProcessedBlockHash: '',
     });
-    expect(await storage.earningsFile(3).get()).toEqual(earnings);
+    expect(storage.earnings.get(3)).toEqual(earnings);
   } finally {
-    await storage.close();
+    storage.close();
     await fs.promises.rm(botDataDir, { recursive: true, force: true });
   }
 });

@@ -4,6 +4,7 @@ import { MiningMachine } from '../lib/MiningMachine.ts';
 import { ServerType } from '../interfaces/IConfig.ts';
 import { createMockedDbPromise } from './helpers/db.ts';
 import { createTestWallet } from './helpers/wallet.ts';
+import { INSTANCE_NAME, NETWORK_NAME } from '../lib/Env.ts';
 
 const invokeWithTimeout = vi.hoisted(() => vi.fn<typeof import('../lib/tauriApi.ts').invokeWithTimeout>());
 vi.mock('../lib/tauriApi.ts', () => ({ invokeWithTimeout }));
@@ -43,8 +44,9 @@ beforeEach(async () => {
     }),
   );
   await config.load();
-  config.serverAdd = { digitalOcean: { encryptedApiKey: 'encrypted-digitalocean-token' } };
-  config.digitalOceanApiKey = 'synthetic-digitalocean-token';
+  config.digitalOceanAccount = { encryptedApiKey: 'encrypted-digitalocean-token' };
+  config.serverAdd = { digitalOcean: {} };
+  await config.unlock(new Map([['encrypted-digitalocean-token', 'synthetic-digitalocean-token']]), {});
 
   vi.stubGlobal(
     'fetch',
@@ -78,6 +80,7 @@ beforeEach(async () => {
       if (url.pathname === '/v2/droplets/synthetic-droplet') {
         return Response.json({
           droplet: {
+            id: 'synthetic-droplet',
             status: 'active',
             networks: { v4: [{ type: 'public', ip_address: '203.0.113.10' }] },
           },
@@ -91,7 +94,7 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 it('does not decrypt a saved credential or create a server without an unlocked session', async () => {
-  config.digitalOceanApiKey = undefined;
+  await config.unlock(new Map(), {});
   await expect(MiningMachine.setup(config, walletKeys)).rejects.toThrow('Reconnect your DigitalOcean API key');
   expect(creationRequests).toEqual([]);
   expect(fetch).not.toHaveBeenCalled();
@@ -105,6 +108,7 @@ it('tries another advertised size when DigitalOcean rejects the preferred size',
 
   expect(details).toEqual({
     type: ServerType.DigitalOcean,
+    digitalOceanDropletId: 'synthetic-droplet',
     sshUser: 'root',
     ipAddress: '203.0.113.10',
     sshPort: 22,
@@ -113,6 +117,135 @@ it('tries another advertised size when DigitalOcean rejects the preferred size',
   expect(creationRequests.map(request => JSON.parse(request.body as string) as unknown)).toMatchObject([
     { region: 'atl1', size: 's-4vcpu-8gb' },
     { region: 'atl1', size: 's-4vcpu-8gb-amd' },
+  ]);
+});
+
+it('keeps replacements in the current region and reuses them across retries and promotion', async () => {
+  config.serverDetails = { ipAddress: '203.0.113.99', sshUser: 'root', type: ServerType.DigitalOcean, workDir: '~' };
+  regions.push({ slug: 'nyc3', available: true, sizes: ['s-4vcpu-8gb'] });
+  const baseName = `argonot-operator-${NETWORK_NAME}-${INSTANCE_NAME.replace(/\s+/g, '-')}`.toLowerCase();
+
+  const api = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/v2/droplets' && url.searchParams.has('tag_name')) {
+      const droplets = creationRequests.map((request, index) => {
+        const { name, tags, region } = JSON.parse(request.body as string) as {
+          name: string;
+          tags: string[];
+          region: string;
+        };
+        return {
+          id: index === 0 ? 'synthetic-droplet' : `additional-${index}`,
+          name,
+          tags,
+          status: 'active',
+          region: { slug: region },
+          networks: { v4: [{ type: 'public', ip_address: `203.0.113.${10 + index}` }] },
+        };
+      });
+      if (url.searchParams.get('tag_name') === walletKeys.miningBotAddress) {
+        droplets.push({
+          id: 'primary',
+          name: baseName,
+          tags: [walletKeys.miningBotAddress],
+          status: 'active',
+          region: { slug: 'nyc3' },
+          networks: { v4: [{ type: 'public', ip_address: '203.0.113.99' }] },
+        });
+      } else {
+        return Response.json({
+          droplets: droplets.filter(droplet => droplet.tags.includes(url.searchParams.get('tag_name')!)),
+        });
+      }
+      return Response.json({ droplets });
+    }
+    if (url.pathname === '/v2/droplets' && init?.method === 'POST') {
+      const response = await api(input, init);
+      if (creationRequests.length === 1) return response;
+      return Response.json(
+        { droplet: { id: 'additional-1' }, links: { actions: [{ rel: 'create', href: '/v2/actions/1' }] } },
+        { status: 202 },
+      );
+    }
+    if (url.pathname === '/v2/droplets/additional-1') {
+      return Response.json({
+        droplet: {
+          id: 'additional-1',
+          status: 'active',
+          networks: { v4: [{ type: 'public', ip_address: '203.0.113.11' }] },
+        },
+      });
+    }
+    return api(input, init);
+  });
+
+  const allocation = { createAdditionalServer: true, serverRecordId: 'server-2' };
+  const additional = await MiningMachine.setup(config, walletKeys, undefined, allocation);
+  expect(additional.ipAddress).toBe('203.0.113.10');
+  expect(creationRequests.map(request => JSON.parse(request.body as string) as unknown)).toMatchObject([
+    {
+      name: `${baseName}-2`,
+      region: 'nyc3',
+      size: 's-4vcpu-8gb',
+      image: 'ubuntu-24-04-x64',
+      tags: [walletKeys.miningBotAddress, 'argon-server-server-2'],
+    },
+  ]);
+  expect(await MiningMachine.setup(config, walletKeys, undefined, allocation)).toEqual(additional);
+  const primary = await MiningMachine.setup(config, walletKeys);
+  expect(primary.ipAddress).toBe('203.0.113.99');
+  const replacement = await MiningMachine.setup(config, walletKeys, undefined, {
+    createAdditionalServer: true,
+    serverRecordId: 'server-3',
+  });
+  config.serverDetails = additional;
+  expect(await MiningMachine.setup(config, walletKeys)).toEqual(additional);
+  expect(creationRequests).toHaveLength(2);
+  expect(additional.digitalOceanDropletId).toBe('synthetic-droplet');
+  expect(replacement).toMatchObject({ ipAddress: '203.0.113.11', digitalOceanDropletId: 'additional-1' });
+  expect(
+    await MiningMachine.setup(config, walletKeys, undefined, {
+      createAdditionalServer: true,
+      serverRecordId: 'server-3',
+    }),
+  ).toEqual(replacement);
+  expect(JSON.parse(creationRequests[1].body as string)).toMatchObject({ name: `${baseName}-3`, region: 'nyc3' });
+});
+
+it.each([
+  { available: false, sizes: ['s-4vcpu-8gb'] },
+  { available: true, sizes: ['s-1vcpu-1gb'] },
+])('falls back when the current region cannot provide a suitable replacement: %j', async availability => {
+  config.serverDetails = { ipAddress: '203.0.113.99', sshUser: 'root', type: ServerType.DigitalOcean, workDir: '~' };
+  regions.push({ slug: 'nyc3', ...availability });
+
+  const api = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/v2/droplets' && url.searchParams.get('tag_name') === walletKeys.miningBotAddress) {
+      return Response.json({
+        droplets: [
+          {
+            id: 'primary',
+            status: 'active',
+            region: { slug: 'nyc3' },
+            networks: { v4: [{ type: 'public', ip_address: '203.0.113.99' }] },
+          },
+        ],
+      });
+    }
+    return api(input, init);
+  });
+
+  const replacement = await MiningMachine.setup(config, walletKeys, undefined, {
+    createAdditionalServer: true,
+    serverRecordId: 'server-2',
+  });
+
+  expect(replacement.ipAddress).toBe('203.0.113.10');
+  expect(creationRequests.map(request => JSON.parse(request.body as string) as unknown)).toMatchObject([
+    { region: 'atl1', size: 's-4vcpu-8gb' },
   ]);
 });
 

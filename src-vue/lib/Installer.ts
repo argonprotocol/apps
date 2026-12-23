@@ -1,7 +1,9 @@
 import { SSH } from './SSH';
+import { SSHConnection } from './SSHConnection.ts';
 import {
   type IConfigInstallStep,
   type IConfigServerAdd,
+  type IConfigServerDetails,
   InstallStepErrorType,
   InstallStepKey,
   InstallStepStatus,
@@ -15,7 +17,7 @@ import { ensureOnlyOneInstance, resetOnlyOneInstance } from './Utils';
 import { createDeferred, getErrorDiagnostics, getRuntimeDiagnostics, type IDeferred } from '@argonprotocol/apps-core';
 import { ask as tauriAsk, message as tauriMessage } from '@tauri-apps/plugin-dialog';
 import { exit as tauriExit } from '@tauri-apps/plugin-process';
-import { ServerAdmin } from './ServerAdmin';
+import { InstallStepStatusType, ServerAdmin } from './ServerAdmin';
 import { invokeWithTimeout } from './tauriApi.ts';
 import { MiningMachine } from './MiningMachine.ts';
 import { WalletKeys } from './WalletKeys.ts';
@@ -26,7 +28,7 @@ import { MyVault } from './MyVault.ts';
 import type { MiningProxySetupResult } from './MiningSetup.ts';
 import { MiningSetupStatus } from '../interfaces/IConfig.ts';
 import type { AccountSecurity } from './AccountSecurity.ts';
-import { EncryptionSecret, type EncryptionAuthentication } from './EncryptionSecret.ts';
+import type { EncryptionAuthentication } from './EncryptionSecret.ts';
 
 dayjs.extend(utc);
 
@@ -44,7 +46,8 @@ export enum ReasonsToSkipInstall {
   MinersAreSyncing = 'MinersAreSyncing',
 }
 
-type InstallerFns = {
+export type InstallerFns = {
+  isServerOperationRunning?: () => boolean;
   refreshPrunedClient?: () => void;
   isAppUpdateBlockingInstall?: () => boolean | Promise<boolean>;
   publishOwnServer?: () => Promise<void>;
@@ -81,8 +84,6 @@ export default class Installer {
   private readonly config: Config;
   private readonly walletKeys: WalletKeys;
 
-  private _server?: ServerAdmin;
-
   constructor(
     config: Config,
     walletKeys: WalletKeys,
@@ -109,7 +110,7 @@ export default class Installer {
 
     await this.config.isLoadedPromise;
 
-    if (!this.walletKeys.canAccessServer) {
+    if (!this.walletKeys.canAccessServer || this.fns.isServerOperationRunning?.()) {
       this.isLoaded = true;
       this.isLoadedDeferred.resolve();
       return;
@@ -226,40 +227,45 @@ export default class Installer {
     this.disableWrites = disableWrites;
   }
 
-  public async connect(serverAdd: IConfigServerAdd, accountSecurity: AccountSecurity): Promise<void> {
+  public async connect(serverAdd: IConfigServerAdd, accountSecurity: AccountSecurity, apiKey?: string): Promise<void> {
     await this.isLoadedPromise;
-    if (this.isRunning) throw new Error('Wait for the current server installation to finish.');
+    if (this.isRunning) {
+      throw new Error(
+        'Server installation is still running. Check its progress in the server menu before reconnecting.',
+      );
+    }
+    if (this.fns.isServerOperationRunning?.()) {
+      throw new Error('Server management is in progress. Check Server Settings before retrying.');
+    }
 
     const saveConnection = async (authentication: EncryptionAuthentication = {}) => {
       try {
-        let savedConnection = serverAdd;
-        let apiKey: string | undefined;
         if (serverAdd.digitalOcean) {
-          apiKey = serverAdd.digitalOcean.apiKey ?? this.config.digitalOceanApiKey;
-          if (!apiKey) throw new Error('Enter your DigitalOcean API key before creating a server.');
-          let encryptedApiKey = serverAdd.digitalOcean.encryptedApiKey;
-          if (serverAdd.digitalOcean.apiKey) {
-            encryptedApiKey = await new EncryptionSecret().encrypt(apiKey, authentication);
+          if (apiKey) {
+            await this.config.saveDigitalOceanApiKey(apiKey, authentication);
           } else {
-            await MiningMachine.testDigitalOcean(apiKey);
+            const savedApiKey = this.config.digitalOceanApiKey;
+            if (!savedApiKey) {
+              throw new Error(
+                'In the Digital Ocean tab, open Activate New API Key, paste your API key, then click Connect Digital Ocean.',
+              );
+            }
+            await MiningMachine.testDigitalOcean(savedApiKey);
           }
-          savedConnection = { ...serverAdd, digitalOcean: { encryptedApiKey } };
         }
 
-        this.config.serverAdd = savedConnection;
+        this.config.serverAdd = serverAdd;
         this.config.resetField('serverInstaller');
-        if (savedConnection.customServer?.hasRunningBot) {
+        if (serverAdd.customServer?.hasRunningBot) {
           this.config.serverDetails = await MiningMachine.setup(this.config, this.walletKeys);
           this.config.miningSetupStatus = MiningSetupStatus.Finished;
         }
         await this.config.save();
-        this.config.digitalOceanApiKey = apiKey;
       } finally {
         delete authentication.passcode;
       }
     };
-    if (serverAdd.digitalOcean?.apiKey)
-      await accountSecurity.request('save your DigitalOcean credentials', saveConnection);
+    if (apiKey) await accountSecurity.request('save your DigitalOcean credentials', saveConnection);
     else await saveConnection();
 
     void this.run().catch(async error => {
@@ -271,11 +277,45 @@ export default class Installer {
     });
   }
 
+  public async installForWatching(
+    connection: SSHConnection,
+    details: IConfigServerDetails,
+    backupPath: string,
+  ): Promise<void> {
+    const server = new ServerAdmin(connection, details);
+    await this.uploadCoreFiles(undefined, connection, details);
+    await server.uploadInstallManifest();
+    await server.createConfigDir();
+    await server.uploadEnvState({
+      watchOnly: true,
+      oldestFrameIdToSync: this.config.oldestFrameIdToSync,
+      miningFundingAccountId: this.walletKeys.miningBotAddress,
+      miningBidProxyAccountId: (await this.walletKeys.getMiningBidProxySigner()).address,
+      vaultOperatorAddress: this.walletKeys.vaultingAddress,
+      operatorAccountId: this.walletKeys.operationalAddress,
+    });
+    await server.uploadMiningSessionConfig({});
+    await server.createLogsDir();
+    const steps = await server.downloadInstallStepStatuses();
+    for (const step of Object.values(InstallStepKey)) {
+      if (
+        steps[step] !== InstallStepStatusType.Finished ||
+        step === InstallStepKey.DockerInstall ||
+        step === InstallStepKey.MiningLaunch
+      ) {
+        await server.removeLogStep(step);
+      }
+    }
+    const restoreArchive = await server.uploadBackup(backupPath);
+    await server.startInstallerScript({ validator: false, restoreArchive });
+  }
+
   public async run(waitForLoaded: boolean = true): Promise<void> {
     console.log('RUNNING INSTALLER');
     if (waitForLoaded) {
       await this.isLoadedPromise;
     }
+    if (this.fns.isServerOperationRunning?.()) return;
     if (await this.pauseForAppUpdate()) return;
 
     const hasServerDetails = !!this.config.serverDetails.ipAddress;
@@ -344,9 +384,6 @@ export default class Installer {
       this.serverConnectProgress = 90;
       this.installerCheck.activateServer(server);
       const uploadedWalletAddress = await server.downloadAccountAddress();
-      if (!uploadedWalletAddress) {
-        await server.deleteBotStorageFiles();
-      }
       await server.uploadInstallManifest();
       if (!this.isRunning) return;
 
@@ -368,20 +405,17 @@ export default class Installer {
       }
       if (await this.pauseForAppUpdate()) return;
 
-      let composeProjectName: string | undefined;
       if (this.remoteFilesNeedUpdating) {
-        // Keep the deployment identity across the upload and configuration replacement.
-        composeProjectName = await server.getComposeProjectName();
-        if (!this.isFreshInstall) await server.stopBotDockerIfRunning();
-
-        console.info('Uploading account address');
-        await server.uploadAccountAddress(this.walletKeys.miningBotAddress);
         this.fileUploadProgress = 2;
 
         console.info('Uploading core files');
         await this.uploadCoreFiles((totalCount, uploadedCount) => {
           this.fileUploadProgress = 2 + (uploadedCount / totalCount) * 88;
         });
+        if (!uploadedWalletAddress) await server.deleteBotStorageFiles();
+
+        console.info('Uploading account address');
+        await server.uploadAccountAddress(this.walletKeys.miningBotAddress);
         if (await this.pauseForAppUpdate()) return;
       }
       if (!this.isFreshInstall && this.config.miningSetupStatus === MiningSetupStatus.Finished) {
@@ -398,13 +432,13 @@ export default class Installer {
 
       console.info('Starting remote script');
       await server.createLogsDir();
-      await server.startInstallerScript({ composeProjectName });
+      await server.startInstallerScript();
       installPhase = undefined;
       this.fileUploadProgress = 99;
       this.isRunningInBackground = true;
       this.installerCheck.shouldUseCachedInstallSteps = false;
 
-      void this.saveLocalGatewayPortWhenReady(server, { updateExisting: true })
+      void this.saveLocalGatewayPortWhenReady(server)
         .then(() => this.fns.refreshPrunedClient?.())
         .catch(error => {
           console.warn('Unable to save local gateway port', error);
@@ -412,7 +446,7 @@ export default class Installer {
 
       console.info('Waiting for install to complete');
       await this.installerCheck.noThrowWaitForInstallToComplete();
-      await this.saveLocalGatewayPortWhenReady(server, { timeoutMs: 30e3, updateExisting: true });
+      await this.saveLocalGatewayPortWhenReady(server, 30e3);
       this.fns.refreshPrunedClient?.();
       if (!this.isRunning) return;
       this.isLoaded = true;
@@ -451,6 +485,9 @@ export default class Installer {
 
   public async runFailedStep(stepKey: InstallStepKey | 'all'): Promise<void> {
     await this.isLoadedPromise;
+    if (this.fns.isServerOperationRunning?.()) {
+      throw new Error('Server management is in progress. Check Server Settings before retrying.');
+    }
     if (await this.pauseForAppUpdate()) return;
 
     if ((this.isRunning ||= await this.calculateIsRunning())) {
@@ -482,7 +519,7 @@ export default class Installer {
 
     const previousGatewayPort = this.config.serverDetails.gatewayPort;
     const server = await this.getServer();
-    await this.saveLocalGatewayPortWhenReady(server, { timeoutMs, updateExisting: true });
+    await this.saveLocalGatewayPortWhenReady(server, timeoutMs);
     this.fns.refreshPrunedClient?.();
     if (this.config.serverDetails.gatewayPort !== previousGatewayPort) {
       await this.fns.publishOwnServerEndpoint?.().catch(error => {
@@ -495,6 +532,9 @@ export default class Installer {
     options: { progressFn?: (totalCount: number, uploadedCount: number) => void; restartBot?: boolean } = {},
   ): Promise<void> {
     await this.isLoadedPromise;
+    if (this.fns.isServerOperationRunning?.()) {
+      throw new Error('Server management is in progress. Check Server Settings before retrying.');
+    }
     if (await this.pauseForAppUpdate()) return;
     await this.uploadBotConfigFiles(options.progressFn, {
       restartBot: options.restartBot ?? this.config.isServerInstalled,
@@ -512,13 +552,8 @@ export default class Installer {
   }
 
   private async getServer(retries?: number): Promise<ServerAdmin> {
-    // We were getting into issues where server hadn't been created yet. I decided to just force
-    // getting it in every function that needs it.
-    if (!this._server) {
-      const connection = await SSH.getOrCreateConnection(retries);
-      this._server = new ServerAdmin(connection, this.config.serverDetails);
-    }
-    return this._server;
+    const connection = await SSH.getOrCreateConnection(this.config.serverDetails, retries);
+    return new ServerAdmin(connection, this.config.serverDetails);
   }
 
   private async ensureMiningBidProxyIsReady(): Promise<void> {
@@ -566,14 +601,10 @@ export default class Installer {
     }
   }
 
-  private async saveLocalGatewayPortWhenReady(
-    server: ServerAdmin,
-    options: { timeoutMs?: number; updateExisting?: boolean } = {},
-  ): Promise<void> {
+  private async saveLocalGatewayPortWhenReady(server: ServerAdmin, timeoutMs?: number): Promise<void> {
     if (this.config.serverDetails.type !== ServerType.LocalComputer) return;
-    if (this.config.serverDetails.gatewayPort && !options.updateExisting) return;
 
-    const gatewayPort = await server.waitForGatewayPort(options.timeoutMs).catch(() => undefined);
+    const gatewayPort = await server.waitForGatewayPort(timeoutMs).catch(() => undefined);
     if (gatewayPort && gatewayPort !== this.config.serverDetails.gatewayPort) {
       this.config.serverDetails = {
         ...this.config.serverDetails,
@@ -617,7 +648,7 @@ export default class Installer {
     this.remoteFilesNeedUpdating = remoteFilesNeedUpdating;
 
     if (isServerInstallComplete && !remoteFilesNeedUpdating && !hasAbandonedInstallSteps && !hasInstallError) {
-      await this.saveLocalGatewayPortWhenReady(server, { timeoutMs: 5e3, updateExisting: true });
+      await this.saveLocalGatewayPortWhenReady(server, 5e3);
       this.fns.refreshPrunedClient?.();
 
       console.info('Remote files ARE up to date');
@@ -736,7 +767,7 @@ export default class Installer {
     console.info('Waiting for install to complete');
     await this.installerCheck.noThrowWaitForInstallToComplete();
     if (!this.installerCheck.hasError) {
-      await this.saveLocalGatewayPortWhenReady(server, { timeoutMs: 30e3, updateExisting: true });
+      await this.saveLocalGatewayPortWhenReady(server, 30e3);
       this.fns.refreshPrunedClient?.();
     }
 
@@ -812,7 +843,15 @@ export default class Installer {
     return remoteFilesMatchLocalShasum;
   }
 
-  private async uploadCoreFiles(progressFn?: (totalCount: number, uploadedCount: number) => void): Promise<void> {
+  private async uploadCoreFiles(
+    progressFn?: (totalCount: number, uploadedCount: number) => void,
+    connection?: SSHConnection,
+    serverDetails = this.config.serverDetails,
+  ): Promise<void> {
+    const { workDir } = serverDetails;
+    connection ??= await SSH.getOrCreateConnection();
+    const server = new ServerAdmin(connection, serverDetails);
+    await server.assertNoSecurityUpdatesRunning();
     const expectedSha = await this.getLocalShasum();
 
     const serverTar = expectedSha.split(' ').pop()?.trim();
@@ -820,64 +859,51 @@ export default class Installer {
       throw new Error('Failed to extract server tar name from SHASUM256 file');
     }
 
-    const workDir = this.config.serverDetails.workDir;
-    const localServerTar = `resources/${serverTar}`;
-    const remoteDir = `${this.config.serverDetails.workDir}/server`;
-    let totalProgress = 0;
+    const remoteDir = `${workDir}/server`;
+    const shellDir = `${workDir.replace(/^~(?=\/|$)/, '$HOME')}/server`;
     const totalCount = 120;
-    try {
-      console.log(`Clearing old bundle files in ${remoteDir}`);
-      const [output, status] = await SSH.runCommand(
-        `mkdir -p ${remoteDir} && find ${remoteDir} -mindepth 1 -maxdepth 1 ! -name .env -exec rm -rf -- {} +`,
-      );
-      if (status !== 0) {
-        throw new Error(`Could not clear old bundle files: ${output.trim()}`);
-      }
-      totalProgress += 10;
-      progressFn?.(totalCount, totalProgress);
-    } catch (e) {
-      // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-      console.error(`Failed to clear old bundle files in ${remoteDir}: ${e}`);
-      throw e;
+
+    console.log(`Preparing ${remoteDir}`);
+    const [prepareOutput, prepareStatus] = await connection.runCommandWithTimeout(`mkdir -p "${shellDir}"`, 60e3);
+    if (prepareStatus !== 0) throw new Error(`Could not prepare the server upgrade: ${prepareOutput.trim()}`);
+    progressFn?.(totalCount, 10);
+
+    console.log(`Uploading server to ${remoteDir}`);
+    await connection.uploadEmbeddedFileWithTimeout(
+      `resources/${serverTar}`,
+      `${workDir}/${serverTar}`,
+      progress => progressFn?.(totalCount, 10 + progress),
+      120e3,
+    );
+
+    const [remoteSha256] = await connection.runCommandWithTimeout(`cd ${workDir} && sha256sum ${serverTar}`, 60e3);
+    if (remoteSha256.replace(/\s+/, ' ').trim() !== expectedSha.replace(/\s+/, ' ').trim()) {
+      throw new Error(`SHA256 mismatch: expected ${expectedSha}, got ${remoteSha256}`);
     }
 
-    try {
-      console.log(`Uploading server to ${remoteDir}`);
-      const uploadStart = totalProgress;
-      await SSH.uploadEmbeddedFile(localServerTar, `${workDir}/${serverTar}`, progress => {
-        totalProgress = uploadStart + progress;
-        progressFn?.(totalCount, totalProgress);
-      });
+    const [backupOutput, backupStatus] = await connection.runCommandWithTimeout(
+      `tar -xzf ${workDir}/${serverTar} -C "${shellDir}" scripts/server_backup.sh`,
+      60e3,
+    );
+    if (backupStatus !== 0) throw new Error(`Could not prepare the server backup: ${backupOutput.trim()}`);
+    const [sqliteOutput, sqliteStatus] = await connection.runCommandWithTimeout(
+      `if ! command -v sqlite3 >/dev/null 2>&1; then
+  sudo -n apt-get update && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y sqlite3
+fi`,
+      180e3,
+      0,
+    );
+    if (sqliteStatus !== 0) throw new Error(`Could not prepare SQLite for the server backup: ${sqliteOutput.trim()}`);
+    await server.downloadBackup();
+    await server.stopBotDockerIfRunning();
 
-      const [remoteSha256] = await SSH.runCommand(`cd ${workDir} && sha256sum ${serverTar}`);
-      if (remoteSha256.replace(/\s+/, ' ').trim() !== expectedSha.replace(/\s+/, ' ').trim()) {
-        console.log(`Remote SHA256: ${remoteSha256}`);
-        console.log(`Embedded SHA256: ${expectedSha}`);
-        throw new Error(`SHA256 mismatch: expected ${expectedSha}, got ${remoteSha256}`);
-      }
-      console.log(`FINISHED Uploading server to ${remoteDir}`);
-    } catch (e) {
-      // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-      console.error(`Failed to upload server to ${remoteDir}: ${e}`);
-      throw e;
-    }
-
-    try {
-      console.log(`Extracting server files to ${remoteDir}`);
-      const [result, status] = await SSH.runCommand(`tar --exclude=.env -xzf ${workDir}/${serverTar} -C ${remoteDir}`);
-      if (status !== 0) {
-        throw new Error(`Failed to extract server files: ${result}`);
-      }
-      await SSH.uploadFile(expectedSha, `${workDir}/server/SHASUM256`);
-      console.log(`FINISHED Extracting server files to ${remoteDir} - ${result}`);
-      totalProgress += 10;
-      progressFn?.(totalCount, totalProgress);
-    } catch (e) {
-      // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-      console.error(`Failed to extract server files to ${remoteDir}: ${e}`);
-      throw e;
-    }
-
+    console.log(`Extracting server files to ${remoteDir}`);
+    const [result, status] = await connection.runCommandWithTimeout(
+      `cd "${shellDir}" && tar -xzf "../${serverTar}" --exclude=.env`,
+      60e3,
+    );
+    if (status !== 0) throw new Error(`Failed to extract server files: ${result}`);
+    await connection.uploadFileWithTimeout(expectedSha, `${workDir}/server/SHASUM256`, 60e3);
     progressFn?.(totalCount, totalCount);
   }
 
@@ -924,7 +950,7 @@ export default class Installer {
     });
     progressFn?.(totalCount, 4);
 
-    await server.uploadEnvSecurity({
+    await server.uploadMiningSessionConfig({
       sessionMiniSecret: await this.walletKeys.getMiningSessionMiniSecret(),
     });
     progressFn?.(totalCount, 5);

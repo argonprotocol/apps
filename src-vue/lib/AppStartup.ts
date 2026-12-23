@@ -308,14 +308,16 @@ export class AppStartup {
         config.serverDetails.type === ServerType.LocalComputer &&
         config.serverAdd?.localComputer
       ) {
-        const localMachine = await LocalMachine.activate();
+        const localMachine = await LocalMachine.activate(config.serverDetails.localVmId);
         if (localMachine) {
           if (!IS_TEST && IS_STABLE_BUILD) {
             await invokeWithTimeout('toggle_nosleep', { enable: true }, 5000);
           }
           config.serverDetails = { ...config.serverDetails, ipAddress: '127.0.0.1', sshPort: localMachine.sshPort };
         } else if (!config.isServerInstalling) {
+          const { localVmId } = config.serverDetails;
           config.resetField('serverDetails');
+          if (localVmId) config.serverDetails = { ...config.serverDetails, localVmId };
           config.isServerInstalled = false;
         }
       }
