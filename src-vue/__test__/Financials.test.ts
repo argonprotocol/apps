@@ -4033,6 +4033,174 @@ describe('financial position accounting', () => {
     expect(positionWithoutTransactionHistory.totalReturn).toBeUndefined();
   });
 
+  it('advances Liquid returns after renewal carries its paid guarantee to the new lock', () => {
+    const lock = createBitcoinFinancialLock({
+      fundedSatoshis: 100_000_000n,
+      securitizedSatoshis: 100_000_000n,
+      securitizationCoverageMicrogons: 80n,
+      securitizationTick: 5,
+      securityFees: 10n,
+      createdAtArgonBlock: 100,
+    });
+    const summary = {
+      uuid: lock.uuid,
+      lockId: lock.lockId,
+      status: lock.status,
+      satoshis: lock.fundedSatoshis,
+      securityFees: 10n,
+      record: lock,
+    } as IBitcoinLockSummary;
+    const fission = createBitcoinFissionFixture({
+      origin: 'created',
+      satoshis: 100_000_000n,
+      createdAtArgonBlock: 110,
+      createdAtTick: 10,
+      createdBlockTime: new Date('2026-01-01T18:00:00Z'),
+      lastUpdatedArgonBlock: 110,
+      ratchets: [
+        {
+          source: 'fission',
+          sourceRatchetIndex: 0,
+          ratchetNumber: 0,
+          microgonsAtTargetPerBtc: 100n,
+          liquidityPromised: 100n,
+          amountMinted: 100n,
+          amountBurned: 0n,
+          mintPending: 0n,
+          txFee: 5n,
+          blockNumber: 110,
+          tick: 10,
+        },
+      ],
+    });
+    const terms: IBitcoinSecuritizationTerm[] = [
+      {
+        lockId: lock.lockId!,
+        termIndex: 0,
+        origin: 'created',
+        startTick: 5,
+        startBlockNumber: 100,
+        securitizedSatoshis: 100_000_000n,
+        securitizationCoverageMicrogons: 80n,
+        cumulativeNetSecurityFee: 10n,
+        addedNetSecurityFee: 10n,
+      },
+    ];
+    const collections: IAccountCollectionRecord[] = [
+      {
+        account: fission.ownerAccount,
+        recipient: fission.ownerAccount,
+        blockNumber: 150,
+        blockHash: '0x150',
+        blockTime: new Date('2026-01-02T00:00:00Z'),
+        extrinsicIndex: 0,
+        collectionIndex: 0,
+        amounts: { ...emptyCollectAmounts(), bitcoinEarnings: 20n },
+        bitcoinEarningsByLiquid: { 7: 20n },
+      },
+    ];
+    const args = {
+      account: fission.ownerAccount,
+      summaries: [summary],
+      fissions: [fission],
+      terms,
+      collections,
+      activeFissionIds: new Set([fission.fissionId]),
+      hasCurrentPrice: false,
+    };
+    const book = new FinancialPositionBook();
+    book.setScope({ ownedAccounts: [fission.ownerAccount] });
+    book.commit([
+      {
+        refresh: book.beginRefresh('bitcoin'),
+        positions: createBitcoinLiquidPositions(args),
+        observation: { observedAt: collections[0].blockTime },
+        returnCheckpoints: createBitcoinReturnCheckpoints(args),
+      },
+    ]);
+    expect(reduceFinancialPositions(book.snapshots).groupSummaries.bitcoin.returnSummary).toMatchObject({
+      availability: 'available',
+      percent: 5,
+    });
+
+    const renewedLock = createBitcoinFinancialLock({
+      ...lock,
+      uuid: 'renewed-lock',
+      lockId: 8,
+      renewedFromLockId: lock.lockId,
+      renewedAtArgonBlock: 210,
+      createdAtArgonBlock: 200,
+    });
+    args.summaries.push({ ...summary, uuid: renewedLock.uuid, lockId: renewedLock.lockId, record: renewedLock });
+    fission.lockId = renewedLock.lockId!;
+    collections.push({
+      ...collections[0],
+      blockNumber: 250,
+      blockHash: '0x250',
+      blockTime: new Date('2026-01-03T00:00:00Z'),
+      amounts: { ...emptyCollectAmounts(), bitcoinEarnings: 30n },
+      bitcoinEarningsByLiquid: { 7: 30n },
+    });
+    const checkpoints = createBitcoinReturnCheckpoints(args);
+    expect(checkpoints.at(-1)?.investments?.[0]).toMatchObject({ startingCapital: 100n, endingCapital: 135n });
+    book.commit([
+      {
+        refresh: book.beginRefresh('bitcoin'),
+        positions: createBitcoinLiquidPositions(args),
+        observation: { observedAt: collections[1].blockTime },
+        returnCheckpoints: checkpoints,
+      },
+    ]);
+    const returns = reduceFinancialPositions(book.snapshots).groupSummaries.bitcoin.returnSummary;
+    expect(returns).toMatchObject({ availability: 'available', percent: 35 });
+    expect(returns.isStale).not.toBe(true);
+
+    // Backfilled Liquids that closed before renewal retain the original lock ID.
+    args.fissions.unshift(
+      createBitcoinFissionFixture({
+        ...fission,
+        fissionId: 6,
+        liquidId: 6,
+        lockId: lock.lockId,
+        createdAtArgonBlock: 101,
+        createdAtTick: 5,
+        createdBlockTime: new Date('2026-01-01T00:00:00Z'),
+        lastUpdatedArgonBlock: 109,
+        feeHistoryCompleteThroughBlock: 109,
+        ratchets: [{ ...fission.ratchets[0], blockNumber: 101, tick: 5 }],
+        closedAtArgonBlock: 109,
+        closedAtTick: 9,
+        closedBlockTime: new Date('2026-01-01T12:00:00Z'),
+        redemptionAmount: 100n,
+        closeTxFee: 1n,
+      }),
+    );
+    const restoredCheckpoints = createBitcoinReturnCheckpoints(args);
+    const latestActiveCheckpoint = restoredCheckpoints.find(
+      checkpoint =>
+        checkpoint.positionId === 'bitcoin-liquid:7' &&
+        'collection' in checkpoint &&
+        checkpoint.collection.blockNumber === 250,
+    );
+    expect(latestActiveCheckpoint?.investments?.[0]).toMatchObject({ startingCapital: 100n, endingCapital: 143n });
+    const restoredPositions = createBitcoinLiquidPositions(args);
+    book.commit([
+      {
+        refresh: book.beginRefresh('bitcoin'),
+        positions: restoredPositions,
+        observation: { observedAt: collections[1].blockTime },
+        returnCheckpoints: restoredCheckpoints,
+      },
+    ]);
+    const restoredGroup = book.snapshots.find(snapshot => snapshot.group === 'bitcoin')!;
+    const activeReturn = calculatePositionReturn(
+      restoredPositions.filter(position => position.liquidId === fission.liquidId),
+      restoredGroup,
+    );
+    expect(activeReturn).toMatchObject({ availability: 'available', percent: 43 });
+    expect(activeReturn.isStale).not.toBe(true);
+  });
+
   it('freezes completed Liquid returns from its realized proceeds rather than the Bitcoin market value', () => {
     const lock = createBitcoinFinancialLock({
       fundedSatoshis: 100_000_000n,

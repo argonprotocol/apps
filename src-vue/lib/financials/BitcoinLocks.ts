@@ -16,7 +16,7 @@ import { createBitcoinLiquids, type BitcoinFissions } from '../BitcoinFissions.t
 import type BitcoinLocks from '../BitcoinLocks.ts';
 import type { Db } from '../Db.ts';
 import type { IBitcoinSecuritizationTerm } from '../../interfaces/IBitcoinSecuritizationTerm.ts';
-import { allocateBitcoinCosignerGuaranteeCosts } from './BitcoinCosignerGuarantee.ts';
+import { allocateBitcoinCosignerGuaranteeCosts, bitcoinFissionUsesTerm } from './BitcoinCosignerGuarantee.ts';
 import { BitcoinLiquid } from '../BitcoinLiquid.ts';
 import {
   type ArgonApi,
@@ -882,7 +882,9 @@ function createBitcoinPositionsAtCheckpoint({
       }
       return record;
     });
-  if (historicalFissions.some(fission => !historicalTerms.some(term => term.lockId === fission.lockId))) return;
+  const locks = summaries.map(summary => summary.record);
+  if (historicalFissions.some(fission => !historicalTerms.some(term => bitcoinFissionUsesTerm(fission, term, locks))))
+    return;
   const paidCollections = collections.filter(
     receipt => receipt.account === account && isBeforeCollection(receipt, cutoff),
   );

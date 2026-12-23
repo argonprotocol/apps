@@ -250,7 +250,7 @@ function allocateTerm(
   };
 }
 
-function bitcoinFissionUsesTerm(
+export function bitcoinFissionUsesTerm(
   fission: BitcoinFission,
   term: IBitcoinSecuritizationTerm,
   locks: readonly IBitcoinLockRecord[],
