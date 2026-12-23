@@ -8,7 +8,7 @@ export const sshMockFn = () => {
           runCommandWithTimeout: vi.fn((command: string, timeout: number) => {
             if (command.startsWith('sudo -n bash -c') && command.endsWith(' status'))
               return Promise.resolve([JSON.stringify({ state: 'idle', packages: [] }), 0]);
-            if (command.startsWith('systemctl show argon-security-updates.service'))
+            if (command.startsWith('sudo -n systemctl show argon-security-updates.service'))
               return Promise.resolve(['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4]);
             console.log('SSH.runCommandWithTimeout', command, timeout);
             if (command.endsWith('/server_backup.sh create')) {

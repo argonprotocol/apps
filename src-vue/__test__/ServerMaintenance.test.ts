@@ -122,7 +122,7 @@ it('automatically reboots a ready server once, confirms recovery, and preserves 
   vi.spyOn(client, 'isGatewayReady').mockImplementation(async () => ready);
   vi.spyOn(connection, 'runCommandWithTimeout').mockImplementation(async (command, _timeout, retries) => {
     if (command.startsWith('sudo -n bash -c')) return [JSON.stringify({ state: 'idle', packages: [] }), 0];
-    if (command.startsWith('systemctl show argon-security-updates.service'))
+    if (command.startsWith('sudo -n systemctl show argon-security-updates.service'))
       return ['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4];
     if (command === 'cat /proc/sys/kernel/random/boot_id') return [boot, 0];
     if (command === "awk '/^btime / {print $2}' /proc/stat") return [String(Math.floor(Date.now() / 1000)), 0];
@@ -252,7 +252,7 @@ it('recovers a single native update across SSH loss, bounded observation failure
       }
       throw new Error('SSH disconnected during submission');
     }
-    if (command.startsWith('systemctl show argon-security-updates.service')) {
+    if (command.startsWith('sudo -n systemctl show argon-security-updates.service')) {
       if (unavailable) throw new Error('SSH temporarily unavailable');
       if (job.state === 'completed') return ['LoadState=loaded\nActiveState=active\nSubState=exited', 0];
       return ['LoadState=loaded\nActiveState=active\nSubState=running', 0];
@@ -919,7 +919,7 @@ it('backs up and reconnects the selected local VM without rebooting the computer
     events.push('close');
   });
   vi.spyOn(connection, 'runCommandWithTimeout').mockImplementation(async command => {
-    if (command.startsWith('systemctl show argon-security-updates.service'))
+    if (command.startsWith('sudo -n systemctl show argon-security-updates.service'))
       return ['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4];
     if (command.startsWith('sudo -n bash -c')) return [JSON.stringify({ state: 'idle', packages: [] }), 0];
     throw new Error('A local restart must not reboot the host');
@@ -949,7 +949,7 @@ it('backs up and reconnects the selected local VM without rebooting the computer
       commandAddresses.push(args.address);
       const shellCommand = args.command as string;
       expect(shellCommand).not.toContain('systemctl --check-inhibitors=yes reboot');
-      if (shellCommand.startsWith('systemctl show argon-security-updates.service'))
+      if (shellCommand.startsWith('sudo -n systemctl show argon-security-updates.service'))
         return ['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4];
       if (shellCommand.startsWith('sudo -n bash -c')) return [JSON.stringify({ state: 'idle', packages: [] }), 0];
       if (shellCommand === "awk '/^btime / {print $2}' /proc/stat") return [String(Math.floor(Date.now() / 1000)), 0];
@@ -1030,7 +1030,7 @@ it('does not replay an ambiguous reboot, waits for a new boot and gateway, and b
   vi.spyOn(client, 'isGatewayReady').mockImplementation(async () => ready);
   vi.spyOn(connection, 'runCommandWithTimeout').mockImplementation(async (command, _timeout, retries) => {
     if (command.startsWith('sudo -n bash -c')) return [JSON.stringify({ state: 'idle', packages: [] }), 0];
-    if (command.startsWith('systemctl show argon-security-updates.service'))
+    if (command.startsWith('sudo -n systemctl show argon-security-updates.service'))
       return ['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4];
     if (command === 'cat /proc/sys/kernel/random/boot_id') return [boot, 0];
     if (command === "awk '/^btime / {print $2}' /proc/stat") return [String(Math.floor(Date.now() / 1000)), 0];
@@ -1262,7 +1262,7 @@ async function automaticRebootFixture() {
   let boot = 'boot-one';
   const commandRequest = vi.spyOn(connection, 'runCommandWithTimeout').mockImplementation(async command => {
     if (command.startsWith('sudo -n bash -c')) return [JSON.stringify({ state: 'idle', packages: [] }), 0];
-    if (command.startsWith('systemctl show argon-security-updates.service'))
+    if (command.startsWith('sudo -n systemctl show argon-security-updates.service'))
       return ['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4];
     if (command === 'cat /proc/sys/kernel/random/boot_id') return [boot, 0];
     if (command === "awk '/^btime / {print $2}' /proc/stat") return [String(Math.floor(Date.now() / 1000)), 0];

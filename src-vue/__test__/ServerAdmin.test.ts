@@ -242,7 +242,7 @@ it.skipIf(process.platform === 'win32')(
     const connection = {
       isDockerHostProxy: true,
       runCommandWithTimeout: async (command: string) => {
-        if (command.startsWith('systemctl show argon-security-updates.service'))
+        if (command.startsWith('sudo -n systemctl show argon-security-updates.service'))
           return ['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4];
         if (command.includes('/tmp/installer.lock') || command.includes('nohup ')) return ['', 0];
         const shell =

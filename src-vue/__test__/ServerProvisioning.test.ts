@@ -255,7 +255,7 @@ tar -xzf "$ARGON_RESTORE_ARCHIVE" -C "$PROVISIONING_TEST_ROOT"
     ) {
       expect(this.host).toBe(serverIp);
       expect(this.port).toBe(serverPort);
-      if (command.startsWith('systemctl show argon-security-updates.service'))
+      if (command.startsWith('sudo -n systemctl show argon-security-updates.service'))
         return ['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4];
       if (command.includes('/tmp/installer.lock')) return ['', 0];
       if (command.includes('docker ps --filter label=com.docker.compose.project=')) return ['', 0];

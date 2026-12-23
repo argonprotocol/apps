@@ -633,7 +633,7 @@ scriptTest.each(['online backup', 'replacement cutover'])('drains pending JSON w
       };
       const connection = new SSHConnection(details, createTestWallet().walletKeys);
       vi.spyOn(connection, 'runCommandWithTimeout').mockImplementation(async command => {
-        if (command.startsWith('systemctl show argon-security-updates.service'))
+        if (command.startsWith('sudo -n systemctl show argon-security-updates.service'))
           return ['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4];
         const { stdout } = await promisify(execFile)('/bin/bash', ['-c', command], { env: processEnv });
         return [stdout, 0];

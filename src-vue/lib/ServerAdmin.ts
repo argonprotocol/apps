@@ -124,8 +124,9 @@ export class ServerAdmin {
 
   public async assertNoSecurityUpdatesRunning(): Promise<void> {
     // This guard must work even when optional updater tools are absent.
+    // Root can query systemd's private socket when the host has no D-Bus service.
     const [output, code] = await this.connection.runCommandWithTimeout(
-      'systemctl show argon-security-updates.service --property=LoadState,ActiveState,SubState',
+      'sudo -n systemctl show argon-security-updates.service --property=LoadState,ActiveState,SubState',
       10e3,
     );
     const fields = Object.fromEntries(
