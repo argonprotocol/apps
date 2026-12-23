@@ -41,6 +41,7 @@ export type ICollectOrphanCosignMetadata = {
 export type IVaultCollectMetadata = {
   /** Commands before this publication schema already accounted for their fees. */
   collectionPublicationVersion?: 1;
+  accounts?: readonly string[];
   vaultId: number;
   actionType: 'approveCouncil' | 'collectRevenue' | 'cosignBitcoin';
   councilApprovalCount?: number;

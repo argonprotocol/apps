@@ -8,6 +8,7 @@ import {
   type MainchainClients,
   type ArgonClient,
   type AccountCommitmentSnapshot,
+  TxResult,
 } from '@argonprotocol/apps-core';
 import type { IArgonAccountSnapshot } from '../lib/WalletsForArgon.ts';
 import { getOfflineRegistry, PriceIndex } from '@argonprotocol/mainchain';
@@ -22,6 +23,7 @@ import { getCollectAlertNotice } from '../lib/Alerts.ts';
 import { useEarnings } from '../stores/earnings.ts';
 import { getWalletsForArgon } from '../stores/wallets.ts';
 import { projectCollectionPayout } from '../lib/financials/CollectionEarnings.ts';
+import { TransactionInfo } from '../lib/TransactionInfo.ts';
 
 const sources = vi.hoisted(() => ({
   financials: { accountSnapshot: undefined as IArgonAccountSnapshot | undefined },
@@ -316,3 +318,83 @@ it('keeps withdrawal readiness pending through an ambiguous commitment error unt
     await db.close();
   }
 });
+
+it.each([ExtrinsicType.VaultCollect, ExtrinsicType.CrosschainTransferApproveCouncil])(
+  'keeps account earnings pending in %s and clears the superseded collection error',
+  async extrinsicType => {
+    const db = await createTestDb();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const data = shallowReactive({ txInfos: [] as TransactionInfo[] });
+    vi.mocked(getTransactionTracker, { partial: true, deep: true }).mockReturnValue({ data });
+    vi.mocked(getWalletsForArgon, { partial: true, deep: true }).mockReturnValue({
+      defaultArgonWallet: { address: 'primary' },
+      ownedAddresses: ['primary', 'mining'],
+      data: { commitmentSnapshots: new Map() },
+      refreshCommitment: async () => undefined,
+    });
+    try {
+      const previous = await db.transactionsTable.insert({
+        extrinsicHash: `0x${'55'.repeat(32)}`,
+        extrinsicMethodJson: {},
+        metadataJson: { accounts: ['mining'] },
+        extrinsicType: ExtrinsicType.EarningsCollect,
+        accountAddress: 'primary',
+        submittedAtBlockHeight: 100,
+        submittedAtTime: new Date('2026-01-01T00:00:00Z'),
+        txNonce: 0,
+      });
+      await db.transactionsTable.recordSubmissionError(previous, new Error('Synthetic collection rejection'));
+      data.txInfos = [
+        new TransactionInfo({
+          tx: previous,
+          txResult: new TxResult({
+            signedHash: previous.extrinsicHash,
+            method: {},
+            accountAddress: 'primary',
+            nonce: 0,
+            submittedTime: previous.submittedAtTime,
+            submittedAtBlockNumber: 100,
+          }),
+        }),
+      ];
+      const earnings = useEarnings();
+      expect(earnings.collectionError).toBe('Transaction ended with status Error.');
+
+      const combined = await db.transactionsTable.insert({
+        ...previous,
+        extrinsicHash: `0x${'66'.repeat(32)}`,
+        extrinsicType,
+        metadataJson: { accounts: ['mining'] },
+        txNonce: 1,
+      });
+      const info = reactive(
+        new TransactionInfo({
+          tx: combined,
+          txResult: new TxResult({
+            signedHash: combined.extrinsicHash,
+            method: {},
+            accountAddress: 'primary',
+            nonce: 1,
+            submittedTime: combined.submittedAtTime,
+            submittedAtBlockNumber: 100,
+          }),
+        }),
+      ) as TransactionInfo;
+      const publication = info.createPostProcessor();
+      data.txInfos = [data.txInfos[0], info];
+      expect(earnings.collectionError).toBe('');
+      expect(earnings.pendingCollections.map(info => info.tx.id)).toEqual([combined.id]);
+
+      await db.transactionsTable.markFinalized(info.tx);
+      expect(earnings.pendingCollections.map(info => info.tx.id)).toEqual([combined.id]);
+      publication.resolve();
+      await info.waitForPostProcessing;
+      expect(earnings.pendingCollections).toEqual([]);
+      expect(earnings.collectionError).toBe('');
+    } finally {
+      disposePinia(pinia);
+      await db.close();
+    }
+  },
+);

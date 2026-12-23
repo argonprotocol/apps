@@ -64,6 +64,8 @@ import type { IVaultCollectMetadata } from '../lib/VaultCollectBuilder.ts';
 import { BitcoinOrphanRelease } from '../lib/txs/BitcoinOrphan.release.ts';
 import { LinkFeeWallets, type FeeWalletLinkMetadata } from '../lib/txs/AccountSecurity.linkFeeWallets.ts';
 import { ensureOperationalAccountRegistered } from '../lib/OperationalAccount.ts';
+import { buildWalletActivity } from '../lib/WalletActivity.ts';
+import { decodeWalletActivity } from '../lib/TransactionDetails.ts';
 
 const feeWalletLink = { load: async () => undefined, ensure: async () => undefined } as unknown as LinkFeeWallets;
 
@@ -3762,7 +3764,7 @@ it.each([
       const tx = {
         hash: { toHex: () => hash },
         nonce: numberCodec(Number(options.nonce ?? 0)),
-        method: { toHuman: () => ({ section: 'treasuryPositions', method: 'collect' }) },
+        method: this.tx.method,
         era: registry.createType('ExtrinsicEra', 0),
         send: async () => undefined,
       };
@@ -3812,12 +3814,20 @@ it.each([
       },
       system: { account: async () => ({ nonce: 0 }) },
     };
+    const calls = decorateExtrinsics(registry, registry.metadata, 16);
     const client = {
       registry,
       query,
       tx: Object.assign((tx: unknown) => tx, {
-        treasuryPositions: { collect: () => ({}), collectFor: () => ({}) },
-        utility: { batchAll: (calls: unknown[]) => ({ calls }) },
+        treasuryPositions: {
+          collect: () => registry.createType('Extrinsic', { method: calls.treasuryPositions.collect() }),
+          collectFor: (account: string) =>
+            registry.createType('Extrinsic', { method: calls.treasuryPositions.collectFor(account) }),
+        },
+        utility: {
+          batchAll: (txs: SubmittableExtrinsic[]) =>
+            registry.createType('Extrinsic', { method: calls.utility.batchAll(txs.map(tx => tx.method)) }),
+        },
       }),
       rpc: {
         chain: { getHeader: async () => ({ number: numberCodec(100) }) },
@@ -3846,6 +3856,7 @@ it.each([
         walletKeys: keys,
         transactionTracker: tracker,
         blockEvents: collectionEvents,
+        headerByHeight: { 100: block.blockHash },
       });
       myVault.data.metadata = await db.vaultsTable.insert({
         id: 7,
@@ -3899,21 +3910,29 @@ it.each([
       accounts[2].earnings!.available = AppsCore.emptyCollectAmounts();
       accounts[2].earnings!.collectionEstimateBasis.settledGross = AppsCore.emptyCollectAmounts();
       await expect(collect.collect(accounts)).rejects.toThrow('Complete operational registration');
-      expect((await db.transactionsTable.fetchAll()).map(tx => tx.extrinsicType)).toEqual([ExtrinsicType.VaultCollect]);
+      expect(await db.transactionsTable.fetchAll()).toEqual([]);
       registeredSources = true;
       const first = await collect.collect(accounts);
       expect(first[0].hasPendingPostProcessing).toBe(true);
       expect(first.map(info => [info.tx.accountAddress, info.tx.extrinsicType])).toEqual([
         [keys.defaultArgonAddress, ExtrinsicType.VaultCollect],
-        [keys.defaultArgonAddress, ExtrinsicType.EarningsCollect],
       ]);
-      expect((await db.transactionsTable.fetchAll()).map(tx => tx.accountAddress)).toEqual([
+      expect(await db.transactionsTable.fetchAll()).toHaveLength(1);
+      expect((first[0].tx.metadataJson as IVaultCollectMetadata).accounts).toEqual([
         keys.defaultArgonAddress,
-        keys.defaultArgonAddress,
+        keys.miningBotAddress,
       ]);
-      expect(first[1].tx.metadataJson).toEqual({ accounts: [keys.miningBotAddress] });
+      const encoded = registry.createType('Call', signed[0].method.toHex());
+      expect(encoded.section).toBe('utility');
+      expect(encoded.method).toBe('batchAll');
+      const children = registry.createType('Vec<Call>', encoded.args[0].toU8a());
+      expect(children.map(call => `${call.section}.${call.method}`)).toEqual([
+        'treasuryPositions.collect',
+        'treasuryPositions.collectFor',
+      ]);
+      expect(children[1].args[0].toString()).toBe(keys.miningBotAddress);
       await collect.collect(accounts);
-      expect(await db.transactionsTable.fetchAll()).toHaveLength(2);
+      expect(await db.transactionsTable.fetchAll()).toHaveLength(1);
 
       // Newly payable sources need their own transaction while the earlier source remains pending.
       accounts[2].earnings!.available = { ...AppsCore.emptyCollectAmounts(), miningEarnings: 10n };
@@ -3921,23 +3940,21 @@ it.each([
       const withOperational = await collect.collect(accounts);
       const operationalAttempt = withOperational.find(info => !first.includes(info))!;
       expect(operationalAttempt.tx.metadataJson).toEqual({ accounts: [keys.operationalAddress] });
-      expect(await db.transactionsTable.fetchAll()).toHaveLength(3);
+      expect(await db.transactionsTable.fetchAll()).toHaveLength(2);
 
       // A rejected native attempt is replaced; successful payments must never be resubmitted.
-      const miningAttempt = first[1];
+      const miningAttempt = operationalAttempt;
       await db.transactionsTable.recordSubmissionError(miningAttempt.tx, new Error('Synthetic native rejection'));
       miningAttempt.txResult.submissionError = new Error('Synthetic native rejection');
       await expect(miningAttempt.waitForPostProcessing).rejects.toThrow('Synthetic native rejection');
       const retried = await collect.collect(accounts);
-      expect(
-        retried.find(
-          info => info.tx.extrinsicType === ExtrinsicType.EarningsCollect && info.tx.id !== operationalAttempt.tx.id,
-        )?.tx.id,
-      ).not.toBe(miningAttempt.tx.id);
+      expect(retried.find(info => info.tx.extrinsicType === ExtrinsicType.EarningsCollect)?.tx.id).not.toBe(
+        miningAttempt.tx.id,
+      );
       expect(
         (await db.transactionsTable.fetchAll()).filter(tx => tx.extrinsicType === ExtrinsicType.EarningsCollect),
-      ).toHaveLength(3);
-      expect(await db.transactionsTable.fetchAll()).toHaveLength(4);
+      ).toHaveLength(2);
+      expect(await db.transactionsTable.fetchAll()).toHaveLength(3);
 
       // Cross each publication boundary: first the payment receipt, then vault completion and fees.
       const vaultAttempt = first[0];
@@ -3951,6 +3968,16 @@ it.each([
         },
       };
       const paidEvents: AppsCore.RuntimeEvent[] = [payment];
+      const linkedPayment: AppsCore.RuntimeEvent = {
+        section: 'treasuryPositions',
+        method: 'Collected',
+        data: {
+          account: keys.miningBotAddress,
+          recipient: keys.defaultArgonAddress,
+          amounts: { ...AppsCore.emptyCollectAmounts(), miningEarnings: 10n, miningMicronots: 5n },
+        },
+      };
+      paidEvents.push(linkedPayment);
       if (grossRevenue > 0n) {
         if (eventVersion === 163) {
           paidEvents.unshift({
@@ -3996,6 +4023,8 @@ it.each([
       vaultRevenue = 0n;
       accounts[0].earnings!.available = AppsCore.emptyCollectAmounts();
       accounts[0].earnings!.collectionEstimateBasis.settledGross = AppsCore.emptyCollectAmounts();
+      accounts[1].earnings!.available = AppsCore.emptyCollectAmounts();
+      accounts[1].earnings!.collectionEstimateBasis.settledGross = AppsCore.emptyCollectAmounts();
       await db.execute(
         "CREATE TRIGGER fail_completion BEFORE INSERT ON VaultCollectCompletions BEGIN SELECT RAISE(ABORT, 'vault completion failed'); END",
       );
@@ -4016,6 +4045,7 @@ it.each([
         walletKeys: keys,
         transactionTracker: restartedTracker,
         blockEvents: collectionEvents,
+        headerByHeight: { 100: block.blockHash },
       });
       restarted.myVault.data.metadata = (await db.vaultsTable.get())!;
       restarted.myVault.data.createdVault = myVault.createdVault;
@@ -4068,7 +4098,18 @@ it.each([
       expect((await db.vaultsTable.get())?.operationalFeeMicrogons).toBe(3n);
       expect(restarted.myVault.metadata?.operationalFeeMicrogons).toBe(3n);
       expect(await db.vaultsTable.getCompletedCollectTransactions()).toEqual(new Set([vaultAttempt.tx.id]));
-      expect(await db.accountCollectionsTable.fetchAll()).toHaveLength(1);
+      const receipts = await db.accountCollectionsTable.fetchAll();
+      expect(receipts.map(receipt => [receipt.account, receipt.amounts])).toEqual([
+        [keys.defaultArgonAddress, payment.data.amounts],
+        [keys.miningBotAddress, linkedPayment.data.amounts],
+      ]);
+      const activities = buildWalletActivity({ transfers: [], transactions: [restored.tx], collections: receipts });
+      expect(activities).toHaveLength(1);
+      expect(activities[0].collections).toHaveLength(2);
+      expect(decodeWalletActivity(activities[0]).amounts).toEqual({
+        ARGN: paidRevenue + 20n,
+        ARGNOT: 5n,
+      });
       const revenueHistory = await db.vaultRevenueEventsTable.fetchAll();
       if (grossRevenue > 0n) expect(revenueHistory).toMatchObject([{ amount: paidRevenue, source: 'vaultCollect' }]);
       else expect(revenueHistory).toEqual([]);
@@ -4076,7 +4117,26 @@ it.each([
       await restarted.collect.collect(accounts);
       expect((await db.vaultsTable.get())?.operationalFeeMicrogons).toBe(3n);
       expect(restarted.myVault.metadata?.operationalFeeMicrogons).toBe(3n);
-      expect(await db.transactionsTable.fetchAll()).toHaveLength(4);
+      expect(await db.transactionsTable.fetchAll()).toHaveLength(3);
+
+      // A completed vault command must also restore any missing account receipt.
+      await restartedTracker.shutdown();
+      await db.execute('DELETE FROM AccountCollections WHERE account = ?', [keys.miningBotAddress]);
+      restartedTracker = new AppsCoreTracker(Promise.resolve(db), blockWatch);
+      const repaired = createVault({
+        db,
+        walletKeys: keys,
+        transactionTracker: restartedTracker,
+        blockEvents: collectionEvents,
+        headerByHeight: { 100: block.blockHash },
+      });
+      repaired.myVault.data.metadata = (await db.vaultsTable.get())!;
+      repaired.myVault.data.createdVault = myVault.createdVault;
+      await repaired.collect.load();
+      await restartedTracker.data.txInfos.find(info => info.tx.id === vaultAttempt.tx.id)!.waitForPostProcessing;
+      expect(await db.accountCollectionsTable.fetchAll()).toHaveLength(2);
+      expect((await db.vaultsTable.get())?.operationalFeeMicrogons).toBe(3n);
+      expect(await db.transactionsTable.fetchAll()).toHaveLength(3);
     } finally {
       await tracker.shutdown();
       await restartedTracker?.shutdown();
