@@ -949,7 +949,7 @@ scriptTest(
     const connection = {
       isDockerHostProxy: true,
       runCommandWithTimeout: async (command: string) => {
-        const result = spawnSync('/bin/bash', ['-c', command.replaceAll('sudo ', '')], { env, encoding: 'utf8' });
+        const result = spawnSync('/bin/bash', ['-c', command], { env, encoding: 'utf8' });
         return [result.stdout + result.stderr, result.status ?? 1];
       },
       uploadFileWithTimeout: async (contents: string, destination: string) => fs.writeFileSync(destination, contents),
@@ -1101,7 +1101,7 @@ scriptTest.each(['bot.sqlite', 'router.sqlite'])(
     fs.writeFileSync(Path.join(root, 'bin/docker'), '#!/bin/sh\necho "missing Compose configuration" >&2\nexit 1\n');
     const connection = {
       runCommandWithTimeout: async (command: string) => {
-        const result = spawnSync('/bin/bash', ['-c', command.replaceAll('sudo ', '')], { env, encoding: 'utf8' });
+        const result = spawnSync('/bin/bash', ['-c', command], { env, encoding: 'utf8' });
         return [result.stdout + result.stderr, result.status ?? 1] as [string, number];
       },
       downloadFileWithTimeout: async (source: string, destination: string) => fs.copyFileSync(source, destination),
@@ -1251,7 +1251,7 @@ scriptTest.each([ServerType.CustomServer, ServerType.LocalComputer])(
         }
         return ['', 0];
       }
-      const result = spawnSync('/bin/bash', ['-c', command.replaceAll('sudo ', '')], {
+      const result = spawnSync('/bin/bash', ['-c', command], {
         env: { ...env, BACKUP_TEST_ROOT: hostRoot },
         encoding: 'utf8',
       });
