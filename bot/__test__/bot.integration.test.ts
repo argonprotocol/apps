@@ -1,7 +1,7 @@
-import { integrationNetwork as sharedNetwork } from '@argonprotocol/apps-core/__test__/integration.setup.ts';
 import { runOnTeardown, sudo, teardown } from '@argonprotocol/testing';
 import { getAuthorFromHeader, Keyring, mnemonicGenerate } from '@argonprotocol/mainchain';
-import { it, beforeAll, afterAll, afterEach, expect, inject, vi } from 'vitest';
+import { it, afterAll, afterEach, expect, inject, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import os from 'node:os';
 import Path from 'node:path';
@@ -23,25 +23,34 @@ import { DockerStatus } from '../src/DockerStatus.js';
 import { integrationAccountUri } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
 import { waitFor } from '@argonprotocol/apps-core/__test__/helpers/waitFor.ts';
 import { getTestMainchainClient } from '@argonprotocol/apps-core/__test__/helpers/mainchain.ts';
+import { sudoFundWallet } from '@argonprotocol/apps-core/__test__/helpers/sudoFundWallet.ts';
+import { startArgonTestNetwork } from '@argonprotocol/apps-core/__test__/startArgonTestNetwork.ts';
 
 const skipE2E = Boolean(JSON.parse(process.env.SKIP_E2E ?? '0'));
 
 afterEach(teardown);
 
-let clientAddress: string;
-beforeAll(async () => {
-  if (skipE2E) return;
-  clientAddress = sharedNetwork.archiveUrl;
-});
+let network: Awaited<ReturnType<typeof startArgonTestNetwork>>;
 afterAll(async () => {
-  await teardown();
+  try {
+    await teardown();
+  } finally {
+    await network?.stop();
+  }
 });
 
 // prettier-ignore
 it.skipIf(skipE2E)(
   'can autobid and store stats',
-  { tags: ['mining-auction'], timeout: 600_000 },
+  { tags: ['isolated-argon-network'], timeout: 600_000 },
   async () => {
+    // Empty bootstrap frames count every compute block. Leave room for commit/reveal and finality.
+    network = await startArgonTestNetwork(`bot-${randomUUID()}`, {
+      ticksBetweenSlots: 40,
+      profiles: ['bob', 'price-oracle'],
+      registerTeardown: false,
+    });
+    const clientAddress = network.archiveUrl;
     const client = await getTestMainchainClient(clientAddress);
     runOnTeardown(async () => {
       await client.disconnect().catch(() => undefined);
@@ -79,6 +88,12 @@ it.skipIf(skipE2E)(
 
     const accountUri = integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'funded');
     const fundingAccount = new Keyring({ type: 'sr25519' }).addFromUri(accountUri);
+    await sudoFundWallet({
+      client,
+      address: fundingAccount.address,
+      microgons: 500_000_000n,
+      micronots: (await client.query.miningSlot.argonotsPerMiningSeat()) * BigInt(client.consts.mint.maxPossibleMiners),
+    });
     const useProxyBidder = true;
     const proxyKeypair = new Keyring({ type: 'sr25519' }).addFromUri(`${accountUri}//mining-proxy`);
     const bidderKeypair = useProxyBidder ? proxyKeypair : fundingAccount;
@@ -92,6 +107,10 @@ it.skipIf(skipE2E)(
     const fundingSetup = await new TxSubmitter(client, client.tx.utility.batchAll(setupCalls), new TxSigner(fundingAccount)).submit();
     await fundingSetup.waitForInFirstBlock;
 
+    // Historical yield needs an initialized bidding frame rather than the genesis snapshot.
+    await waitFor(120e3, 'first initialized mining frame', async () => {
+      return (await client.query.miningSlot.nextFrameId()) > 1;
+    });
     const historyStartingFrameId = (await client.query.miningSlot.nextFrameId()) - 1;
     const bot = new Bot({
       bitcoinInitializerDelegateKeypair: sudo(),
