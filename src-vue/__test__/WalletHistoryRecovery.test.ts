@@ -21,6 +21,7 @@ import { createMockWalletKeys, createTestCall } from './helpers/wallet.ts';
 import { createTestDb } from './helpers/db.ts';
 import { WalletsForArgon } from '../lib/WalletsForArgon.ts';
 import { buildWalletActivity } from '../lib/WalletActivity.ts';
+import { WalletFinancials } from '../lib/financials/WalletBalances.ts';
 import { decodeWalletActivity, getTransactionReceiptChanges } from '../lib/TransactionDetails.ts';
 import { ExtrinsicType, TransactionStatus } from '../interfaces/ITransactionRecord.ts';
 import { TransactionTracker } from '../lib/TransactionTracker.ts';
@@ -701,19 +702,114 @@ describe('WalletHistoryRecovery', () => {
     }
   });
 
-  it('queues explicit Bitcoin receipt repair behind an ordinary scan and retains its scope after failure', async () => {
+  it('bounds an archive outage and automatically resumes the remaining receipts', async () => {
+    vi.useFakeTimers();
+    NetworkConfig.setNetwork('dev-docker');
+    NetworkConfig.setRuntimeOverride('dev-docker', { indexerHost: 'https://outage.test' });
+    const db = await createTestDb();
+    const keys = createMockWalletKeys('//Alice', { canSign: false });
+    const currency = new Currency({ events: { on: () => () => undefined } } as unknown as MainchainClients);
+    let archiveUnavailable = true;
+    let isolatedBlockUnavailable = true;
+    const reads: number[] = [];
+    const blockWatch = {
+      finalizedBlockHeader: { blockNumber: 100 },
+      withBackgroundArchiveRead,
+      getHeader: async (blockNumber: number) => {
+        reads.push(blockNumber);
+        if (archiveUnavailable) throw new Error('Archive RPC timed out');
+        if (blockNumber === 25 && isolatedBlockUnavailable) {
+          isolatedBlockUnavailable = false;
+          throw new Error('Archive RPC timed out');
+        }
+        return { blockNumber, blockHash: `0x${blockNumber}`, blockTime: blockNumber * 1_000 };
+      },
+      getEventsWithSpec: async () => ({
+        api: {},
+        specVersion: 157,
+        events: [
+          {
+            phase: { type: 'Initialization' },
+            topics: [],
+            event: {
+              section: 'mint',
+              method: 'BitcoinMint',
+              data: {
+                accountId: keys.defaultArgonAddress,
+                amount: 5n,
+                utxoId: 6,
+              },
+            },
+          },
+        ],
+      }),
+    } as unknown as BlockWatch;
+    const owner = new WalletsForArgon({ walletKeys: keys, dbPromise: Promise.resolve(db), blockWatch, currency });
+    setFetchImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            blocks: Array.from({ length: 30 }, (_, index) => ({
+              blockNumber: index + 1,
+              blockHash: `0x${index + 1}`,
+              specVersion: 157,
+              activityMask: AccountActivityKind.BitcoinMint,
+            })),
+            asOfBlock: 100,
+            definitionVersion: 8,
+            coverage: { fromBlock: 0, toBlock: 100, gaps: [] },
+          }),
+        ),
+    );
+    const recovery = new WalletHistoryRecovery({
+      dbPromise: Promise.resolve(db),
+      blockWatch,
+      currency,
+      recoveryWallets: [owner.defaultArgonWallet],
+      ownedAddresses: owner.ownedAddresses,
+      walletReceiptsOwner: owner,
+    });
+    try {
+      await expect(recovery.recoverNow(100, true)).rejects.toThrow();
+      expect(reads).toEqual(Array.from({ length: 10 }, (_, index) => index + 1));
+      expect((await db.syncStateTable.get(SyncStateKeys.WalletHistory))?.scannedThroughBlock).toBe(10);
+      expect(await db.walletReceiptsTable.fetchAll()).toEqual([]);
+
+      archiveUnavailable = false;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(recovery.data.state).toBe('error');
+      expect(await db.walletReceiptsTable.fetchAll()).toHaveLength(29);
+      expect((await db.syncStateTable.get(SyncStateKeys.WalletHistory))?.asOfBlock).toBe(24);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(recovery.data.state).toBe('ready');
+      expect((await db.walletReceiptsTable.fetchAll()).map(record => record.blockNumber).sort((a, b) => a - b)).toEqual(
+        Array.from({ length: 30 }, (_, index) => index + 1),
+      );
+      expect((await db.syncStateTable.get(SyncStateKeys.WalletHistory))?.asOfBlock).toBe(100);
+    } finally {
+      await recovery.close();
+      vi.useRealTimers();
+      await db.close();
+    }
+  });
+
+  it('retains later Bitcoin receipts through index and archive gaps, then retries only holes after restart', async () => {
     NetworkConfig.setNetwork('dev-docker');
     NetworkConfig.setRuntimeOverride('dev-docker', { indexerHost: 'https://bitcoin-repair.test' });
     const db = await createTestDb();
     const keys = createMockWalletKeys('//Alice', { canSign: false });
     const currency = new Currency({ events: { on: () => () => undefined } } as unknown as MainchainClients);
     let rejectBlock = true;
+    let indexHasGap = true;
+    let indexedThroughBlock = 100;
+    const archiveReads: number[] = [];
     const getBlock = vi.fn();
     const watch = {
       finalizedBlockHeader: { blockNumber: 100 },
       withBackgroundArchiveRead,
       getHeader: async (blockNumber: number) => {
-        if (blockNumber === 30 && rejectBlock) {
+        archiveReads.push(blockNumber);
+        if (blockNumber === 20 && rejectBlock) {
           rejectBlock = false;
           throw new Error('Synthetic block unavailable');
         }
@@ -748,30 +844,68 @@ describe('WalletHistoryRecovery', () => {
       definitionVersion: 8,
       activityMasks: { [keys.defaultArgonAddress]: AccountActivityKind.Transfer | AccountActivityKind.Crosschain },
     });
+    await db.walletTransfersTable.insert({
+      walletAddress: keys.defaultArgonAddress,
+      walletName: 'argon',
+      amount: 1_000_000n,
+      currency: 'argonot',
+      transferType: 'transfer',
+      isInternal: false,
+      extrinsicIndex: 0,
+      microgonsForArgonot: 2_000_000n,
+      microgonsForUsd: 1_000_000n,
+      blockNumber: 5,
+      blockHash: '0x5',
+      blockTime: new Date(5_000),
+    });
+    const financials = new WalletFinancials(owner);
+    const positionArgs = {
+      accounts: [
+        {
+          address: keys.defaultArgonAddress,
+          wallet: owner.defaultArgonWallet,
+          availableMicrogons: 0n,
+          reservedMicrogons: 0n,
+          availableMicronots: 1_000_000n,
+          reservedMicronots: 0n,
+          microgonHolds: [],
+          micronotHolds: [],
+        },
+      ],
+      claimedHolds: { treasury: false, miningSlot: false, vaults: false },
+      liveArgonotRateMicrogons: 3_000_000n,
+    };
     const requestedMasks: number[] = [];
     const discoveryStarted = createDeferred<void>();
     const releaseDiscovery = createDeferred<void>();
     setFetchImplementation(async input => {
       requestedMasks.push(Number(new URL(String(input)).searchParams.get('activityMask')));
+      const isRepair = (requestedMasks.at(-1)! & AccountActivityKind.BitcoinMint) !== 0;
       if (requestedMasks.length === 1) {
         discoveryStarted.resolve();
         await releaseDiscovery.promise;
       }
       return new Response(
         JSON.stringify({
-          blocks: [20, 30].map(blockNumber => ({
-            blockNumber,
-            blockHash: '0x' + blockNumber,
-            specVersion: 157,
-            activityMask: AccountActivityKind.BitcoinMint,
-          })),
-          asOfBlock: 100,
+          blocks: (indexHasGap ? [20, 30] : [20, 30, 40, 190])
+            .filter(blockNumber => blockNumber <= indexedThroughBlock)
+            .map(blockNumber => ({
+              blockNumber,
+              blockHash: '0x' + blockNumber,
+              specVersion: 157,
+              activityMask: AccountActivityKind.BitcoinMint,
+            })),
+          asOfBlock: indexedThroughBlock,
           definitionVersion: 8,
-          coverage: { fromBlock: 0, toBlock: 100, gaps: [] },
+          coverage: {
+            fromBlock: 0,
+            toBlock: indexedThroughBlock,
+            gaps: indexHasGap && isRepair ? [{ fromBlock: 40, toBlock: 45, reason: 'Indexing delayed' }] : [],
+          },
         }),
       );
     });
-    const recovery = new WalletHistoryRecovery({
+    let recovery = new WalletHistoryRecovery({
       dbPromise: Promise.resolve(db),
       blockWatch: watch,
       currency,
@@ -783,18 +917,77 @@ describe('WalletHistoryRecovery', () => {
       const ordinary = recovery.recoverNow(100);
       await discoveryStarted.promise;
       const repair = recovery.recoverNow(100, true);
-      const rejectedRepair = expect(repair).rejects.toThrow('Synthetic block unavailable');
+      const rejectedRepair = expect(repair).rejects.toThrow();
       releaseDiscovery.resolve();
       await ordinary;
       await rejectedRepair;
-      expect((await db.syncStateTable.get(SyncStateKeys.WalletHistory))?.asOfBlock).toBe(0);
-      expect(await db.walletReceiptsTable.fetchAll()).toEqual([]);
+      expect((await db.syncStateTable.get(SyncStateKeys.WalletHistory))?.asOfBlock).toBe(100);
+      expect(recovery.data.throughBlock).toBe(19);
+      expect((await db.walletReceiptsTable.fetchAll()).map(record => record.blockNumber)).toEqual([30]);
+      expect(await recovery.hasCompleteCoverage(100)).toBe(true);
+      expect(recovery.data.state).toBe('error');
+      const positions = await financials.loadPositions({
+        ...positionArgs,
+        hasConfirmedHistoryCoverage: await recovery.hasCompleteCoverage(100),
+      });
+      expect(positions).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'wallet-holding',
+            lifecycle: 'active',
+            investedCost: 2_000_000n,
+            currentValue: 3_000_000n,
+          }),
+        ]),
+      );
+
+      await recovery.close();
+      indexHasGap = false;
+      archiveReads.length = 0;
+      recovery = new WalletHistoryRecovery({
+        dbPromise: Promise.resolve(db),
+        blockWatch: watch,
+        currency,
+        recoveryWallets: [owner.defaultArgonWallet],
+        ownedAddresses: owner.ownedAddresses,
+        walletReceiptsOwner: owner,
+      });
+      expect(await recovery.prepare()).toBe(true);
+      expect(await recovery.hasCompleteCoverage(100)).toBe(true);
       await recovery.retry();
       expect(requestedMasks[0] & AccountActivityKind.BitcoinMint).toBe(0);
       expect(requestedMasks.slice(1).every(mask => (mask & AccountActivityKind.BitcoinMint) !== 0)).toBe(true);
-      expect((await db.walletReceiptsTable.fetchAll()).map(record => record.blockNumber).sort()).toEqual([20, 30]);
+      expect((await db.walletReceiptsTable.fetchAll()).map(record => record.blockNumber).sort()).toEqual([20, 30, 40]);
+      expect(archiveReads.sort()).toEqual([20, 40]);
       expect((await db.syncStateTable.get(SyncStateKeys.WalletHistory))?.asOfBlock).toBe(100);
       expect(recovery.data).toMatchObject({ state: 'ready', completedCount: 2, totalCount: 2 });
+      indexedThroughBlock = 180;
+      watch.finalizedBlockHeader.blockNumber = 200;
+      await recovery.recoverNow(200, true);
+      expect(recovery.data.state).toBe('waiting');
+      expect(
+        ((await db.syncStateTable.get(SyncStateKeys.WalletHistory))?.activityMasks[keys.defaultArgonAddress] ?? 0) &
+          AccountActivityKind.BitcoinMint,
+      ).not.toBe(0);
+      await recovery.close();
+      indexedThroughBlock = 200;
+      archiveReads.length = 0;
+      recovery = new WalletHistoryRecovery({
+        dbPromise: Promise.resolve(db),
+        blockWatch: watch,
+        currency,
+        recoveryWallets: [owner.defaultArgonWallet],
+        ownedAddresses: owner.ownedAddresses,
+        walletReceiptsOwner: owner,
+      });
+      expect(await recovery.prepare()).toBe(true);
+      await recovery.retry();
+      expect(archiveReads).toEqual([190]);
+      expect((await db.walletReceiptsTable.fetchAll()).map(record => record.blockNumber).sort((a, b) => a - b)).toEqual(
+        [20, 30, 40, 190],
+      );
+      expect(recovery.data.state).toBe('ready');
+      expect((await db.syncStateTable.get(SyncStateKeys.WalletHistory))?.asOfBlock).toBe(200);
       expect(getBlock).not.toHaveBeenCalled();
     } finally {
       await recovery.close();

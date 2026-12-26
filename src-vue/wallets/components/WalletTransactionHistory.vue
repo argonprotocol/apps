@@ -30,6 +30,7 @@
       History could not be refreshed. {{ history.error }}
       <button type="button" class="ml-2 cursor-pointer underline" @click="history.retry()">Retry</button>
     </div>
+    <p v-if="exportError" role="alert" class="mb-3 text-sm text-red-700">{{ exportError }}</p>
     <template v-if="!compact || rows.length">
       <table class="w-full table-auto" :class="compact ? 'border-t border-slate-400/50 text-base' : 'mt-2 text-sm'">
         <thead
@@ -113,6 +114,7 @@
                 :amounts="group.details.amounts"
                 :ranges="group.amountRanges"
                 :perSeat="group.details.category === 'mining'"
+                :coverage="group.details.amountLabel === 'Bitcoin covered'"
                 :miningResult="group.miningResult"
               />
             </td>
@@ -192,15 +194,35 @@ import TransactionHistoryStatus from './TransactionHistoryStatus.vue';
 import { getWalletKeys, useWallets } from '../../stores/wallets.ts';
 import basicEmitter from '../../emitters/basicEmitter.ts';
 import { getMyMiningSeats } from '../../stores/myMiningSeats.ts';
+import { getAddressBook } from '../../stores/addressBook.ts';
+import { save } from '@tauri-apps/plugin-dialog';
+import { writeTextFile } from '@tauri-apps/plugin-fs';
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
+import { buildTransactionHistoryCsv } from '../../lib/TransactionHistoryCsv.ts';
+import { getTransactionTracker } from '../../stores/transactions.ts';
 
 dayjs.extend(utc);
 dayjs.extend(relativeTime);
 const props = defineProps<{ compact?: boolean }>();
 const history = useWalletActivity();
+const tracker = getTransactionTracker();
 const pending = usePendingTransactions();
 const miningSeats = getMyMiningSeats();
 const walletKeys = getWalletKeys();
 const wallets = useWallets();
+const addressBook = getAddressBook();
+
+watch(
+  () => tracker.data.readiness,
+  (readiness, _previous, onCleanup) => {
+    if (readiness !== 'ready') return;
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    void history.restoreDetails(controller.signal);
+  },
+  { immediate: true },
+);
+
 const visibleCount = ref(50);
 const expandedGroups = ref(new Set<string>());
 const token = ref('all');
@@ -235,6 +257,39 @@ const filteredRows = computed(() => {
   if (filter.value === 'attention') return filteredActivities.value.filter(row => row.progress?.error);
   return filteredActivities.value;
 });
+const isExporting = ref(false);
+const exportError = ref('');
+const canExport = computed(() => filteredRows.value.length > 0 && !isExporting.value);
+
+async function exportCsv(): Promise<void> {
+  if (!canExport.value) return;
+  isExporting.value = true;
+  exportError.value = '';
+
+  try {
+    // Snapshot the current filters before the native save dialog takes focus.
+    const csv = buildTransactionHistoryCsv(filteredRows.value);
+    const path = await save({
+      defaultPath: 'transactions.csv',
+      filters: [{ name: 'CSV', extensions: ['csv'] }],
+    });
+    if (path) {
+      await writeTextFile(path, csv);
+      await revealItemInDir(path).catch(error => {
+        console.warn('[TransactionHistory] Unable to reveal the saved CSV', error);
+        exportError.value = 'CSV saved, but it could not be shown in the file manager.';
+      });
+    }
+  } catch (error) {
+    console.warn('[TransactionHistory] Unable to export CSV', error);
+    exportError.value = 'Could not export transactions. Please try again.';
+  } finally {
+    isExporting.value = false;
+  }
+}
+
+defineExpose({ exportCsv, canExport, isExporting });
+
 const groupedRows = computed(() => {
   const current = filteredRows.value.filter(row => row.progress);
   const recorded = filteredRows.value.filter(row => !row.progress);
@@ -283,7 +338,7 @@ watch([token, category, filter], () => {
 function readActivityRow(activity: TransactionActivity, isTransactionStep = false): ITransactionActivityRow {
   const accountAddresses = [...(wallets.argonWallets.ownedAddresses ?? [])];
   if ('walletAddress' in activity) accountAddresses.push(activity.walletAddress);
-  const details = decodeWalletActivity(activity, walletKeys, accountAddresses);
+  const details = decodeWalletActivity(activity, walletKeys, accountAddresses, addressBook);
   let progress: PendingTransaction['progress'] | undefined;
   if (!isTransactionStep) {
     if ('progress' in activity) progress = activity.progress;

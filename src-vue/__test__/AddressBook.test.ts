@@ -11,6 +11,8 @@ import { runtimeClient } from '@argonprotocol/runtime-client';
 import { AddressBook } from '../lib/AddressBook.ts';
 import { createTestDb, createTestDbAtMigration } from './helpers/db.ts';
 import { createTestWallet } from './helpers/wallet.ts';
+import { decodeWalletActivity } from '../lib/TransactionDetails.ts';
+import type { IWalletActivityRecord } from '../lib/WalletActivity.ts';
 
 const getClient = vi.fn<() => Promise<ArgonCurrentQueryClient>>().mockRejectedValue(new Error('Unexpected chain read'));
 
@@ -37,9 +39,24 @@ it('adds Contacts to an existing database, publishes saved names, and restores t
     expect(book.getName(Accountset.createMiningSubaccount(keys.miningBotAddress, 0))).toBe('You');
     expect(book.data.contacts).toEqual([]);
 
+    const transfer: IWalletActivityRecord = {
+      id: 'synthetic-transfer',
+      source: 'walletTransfer',
+      activityType: 'transfer',
+      walletAddress: keys.defaultArgonAddress,
+      extrinsicIndex: 0,
+      isFinalized: true,
+      amount: -25n,
+      otherParty: contactAddress,
+    };
     let visibleName: string | undefined;
-    const stop = watchEffect(() => (visibleName = book.getName(contactAddress)));
+    let visibleTitle: string | undefined;
+    const stop = watchEffect(() => {
+      visibleName = book.getName(contactAddress);
+      visibleTitle = decodeWalletActivity(transfer, keys, [keys.defaultArgonAddress], book).title;
+    });
     expect(visibleName).toBeUndefined();
+    expect(visibleTitle).toContain(contactAddress.slice(0, 6));
     invites.value = [
       {
         id: 1,
@@ -53,6 +70,7 @@ it('adds Contacts to an existing database, publishes saved names, and restores t
     ];
     await nextTick();
     expect(visibleName).toBe('Invited Member');
+    expect(visibleTitle).toContain('Invited Member');
     expect(book.getName(invites.value[0].operationalAccountId!)).toBe('Invited Member');
     expect(book.getName(miningAddress, contactAddress)).toBe('Invited Member');
     await book.saveContact({
@@ -63,6 +81,7 @@ it('adds Contacts to an existing database, publishes saved names, and restores t
     });
     await nextTick();
     expect(visibleName).toBe('Test Contact');
+    expect(visibleTitle).toContain('Test Contact');
     invites.value = [{ ...invites.value[0], name: 'Renamed Invite' }];
     await nextTick();
     expect(visibleName).toBe('Test Contact');
@@ -84,12 +103,16 @@ it('adds Contacts to an existing database, publishes saved names, and restores t
     });
     await nextTick();
     expect(visibleName).toBe('Updated Contact');
+    expect(visibleTitle).toContain('Updated Contact');
     stop();
 
     const restarted = new AddressBook(Promise.resolve(db), keys, getClient);
     await restarted.load();
     expect(restarted.getName(contactAddress)).toBe('Updated Contact');
     expect(restarted.getName(miningAddress)).toBe('Updated Contact');
+    expect(decodeWalletActivity({ ...transfer, otherParty: miningAddress }, keys, [], restarted).title).toContain(
+      'Updated Contact',
+    );
     expect(restarted.data.contacts).toEqual([
       expect.objectContaining({
         address: contactAddress,

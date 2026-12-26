@@ -1,7 +1,6 @@
 import { reactive } from 'vue';
 import { createEthereumClient } from './ethereum.ts';
 import { EthereumOutboundTransferTracker } from '../lib/EthereumOutboundTransferTracker.ts';
-import handleFatalError from './helpers/handleFatalError.ts';
 import { getDbPromise } from './helpers/dbPromise.ts';
 import { getBlockWatch } from './mainchain.ts';
 import { getTransactionTracker } from './transactions.ts';
@@ -28,7 +27,9 @@ export function getEthereumOutboundTransferTracker(): EthereumOutboundTransferTr
       address => getWalletsForEthereum().resolve(address),
     );
     ethereumOutboundTransferTracker.data = reactive(ethereumOutboundTransferTracker.data) as any;
-    ethereumOutboundTransferTracker.load().catch(handleFatalError.bind(ethereumOutboundTransferTracker));
+    void ethereumOutboundTransferTracker.load().catch(error => {
+      console.warn('[EthereumOutboundTransferTracker] Unable to restore transfers; retry is available.', error);
+    });
   }
 
   return ethereumOutboundTransferTracker;

@@ -66,6 +66,12 @@ import { createVueTestRenderer, findByTestId, renderedText } from './helpers/vue
 import { TransactionInfo } from '../lib/TransactionInfo.ts';
 import { TransactionTracker } from '../lib/TransactionTracker.ts';
 import { getTransactionTracker } from '../stores/transactions.ts';
+import { buildTransactionHistoryCsv } from '../lib/TransactionHistoryCsv.ts';
+import {
+  BitcoinUtxoSpendStatus,
+  BitcoinUtxoStatus,
+  type IBitcoinUtxoRecord,
+} from '../interfaces/IBitcoinUtxoRecord.ts';
 
 vi.mock('../overlays/OverlayBase.vue', () => ({
   default: {
@@ -88,6 +94,7 @@ vi.mock('../components/Tooltip.vue', () => ({
 vi.mock('../stores/mainchain.ts', () => ({ getBlockWatch: vi.fn() }));
 vi.mock('../stores/startup.ts', () => ({ getBot: vi.fn() }));
 vi.mock('../stores/myMiningSeats.ts', () => ({ getMyMiningSeats: () => ({ miningCohorts: [] }) }));
+vi.mock('../stores/addressBook.ts', () => ({ getAddressBook: () => ({ getName: () => undefined }) }));
 vi.mock('../stores/ethereum.ts', () => ({ createEthereumClient: vi.fn() }));
 vi.mock('../stores/bitcoin.ts', () => ({
   getBitcoinLocks: () => ({ utxoTracking: { data: { utxosById: {} } }, releases: { data: { releasesById: {} } } }),
@@ -205,6 +212,62 @@ function createObservedTransaction(overrides: Partial<IObservedTransactionRecord
 }
 
 describe('WalletActivity', () => {
+  it('exports full-precision recorded token amounts and receipt details without account valuation', () => {
+    const activities = buildWalletActivity({
+      transfers: [
+        createTransfer({ id: 1, amount: 9_007_199_254_740_993n }),
+        createTransfer({ id: 2, currency: 'argonot', amount: 1_234_567n }),
+        createTransfer({ id: 3, amount: 0n }),
+      ],
+    });
+    const deposit: IBitcoinUtxoRecord = {
+      id: 4,
+      lockId: 1,
+      txid: 'synthetic-deposit',
+      vout: 0,
+      satoshis: 1n,
+      network: 'testnet',
+      status: BitcoinUtxoStatus.FundingUtxo,
+      spendStatus: BitcoinUtxoSpendStatus.Unspent,
+      firstSeenAt: new Date('2026-03-20T20:00:00Z'),
+      firstSeenBitcoinHeight: 1,
+      createdAt: new Date('2026-03-20T20:00:00Z'),
+      updatedAt: new Date('2026-03-20T20:00:00Z'),
+    };
+    const rows: ITransactionActivityRow[] = [...activities, deposit].map(activity => ({
+      key: getTransactionActivityKey(activity),
+      activity,
+      details: decodeWalletActivity(activity),
+    }));
+    const csv = buildTransactionHistoryCsv(rows);
+    expect(csv).toContain(',9007199254.740993,');
+    expect(csv).toContain(',1.234567,');
+    expect(csv).toContain(',0.00000001,');
+    expect(csv).toContain(',0,');
+    expect(csv).toContain('2026-03-20T20:00:00.000Z');
+    expect(csv).toContain('Bitcoin amount: 0.00000001 BTC');
+    expect(csv).not.toContain('Account Value');
+    expect(csv).toContain('"Category"');
+    expect(csv).toContain('"Raw events (JSON)"');
+    const event = {
+      section: 'balances',
+      method: 'Transfer',
+      data: { from: walletAddress, to: '5Recipient', amount: 5n },
+    } as const;
+    const [recorded] = buildWalletActivity({
+      transfers: [],
+      transactions: [createTransaction({ blockExtrinsicEventsJson: [{ event }] })],
+    });
+    const recordedCsv = buildTransactionHistoryCsv([
+      { key: recorded.id, activity: recorded, details: decodeWalletActivity(recorded) },
+    ]);
+    expect(recordedCsv).toContain('""section"":""balances""');
+    expect(recordedCsv).toContain('""amount"":""5n""');
+
+    const named = { ...rows[0], details: { ...rows[0].details, title: '=Recipient, "quoted"' } };
+    expect(buildTransactionHistoryCsv([named])).toContain('"\'=Recipient, ""quoted"""');
+  });
+
   it('decodes explicit mining ceilings from saved proxy batches without including fees', () => {
     const registry = getOfflineRegistry();
     const metadata = new Metadata(registry, { metadata: { V16: registry.metadata } });
@@ -224,6 +287,9 @@ describe('WalletActivity', () => {
       amounts: { ARGN: 1_250_000n },
       amountRanges: { ARGN: { minimum: 1_250_000n, maximum: 2_000_000n } },
     });
+    const csv = buildTransactionHistoryCsv([{ key: activity.id, activity, details }]);
+    expect(csv).toContain('"Bid maximum per seat"');
+    expect(csv).toContain(',1.25,2,');
     expect(getTransactionReceiptChanges(activity, details)).toMatchObject([
       { token: MoveToken.ARGN, label: 'Bid maximum per seat', amount: 1_250_000n, separateFee: 1_300n },
     ]);
@@ -780,11 +846,19 @@ describe('WalletActivity', () => {
       metadataJson: { bitcoin: { uuid: 'synthetic-guarantee', vaultId: 7, satoshis: 250_000n } },
       txFeePlusTip: 1_300n,
     });
-    expect(decodeTransaction(transaction)).toMatchObject({ title: 'Create cosigner guarantee', amounts: {} });
+    expect(decodeTransaction(transaction)).toMatchObject({
+      title: 'Create cosigner guarantee',
+      amountLabel: 'Bitcoin covered',
+      amounts: { BTC: 250_000n },
+    });
     transaction.isFinalized = true;
     transaction.status = TransactionStatus.Finalized;
     const [activity] = buildWalletActivity({ transfers: [], transactions: [transaction] });
-    expect(decodeWalletActivity(activity)).toMatchObject({ title: 'Cosigner guarantee created', amounts: {} });
+    expect(decodeWalletActivity(activity)).toMatchObject({
+      title: 'Cosigner guarantee created',
+      amountLabel: 'Bitcoin covered',
+      amounts: { BTC: 250_000n },
+    });
     expect(getTransactionReceiptChanges(activity, decodeWalletActivity(activity))).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ token: MoveToken.BTC, label: 'Bitcoin covered', amount: 250_000n }),

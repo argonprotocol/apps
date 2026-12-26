@@ -316,7 +316,12 @@ export class MyVault {
     this.flexibleAssets = new VaultSetFlexibleAssets(this, transactionTracker);
     bitcoinLocks.myVault = this;
     this.collectBuilder = new VaultCollectBuilder(this);
-    this.history = new VaultHistory(dbPromise, () => walletKeys.defaultArgonAddress);
+    this.history = new VaultHistory(
+      dbPromise,
+      () => walletKeys.defaultArgonAddress,
+      undefined,
+      () => this.createdVault,
+    );
     this.bitcoinLockCosign = new BitcoinLockCosign(this, transactionTracker);
   }
 
