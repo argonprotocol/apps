@@ -131,7 +131,8 @@ export class AccountEventsFilter {
           beneficiary,
           amount,
           'tokenGateway',
-          extrinsicEvents[eventIndex - 1]?.section === 'ownership' ? 'argonot' : 'argon',
+          this.getTokenGatewayCurrency(beneficiary, amount, extrinsicEvents) ??
+            (extrinsicEvents[eventIndex - 1]?.section === 'ownership' ? 'argonot' : 'argon'),
           extrinsicIndex,
         ),
         tokenGatewayCommitmentHash: commitment,
@@ -153,7 +154,8 @@ export class AccountEventsFilter {
         amount,
         isInternal: false,
         isInbound: false,
-        currency: hasArgonotBurn ? 'argonot' : 'argon',
+        currency:
+          this.getTokenGatewayCurrency(from, -amount, extrinsicEvents) ?? (hasArgonotBurn ? 'argonot' : 'argon'),
         extrinsicIndex,
         tokenGatewayCommitmentHash: commitment,
       };
@@ -168,6 +170,32 @@ export class AccountEventsFilter {
       const { from, to, amount } = event.data;
       return this.createTransfer(from, to, amount, 'argonot', extrinsicIndex);
     }
+  }
+
+  /** Principal receipts in this execution establish the legacy gateway asset; fees and holds do not. */
+  private getTokenGatewayCurrency(
+    accountAddress: string,
+    amount: bigint,
+    events: readonly HistoricalEvent[],
+  ): IBalanceTransfer['currency'] | undefined {
+    let currency: IBalanceTransfer['currency'] | undefined;
+    for (const event of events) {
+      if (event.section !== 'balances' && event.section !== 'ownership') continue;
+
+      let principal = 0n;
+      if (event.method === 'Minted' && event.data.who === accountAddress) principal = event.data.amount;
+      else if (event.method === 'Burned' && event.data.who === accountAddress) principal = -event.data.amount;
+      else if (event.method === 'Transfer') {
+        if (event.data.to === accountAddress) principal += event.data.amount;
+        if (event.data.from === accountAddress) principal -= event.data.amount;
+      }
+      if (principal !== amount || principal === 0n) continue;
+
+      const asset = event.section === 'balances' ? 'argon' : 'argonot';
+      if (currency && currency !== asset) return;
+      currency = asset;
+    }
+    return currency;
   }
 
   private createTransfer(

@@ -728,6 +728,25 @@ export function setupWalletScenario(state: WalletScenario): WalletScenarioState 
       : undefined;
   mocked(getBitcoinTransactionOperations).mockReturnValue({
     bitcoinLockResecuritize: {
+      readCoverageTerms: fn(async (record: IBitcoinLockRecord) => {
+        const client = await getMainchainClient(false);
+        const lock = (await BitcoinLock.get(client, record.lockId!))!;
+        return {
+          client,
+          priceIndex: currency.priceIndex,
+          vault: getVaults().vaultsById[record.vaultId],
+          lock,
+          tick: 10_000,
+          marketRate: guaranteeRateMicrogonsPerBtc,
+          coverageRate: record.microgonsAtTargetPerBtc ?? guaranteeRateMicrogonsPerBtc,
+          maximumCoverage: BitcoinLock.calculateLiquidityPromised({
+            priceIndex: currency.priceIndex,
+            satoshis: lock.fundedSatoshis,
+            microgonsAtTargetPerBtc: guaranteeRateMicrogonsPerBtc,
+          }),
+          currentBitcoinHeight: 250_000,
+        };
+      }),
       getPendingResecuritizationTxInfo: fn((lockId: number) =>
         pendingGuaranteeTransaction?.tx.metadataJson.bitcoin.lockId === lockId
           ? pendingGuaranteeTransaction

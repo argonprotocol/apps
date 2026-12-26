@@ -440,8 +440,8 @@ export const useWallets = defineStore('wallets', () => {
       throw error;
     });
     void walletHistoryPreparation
-      .then(async needsInitialization => {
-        if (onlyIfIncomplete && !needsInitialization && (await recovery.hasCompleteCoverage(blockNumber))) return;
+      .then(async needsRecovery => {
+        if (onlyIfIncomplete && !needsRecovery && (await recovery.hasCompleteCoverage(blockNumber))) return;
 
         recovery.queue(blockNumber);
       })

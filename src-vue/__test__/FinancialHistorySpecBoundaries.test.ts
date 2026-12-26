@@ -137,6 +137,80 @@ describe('financial history spec boundaries', () => {
     },
   );
 
+  it('replays skipped known-vault collections from an existing partial checkpoint', async () => {
+    const db = await createTestDb();
+    const history = new VaultHistory(Promise.resolve(db), accountId, undefined, () => ({
+      vaultId: 7,
+      operatorAccountId: accountId,
+    }));
+    await db.syncStateTable.upsert(SyncStateKeys.FinancialHistory, {
+      accountId,
+      asOfBlock: 20,
+      domains: ['vaulting'],
+      domainCheckpoints: {
+        vaulting: {
+          asOfBlock: 20,
+          definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
+          recoveryVersion: 1,
+          partialRecovery: true,
+        },
+      },
+    });
+    vi.mocked(findAddressActivity).mockImplementation(async (_address, { afterBlock = 0 } = {}) => ({
+      asOfBlock: 30,
+      definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
+      blocks: [10, 30]
+        .filter(blockNumber => blockNumber > afterBlock)
+        .map(blockNumber => ({
+          blockNumber,
+          blockHash: `0x${blockNumber}`,
+          specVersion: 159,
+          activityMask: AccountActivityKind.VaultRevenue,
+        })),
+      coverage: { fromBlock: afterBlock, toBlock: 30, gaps: [] },
+    }));
+    const blockWatch = {
+      withBackgroundArchiveRead,
+      getHeader: async (value: number | { blockNumber: number }) => {
+        const blockNumber = typeof value === 'number' ? value : value.blockNumber;
+        return { blockNumber, blockHash: `0x${blockNumber}`, blockTime: blockNumber * 1_000 };
+      },
+      getEventsWithSpec: async ({ blockNumber }: { blockNumber: number }) => ({
+        specVersion: 159,
+        events: [
+          blockNumber === 10
+            ? eventRecord(159, 'VaultCollected', { vaultId: 7, revenue: 20n }, 1)
+            : eventRecord(159, 'VaultRevenueUncollected', { vaultId: 7, frameId: 1, amount: 3n }, undefined),
+        ],
+      }),
+      getApi: async () => ({ query: { vaults: { vaultIdByOperator: async () => 7 } } }),
+    } as unknown as BlockWatch;
+    try {
+      await expect(
+        restoreFinancialHistory({
+          db,
+          blockWatch,
+          accountId,
+          ownedVaultId: 7,
+          vaultHistory: history,
+          enabledDomains: ['vaulting'],
+          recoverMissingCheckpointsFor: [],
+          minimumAsOfBlock: 30,
+        }),
+      ).rejects.toThrow('vault creation event');
+      const restored = await new VaultHistory(Promise.resolve(db), accountId).loadPositionHistory();
+      expect(restored.revenue.map(({ source, amount }) => ({ source, amount }))).toEqual([
+        { source: 'vaultCollect', amount: 20n },
+        { source: 'vaultBurn', amount: 3n },
+      ]);
+      expect(restored.capital).toEqual([]);
+      expect(restored.revenueCoverage).toBeUndefined();
+    } finally {
+      vi.mocked(findAddressActivity).mockReset();
+      await db.close();
+    }
+  });
+
   it('distinguishes unavailable Bitcoin lock storage from a removed lock', async () => {
     const client = runtimeClient({ query: { bitcoinLocks: {} } });
     await expect(getHistoricalBitcoinLock(client as never, 7)).rejects.toThrow('storage is unavailable');
@@ -641,7 +715,12 @@ describe('financial history spec boundaries', () => {
   });
 });
 
-function eventRecord(specVersion: number, method: string, values: Readonly<Record<string, unknown>>, index: number) {
+function eventRecord(
+  specVersion: number,
+  method: string,
+  values: Readonly<Record<string, unknown>>,
+  index: number | undefined,
+) {
   const event = toHistoricalEvent({
     section: 'vaults',
     method,
@@ -651,7 +730,8 @@ function eventRecord(specVersion: number, method: string, values: Readonly<Recor
 
   return {
     event,
-    phase: { type: 'ApplyExtrinsic' as const, value: index },
+    phase:
+      index === undefined ? { type: 'Initialization' as const } : { type: 'ApplyExtrinsic' as const, value: index },
     topics: [],
   };
 }

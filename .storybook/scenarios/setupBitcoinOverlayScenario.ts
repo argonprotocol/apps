@@ -124,6 +124,17 @@ export function setupBitcoinOverlayScenario() {
   });
   const pendingResecuritization = Vue.shallowRef<TransactionInfo>();
   const bitcoinLockResecuritize = {
+    readCoverageTerms: fn(async (record: IBitcoinLockRecord) => ({
+      client: scenarioMainchainClient,
+      priceIndex: getCurrency().priceIndex,
+      vault,
+      lock: (await BitcoinLock.get(scenarioMainchainClient, record.lockId!))!,
+      tick: 10_000,
+      marketRate: 6_800_000_000n,
+      coverageRate: record.microgonsAtTargetPerBtc ?? 6_800_000_000n,
+      maximumCoverage: 1_700_000_000n,
+      currentBitcoinHeight: 250_000,
+    })),
     submit: fn(async () => {
       const txInfo = createScenarioTransactionInfo({
         extrinsicType: ExtrinsicType.BitcoinResecuritize,

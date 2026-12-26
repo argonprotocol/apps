@@ -297,14 +297,13 @@ export class TransactionTracker {
     return this.#waitForLoad.promise;
   }
 
-  public async ensureStoredEvents(txInfo: TransactionInfo): Promise<void> {
-    if (txInfo.txResult.events.length || !txInfo.tx.blockExtrinsicEventsJson?.length) {
-      return;
-    }
+  public async ensureStoredEvents(txInfo: TransactionInfo): Promise<void | Error> {
+    if (!txInfo.tx.blockExtrinsicEventsJson?.length) return;
 
-    const storedEvents = txInfo.tx.blockExtrinsicEventsJson as (
-      | { raw: string; human: unknown }
-      | { event: HistoricalEvent }
+    const snapshot = { ...txInfo.tx };
+    const storedEvents = snapshot.blockExtrinsicEventsJson as (
+      | { raw: string; human: unknown; eventIndex?: number }
+      | { event: HistoricalEvent; eventIndex?: number }
     )[];
     const nativeEvents = storedEvents.flatMap(storedEvent => ('event' in storedEvent ? [storedEvent.event] : []));
     if (nativeEvents.length === storedEvents.length) {
@@ -312,30 +311,51 @@ export class TransactionTracker {
       return;
     }
 
-    const decodeStoredEvents = ({ registry }: Pick<ArgonClient, 'registry'>): HistoricalEvent[] =>
-      storedEvents.flatMap(storedEvent => {
-        if ('event' in storedEvent) return [storedEvent.event];
+    const decodeStoredEvents = ({ registry }: Pick<ArgonClient, 'registry'>) =>
+      storedEvents.map(storedEvent => {
+        if ('event' in storedEvent) return storedEvent;
 
-        const event = registry.createType<GenericEvent>('GenericEvent', hexToU8a(storedEvent.raw));
-        return toRuntimeEvent(event) ?? [];
+        const { raw, human: _human, ...location } = storedEvent;
+        const event = registry.createType<GenericEvent>('GenericEvent', hexToU8a(raw));
+        const decoded = toRuntimeEvent(event);
+        if (!decoded) return storedEvent;
+        return { ...location, event: decoded };
       });
 
     try {
       // Existing rows retain raw codec bytes and are decoded lazily against their block metadata.
-      if (txInfo.tx.blockHash && txInfo.tx.blockHeight != null && this.blockWatch.getApi) {
+      let entries: typeof storedEvents;
+      if (snapshot.blockHash && snapshot.blockHeight != null) {
         const historicalApi = await this.blockWatch.getApi({
-          blockNumber: txInfo.tx.blockHeight,
-          blockHash: txInfo.tx.blockHash,
+          blockNumber: snapshot.blockHeight,
+          blockHash: snapshot.blockHash,
         });
-        txInfo.txResult.events = decodeStoredEvents(historicalApi);
+        entries = decodeStoredEvents(historicalApi);
       } else {
-        txInfo.txResult.events = decodeStoredEvents(await getMainchainClient(false));
+        entries = decodeStoredEvents(await getMainchainClient(false));
       }
+
+      await this.runInTransactionStatusLane(snapshot.id, async () => {
+        const table = await this.getTable();
+        const updated = await table.updateStoredEvents(snapshot, entries);
+        if (!updated) {
+          const current = (await table.fetchAll(snapshot.blockHash)).find(record => record.id === snapshot.id);
+          if (!current || current.blockHash !== snapshot.blockHash) return;
+          if (current.blockExtrinsicIndex !== snapshot.blockExtrinsicIndex) return;
+          entries = current.blockExtrinsicEventsJson;
+        }
+        if (txInfo.tx.blockHash !== snapshot.blockHash) return;
+        if (txInfo.tx.blockExtrinsicIndex !== snapshot.blockExtrinsicIndex) return;
+
+        txInfo.tx.blockExtrinsicEventsJson = entries;
+        txInfo.txResult.events = entries.flatMap(entry => ('event' in entry ? [entry.event] : []));
+      });
     } catch (error) {
       console.error(
         `[TransactionTracker] Error restoring events for transaction #${txInfo.tx.id} (${txInfo.tx.extrinsicType})`,
         error,
       );
+      return error instanceof Error ? error : new Error(String(error));
     }
   }
 

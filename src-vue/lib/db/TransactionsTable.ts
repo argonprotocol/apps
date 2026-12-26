@@ -154,6 +154,18 @@ export class TransactionsTable extends BaseTable {
     await this.db.execute('UPDATE Transactions SET isFailureAcknowledged = 1 WHERE id = ?', [id]);
   }
 
+  public async updateStoredEvents(
+    record: ITransactionRecord,
+    events: ITransactionRecord['blockExtrinsicEventsJson'],
+  ): Promise<boolean> {
+    const result = await this.db.execute(
+      `UPDATE Transactions SET blockExtrinsicEventsJson = ?
+       WHERE id = ? AND blockHash IS ? AND blockExtrinsicIndex IS ? AND blockExtrinsicEventsJson = ?`,
+      toSqlParams([events, record.id, record.blockHash, record.blockExtrinsicIndex, record.blockExtrinsicEventsJson]),
+    );
+    return result.rowsAffected > 0;
+  }
+
   public async recordInBlock(
     record: ITransactionRecord,
     block: {

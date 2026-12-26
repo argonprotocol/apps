@@ -2,7 +2,6 @@ import * as Vue from 'vue';
 import { MyMiningSeats } from '../lib/MyMiningSeats';
 import { getDbPromise } from './helpers/dbPromise';
 import { Config, getConfig } from './config';
-import handleFatalError from './helpers/handleFatalError.ts';
 import { Currency, getCurrency } from './currency.ts';
 import { getMining, getMiningFrames } from './mainchain.ts';
 import { getBot } from './startup.ts';
@@ -28,7 +27,9 @@ export function getMyMiningSeats(): Vue.Reactive<MyMiningSeats> {
     );
   }
   if (!myMiningSeats.isLoaded) {
-    void myMiningSeats.load().catch(handleFatalError.bind('getMyMiningSeats'));
+    void myMiningSeats.load().catch(error => {
+      console.warn('[MyMiningSeats] Unable to load mining seats; a later access can retry.', error);
+    });
   }
 
   return myMiningSeats;

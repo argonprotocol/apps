@@ -6,6 +6,7 @@ import {
   type IVaultFrameNetworkPool,
   type IBlockHeaderInfo,
   type RuntimeSystemEventRecord,
+  type Vault,
 } from '@argonprotocol/apps-core';
 import BigNumber from 'bignumber.js';
 import { toPlain } from '@argonprotocol/runtime-client';
@@ -35,6 +36,7 @@ export class VaultHistory {
     private readonly dbPromise: Promise<Db>,
     private readonly accountId: string | (() => string),
     private readonly onHistoryChanged?: () => void,
+    private readonly currentVault?: () => Pick<Vault, 'vaultId' | 'operatorAccountId'> | null,
   ) {}
 
   public async importBlock(
@@ -69,7 +71,6 @@ export class VaultHistory {
   ): Promise<void> {
     const accountId = this.useCurrentAccount();
     const db = await this.dbPromise;
-    this.vaultIds.add(vaultId);
     await db.transaction(async transaction => {
       for (const { event, phase } of events) {
         if (event.section !== 'vaults') continue;
@@ -82,6 +83,7 @@ export class VaultHistory {
           phase.type === 'ApplyExtrinsic' ? phase.value : undefined,
           accountId,
           specVersion,
+          vaultId,
         );
       }
       const previous = await transaction.syncStateTable.get(SyncStateKeys.VaultRevenue);
@@ -105,6 +107,7 @@ export class VaultHistory {
     extrinsicIndex: number | undefined,
     accountId: string,
     specVersion: number,
+    revenueVaultId?: number,
   ): Promise<boolean> {
     if (
       event.section !== 'vaults' ||
@@ -142,7 +145,14 @@ export class VaultHistory {
       });
       return true;
     }
-    if (!this.vaultIds.has(vaultId)) return false;
+    if (!this.vaultIds.has(vaultId)) {
+      if (event.method !== 'VaultCollected' && event.method !== 'VaultRevenueUncollected') return false;
+      if (vaultId !== revenueVaultId) {
+        const currentVault = this.currentVault?.();
+        if (currentVault?.vaultId !== vaultId) return false;
+        if (currentVault.operatorAccountId !== accountId) return false;
+      }
+    }
 
     const eventIdentity = {
       walletAddress: accountId,

@@ -5,7 +5,8 @@ import {
   BitcoinLock,
   type BitcoinLockFeeCoupon,
   type IBitcoinLockCouponRequest,
-  type Currency,
+  Currency,
+  NetworkConfig,
   type IBitcoinLockCouponStatus,
   type ArgonClient,
   type TxSigner,
@@ -74,6 +75,45 @@ export class BitcoinLockResecuritize extends TransactionOperation<
     private readonly upstreamOperatorClient: UpstreamOperatorClient,
   ) {
     super(transactionTracker);
+  }
+
+  public async readCoverageTerms(record: IBitcoinLockRecord) {
+    const { lockId, vaultId } = record;
+    if (lockId == null) throw new Error('This Bitcoin channel is unavailable.');
+
+    const client = await getMainchainClient(false);
+    const [priceIndex, rates, vault, lock] = await Promise.all([
+      Currency.fetchPriceIndex(client),
+      client.query.bitcoinLocks.microgonPerBtcHistory(),
+      Vault.get(client, vaultId, NetworkConfig.tickMillis),
+      BitcoinLock.get(client, lockId),
+    ]);
+    const eligibleRate = rates.at(-1);
+    if (!eligibleRate || !lock) throw new Error('Current cosigner guarantee terms are unavailable.');
+
+    const [tick, marketRate] = eligibleRate;
+    const coverageRate = bigIntMax(marketRate, lock.microgonsAtTargetPerBtc);
+    const currentCoverage = lock.securitizationCoverageMicrogons;
+    const maximumAtCurrentRate = BitcoinLock.calculateLiquidityPromised({
+      priceIndex,
+      satoshis: lock.fundedSatoshis,
+      microgonsAtTargetPerBtc: coverageRate,
+    });
+    const maximumCoverage = bigIntMax(
+      currentCoverage,
+      bigIntMin(currentCoverage + vault.availableBitcoinSpace(lock.ownerAccount), maximumAtCurrentRate),
+    );
+    return {
+      client,
+      priceIndex,
+      vault,
+      lock,
+      tick,
+      marketRate,
+      coverageRate,
+      maximumCoverage,
+      currentBitcoinHeight: this.bitcoinLocks.data.oracleBitcoinBlockHeight,
+    };
   }
 
   protected async build(args: BitcoinLockResecuritizeInput): Promise<BitcoinLockResecuritizeBuild> {

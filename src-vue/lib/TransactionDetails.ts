@@ -43,6 +43,7 @@ import type {
 
 import { getTransactionRecordFailureMessage, getObservedTransactionFailureMessage } from './TransactionInfo.ts';
 import type { WalletKeys } from './WalletKeys.ts';
+import type { AddressBook } from './AddressBook.ts';
 
 import { capitalize } from 'vue';
 import type { Hash } from 'viem';
@@ -268,6 +269,7 @@ export function decodeWalletActivity(
   activity: TransactionActivity,
   walletKeys?: Pick<WalletKeys, 'miningBotAddress' | 'vaultingAddress'>,
   accountAddresses: readonly string[] = ['walletAddress' in activity ? activity.walletAddress : ''],
+  addressBook?: AddressBook,
 ) {
   if ('activityType' in activity && activity.miningAuction) {
     const auction = activity.miningAuction;
@@ -482,13 +484,14 @@ export function decodeWalletActivity(
       metadata.externalAddress
     ) {
       recipientAddress = metadata.externalAddress;
-      title = `Sent to ${formatAddress(metadata.externalAddress, walletKeys)}`;
-    } else title = transferLabel(activity, 'Transfer', walletKeys);
+      title = `Sent to ${formatAddress(metadata.externalAddress, walletKeys, addressBook)}`;
+    } else title = transferLabel(activity, 'Transfer', walletKeys, addressBook);
   } else if (!activity.transaction || activity.transaction.extrinsicType === ExtrinsicType.CrosschainTransferProve) {
-    if (activity.activityType === 'transfer') title = transferLabel(activity, 'Transfer', walletKeys);
+    if (activity.activityType === 'transfer') title = transferLabel(activity, 'Transfer', walletKeys, addressBook);
     else if (activity.activityType === 'ethereum' || activity.activityType === 'tokenGateway')
       title = activity.amount !== undefined && activity.amount < 0n ? 'Argon → Ethereum' : 'Ethereum → Argon';
-    else if (activity.activityType === 'faucet') title = transferLabel(activity, 'Testnet Faucet', walletKeys);
+    else if (activity.activityType === 'faucet')
+      title = transferLabel(activity, 'Testnet Faucet', walletKeys, addressBook);
   }
   if (activity.transactions?.some(record => record.extrinsicType === ExtrinsicType.MiningBidProxySetup)) {
     title = transaction?.title ?? title;
@@ -1230,6 +1233,7 @@ function readRecordedTransactionFacts(
     amountLabel = 'Bitcoin committed';
   }
   if (native?.extrinsicType === ExtrinsicType.BitcoinRequestLock) {
+    amountLabel = 'Bitcoin covered';
     const metadata = native.metadataJson as Partial<IBitcoinRequestLockMetadata>;
     if (metadata.bitcoin) {
       addQuantity(
@@ -1518,10 +1522,15 @@ function readRecordedTransactionFacts(
   if (coverageByLock.size) {
     const coverage = [...coverageByLock.values()];
     const satoshis = coverage.reduce((sum, value) => sum + value.satoshis, 0n);
-    if (native?.extrinsicType === ExtrinsicType.BitcoinResecuritize) {
+    if (
+      native?.extrinsicType === ExtrinsicType.BitcoinResecuritize ||
+      native?.extrinsicType === ExtrinsicType.BitcoinRequestLock
+    ) {
       finalAmounts.BTC = satoshis;
       finalLabel = 'Bitcoin covered';
-    } else addQuantity('coverage', MoveToken.BTC, 'Bitcoin covered', satoshis);
+    }
+    if (native?.extrinsicType !== ExtrinsicType.BitcoinResecuritize)
+      addQuantity('coverage', MoveToken.BTC, 'Bitcoin covered', satoshis);
     if (coverage.every(value => value.microgons !== undefined))
       addQuantity(
         'guarantee-value',
@@ -1729,8 +1738,11 @@ function readTransactionAmounts(transaction: ITransactionRecord): Partial<Record
       }
       return assetAmounts(microgons);
     }
-    case ExtrinsicType.BitcoinRequestLock:
-      return {};
+    case ExtrinsicType.BitcoinRequestLock: {
+      const metadata = transaction.metadataJson as Partial<IBitcoinRequestLockMetadata>;
+      const satoshis = metadata.bitcoin?.satoshis;
+      return satoshis === undefined ? {} : { BTC: satoshis };
+    }
     case ExtrinsicType.BitcoinLiquidCreate: {
       const metadata = transaction.metadataJson as Partial<IBitcoinLiquidCreateMetadata>;
       if (!metadata.fissions) return {};
@@ -1854,19 +1866,26 @@ function transferLabel(
   activity: IWalletActivityRecord,
   fallback: string,
   walletKeys?: Pick<WalletKeys, 'miningBotAddress' | 'vaultingAddress'>,
+  addressBook?: AddressBook,
 ): string {
   const wallet = activity.walletName ? capitalize(activity.walletName) : 'Internal App Wallet';
   let otherParty = fallback;
   if (activity.otherPartyName) otherParty = capitalize(activity.otherPartyName);
-  else if (activity.otherParty) otherParty = formatAddress(activity.otherParty, walletKeys);
+  else if (activity.otherParty) otherParty = formatAddress(activity.otherParty, walletKeys, addressBook);
   return activity.amount !== undefined && activity.amount < 0n
     ? `${wallet} -> ${otherParty}`
     : `${otherParty} -> ${wallet}`;
 }
 
-function formatAddress(address: string, walletKeys?: Pick<WalletKeys, 'miningBotAddress' | 'vaultingAddress'>): string {
+function formatAddress(
+  address: string,
+  walletKeys?: Pick<WalletKeys, 'miningBotAddress' | 'vaultingAddress'>,
+  addressBook?: AddressBook,
+): string {
   if (address === walletKeys?.miningBotAddress) return 'MiningBot';
   if (address === walletKeys?.vaultingAddress) return 'Vaulting';
+  const name = addressBook?.getName(address);
+  if (name) return name;
   if (address.startsWith('0x')) {
     const value = address.slice(2).replace(/^0+/, '');
     return `0x${value.slice(0, 4)}...${value.slice(-4)}`;

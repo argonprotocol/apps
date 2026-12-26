@@ -5,6 +5,7 @@ import {
   MoveToken,
   TxResult,
   Currency,
+  createDeferred,
   type MainchainClients,
   type BlockWatch,
   type ArgonClient,
@@ -630,107 +631,82 @@ describe('PendingTransactions', () => {
     }
   });
 
-  it('keeps dismissed Ethereum request failures out of attention after active removal and restart', async () => {
-    const db = await createTestDb();
-    setDbPromise(Promise.resolve(db));
-    const keys = createMockWalletKeys('//Alice', { canSign: false });
-    const blockWatch = {
-      start: async () => undefined,
-      events: { on: () => () => undefined },
-      finalizedBlockHeader: { blockNumber: 20, blockHash: `0x${'20'.repeat(32)}`, blockTime: Date.now() },
-      bestBlockHeader: { blockNumber: 20, blockHash: `0x${'20'.repeat(32)}`, blockTime: Date.now() },
-    } as unknown as BlockWatch;
-    vi.mocked(getMainchainClient).mockResolvedValue({ registry: getOfflineRegistry() } as unknown as ArgonClient);
-    const record = await db.transactionsTable.insert({
-      extrinsicHash: `0x${'11'.repeat(32)}`,
-      extrinsicMethodJson: {},
-      extrinsicType: ExtrinsicType.CrosschainTransferTransferOut,
-      accountAddress: keys.defaultArgonAddress,
-      metadataJson: {
-        localTransferId: 'synthetic-failed-outbound',
-        moveToken: MoveToken.ARGN,
+  it.each(['local transfer ID', 'extrinsic hash'])(
+    'keeps dismissed Ethereum request failures out of attention after restart with %s identity',
+    async identity => {
+      const db = await createTestDb();
+      setDbPromise(Promise.resolve(db));
+      const keys = createMockWalletKeys('//Alice', { canSign: false });
+      const startup = createDeferred<void>();
+      let startupFailed = false;
+      const blockWatch = {
+        start: async () => {
+          if (startupFailed) await startup.promise;
+        },
+        events: { on: () => () => undefined },
+        finalizedBlockHeader: { blockNumber: 20, blockHash: `0x${'20'.repeat(32)}`, blockTime: Date.now() },
+        bestBlockHeader: { blockNumber: 20, blockHash: `0x${'20'.repeat(32)}`, blockTime: Date.now() },
+      } as unknown as BlockWatch;
+      vi.mocked(getMainchainClient).mockResolvedValue({ registry: getOfflineRegistry() } as unknown as ArgonClient);
+      const extrinsicHash = `0x${'11'.repeat(32)}`;
+      const localTransferId = identity === 'local transfer ID' ? 'synthetic-failed-outbound' : undefined;
+      const transferId = localTransferId ?? extrinsicHash;
+      const record = await db.transactionsTable.insert({
+        extrinsicHash,
+        extrinsicMethodJson: {},
+        extrinsicType: ExtrinsicType.CrosschainTransferTransferOut,
+        accountAddress: keys.defaultArgonAddress,
+        metadataJson: {
+          ...(localTransferId ? { localTransferId } : {}),
+          moveToken: MoveToken.ARGN,
+          amount: 100n,
+          destinationAddress: keys.coreEthereumAddress,
+          sourceWalletType: 'argon',
+        },
+        submittedAtTime: new Date('2026-12-01T12:00:00Z'),
+        submittedAtBlockHeight: 1,
+      });
+      await db.transactionsTable.recordInBlock(record, {
+        blockNumber: 10,
+        blockHash: `0x${'10'.repeat(32)}`,
+        blockTime: new Date('2026-12-01T12:01:00Z'),
+        tip: 0n,
+        feePlusTip: 1n,
+        extrinsicError: new ExtrinsicError('InsufficientBalance', undefined, 0),
+        extrinsicIndex: 0,
+        transactionEvents: [],
+      });
+      await db.transactionsTable.markFinalized(record);
+      await db.crosschainOutboundTransfersTable.upsert({
+        id: transferId,
+        token: MoveToken.ARGN,
         amount: 100n,
+        destinationChain: 'Ethereum',
+        argonSourceAddress: keys.defaultArgonAddress,
         destinationAddress: keys.coreEthereumAddress,
-        sourceWalletType: 'argon',
-      },
-      submittedAtTime: new Date('2026-12-01T12:00:00Z'),
-      submittedAtBlockHeight: 1,
-    });
-    await db.transactionsTable.recordInBlock(record, {
-      blockNumber: 10,
-      blockHash: `0x${'10'.repeat(32)}`,
-      blockTime: new Date('2026-12-01T12:01:00Z'),
-      tip: 0n,
-      feePlusTip: 1n,
-      extrinsicError: new ExtrinsicError('InsufficientBalance', undefined, 0),
-      extrinsicIndex: 0,
-      transactionEvents: [],
-    });
-    await db.transactionsTable.markFinalized(record);
-    await db.crosschainOutboundTransfersTable.upsert({
-      id: 'synthetic-failed-outbound',
-      token: MoveToken.ARGN,
-      amount: 100n,
-      destinationChain: 'Ethereum',
-      argonSourceAddress: keys.defaultArgonAddress,
-      destinationAddress: keys.coreEthereumAddress,
-      argonRequestTransactionId: record.id,
-      status: CrosschainOutboundTransferStatus.RequestSubmittedToArgon,
-      failureReason: 'Synthetic request failure',
-      progressJson: createCrosschainTransferProgress(OUTBOUND_TRANSFER_STEP_TITLES),
-    });
-    vi.mocked(getBitcoinLocks).mockReturnValue(createStore({ db, walletKeys: keys }));
-    vi.mocked(useWallets, { partial: true }).mockReturnValue({
-      on: () => () => undefined,
-      argonWallets: {
-        blockWatch: {} as BlockWatch,
-        readReceiptHistory: async () => [],
-        readCollectionHistory: async () => [],
-      } as unknown as ReturnType<typeof useWallets>['argonWallets'],
-      bitcoinWallet: { getPendingInboundUtxos: () => [], getPendingChannelReleases: () => [] } as unknown as ReturnType<
-        typeof useWallets
-      >['bitcoinWallet'],
-      ethereumWallets: { findByAddress: () => undefined } as unknown as ReturnType<
-        typeof useWallets
-      >['ethereumWallets'],
-    });
-    let transactions = new TransactionTracker(Promise.resolve(db), blockWatch);
-    let outbound = new EthereumOutboundTransferTracker(
-      Promise.resolve(db),
-      transactions,
-      blockWatch,
-      keys,
-      () => new AccountSecurityBatch(async () => undefined),
-      undefined,
-    );
-    outbound.data = reactive(outbound.data);
-    vi.mocked(getTransactionTracker).mockReturnValue(transactions);
-    vi.mocked(getEthereumOutboundTransferTracker).mockReturnValue(outbound);
-    await outbound.load();
-    let history = useWalletActivity();
-    let pending = usePendingTransactions();
-    try {
-      await history.refresh();
-      const activity = history.items.find(item => item.transaction?.id === record.id)!;
-      expect(pending.failedCount).toBe(1);
-      expect(history.entries).toHaveLength(1);
-      const workflowKey = history.entries[0].id;
-      expect(history.needsAcknowledgement(activity)).toBe(true);
-      await history.acknowledge(activity);
-      expect(outbound.getTransfer('synthetic-failed-outbound')).toBeUndefined();
-      expect(pending.failedCount).toBe(0);
-      expect(history.entries).toHaveLength(1);
-      expect(history.entries[0].id).toBe(workflowKey);
-      expect(history.needsAcknowledgement(activity)).toBe(false);
-      expect((await db.transactionsTable.fetchAll())[0].blockExtrinsicErrorJson?.message).toBeTruthy();
-      history.$dispose();
-      pending.$dispose();
-      outbound.shutdown();
-      await transactions.shutdown();
-
-      setActivePinia(createPinia());
-      transactions = new TransactionTracker(Promise.resolve(db), blockWatch);
-      outbound = new EthereumOutboundTransferTracker(
+        argonRequestTransactionId: record.id,
+        status: CrosschainOutboundTransferStatus.RequestSubmittedToArgon,
+        failureReason: 'Synthetic request failure',
+        progressJson: createCrosschainTransferProgress(OUTBOUND_TRANSFER_STEP_TITLES),
+      });
+      vi.mocked(getBitcoinLocks).mockReturnValue(createStore({ db, walletKeys: keys }));
+      vi.mocked(useWallets, { partial: true }).mockReturnValue({
+        on: () => () => undefined,
+        argonWallets: {
+          blockWatch: {} as BlockWatch,
+          readReceiptHistory: async () => [],
+          readCollectionHistory: async () => [],
+        } as unknown as ReturnType<typeof useWallets>['argonWallets'],
+        bitcoinWallet: {
+          getPendingInboundUtxos: () => [],
+          getPendingChannelReleases: () => [],
+        } as unknown as ReturnType<typeof useWallets>['bitcoinWallet'],
+        ethereumWallets: { findByAddress: () => undefined } as unknown as ReturnType<
+          typeof useWallets
+        >['ethereumWallets'],
+      });
+      let transactions = new TransactionTracker(Promise.resolve(db), blockWatch);
+      let outbound = new EthereumOutboundTransferTracker(
         Promise.resolve(db),
         transactions,
         blockWatch,
@@ -741,22 +717,70 @@ describe('PendingTransactions', () => {
       outbound.data = reactive(outbound.data);
       vi.mocked(getTransactionTracker).mockReturnValue(transactions);
       vi.mocked(getEthereumOutboundTransferTracker).mockReturnValue(outbound);
-      await outbound.load();
-      history = useWalletActivity();
-      pending = usePendingTransactions();
-      await history.refresh();
-      expect(pending.failedCount).toBe(0);
-      expect(history.needsAcknowledgement(history.items.find(item => item.transaction?.id === record.id)!)).toBe(false);
-      expect(outbound.data.recordsById['synthetic-failed-outbound'].isFailureAcknowledged).toBe(true);
-      expect(history.entries).toHaveLength(1);
-      expect(history.entries[0].id).toBe(workflowKey);
-    } finally {
-      history.$dispose();
-      pending.$dispose();
-      outbound.shutdown();
-      await transactions.shutdown();
-      setDbPromise(undefined);
-      await db.close();
-    }
-  });
+      await transactions.load();
+      startupFailed = true;
+      const loading = outbound.load();
+      const rejectedLoad = expect(loading).rejects.toThrow('Synthetic startup failure');
+      let history = useWalletActivity();
+      let pending = usePendingTransactions();
+      try {
+        await history.refresh();
+        const activity = history.items.find(item => item.transaction?.id === record.id)!;
+        expect(pending.failedCount).toBe(1);
+        expect(history.entries).toHaveLength(1);
+        expect(history.needsAcknowledgement(activity)).toBe(true);
+        const dismissal = pending.dismiss(
+          pending.items.find(item => 'txInfo' in item && item.txInfo.tx.id === record.id)!,
+        );
+        startup.reject(new Error('Synthetic startup failure'));
+        await rejectedLoad;
+        await dismissal;
+        startupFailed = false;
+        await outbound.load();
+        expect(outbound.getTransfer(transferId)).toBeUndefined();
+        expect(pending.failedCount).toBe(0);
+        expect(history.entries).toHaveLength(1);
+        const workflowKey = history.entries[0].id;
+        expect(history.needsAcknowledgement(activity)).toBe(false);
+        expect((await db.transactionsTable.fetchAll())[0].blockExtrinsicErrorJson?.message).toBeTruthy();
+        history.$dispose();
+        pending.$dispose();
+        outbound.shutdown();
+        await transactions.shutdown();
+
+        setActivePinia(createPinia());
+        transactions = new TransactionTracker(Promise.resolve(db), blockWatch);
+        outbound = new EthereumOutboundTransferTracker(
+          Promise.resolve(db),
+          transactions,
+          blockWatch,
+          keys,
+          () => new AccountSecurityBatch(async () => undefined),
+          undefined,
+        );
+        outbound.data = reactive(outbound.data);
+        vi.mocked(getTransactionTracker).mockReturnValue(transactions);
+        vi.mocked(getEthereumOutboundTransferTracker).mockReturnValue(outbound);
+        await outbound.load();
+        history = useWalletActivity();
+        pending = usePendingTransactions();
+        await history.refresh();
+        expect(pending.failedCount).toBe(0);
+        expect(history.needsAcknowledgement(history.items.find(item => item.transaction?.id === record.id)!)).toBe(
+          false,
+        );
+        expect(outbound.data.recordsById[transferId].isFailureAcknowledged).toBe(true);
+        expect(history.entries).toHaveLength(1);
+        expect(history.entries[0].id).toBe(workflowKey);
+      } finally {
+        startup.resolve();
+        history.$dispose();
+        pending.$dispose();
+        outbound.shutdown();
+        await transactions.shutdown();
+        setDbPromise(undefined);
+        await db.close();
+      }
+    },
+  );
 });

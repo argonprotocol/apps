@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { VaultHistory } from '../lib/recovery/MyVault.ts';
 import { VaultFinancials } from '../lib/financials/MyVault.ts';
 import { calculatePositionReturn } from '../lib/financials/index.ts';
+import { createTestDb } from './helpers/db.ts';
+import type { IBlockHeaderInfo, RuntimeSystemEventRecord } from '@argonprotocol/apps-core';
 
 const vaultFinancials = new VaultFinancials({ vaults: { stats: undefined } } as any, {
   lastFinalizedCompletedFrameId: 0,
@@ -9,6 +11,68 @@ const vaultFinancials = new VaultFinancials({ vaults: { stats: undefined } } as 
 });
 
 describe('VaultHistory financial positions', () => {
+  it('recovers known-vault receipts without granting capital history from current ownership or live revenue', async () => {
+    const db = await createTestDb();
+    const history = new VaultHistory(Promise.resolve(db), '5owner', undefined, () => ({
+      vaultId: 7,
+      operatorAccountId: '5owner',
+    }));
+    const block = {
+      blockNumber: 10,
+      blockHash: '0x10',
+      blockTime: Date.UTC(2026, 5, 1),
+    } as IBlockHeaderInfo;
+    const events: RuntimeSystemEventRecord[] = [7, 8].map(vaultId => ({
+      event: { section: 'vaults', method: 'VaultCollected', data: { vaultId, revenue: 20n } },
+      phase: { type: 'ApplyExtrinsic', value: 0 },
+      topics: [],
+    }));
+    try {
+      expect((await history.loadPositionHistory()).revenue).toEqual([]);
+      await history.importBlock({ ...block, blockNumber: 9, blockHash: '0x9' }, [events[1]], 159);
+      expect((await history.loadPositionHistory()).revenue).toEqual([]);
+      await history.importBlock(block, [events[0]], 159);
+      expect((await history.loadPositionHistory()).revenue).toMatchObject([{ source: 'vaultCollect', amount: 20n }]);
+      await history.recordFinalizedRevenue(
+        { ...block, blockNumber: 11, blockHash: '0x11' },
+        [
+          {
+            event: {
+              section: 'vaults',
+              method: 'VaultRevenueUncollected',
+              data: { vaultId: 7, frameId: 1, amount: 3n },
+            },
+            phase: { type: 'Initialization' },
+            topics: [],
+          },
+        ],
+        7,
+        159,
+      );
+      await history.importBlock(
+        { ...block, blockNumber: 12, blockHash: '0x12' },
+        [
+          {
+            event: { section: 'vaults', method: 'FundsReleased', data: { vaultId: 7, amount: 99n } },
+            phase: { type: 'ApplyExtrinsic', value: 0 },
+            topics: [],
+          },
+        ],
+        159,
+      );
+      await history.importBlock(block, [events[0]], 159);
+      const restarted = new VaultHistory(Promise.resolve(db), '5owner');
+      const restored = await restarted.loadPositionHistory();
+      expect(restored.capital).toEqual([]);
+      expect(restored.revenue.map(({ source, amount }) => ({ source, amount }))).toEqual([
+        { source: 'vaultCollect', amount: 20n },
+        { source: 'vaultBurn', amount: 3n },
+      ]);
+    } finally {
+      await db.close();
+    }
+  });
+
   it('uses the currently configured default account instead of its construction-time address', async () => {
     let accountId = '5initial';
     const fetchAllByWallet = vi.fn(async (_address: string) => []);

@@ -253,9 +253,15 @@ describe('wallet transfer parsing', () => {
   });
 
   it('records historical token-gateway receipts and sends', () => {
-    const received = [event('ownership', 'Minted', []), event('tokenGateway', 'AssetReceived', ['5default', 60n, {}])];
+    const received = [
+      event('ownership', 'Minted', ['5default', 60n]),
+      event('transactionPayment', 'TransactionFeePaid', ['5default', 60n, 0n]),
+      event('balances', 'Minted', ['5other', 60n]),
+      event('tokenGateway', 'AssetReceived', ['5default', 60n, {}]),
+    ];
     const sent = [
       event('ownership', 'Burned', ['5default', 30n]),
+      event('balances', 'Burned', ['5default', 30n], 3),
       event('tokenGateway', 'AssetTeleported', ['5default', '0xrecipient', 30n, {}, '0xcommitment']),
     ];
 
@@ -331,6 +337,9 @@ function event(section: string, method: string, values: unknown[], extrinsicInde
     'tokenGateway.AssetReceived': ['beneficiary', 'amount', 'source'],
     'tokenGateway.AssetTeleported': ['from', 'to', 'amount', 'dest', 'commitment'],
     'ownership.Burned': ['who', 'amount'],
+    'ownership.Minted': ['who', 'amount'],
+    'balances.Burned': ['who', 'amount'],
+    'balances.Minted': ['who', 'amount'],
   };
   const names = fieldNames[`${section}.${method}`] ?? [];
   return {
