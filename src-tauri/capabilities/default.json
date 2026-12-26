@@ -35,6 +35,18 @@
     "shell:default",
     "fs:default",
     {
+      "identifier": "fs:allow-stat",
+      "allow": [{ "path": "$APPCONFIG/server-backups/**" }]
+    },
+    {
+      "identifier": "fs:allow-read-dir",
+      "allow": [{ "path": "$CONFIG/com.argon.operations*" }, { "path": "$CONFIG/com.argon.operations*/**" }]
+    },
+    {
+      "identifier": "fs:allow-exists",
+      "allow": [{ "path": "$CONFIG/com.argon.operations*" }, { "path": "$CONFIG/com.argon.operations*/**" }]
+    },
+    {
       "identifier": "http:default",
       "allow": [
         {

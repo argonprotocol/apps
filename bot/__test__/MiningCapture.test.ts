@@ -75,11 +75,11 @@ it('captures commitment and reveal fees before a range bid settles', async () =>
     if (method === 'BidCommitted') expect(result.hasMiningBids).toBe(true);
   }
 
-  expect(await storage.bidsFile(4, 5).get()).toMatchObject({
+  expect(storage.auctions.get(4, 5)).toMatchObject({
     seatCountWon: 0,
     transactionFeesByBlock: { 120: 12_345n, 121: 12_345n },
   });
-  await storage.close();
+  storage.close();
 });
 
 it.each([
@@ -140,16 +140,16 @@ it.each([
     bidCounts = [{ bidsCount: 0 }, { bidsCount: 5 }];
     // This cache can already have funding identity from a snapshot when an older event omits it.
     if (feePayer === 'proxy-account') {
-      await storage.miningFrameFile(3).mutate(frame => {
-        frame.winningBids = [
-          {
-            address: 'our-miner',
-            fundingAddress: 'funding-account',
-            microgonsPerSeat: 100n,
-            micronotsStakedPerSeat: 10n,
-          },
-        ];
-      });
+      const frame = storage.frames.getDetail(3);
+      frame.winningBids = [
+        {
+          address: 'our-miner',
+          fundingAddress: 'funding-account',
+          microgonsPerSeat: 100n,
+          micronotsStakedPerSeat: 10n,
+        },
+      ];
+      storage.frames.saveDetail(frame);
     }
     const events = [
       {
@@ -192,17 +192,17 @@ it.each([
 
     expect(result).toEqual({ hasMiningBids: true, hasMiningSeats: true });
     expect(bidsForNextSlotCohort).not.toHaveBeenCalled();
-    expect(await storage.bidsFile(3, 4).get()).toMatchObject({
+    expect(storage.auctions.get(3, 4)).toMatchObject({
       seatCountWon: 1,
       microgonsBidTotal: 100n,
       micronotsStakedPerSeat: 10n,
       transactionFeesByBlock: { 120: 12_345n },
     });
-    expect((await storage.miningFrameFile(3).get()).totalBidCount).toBe(5);
-    expect((await storage.miningFrameFile(3).get()).auctionCloseTick).toBe(119);
-    expect((await storage.miningFrameFile(3).get()).winningBids[0].micronotsStakedPerSeat).toBe(10n);
-    expect((await storage.miningFrameFile(3).get()).winningBids[0].fundingAddress).toBe('funding-account');
-    expect((await storage.earningsFile(4).get()).microgonToArgonot).toEqual([2n]);
+    expect(storage.frames.getDetail(3).winningBids[0].fundingAddress).toBe('funding-account');
+    expect(storage.frames.getDetail(3).totalBidCount).toBe(5);
+    expect(storage.frames.getDetail(3).auctionCloseTick).toBe(119);
+    expect(storage.frames.getDetail(3).winningBids[0].micronotsStakedPerSeat).toBe(10n);
+    expect(storage.earnings.get(4).microgonToArgonot).toEqual([2n]);
 
     miningFrames.currentFrameId = 4;
     rates.mockClear();
@@ -212,16 +212,16 @@ it.each([
     );
     expect(bidsForNextSlotCohort).not.toHaveBeenCalled();
     expect(rates).not.toHaveBeenCalled();
-    expect(await storage.bidsFile(4, 5).get()).toMatchObject({
+    expect(storage.auctions.get(4, 5)).toMatchObject({
       lastBlockNumber: 121,
       biddingFrameRewardTicksRemaining: 100,
     });
 
     // Removing the activation block makes its auction unavailable until the replacement is captured.
-    await capture.rewindAfter({ blockNumber: 119, frameId: 3, tick: 119 });
-    expect((await storage.bidsFile(3, 4).get()).lastBlockNumber).toBe(0);
-    expect((await storage.miningFrameFile(3).get()).winningBids).toEqual([]);
-    await storage.close();
+    capture.rewindAfter({ blockNumber: 119, frameId: 3, tick: 119 });
+    expect(storage.auctions.get(3, 4).lastBlockNumber).toBe(0);
+    expect(storage.frames.getDetail(3).winningBids).toEqual([]);
+    storage.close();
 
     const restartedStorage = new Storage(dataDir);
     const replacementCapture = new MiningCapture(accountset, restartedStorage, mainchainClients, miningFrames);
@@ -246,27 +246,27 @@ it.each([
       { number: 121, hash: 'replacement', author: 'another-miner', tick: 121, frameId: 4, isNewFrame: true },
       { api, events: replacementEvents },
     );
-    expect(await restartedStorage.bidsFile(3, 4).get()).toMatchObject({
+    expect(restartedStorage.auctions.get(3, 4)).toMatchObject({
       lastBlockNumber: 121,
       seatCountWon: 1,
       microgonsBidTotal: 80n,
       micronotsStakedPerSeat: 15n,
       transactionFeesByBlock: {},
     });
-    expect((await restartedStorage.miningFrameFile(3).get()).winningBids[0]).toMatchObject({
+    expect(restartedStorage.frames.getDetail(3).winningBids[0]).toMatchObject({
       address: 'our-miner',
       microgonsPerSeat: 80n,
       micronotsStakedPerSeat: 15n,
     });
-    await restartedStorage.close();
+    restartedStorage.close();
     const reloaded = new Storage(dataDir);
-    expect((await reloaded.earningsFile(4).get()).microgonToArgonot).toEqual([4n]);
-    await reloaded.close();
+    expect(reloaded.earnings.get(4).microgonToArgonot).toEqual([4n]);
+    reloaded.close();
   },
 );
 
 it.each([117, 124, 125, 141, 159])(
-  'restores runtime %s seats and keeps cohort mints separate through replay and file reload',
+  'restores runtime %s seats and keeps cohort mints separate through replay and database reopen',
   async spec => {
     NetworkConfig.setNetwork('dev-docker');
     const dataDir = fs.mkdtempSync(Path.join(os.tmpdir(), 'mining-mints-'));
@@ -355,7 +355,7 @@ it.each([117, 124, 125, 141, 159])(
     ] as unknown as RuntimeSystemEventRecord[];
     try {
       await capture.processBlock(block, { api, events });
-      expect((await storage.earningsFile(6).get()).earningsByBlock[70]).toMatchObject({
+      expect(storage.earnings.get(6).earningsByBlock[70]).toMatchObject({
         authorCohortActivationFrameId: 6,
         microgonsMined: 22n,
         micronotsMined: 3n,
@@ -368,9 +368,9 @@ it.each([117, 124, 125, 141, 159])(
         { ...block, hash: 'mint-only', author: 'another-miner' },
         { api, events: [events[0]] },
       );
-      await storage.close();
+      storage.close();
       storage = new Storage(dataDir);
-      expect((await storage.earningsFile(6).get()).earningsByBlock[70]).toMatchObject({
+      expect(storage.earnings.get(6).earningsByBlock[70]).toMatchObject({
         blockHash: 'mint-only',
         microgonsMined: 0n,
         micronotsMined: 0n,
@@ -378,12 +378,22 @@ it.each([117, 124, 125, 141, 159])(
         microgonsMinted: 30n,
         microgonsMintedByCohort: { 5: 20n, 6: 10n },
       });
-      await storage.close();
-      await capture.processBlock({ ...block, hash: 'no-payout', author: 'another-miner' }, { api, events: [] });
+      const restartedCapture = new MiningCapture(
+        accountset,
+        storage,
+        { events: { on: () => () => undefined } } as unknown as MainchainClients,
+        miningFrames,
+      );
+      await restartedCapture.restore(api);
+      await restartedCapture.processBlock(
+        { ...block, hash: 'no-payout', author: 'another-miner' },
+        { api, events: [] },
+      );
+      storage.close();
       storage = new Storage(dataDir);
-      expect((await storage.earningsFile(6).get()).earningsByBlock[70]).toBeUndefined();
+      expect(storage.earnings.get(6).earningsByBlock[70]).toBeUndefined();
     } finally {
-      await storage.close();
+      storage.close();
     }
   },
 );

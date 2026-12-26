@@ -40,19 +40,21 @@
     </div>
     <div class="relative z-10 mt-3 flex flex-row flex-wrap justify-end gap-2 whitespace-nowrap pr-2">
       <button
-        v-if="!isRetrying && stepLabel.key === InstallStepKey.ServerConnect"
+        v-if="!installation && !isRetrying && stepLabel.key === InstallStepKey.ServerConnect"
         @click="openServerConnectPanel"
         class="text-argon-button font-bold px-4 py-0.5 border border-argon-button rounded cursor-pointer hover:border-argon-button-hover hover:text-argon-button-hover"
       >
         Configure Mining Machine
       </button>
       <button
+        v-if="!installation"
         @click="retryAll"
         class="text-argon-button font-bold px-4 py-0.5 border border-argon-button rounded cursor-pointer hover:border-argon-button-hover hover:text-argon-button-hover"
       >
         Retry All
       </button>
       <button
+        v-if="!installation"
         @click="retryFailedStep(stepLabel)"
         class="text-white font-bold bg-argon-button px-4 py-0.5 border border-fuchsia-800 rounded cursor-pointer hover:bg-argon-button-hover"
       >
@@ -60,8 +62,11 @@
         <span v-else>Retry</span>
       </button>
     </div>
+    <p v-if="installation" class="text-black/70 border-t border-dashed border-slate-400/50 pt-3 pb-5 mt-3 pr-2.5 relative z-10">
+      This installation step failed.
+    </p>
     <p
-      v-if="stepLabel.key === InstallStepKey.ServerConnect"
+      v-else-if="stepLabel.key === InstallStepKey.ServerConnect"
       class="text-black/70 border-t border-dashed border-slate-400/50 pt-3 mt-3 pr-2.5 relative z-10"
     >
       This app could not connect to your server. Click the Configure Mining Machine button to modify settings. You can also retry the connection. If this issue persists, you might need to remove the current server
@@ -83,7 +88,12 @@
 import * as Vue from 'vue';
 import { getConfig } from '../stores/config';
 import type { IStepLabel } from '../lib/InstallerStep';
-import { InstallStepErrorType, InstallStepKey, InstallStepStatus } from '../interfaces/IConfig';
+import {
+  InstallStepErrorType,
+  InstallStepKey,
+  InstallStepStatus,
+  type IConfigServerInstallDetails,
+} from '../interfaces/IConfig';
 import ProgressBar from '../components/ProgressBar.vue';
 import CheckboxGray from '../components/CheckboxGray.vue';
 import AlertIcon from '../assets/alert.svg?component';
@@ -93,6 +103,8 @@ import { twMerge } from 'tailwind-merge';
 
 const props = defineProps<{
   isCompact?: boolean;
+  // Supplied installation state is read-only; retry actions belong to the configured server.
+  installation?: IConfigServerInstallDetails;
   stepLabel: IStepLabel;
   stepsCount: number;
   stepIndex: number;
@@ -103,21 +115,22 @@ const config = getConfig();
 const installer = getInstaller();
 
 const stepLabel = Vue.ref<IStepLabel>(props.stepLabel);
+const installState = Vue.computed(() => props.installation ?? config.serverInstaller);
 
 const isRetrying = Vue.ref(false);
 const hasError = Vue.computed(() => {
-  return !!config.serverInstaller.errorType;
+  return !!installState.value.errorType;
 });
 
 const errorDetails = Vue.computed(() => {
-  const message = config.serverInstaller.errorMessage;
+  const message = installState.value.errorMessage;
   if (!message) return null;
   return message.replace('Installation failed:', '').trim().replace('MiningMachineError:', '').trim();
 });
 
 const stepStatus = Vue.computed(() => {
-  let stepStatus = config.serverInstaller[stepLabel.value.key].status;
-  if (stepStatus === InstallStepStatus.Pending && props.stepIndex === 0) {
+  let stepStatus = installState.value[stepLabel.value.key].status;
+  if (!props.installation && stepStatus === InstallStepStatus.Pending && props.stepIndex === 0) {
     stepStatus = InstallStepStatus.Working;
   }
   return stepStatus;
@@ -129,16 +142,16 @@ const stepProgress = Vue.computed(() => {
   } else if (stepStatus.value === InstallStepStatus.Pending) {
     return 0;
   }
-  return config.serverInstaller[stepLabel.value.key].progress;
+  return installState.value[stepLabel.value.key].progress;
 });
 
 const stepHeightPct = Vue.computed(() => {
   let totalHeight = 100;
-  if (config.serverInstaller.errorType === InstallStepErrorType.BitcoinInstall) {
+  if (installState.value.errorType === InstallStepErrorType.BitcoinInstall) {
     totalHeight -= 7;
-  } else if (config.serverInstaller.errorType === InstallStepErrorType.ArgonInstall) {
+  } else if (installState.value.errorType === InstallStepErrorType.ArgonInstall) {
     totalHeight -= 22;
-  } else if (config.serverInstaller.errorType === InstallStepErrorType.MiningLaunch) {
+  } else if (installState.value.errorType === InstallStepErrorType.MiningLaunch) {
     totalHeight -= 35;
   }
   return totalHeight / props.stepsCount;

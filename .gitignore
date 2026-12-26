@@ -44,6 +44,7 @@ resources/SHASUM256
 /cli/lib/
 server/.env
 /data
+/gateway/
 /e2e/argon/docker-compose.yml
 /e2e/argon/.docker-compose.version
 ./target

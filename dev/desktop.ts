@@ -9,7 +9,7 @@ import {
 } from './network.ts';
 
 import { spawn } from 'child_process';
-import { type INetworkConfigOverride, toComposeProjectName } from '@argonprotocol/apps-core';
+import { type INetworkConfigOverride } from '@argonprotocol/apps-core';
 import { ensureDevGatewayCerts } from './gatewayCerts.ts';
 import { prepareMacosDevelopmentSigning } from './macosSigning.ts';
 import tauriConfig from '../src-tauri/tauri.conf.json';
@@ -104,9 +104,8 @@ export async function startDesktop(
       console.log(
         `[tauri-dev] Resolved compose ports archiveNode=${composePorts.archivePort} archiveRpc=${composePorts.archiveRpcPort} archiveP2p=${composePorts.archiveP2pPort} bitcoinP2p=${composePorts.bitcoinP2pPort} esplora=${composePorts.esploraPort}${composePorts.indexerPort ? ` indexer=${composePorts.indexerPort}` : ''} notary=${composePorts.notaryAliasContainerId}`,
       );
-      const upstreamProjectName = getDevDockerComposeContext().composeProjectName;
-      const appProjectName = toComposeProjectName(argonAppInstance.split(':')[0] || 'default', network);
-      Object.assign(tauriEnv, getDevDockerServerEnvVars(composePorts, upstreamProjectName === appProjectName));
+      // Desktop can prepare another local server on a separate Compose network.
+      Object.assign(tauriEnv, getDevDockerServerEnvVars(composePorts, false));
     } else {
       console.warn('[tauri-dev] Server env override unavailable, falling back to static server config');
     }

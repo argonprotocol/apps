@@ -272,7 +272,8 @@ it.each([
       secretKind: 'privateKey',
       encryptedSecret: encryptedEthereumKey,
     });
-    config.serverAdd = { digitalOcean: { encryptedApiKey } };
+    config.digitalOceanAccount = { encryptedApiKey };
+    config.serverAdd = { digitalOcean: {} };
     await config.save();
     const previousWallet = JSON.stringify({ encryptedMnemonic, meta: WalletKeys.deriveIdentity(previousMnemonic) });
     await fs.writeFile(Path.join(importDirectory, 'wallet.json'), previousWallet);

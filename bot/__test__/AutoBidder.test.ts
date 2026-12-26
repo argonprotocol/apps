@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   Accountset,
+  JsonExt,
+  type IBotState,
+  type IBlockHeaderInfo,
+  BiddingCalculatorData,
   BiddingRulesSchema,
   MicronotPriceChangeType,
   BlockWatch,
@@ -16,15 +20,15 @@ import {
   RangeCohortBidder,
   TxResult,
   TxSubmitter,
-  JsonExt,
-  type IHistoryFile,
-  type IBotState,
-  type IBlockHeaderInfo,
   type ArgonClient,
   TxSigner,
 } from '@argonprotocol/apps-core';
 import { getOfflineRegistry, Keyring, mnemonicGenerate } from '@argonprotocol/mainchain';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import * as Fs from 'node:fs';
+import Bot from '../src/Bot.ts';
+import { DockerStatus } from '../src/DockerStatus.ts';
+import { runtimeClient } from '@argonprotocol/runtime-client';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import Path from 'node:path';
 import { Storage } from '../src/Storage.ts';
@@ -32,11 +36,6 @@ import { AutoBidder } from '../src/AutoBidder.ts';
 import { History } from '../src/History.ts';
 import { MiningFrameHistory } from '../src/MiningFrameHistory.ts';
 import BiddingCalculator from '@argonprotocol/apps-core/src/BiddingCalculator.ts';
-import BiddingCalculatorData from '@argonprotocol/apps-core/src/BiddingCalculatorData.ts';
-import * as Fs from 'node:fs';
-import Bot from '../src/Bot.ts';
-import { DockerStatus } from '../src/DockerStatus.ts';
-import { runtimeClient } from '@argonprotocol/runtime-client';
 
 const reconcileAuction = Object.getOwnPropertyDescriptor(AutoBidder.prototype, 'reloadActiveCohort')!.value as (
   this: AutoBidder,
@@ -486,7 +485,7 @@ describe('AutoBidder', () => {
     const broadcasts: number[] = [];
     vi.spyOn(commitSubmitter, 'submitSigned').mockImplementation(async () => {
       broadcasts.push(blockWatch.bestBlockHeader.blockNumber);
-      const saved: IHistoryFile = JsonExt.parse(await readFile(storage.getPath('bot-history/frame-10.json'), 'utf8'));
+      const saved = storage.history.get(10);
       committedMaxima.push(saved.preparedBidMaxima![broadcastHash]);
       return commitResult;
     });
@@ -504,9 +503,12 @@ describe('AutoBidder', () => {
       expect(committedMaxima).toEqual([]);
       expect(await history.getBidMaxima(10)).toEqual({});
       if (storageOutcome === 'failed') {
-        vi.spyOn(Fs.promises, 'rename').mockRejectedValueOnce(
-          Object.assign(new Error('intent write failed'), { code: 'ENOENT' }),
-        );
+        storage.sql.exec(`
+          CREATE TEMP TRIGGER fail_bid_maxima BEFORE INSERT ON PreparedBidMaxima
+          BEGIN
+            SELECT RAISE(ABORT, 'intent write failed');
+          END;
+        `);
         saveGate.resolve();
         await vi.waitFor(() => expect(autoBidder.currentBidder?.isBidInProgress).toBe(false));
         expect(broadcasts).toEqual([]);
@@ -525,7 +527,7 @@ describe('AutoBidder', () => {
 
       await autoBidder.stop();
       await history.handleShutdown();
-      await storage.close();
+      storage.close();
       storage = new Storage(directory);
       history = new History(storage, 10);
       const restoredRules = infeasiblePolicy
@@ -681,7 +683,7 @@ describe('AutoBidder', () => {
       revealResult.submissionError = new Error('Test transport closed');
       await autoBidder.stop();
       await history.handleShutdown();
-      await storage.close();
+      storage.close();
       blockWatch.destroy();
       await rm(directory, { recursive: true, force: true });
     }
@@ -1077,7 +1079,7 @@ describe('AutoBidder', () => {
         for (const result of results) result.submissionError = new Error('Test transport closed');
         await autoBidder.stop();
         await history.handleShutdown();
-        await storage.close();
+        storage.close();
         blockWatch.destroy();
         await rm(directory, { recursive: true, force: true });
       }
@@ -1137,7 +1139,7 @@ describe('AutoBidder', () => {
       expect(history.maxSeatsInPlay).toBe(4);
       expect(blockWatch.finalizedBlockHeader.frameId).toBe(11);
     } finally {
-      await storage.close();
+      storage.close();
       await rm(directory, { recursive: true, force: true });
     }
   }, 1_000);
@@ -1216,7 +1218,7 @@ describe('AutoBidder', () => {
       expect(start).toHaveBeenCalledOnce();
     } finally {
       drain.resolve();
-      await storage.close();
+      storage.close();
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -1257,13 +1259,12 @@ describe('AutoBidder', () => {
     expect(await history.getSubmittedBidCount(12)).toBe(7);
 
     await history.handleShutdown();
-    await storage.close();
+    storage.close();
     const restoredStorage = new Storage(directory);
     const restoredHistory = new History(restoredStorage, 12);
-    const restored = await restoredStorage.historyFile(12).get();
-    expect(Mining.summarizeBidHistory(restored)?.maximumMicrogons).toBe(80n);
-    // @ts-expect-error this selector needs only the real persisted history, without chain/service dependencies
-    expect(MiningFrameHistory.prototype.extractMyLastBidMicrogons(restored)).toBe(41n);
+    // @ts-expect-error verify the production history selector ignores maximum-only submissions
+    expect(MiningFrameHistory.prototype.extractMyLastBidMicrogons(restoredStorage.history.get(12))).toBe(41n);
+    expect(Mining.summarizeBidHistory(restoredStorage.history.get(12))?.maximumMicrogons).toBe(80n);
     const accountset = {
       isProxy: false,
       pendingMiningBids: vi.fn().mockResolvedValue([]),
@@ -1303,7 +1304,7 @@ describe('AutoBidder', () => {
       expect(autoBidder.currentBidder?.bidsAttempted).toBe(7);
       expect(await restoredHistory.getSubmittedBidCount(11)).toBe(0);
     } finally {
-      await restoredStorage.close();
+      restoredStorage.close();
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -1517,7 +1518,7 @@ describe('AutoBidder', () => {
       await autoBidder.stop();
       watch.destroy();
       await history.handleShutdown();
-      await storage.close();
+      storage.close();
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -1584,7 +1585,7 @@ describe('AutoBidder', () => {
       await finalization;
       await history.handleShutdown();
 
-      const original = await storage.historyFile(12).get();
+      const original = storage.history.get(12);
       expect(original.activities).toContainEqual(
         expect.objectContaining({
           frameId: 12,
@@ -1592,10 +1593,10 @@ describe('AutoBidder', () => {
           data: expect.objectContaining({ message: expect.stringContaining('Finalized bid at block 101') }),
         }),
       );
-      const current = await storage.historyFile(13).get();
+      const current = storage.history.get(13);
       expect(current.activities).not.toContainEqual(expect.objectContaining({ type: BotActivityType.Error }));
     } finally {
-      await storage.close();
+      storage.close();
       await rm(directory, { recursive: true, force: true });
     }
   });
@@ -1771,24 +1772,24 @@ it('publishes funding identity separately from miner ownership in live bids', as
       isReady: true,
       autobidder: { currentBidder: bidder },
       miningFrames: { currentFrameId: 9 },
+      storage: {
+        getBotState: () => ({
+          bidsLastModifiedAt: new Date(0),
+          earningsLastModifiedAt: new Date(0),
+          oldestFrameIdToSync: 9,
+          lastProcessedBlockNumber: 100,
+          lastProcessedBlockHash: header.blockHash,
+          lastFinalizedProcessedBlockNumber: 100,
+          lastFinalizedProcessedBlockHash: header.blockHash,
+          syncProgress: 100,
+          hasMiningBids: true,
+          hasMiningSeats: false,
+          currentTick: 100,
+          currentFrameId: 9,
+          finalizedFrameId: 9,
+        }),
+      },
       blockSync: {
-        botStateFile: {
-          get: async () => ({
-            bidsLastModifiedAt: new Date(0),
-            earningsLastModifiedAt: new Date(0),
-            oldestFrameIdToSync: 9,
-            lastProcessedBlockNumber: 100,
-            lastProcessedBlockHash: header.blockHash,
-            lastFinalizedProcessedBlockNumber: 100,
-            lastFinalizedProcessedBlockHash: header.blockHash,
-            syncProgress: 100,
-            hasMiningBids: true,
-            hasMiningSeats: false,
-            currentTick: 100,
-            currentFrameId: 9,
-            finalizedFrameId: 9,
-          }),
-        },
         calculateSyncProgress: () => 100,
       },
       history: { getSubmittedBidCount: () => 0, maxSeatsInPlay: 0 },

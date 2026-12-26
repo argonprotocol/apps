@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import Path from 'node:path';
 import process from 'node:process';
@@ -158,11 +158,14 @@ function bringDownLocalMachineComposeProjects(networkName: string, instanceName:
 
   for (const appId of appIds) {
     const instanceDir = Path.join(appConfigBaseDir, appId, networkName, instanceName);
-    const vmDir = Path.join(instanceDir, 'virtual-machine');
-    runDockerComposeDown(vmDir, env);
-
-    const vmServerDir = Path.join(vmDir, 'app', 'server');
-    runDockerComposeDown(vmServerDir, env);
+    const vmNames = existsSync(instanceDir)
+      ? readdirSync(instanceDir).filter(name => name === 'virtual-machine' || name.startsWith('virtual-machine-'))
+      : [];
+    for (const name of vmNames) {
+      const vmDir = Path.join(instanceDir, name);
+      runDockerComposeDown(Path.join(vmDir, 'app', 'server'), env);
+      runDockerComposeDown(vmDir, env);
+    }
 
     clearMacDevKeychain({ network: networkName, instance: instanceName }, env);
     try {

@@ -1,5 +1,5 @@
 <template>
-  <div class="mx-5 flex h-full grow flex-col p-3">
+  <div :class="{ 'h-full grow': !compact }" class="mx-5 flex flex-col p-3">
     <DialogDescription class="mt-4 pr-10 font-light opacity-80">
       This app allows you to use your laptop or desktop computer as a server. In many ways this is the easiest and
       cheapest way to get started, but it comes with some caveats. It requires you to keep this app running and
@@ -13,16 +13,21 @@
       is because blocks are only distributed to active miners.
     </div>
 
-    <div class="mx-auto flex w-7/12 min-w-[630px] grow flex-col justify-center">
-      <section class="-mt-5 flex w-full flex-row content-start items-start">
-        <div class="relative mt-0.5 mr-4 w-14">
+    <div
+      :class="{ 'w-full gap-6 pt-6 pb-4': compact, 'w-7/12 min-w-[630px] grow justify-center': !compact }"
+      class="mx-auto flex flex-col"
+    >
+      <section :class="{ '-mt-5': !compact }" class="flex w-full flex-row content-start items-start">
+        <div :class="compact ? 'w-10 shrink-0' : 'w-14'" class="relative mt-0.5 mr-4">
           <div
             :class="{
               'bg-gray-500': isCheckingDiskSpace,
               'bg-argon-500': hasEnoughDiskSpace,
               'bg-red-600': !isCheckingDiskSpace && !hasEnoughDiskSpace,
+              'h-6 w-6': compact,
+              'h-8 w-8': !compact,
             }"
-            class="bg-argon-500 absolute -top-1 -right-1 flex h-8 w-8 items-center justify-center rounded-sm border-2 border-white"
+            class="bg-argon-500 absolute -top-1 -right-1 flex items-center justify-center rounded-sm border-2 border-white"
           >
             <LoadingDotsIcon v-if="isCheckingDiskSpace" class="w-9/12" />
             <CheckmarkIcon v-else-if="hasEnoughDiskSpace" class="w-9/12" />
@@ -32,7 +37,11 @@
         </div>
 
         <div class="flex grow flex-col">
-          <header data-testid="ServerConnectOverlay.local.diskStatus" class="text-2xl font-bold text-slate-800/80">
+          <header
+            data-testid="ServerConnectOverlay.local.diskStatus"
+            :class="compact ? 'text-lg' : 'text-2xl'"
+            class="font-bold text-slate-800/80"
+          >
             <template v-if="isCheckingDiskSpace">Checking Available Disk Space</template>
             <template v-else-if="hasEnoughDiskSpace">Found 100+ GB of Available Disk Space</template>
             <template v-else>Could Not Find Enough Disk Space</template>
@@ -47,11 +56,11 @@
         </div>
       </section>
 
-      <section class="mt-[9%] flex w-full flex-row content-start items-start">
-        <div class="relative mt-1 mr-4 w-14 min-w-14">
+      <section :class="{ 'mt-[9%]': !compact }" class="flex w-full flex-row content-start items-start">
+        <div :class="compact ? 'w-10 min-w-10' : 'w-14 min-w-14'" class="relative mt-1 mr-4">
           <div
-            :class="[isDockerStarted ? 'bg-argon-500' : 'bg-gray-500']"
-            class="bg-argon-500 absolute -top-1.5 -right-1 flex h-8 w-8 items-center justify-center rounded-sm border-2 border-white"
+            :class="[isDockerStarted ? 'bg-argon-500' : 'bg-gray-500', compact ? 'h-6 w-6' : 'h-8 w-8']"
+            class="bg-argon-500 absolute -top-1.5 -right-1 flex items-center justify-center rounded-sm border-2 border-white"
           >
             <CheckmarkIcon v-if="isDockerStarted" class="w-9/12" />
             <LoadingDotsIcon v-else class="w-9/12" />
@@ -59,7 +68,11 @@
           <DockerIcon class="w-full" />
         </div>
         <div class="flex grow flex-col">
-          <header data-testid="ServerConnectOverlay.local.dockerStatus" class="text-2xl font-bold text-slate-800/80">
+          <header
+            data-testid="ServerConnectOverlay.local.dockerStatus"
+            :class="compact ? 'text-lg' : 'text-2xl'"
+            class="font-bold text-slate-800/80"
+          >
             {{ isDockerStarted ? 'Found' : 'Checking for' }} Docker v27+
           </header>
           <p class="mt-1">
@@ -93,13 +106,13 @@ import AlertIcon from '../../assets/alert.svg?component';
 import LoadingDotsIcon from '../../assets/loading-dots.svg?component';
 import { open as tauriOpenUrl } from '@tauri-apps/plugin-shell';
 import { platformType } from '../../tauri-controls/utils/os.ts';
-import { IServerConnectChildExposed } from '../ServerConnectPanel.vue';
 import { IConfigServerAddLocalComputer } from '../../interfaces/IConfig.ts';
 import { invokeWithTimeout } from '../../lib/tauriApi.ts';
 import { MiningMachine } from '../../lib/MiningMachine.ts';
 import { IS_TEST } from '../../lib/Env.ts';
 
 const emit = defineEmits(['ready']);
+defineProps<{ compact?: boolean }>();
 
 const isDockerStarted = Vue.ref(false);
 
@@ -173,7 +186,7 @@ Vue.onBeforeUnmount(() => {
   if (checkDockerInterval) clearTimeout(checkDockerInterval);
 });
 
-defineExpose<IServerConnectChildExposed>({ connect });
+defineExpose({ connect });
 </script>
 
 <style scoped>

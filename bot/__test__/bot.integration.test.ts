@@ -1,7 +1,7 @@
-import { integrationNetwork as sharedNetwork } from '@argonprotocol/apps-core/__test__/integration.setup.ts';
 import { runOnTeardown, sudo, teardown } from '@argonprotocol/testing';
 import { getAuthorFromHeader, Keyring, mnemonicGenerate } from '@argonprotocol/mainchain';
-import { it, beforeAll, afterAll, afterEach, expect, inject, vi } from 'vitest';
+import { it, afterAll, afterEach, expect, inject, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import os from 'node:os';
 import Path from 'node:path';
@@ -23,25 +23,34 @@ import { DockerStatus } from '../src/DockerStatus.js';
 import { integrationAccountUri } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
 import { waitFor } from '@argonprotocol/apps-core/__test__/helpers/waitFor.ts';
 import { getTestMainchainClient } from '@argonprotocol/apps-core/__test__/helpers/mainchain.ts';
+import { sudoFundWallet } from '@argonprotocol/apps-core/__test__/helpers/sudoFundWallet.ts';
+import { startArgonTestNetwork } from '@argonprotocol/apps-core/__test__/startArgonTestNetwork.ts';
 
 const skipE2E = Boolean(JSON.parse(process.env.SKIP_E2E ?? '0'));
 
 afterEach(teardown);
 
-let clientAddress: string;
-beforeAll(async () => {
-  if (skipE2E) return;
-  clientAddress = sharedNetwork.archiveUrl;
-});
+let network: Awaited<ReturnType<typeof startArgonTestNetwork>>;
 afterAll(async () => {
-  await teardown();
+  try {
+    await teardown();
+  } finally {
+    await network?.stop();
+  }
 });
 
 // prettier-ignore
 it.skipIf(skipE2E)(
   'can autobid and store stats',
-  { tags: ['mining-auction'], timeout: 600_000 },
+  { tags: ['isolated-argon-network'], timeout: 600_000 },
   async () => {
+    // Empty bootstrap frames count every compute block. Leave room for commit/reveal and finality.
+    network = await startArgonTestNetwork(`bot-${randomUUID()}`, {
+      ticksBetweenSlots: 40,
+      profiles: ['bob', 'price-oracle'],
+      registerTeardown: false,
+    });
+    const clientAddress = network.archiveUrl;
     const client = await getTestMainchainClient(clientAddress);
     runOnTeardown(async () => {
       await client.disconnect().catch(() => undefined);
@@ -79,6 +88,12 @@ it.skipIf(skipE2E)(
 
     const accountUri = integrationAccountUri(inject('argonIntegrationRunId'), import.meta.filename, 'funded');
     const fundingAccount = new Keyring({ type: 'sr25519' }).addFromUri(accountUri);
+    await sudoFundWallet({
+      client,
+      address: fundingAccount.address,
+      microgons: 500_000_000n,
+      micronots: (await client.query.miningSlot.argonotsPerMiningSeat()) * BigInt(client.consts.mint.maxPossibleMiners),
+    });
     const useProxyBidder = true;
     const proxyKeypair = new Keyring({ type: 'sr25519' }).addFromUri(`${accountUri}//mining-proxy`);
     const bidderKeypair = useProxyBidder ? proxyKeypair : fundingAccount;
@@ -92,6 +107,10 @@ it.skipIf(skipE2E)(
     const fundingSetup = await new TxSubmitter(client, client.tx.utility.batchAll(setupCalls), new TxSigner(fundingAccount)).submit();
     await fundingSetup.waitForInFirstBlock;
 
+    // Historical yield needs an initialized bidding frame rather than the genesis snapshot.
+    await waitFor(120e3, 'first initialized mining frame', async () => {
+      return (await client.query.miningSlot.nextFrameId()) > 1;
+    });
     const historyStartingFrameId = (await client.query.miningSlot.nextFrameId()) - 1;
     const bot = new Bot({
       bitcoinInitializerDelegateKeypair: sudo(),
@@ -201,9 +220,9 @@ it.skipIf(skipE2E)(
     });
 
     const cohort1BiddingFrameId = firstCohortActivationFrameId - 1;
-    let cohort1Bids = await bot.storage.bidsFile(cohort1BiddingFrameId, firstCohortActivationFrameId).get();
+    let cohort1Bids = bot.storage.auctions.get(cohort1BiddingFrameId, firstCohortActivationFrameId);
     for (let i = 0; i < 30 && !cohort1Bids; i += 1) {
-      cohort1Bids = await bot.storage.bidsFile(cohort1BiddingFrameId, firstCohortActivationFrameId).get();
+      cohort1Bids = bot.storage.auctions.get(cohort1BiddingFrameId, firstCohortActivationFrameId);
       await new Promise(resolve => setTimeout(resolve, 1_000));
     }
     expect(cohort1Bids).toBeTruthy();
@@ -222,11 +241,11 @@ it.skipIf(skipE2E)(
     const cohortActivationFrameIds = new Set<number>();
     let microgonsMined = 0n;
     for (const frameId of frameIdsWithVoteBlocks) {
-      let earningsData = await bot.storage.earningsFile(frameId).get();
+      let earningsData = bot.storage.earnings.get(frameId);
       for (let i = 0; i < 30; i += 1) {
         if (earningsData && Object.keys(earningsData.earningsByBlock).length > 0) break;
         await new Promise(resolve => setTimeout(resolve, 1_000));
-        earningsData = await bot.storage.earningsFile(frameId).get();
+        earningsData = bot.storage.earnings.get(frameId);
       }
       expect(earningsData).toBeDefined();
       expect(Object.keys(earningsData.earningsByBlock).length).toBeGreaterThanOrEqual(1);
@@ -243,6 +262,8 @@ it.skipIf(skipE2E)(
       frameIdsWithVoteBlocks,
       cohortActivationFrameIds,
     });
+    const originalEarnings = [...frameIdsWithVoteBlocks].map(frameId => bot.storage.earnings.get(frameId));
+    const originalAuctions = [...cohortActivationFrameIds].map(frameId => bot.storage.auctions.get(frameId - 1, frameId));
     await bot.shutdown();
 
     // Include the bidding history for every cohort whose earnings are compared below.
@@ -282,7 +303,7 @@ it.skipIf(skipE2E)(
       expect(botRestart.isReady).toBe(true);
       expect(botRestart.isSyncing).toBe(true);
       const liveFrameId = botRestart.miningFrames.currentFrameId;
-      await botRestart.storage.botStateFile().mutate(state => {
+      botRestart.storage.updateBotState(state => {
         state.currentFrameId = Math.max(0, liveFrameId - 1);
       });
       expect((await botRestart.state()).currentFrameId).toBe(liveFrameId);
@@ -290,58 +311,22 @@ it.skipIf(skipE2E)(
       releaseHistory();
       loadSpy.mockRestore();
     }
-    for (const cohortActivationFrameId of frameIdsWithVoteBlocks) {
-      await waitFor(30e3, `restart earnings recovery for frame ${cohortActivationFrameId}`, async () => {
-        const earningsFile1 = await bot.storage.earningsFile(cohortActivationFrameId).get();
-        const earningsFile2 = await botRestart.storage.earningsFile(cohortActivationFrameId).get();
-        if (!earningsFile1 || !earningsFile2) return;
-        if (earningsFile2.lastBlockNumber < earningsFile1.lastBlockNumber) return;
-        for (const [blockNumber, earnings] of Object.entries(earningsFile1.earningsByBlock)) {
-          const recoveredEarnings = earningsFile2.earningsByBlock[Number(blockNumber)];
-          if (!recoveredEarnings) return;
-          expect(recoveredEarnings).toEqual(earnings);
-        }
-        return {
-          original: earningsFile1,
-          recovered: earningsFile2,
-        };
-      });
-    }
-    for (const cohortActivationFrameId of cohortActivationFrameIds) {
-      const cohortBiddingFrameId = cohortActivationFrameId - 1;
-      await waitFor(30e3, `restart bids recovery for cohort ${cohortActivationFrameId}`, async () => {
-        const bidsFile1 = await bot.storage.bidsFile(cohortBiddingFrameId, cohortActivationFrameId).get();
-        const bidsFile2 = await botRestart.storage.bidsFile(cohortBiddingFrameId, cohortActivationFrameId).get();
-        if (!bidsFile1 || !bidsFile2) return;
-        expect(bidsFile2).toEqual(bidsFile1);
+    for (const earnings of originalEarnings) {
+      await waitFor(30e3, `restart earnings recovery for frame ${earnings.frameId}`, () => {
+        const recovered = botRestart.storage.earnings.get(earnings.frameId);
+        expect(recovered.firstBlockNumber).toBe(earnings.firstBlockNumber);
+        expect(recovered.lastBlockNumber).toBeGreaterThanOrEqual(earnings.lastBlockNumber);
+        expect(recovered.earningsByBlock).toMatchObject(earnings.earningsByBlock);
         return true;
       });
     }
-    console.log('Stopping bot 2');
+    for (const { lastModifiedAt: _writtenAt, ...auction } of originalAuctions) {
+      await waitFor(30e3, `restart bids recovery for cohort ${auction.cohortActivationFrameId}`, () => {
+        const recovered = botRestart.storage.auctions.get(auction.cohortBiddingFrameId, auction.cohortActivationFrameId);
+        expect(recovered).toMatchObject(auction);
+        return true;
+      });
+    }
     await botRestart.shutdown();
-
-    // compare directories
-    for (const cohortActivationFrameId of frameIdsWithVoteBlocks) {
-      const earningsFile1 = await bot.storage.earningsFile(cohortActivationFrameId).get();
-      const earningsFile2 = await botRestart.storage.earningsFile(cohortActivationFrameId).get();
-      console.info('Checking earnings for frameId', cohortActivationFrameId);
-      expect(earningsFile1).toBeTruthy();
-      expect(earningsFile2).toBeTruthy();
-      expect(earningsFile2.firstBlockNumber).toBe(earningsFile1.firstBlockNumber);
-      expect(earningsFile2.lastBlockNumber).toBeGreaterThanOrEqual(earningsFile1.lastBlockNumber);
-      for (const [blockNumber, earnings] of Object.entries(earningsFile1.earningsByBlock)) {
-        expect(earningsFile2.earningsByBlock[Number(blockNumber)]).toEqual(earnings);
-      }
-    }
-
-    for (const cohortActivationFrameId of cohortActivationFrameIds) {
-      const cohortBiddingFrameId = cohortActivationFrameId - 1;
-      const bidsFile1 = await bot.storage.bidsFile(cohortBiddingFrameId, cohortActivationFrameId).get();
-      const bidsFile2 = await botRestart.storage.bidsFile(cohortBiddingFrameId, cohortActivationFrameId).get();
-      console.info('Checking bidding for cohort', cohortActivationFrameId);
-      expect(bidsFile1).toBeTruthy();
-      expect(bidsFile2).toBeTruthy();
-      expect(bidsFile1).toEqual(bidsFile2);
-    }
   },
 );

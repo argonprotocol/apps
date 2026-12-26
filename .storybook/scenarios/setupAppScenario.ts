@@ -62,7 +62,14 @@ import {
   getBitcoinLocks,
   getBitcoinTransactionOperations,
 } from '../../src-vue/stores/bitcoin.ts';
-import { getBot, getAppStartup, getInstaller, useStartupStore } from '../../src-vue/stores/startup.ts';
+import {
+  getBot,
+  getAppStartup,
+  getInstaller,
+  getServers,
+  getServerMaintenance,
+  useStartupStore,
+} from '../../src-vue/stores/startup.ts';
 import { useCertificationController } from '../../src-vue/stores/certificationController.ts';
 import { getConfig } from '../../src-vue/stores/config.ts';
 import { getCurrency } from '../../src-vue/stores/currency.ts';
@@ -199,6 +206,7 @@ export function setupAppScenario({
     isServerInstalling: false,
     serverInstaller: Config.getDefault('serverInstaller') as IConfig['serverInstaller'],
     serverDetails: Config.getDefault('serverDetails') as IConfig['serverDetails'],
+    servers: Config.getDefault('servers') as IConfig['servers'],
     certificationDetails,
     hasMiningSeats: false,
     biddingRules: Config.getDefault('biddingRules') as IConfig['biddingRules'],
@@ -601,7 +609,22 @@ export function setupAppScenario({
     }),
   );
   mocked(getInstaller, { partial: true }).mockReturnValue(
-    Vue.reactive({ isRunning: false, isRunningInBackground: false, isLoaded: true }),
+    Vue.reactive({
+      isRunning: false,
+      isRunningInBackground: false,
+      isLoaded: true,
+    }),
+  );
+  mocked(getServers, { partial: true }).mockReturnValue(
+    Vue.reactive({ isRunning: false, isRestarting: false, replacementSteps: {}, replacementError: '' }),
+  );
+  mocked(getServerMaintenance, { partial: true }).mockReturnValue(
+    Vue.reactive({
+      error: '',
+      isLocal: false,
+      needsAttention: false,
+      refresh: fn().mockResolvedValue(undefined),
+    }),
   );
   useBasics().overlayIsOpen = false;
   useBasics().miningSettingsIsOpen = false;

@@ -161,7 +161,6 @@ import { getConfig } from '../../stores/config.ts';
 import CopyToClipboard from '../../components/CopyToClipboard.vue';
 import { useTextareaAutosize } from '@vueuse/core';
 import { SSH } from '../../lib/SSH.ts';
-import { IServerConnectChildExposed } from '../ServerConnectPanel.vue';
 import { IConfigServerAddCustomServer, ServerType } from '../../interfaces/IConfig.ts';
 import { SERVER_ENV_VARS } from '../../lib/Env.ts';
 import { getWalletKeys } from '../../stores/wallets.ts';
@@ -264,7 +263,7 @@ function highlightCopiedContent() {
   inputElem.select();
 }
 
-defineExpose<IServerConnectChildExposed>({ connect });
+defineExpose({ connect });
 </script>
 
 <style scoped>

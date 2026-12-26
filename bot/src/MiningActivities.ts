@@ -25,12 +25,12 @@ type BidFacts = Pick<
 export class MiningActivities {
   constructor(private readonly storage: Storage) {}
 
-  public snapshot(): Promise<IMiningActivities> {
-    return this.storage.miningActivitiesFile.get();
+  public async snapshot(): Promise<IMiningActivities> {
+    return this.storage.getMiningActivities();
   }
 
   public async initializeRules(rules: IBiddingRules): Promise<void> {
-    await this.storage.miningActivitiesFile.mutate(state => {
+    this.storage.updateMiningActivities(state => {
       if (state.biddingRules !== undefined) return false;
       state.biddingRules = rules;
     });
@@ -47,17 +47,15 @@ export class MiningActivities {
     minimumBid: bigint;
     maximumBid: bigint;
   }): Promise<void> {
-    let ignored = false;
-    const saved = await this.storage.miningActivitiesFile.mutate(state => {
+    // A matching attempt must be durable before broadcast; a nonmatching policy is intentionally untracked.
+    this.storage.updateMiningActivities(state => {
       let activity = state.bid;
       if (activity && activity.frameId > frameId) {
-        ignored = true;
         return false;
       }
       if (activity?.status === 'pending' && activity.frameId === frameId) {
         // An older policy may still be finishing its reveals. It cannot report progress for a newer request.
         if (activity.minimumBid !== minimumBid || activity.maximumBid !== maximumBid) {
-          ignored = true;
           return false;
         }
       } else {
@@ -74,14 +72,11 @@ export class MiningActivities {
       }
       activity.transactions ??= [];
       if (activity.transactions.some(tx => tx.hash === transaction.hash)) {
-        ignored = true;
         return false;
       }
       activity.transactions.push(transaction);
       state.revision += 1;
     });
-    // A nonmatching policy is intentionally untracked; a matching attempt must be durable before broadcast.
-    if (!saved && !ignored) throw new Error('Could not save the bid transaction before broadcast.');
   }
 
   public async observeBidBroadcast({
@@ -95,7 +90,7 @@ export class MiningActivities {
     submittedAtBlock?: number;
     error?: string;
   }): Promise<void> {
-    await this.storage.miningActivitiesFile.mutate(state => {
+    this.storage.updateMiningActivities(state => {
       const transaction = state.bid?.transactions?.find(tx => tx.hash === hash);
       if (!transaction) return false;
       if (submittedAtBlock !== undefined) transaction.submittedAtBlock = submittedAtBlock;
@@ -112,7 +107,7 @@ export class MiningActivities {
   }
 
   public async observeBidTransaction(revision: number, transaction: IMiningBidTransaction): Promise<void> {
-    await this.storage.miningActivitiesFile.mutate(state => {
+    this.storage.updateMiningActivities(state => {
       const activity = state.bid;
       const previous = activity?.transactions?.find(tx => tx.hash === transaction.hash);
       if (
@@ -138,7 +133,7 @@ export class MiningActivities {
   }
 
   public async failBidSave(frameId: number, error: string): Promise<void> {
-    await this.storage.miningActivitiesFile.mutate(state => {
+    this.storage.updateMiningActivities(state => {
       state.revision += 1;
       state.bid = {
         revision: state.revision,
@@ -170,11 +165,9 @@ export class MiningActivities {
     previousMinimum?: bigint;
     previousMaximum?: bigint;
   }): Promise<IMiningActivities> {
-    let unchanged = false;
-    const saved = await this.storage.miningActivitiesFile.mutate(state => {
+    this.storage.updateMiningActivities(state => {
       const samePolicy = state.biddingRules && JsonExt.stringify(state.biddingRules) === JsonExt.stringify(rules);
       if (samePolicy && !state.bid?.error) {
-        unchanged = true;
         return false;
       }
       if (!samePolicy) {
@@ -216,7 +209,6 @@ export class MiningActivities {
         policyPending,
       };
     });
-    if (!saved && !unchanged) throw new Error('Could not persist the bid activity. Please retry.');
     return this.snapshot();
   }
 
@@ -231,7 +223,7 @@ export class MiningActivities {
     finalized: boolean;
     currentFacts?: BidFacts;
   }): Promise<void> {
-    await this.storage.miningActivitiesFile.mutate(state => {
+    this.storage.updateMiningActivities(state => {
       const activity = state.bid;
       if (activity?.status === 'pending') {
         if (facts.currentFrameId < activity.frameId) return false;
@@ -292,7 +284,7 @@ export class MiningActivities {
     maximumBid: bigint;
     minimumBid: bigint;
   }): Promise<void> {
-    await this.storage.miningActivitiesFile.mutate(state => {
+    this.storage.updateMiningActivities(state => {
       if (
         state.bid?.status !== 'pending' ||
         state.bid.frameId !== frameId ||
@@ -315,8 +307,7 @@ export class MiningActivities {
     expectedRevision: number,
   ): Promise<{ accepted: boolean; activities: IMiningActivities }> {
     let accepted = false;
-    let unchanged = false;
-    const saved = await this.storage.miningActivitiesFile.mutate(state => {
+    this.storage.updateMiningActivities(state => {
       const current = state.capital;
       const repeated =
         current?.allocationId === notice.allocationId &&
@@ -327,7 +318,6 @@ export class MiningActivities {
       // A delayed replacement notice cannot undo a finalized allocation.
       if (repeated || (current?.allocationId === notice.allocationId && current.status === 'complete')) {
         accepted = true;
-        unchanged = true;
         return false;
       }
       if ((current?.revision ?? 0) !== expectedRevision) return false;
@@ -359,7 +349,6 @@ export class MiningActivities {
         checkedThroughBlock: {},
       };
     });
-    if (accepted && !saved && !unchanged) throw new Error('Could not persist the capital activity. Please retry.');
     return { accepted, activities: await this.snapshot() };
   }
 
@@ -378,7 +367,7 @@ export class MiningActivities {
     applied?: boolean;
     error?: string;
   }): Promise<void> {
-    await this.storage.miningActivitiesFile.mutate(state => {
+    this.storage.updateMiningActivities(state => {
       const activity = state.capital;
       if (
         activity?.status !== 'pending' ||

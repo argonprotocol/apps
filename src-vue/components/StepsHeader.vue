@@ -39,35 +39,45 @@
                 </div>
               </div>
             </TooltipTrigger>
-            <TooltipContent
-              side="bottom"
-              :sideOffset="-10"
-              :align="index < items.length - 1 ? 'start' : 'end'"
-              :collisionPadding="9"
-              class="text-md z-50 w-sm rounded-md border border-gray-800/20 bg-white px-5 py-4 text-left leading-5.5 font-light text-slate-900/60 shadow-2xl"
-            >
-              {{ item.tooltip }}
-              <TooltipArrow :width="27" :height="15" class="-mt-px fill-white stroke-gray-800/20 stroke-[0.5px]" />
-            </TooltipContent>
+            <TooltipPortal>
+              <TooltipContent
+                side="bottom"
+                :sideOffset="-10"
+                :align="index < items.length - 1 ? 'start' : 'end'"
+                :collisionPadding="9"
+                :style="floatingZIndex"
+                class="text-md w-sm rounded-md border border-gray-800/20 bg-white px-5 py-4 text-left leading-5.5 font-light text-slate-900/60 shadow-2xl"
+              >
+                {{ item.tooltip }}
+                <TooltipArrow :width="27" :height="15" class="-mt-px fill-white stroke-gray-800/20 stroke-[0.5px]" />
+              </TooltipContent>
+            </TooltipPortal>
           </TooltipRoot>
 
           <TooltipRoot v-else :delayDuration="100">
-            <TooltipTrigger asChild tabindex="-1">
+            <TooltipTrigger tabindex="-1" class="relative ml-4 shrink-0 pr-1.5">
               <Arrows
                 :class="isActive(item) ? 'text-argon-600/80 processing-active' : 'text-black/10'"
-                class="ml-4 h-[24px] w-auto shrink-0 pr-1.5"
+                class="pointer-events-none block h-[24px] w-auto"
               />
             </TooltipTrigger>
-            <TooltipContent
-              :sideOffset="-7"
-              :collisionPadding="9"
-              side="bottom"
-              align="center"
-              class="text-md z-50 w-sm rounded-md border border-gray-800/20 bg-white px-5 py-4 text-center leading-5.5 font-light text-slate-900/60 shadow-2xl"
-            >
-              {{ item.tooltip }}
-              <TooltipArrow :width="27" :height="15" class="-mt-px ml-4 fill-white stroke-gray-800/20 stroke-[0.5px]" />
-            </TooltipContent>
+            <TooltipPortal>
+              <TooltipContent
+                :sideOffset="-7"
+                :collisionPadding="9"
+                side="bottom"
+                align="center"
+                :style="floatingZIndex"
+                class="text-md w-sm rounded-md border border-gray-800/20 bg-white px-5 py-4 text-center leading-5.5 font-light text-slate-900/60 shadow-2xl"
+              >
+                {{ item.tooltip }}
+                <TooltipArrow
+                  :width="27"
+                  :height="15"
+                  class="-mt-px ml-4 fill-white stroke-gray-800/20 stroke-[0.5px]"
+                />
+              </TooltipContent>
+            </TooltipPortal>
           </TooltipRoot>
         </template>
       </div>
@@ -91,7 +101,8 @@ import type { Component } from 'vue';
 import { ExclamationTriangleIcon } from '@heroicons/vue/20/solid';
 import RoundCap from '../overlays/bitcoin-locking/components/RoundCap.vue';
 import Arrows from '../assets/arrows.svg?component';
-import { TooltipArrow, TooltipContent, TooltipProvider, TooltipRoot, TooltipTrigger } from 'reka-ui';
+import { TooltipArrow, TooltipContent, TooltipPortal, TooltipProvider, TooltipRoot, TooltipTrigger } from 'reka-ui';
+import { useFloatingZIndex } from '../overlays/helpers/OverlayZIndex.ts';
 
 const props = defineProps<{
   icon: Component;
@@ -99,6 +110,8 @@ const props = defineProps<{
   isLoading: boolean;
   hasError: boolean;
 }>();
+
+const floatingZIndex = useFloatingZIndex();
 
 function isActive(item: IStepHeaderItem) {
   if (props.isLoading || props.hasError) return false;

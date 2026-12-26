@@ -1,10 +1,105 @@
 <!-- prettier-ignore -->
 <template>
-  <OverlayBase :isOpen="isOpen" @close="closeOverlay" @pressEsc="closeOverlay" class="w-7/12">
+  <OverlayBase :isOpen="isOpen" :showGoBack="canNavigate && page !== 'overview'" @goBack="page = 'overview'" @close="closeOverlay" @pressEsc="closeOverlay" class="w-7/12">
     <template #title>
       <div class="text-2xl font-bold grow">{{ overlayTitle }}</div>
     </template>
-    <div class="px-6 py-4 text-base font-medium text-gray-700">
+    <template #actions="{ floatingZIndex }">
+      <DropdownMenuRoot v-if="canNavigate" v-model:open="isActionsMenuOpen" :modal="false">
+        <DropdownMenuTrigger NotDraggable aria-label="Server options" class="z-10 flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-md border border-slate-400/60 text-sm/6 font-semibold text-[#B74CBA] hover:border-slate-500/60 hover:bg-[#f1f3f7] focus:outline-none">
+          <MoreIcon class="h-5 w-5" aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent align="end" :alignOffset="-8" :sideOffset="4" :collisionPadding="24" :style="{ zIndex: floatingZIndex }" class="bg-argon-menu-bg flex min-w-48 flex-col rounded p-1 text-sm/6 text-gray-900 shadow-lg ring-1 ring-gray-900/20">
+            <DropdownMenuItem @select="page = 'server-diagnostics'" class="hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none">
+              Run Server Diagnostics
+              <DiagnosticIcon class="size-4 opacity-70" aria-hidden="true" />
+            </DropdownMenuItem>
+            <DropdownMenuItem @select="page = 'debug-package'" class="hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none">
+              Download Debugging Package
+              <DebugIcon class="size-4 opacity-70" aria-hidden="true" />
+            </DropdownMenuItem>
+            <DropdownMenuItem v-if="serverDetails.sshUser" @select="page = 'ssh'" :disabled="!walletKeys.canAccessServer" class="hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none data-[disabled]:pointer-events-none data-[disabled]:text-gray-400">
+              SSH Access to Your Server
+              <CommandLineIcon class="size-4 opacity-70" aria-hidden="true" />
+            </DropdownMenuItem>
+            <DropdownMenuSeparator class="my-1 h-px bg-slate-400/30" />
+            <DropdownMenuItem @select="page = 'options-for-restart'" class="hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none">
+              Advanced Restart
+              <RestartIcon class="size-4 opacity-70" aria-hidden="true" />
+            </DropdownMenuItem>
+            <DropdownMenuItem @select="restartHost" :disabled="installer.isRunning || servers.isRunning || servers.isRestarting || !walletKeys.canAccessServer" class="hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none data-[disabled]:pointer-events-none data-[disabled]:text-gray-400">
+              Reboot Server
+              <PowerIcon class="size-4" aria-hidden="true" />
+            </DropdownMenuItem>
+            <DropdownMenuItem v-if="config.experimental.serverMaintenance || config.serverReplacement" @select="closeOverlay(); basicEmitter.emit('openReplaceServerOverlay')" :disabled="!config.serverReplacement && (installer.isRunning || servers.isRunning || servers.isRestarting || !config.isServerInstalled)" class="hover:bg-argon-menu-hover focus:bg-argon-menu-hover flex cursor-pointer items-center justify-end gap-x-2 rounded px-3 py-2 text-right font-bold whitespace-nowrap focus:outline-none data-[disabled]:pointer-events-none data-[disabled]:text-gray-400">
+              <template v-if="config.serverReplacement?.phase === 'complete'">Finish Replacement</template>
+              <template v-else-if="config.serverReplacement?.phase === 'ready'">Activate New Server</template>
+              <template v-else-if="replacementIsWorking">View Progress</template>
+              <template v-else-if="config.serverReplacement">Continue Replacement</template>
+              <template v-else>Replace Server</template>
+              <ServerReplaceIcon class="size-4 opacity-70" aria-hidden="true" />
+            </DropdownMenuItem>
+            <DropdownMenuArrow :width="22" :height="12" class="fill-argon-menu-bg stroke-gray-300" />
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenuRoot>
+    </template>
+    <div class="px-6 py-4 text-lg font-medium text-gray-700">
+      <header v-if="isLoaded && canNavigate && page === 'overview'" class="-mx-6 border-b border-slate-300/50 px-6 pb-3">
+        <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <span class="font-semibold">
+            <template v-if="serverDetails.type === ServerType.LocalComputer">Local Docker</template>
+            <template v-else-if="serverDetails.type === ServerType.DigitalOcean">DigitalOcean server</template>
+            <template v-else>Custom server</template>
+          </span>
+          <span aria-hidden="true" class="text-gray-400">·</span>
+          <span class="font-light text-gray-500">{{ serverDetails.ipAddress || '--' }}</span>
+          <span aria-hidden="true" class="text-gray-400">·</span>
+          <ServerMaintenancePopover @troubleshoot="isActionsMenuOpen = true" @replace="closeOverlay(); basicEmitter.emit('openReplaceServerOverlay')">
+            <button type="button" class="hover:text-argon-600 inline-flex cursor-pointer items-center gap-1 font-light text-gray-500">
+              {{ maintenance.status?.osName ?? 'OS unavailable' }}
+              <template v-if="!servers.isRestarting">
+                <PowerIcon v-if="maintenance.rebootRequired" class="reboot-needed-icon text-argon-600 size-4 motion-safe:animate-pulse" aria-hidden="true" />
+                <ShieldExclamationIcon v-else-if="maintenance.status?.support === 'ended'" class="size-4 text-amber-600" aria-hidden="true" />
+                <ShieldCheckIcon v-else-if="maintenance.status?.support === 'supported' || maintenance.status?.support === 'ending'" class="text-argon-600 size-4" aria-hidden="true" />
+              </template>
+            </button>
+          </ServerMaintenancePopover>
+        </div>
+      </header>
+      <template v-if="canNavigate && page === 'overview'">
+        <div v-if="servers.isRestarting" role="status" class="-mx-6 flex items-center gap-3 border-b border-slate-300/70 bg-slate-50 px-6 py-3 text-base font-normal text-slate-700">
+          <Spinner class="mr-0! h-4! min-h-4! w-4! min-w-4! shrink-0 border-2!" aria-hidden="true" />
+          <span v-if="maintenance.status?.rebootRequired">Rebooting to finish installing system updates…</span>
+          <span v-else>Rebooting the server…</span>
+        </div>
+        <ServerReplacementProgress
+          v-else-if="config.experimental.serverMaintenance && hasPendingReplacement"
+          @open="closeOverlay(); basicEmitter.emit('openReplaceServerOverlay')"
+          class="-mx-6 px-6 py-3 text-base"
+        />
+        <div v-else-if="servers.automaticRebootError || (config.experimental.serverMaintenance && maintenance.requiresReplacement)" role="alert" class="-mx-6 flex items-center gap-3 border-b border-yellow-400/70 bg-yellow-100 px-6 py-3 text-base font-normal text-yellow-900">
+          <AlertIcon class="h-4 shrink-0 text-yellow-700" />
+          <div class="grow space-y-1">
+            <p v-if="servers.automaticRebootError">{{ servers.automaticRebootError }}</p>
+            <template v-if="config.experimental.serverMaintenance">
+              <p v-if="maintenance.status?.support === 'ended'">Standard OS support has ended. Replace this server to move to a supported OS.</p>
+              <p v-else-if="maintenance.status?.support === 'ending'">Standard OS support ends {{ maintenance.status.standardSupportEndsAt }}. Prepare a replacement server.</p>
+            </template>
+          </div>
+          <button v-if="servers.automaticRebootError" @click="isActionsMenuOpen = true" class="cursor-pointer font-semibold hover:underline" type="button">Troubleshoot</button>
+          <button v-else @click="closeOverlay(); basicEmitter.emit('openReplaceServerOverlay')" class="shrink-0 cursor-pointer font-semibold hover:underline" type="button">Replace Server</button>
+        </div>
+        <div v-else-if="maintenance.rebootRequired" role="status" class="-mx-6 border-b border-slate-300/70 bg-slate-50 px-6 py-3 text-base font-normal text-slate-700">
+          Reboot required. Will reboot automatically.
+        </div>
+        <ServerReplacementProgress
+          v-if="config.serverReplacement?.phase === 'complete' && !servers.isRestarting"
+          @open="closeOverlay(); basicEmitter.emit('openReplaceServerOverlay')"
+          class="-mx-6 px-6 py-3 text-base"
+        />
+      </template>
       <div v-if="overlayMode === 'loading'" class="text-center">
         Loading
       </div>
@@ -36,157 +131,145 @@
         </div>
       </div>
 
+      <ServerDiagnostics v-else-if="page === 'server-diagnostics'" />
+      <DebugPackage v-else-if="page === 'debug-package'" />
+      <SSHAccess v-else-if="page === 'ssh'" />
+      <AdvancedRestart v-else-if="page === 'options-for-restart'" />
+
       <div v-else>
         <p class="pt-2 pb-4 font-light" v-if="overlayMode === 'installComplete'">
           Installation is complete. Your {{ serverIdentity() }} is online.
         </p>
-        <p class="pt-2 pb-4 font-light" v-else>
-          Server details and latest node activity.
-        </p>
 
-        <div class="grid grid-cols-[170px_1fr] gap-y-2 text-base">
-          <div class="h-px col-span-full bg-slate-400/30 my-2" />
-
-          <div class="text-gray-500">IP Address</div>
-          <div class="font-semibold font-mono">
-            <template v-if="serverDetails.ipAddress">{{ serverDetails.ipAddress }}</template>
-            <template v-else>--</template>
-          </div>
-
-          <div class="text-gray-500">SSH Username</div>
-          <div class="font-semibold font-mono">
-            <template v-if="serverDetails.sshUser">{{ serverDetails.sshUser }}</template>
-            <template v-else>--</template>
-          </div>
-
-          <div class="h-px col-span-full bg-slate-400/30 my-2" />
-
-          <div class="text-gray-500">Last Bitcoin Block</div>
-          <div class="font-semibold font-mono">
-            #{{ formatBlock(myMiningSeats.serverState.bitcoinLocalNodeBlockNumber) }}
-            <span class="font-light">
-              mined
-              <CountupClock as="span" :time="lastBitcoinActivityAt" v-slot="{ hours, minutes, seconds, isNull }">
-                <template v-if="hours">{{ hours }}h, </template>
-                <template v-if="minutes || hours">{{ minutes }}m{{ !isNull && !hours ? ', ' : '' }}</template>
-                <template v-if="!isNull && !hours">{{ seconds }}s ago</template>
-                <template v-else-if="isNull">-- ----</template>
-              </CountupClock>
-              (<BitcoinBlocksOverlay position="left">
-                <span class="cursor-pointer text-argon-600/50 hover:text-argon-600">view blocks</span>
-              </BitcoinBlocksOverlay>)
-            </span>
-          </div>
-
-          <div class="text-gray-500">Last Argon Block</div>
-          <div class="font-semibold font-mono">
-            #{{ formatBlock(myMiningSeats.serverState.argonLocalNodeBlockNumber) }}
-            <span class="font-light">
-              mined
-              <CountupClock as="span" :time="lastArgonActivityAt" v-slot="{ hours, minutes, seconds, isNull }">
-                <template v-if="hours">{{ hours }}h, </template>
-                <template v-if="minutes || hours">{{ minutes }}m{{ !isNull && !hours ? ', ' : '' }}</template>
-                <template v-if="!isNull && !hours">{{ seconds }}s ago</template>
-                <template v-else-if="isNull">-- ----</template>
-              </CountupClock>
-              (<ArgonBlocksOverlay position="left">
-                <span class="cursor-pointer text-argon-600/50 hover:text-argon-600">view blocks</span>
-              </ArgonBlocksOverlay>)
-            </span>
-          </div>
-
-          <div class="text-gray-500">Last Bidder Activity</div>
-          <div class="font-light font-mono">
-            <CountupClock as="span" :time="botActivityLastUpdatedAt" v-slot="{ hours, minutes, seconds, isNull }">
-              <template v-if="hours">{{ hours }}h, </template>
-              <template v-if="minutes || hours">{{ minutes }}m{{ !isNull && !hours ? ', ' : '' }}</template>
-              <template v-if="!isNull && !hours">{{ seconds }}s ago</template>
-              <template v-else-if="isNull">-- ----</template>
-            </CountupClock>
-            <span class="whitespace-nowrap">
-              (<ActiveBidsOverlayButton class="ml-1.5 inline-block">
-                <span class="cursor-pointer text-argon-600/50 hover:text-argon-600">view list</span>
-              </ActiveBidsOverlayButton>
-                <span class="opacity-50 px-1">/</span>
-              <BotHistoryOverlayButton class="inline-block">
-                <span class="cursor-pointer text-argon-600/50 hover:text-argon-600">view activity</span>
-              </BotHistoryOverlayButton>)
-            </span>
-          </div>
-
-          <div class="h-px col-span-full bg-slate-400/30 my-2" />
-
-          <div class="text-gray-500">Treasury Members</div>
-          <div class="font-light font-mono">0 (
-            view members
-            <span class="opacity-50 px-2">/</span>
-            view pending invites
-          )</div>
-
-          <div class="text-gray-500">Operational Members</div>
-          <div class="font-light font-mono">0 (
-            view members
-            <span class="opacity-50 px-2">/</span>
-            view pending invites
-          )</div>
-
-          <div class="h-px col-span-full bg-slate-400/30 my-2" />
-
-          <div class="text-gray-500">Ethereum Sync</div>
-          <div class="font-semibold font-mono">
-            {{ formatEthereumSyncStatus(ethereumSyncState?.mode, ethereumSyncState?.lastError) }}
-            <span class="font-light">
-              updated
-              <CountupClock as="span" :time="ethereumSyncLastUpdatedAt" v-slot="{ hours, minutes, seconds, isNull }">
-                <template v-if="hours">{{ hours }}h, </template>
-                <template v-if="minutes || hours">{{ minutes }}m{{ !isNull && !hours ? ', ' : '' }}</template>
-                <template v-if="!isNull && !hours">{{ seconds }}s ago</template>
-                <template v-else-if="isNull">-- ----</template>
-              </CountupClock>
-              (<EthereumSyncPopover position="left">
-                <span class="cursor-pointer text-argon-600/50 hover:text-argon-600">view details</span>
-              </EthereumSyncPopover>)
-            </span>
-            <div v-if="ethereumSyncState?.mode === 'submitting'" class="pt-1 text-xs font-medium text-amber-700">
-              Execution anchor and sync period values are the latest observed snapshot while the verifier transaction is still being checked.
+        <div class="grid grid-cols-2 py-2">
+          <BitcoinBlocksOverlay position="left">
+            <div StatsBox class="relative flex w-full min-w-0 cursor-pointer flex-col items-center gap-1 px-3 pt-4 pb-7 text-center hover:bg-slate-50">
+              <span aria-hidden="true" class="absolute inset-y-4 right-0 w-px bg-slate-300/50" />
+              <span aria-hidden="true" class="absolute inset-x-4 bottom-0 h-px bg-slate-300/50" />
+              <div class="text-lg font-semibold uppercase tracking-wide text-slate-500">Bitcoin</div>
+              <div class="text-base font-normal whitespace-nowrap text-gray-500">
+                Last block
+                <CountupClock as="span" :time="lastBitcoinActivityAt" v-slot="{ hours, minutes, seconds, isNull }">
+                  <template v-if="isNull">--</template>
+                  <template v-else-if="hours">{{ hours }}h ago</template>
+                  <template v-else-if="minutes">{{ minutes }}m ago</template>
+                  <template v-else>{{ seconds }}s ago</template>
+                </CountupClock>
+              </div>
+              <span DetailsHint class="text-slate-400 pointer-events-none absolute bottom-1 text-sm font-normal opacity-0 transition-opacity">Click for details</span>
             </div>
-          </div>
+          </BitcoinBlocksOverlay>
+
+          <ArgonBlocksOverlay position="left">
+            <div StatsBox class="relative flex w-full min-w-0 cursor-pointer flex-col items-center gap-1 px-3 pt-4 pb-7 text-center hover:bg-slate-50">
+              <span aria-hidden="true" class="absolute inset-x-4 bottom-0 h-px bg-slate-300/50" />
+              <div class="text-lg font-semibold uppercase tracking-wide text-slate-500">Argon</div>
+              <div class="text-base font-normal whitespace-nowrap text-gray-500">
+                Last block
+                <CountupClock as="span" :time="lastArgonActivityAt" v-slot="{ hours, minutes, seconds, isNull }">
+                  <template v-if="isNull">--</template>
+                  <template v-else-if="hours">{{ hours }}h ago</template>
+                  <template v-else-if="minutes">{{ minutes }}m ago</template>
+                  <template v-else>{{ seconds }}s ago</template>
+                </CountupClock>
+              </div>
+              <span DetailsHint class="text-slate-400 pointer-events-none absolute bottom-1 text-sm font-normal opacity-0 transition-opacity">Click for details</span>
+            </div>
+          </ArgonBlocksOverlay>
+
+          <EthereumSyncPopover position="left">
+            <div StatsBox class="relative flex w-full min-w-0 cursor-pointer flex-col items-center gap-1 px-3 pt-4 pb-7 text-center hover:bg-slate-50">
+              <span aria-hidden="true" class="absolute inset-y-4 right-0 w-px bg-slate-300/50" />
+              <div class="text-lg font-semibold uppercase tracking-wide text-slate-500">Ethereum</div>
+              <div class="text-base font-normal whitespace-nowrap text-gray-500">
+                <span v-if="ethereumSyncState?.mode === 'error'" class="text-argon-error">Sync error</span>
+                <span v-else-if="ethereumSyncState?.mode === 'needsBootstrap'" class="text-amber-700">Setup required</span>
+                <span v-else-if="ethereumSyncState?.mode === 'submitting'">Syncing</span>
+                <span v-else-if="ethereumSyncState?.mode === 'disabled'">Disabled</span>
+                <template v-else>
+                  Updated
+                  <CountupClock as="span" :time="ethereumSyncLastUpdatedAt" v-slot="{ hours, minutes, seconds, isNull }">
+                    <template v-if="isNull">--</template>
+                    <template v-else-if="hours">{{ hours }}h ago</template>
+                    <template v-else-if="minutes">{{ minutes }}m ago</template>
+                    <template v-else>{{ seconds }}s ago</template>
+                  </CountupClock>
+                </template>
+              </div>
+              <span DetailsHint class="text-slate-400 pointer-events-none absolute bottom-1 text-sm font-normal opacity-0 transition-opacity">Click for details</span>
+            </div>
+          </EthereumSyncPopover>
+
+          <BotStatusPopover position="top">
+            <div StatsBox class="relative flex w-full min-w-0 cursor-pointer flex-col items-center gap-1 px-3 pt-4 pb-7 text-center hover:bg-slate-50">
+              <div class="text-lg font-semibold uppercase tracking-wide text-slate-500">Bot</div>
+              <div class="text-base font-normal whitespace-nowrap text-gray-500">
+                Last activity
+                <CountupClock as="span" :time="botActivityLastUpdatedAt" v-slot="{ hours, minutes, seconds, isNull }">
+                  <template v-if="isNull">--</template>
+                  <template v-else-if="hours">{{ hours }}h ago</template>
+                  <template v-else-if="minutes">{{ minutes }}m ago</template>
+                  <template v-else>{{ seconds }}s ago</template>
+                </CountupClock>
+              </div>
+              <span DetailsHint class="text-slate-400 pointer-events-none absolute bottom-1 text-sm font-normal opacity-0 transition-opacity">Click for details</span>
+            </div>
+          </BotStatusPopover>
         </div>
 
-        <div class="border-t border-dashed border-slate-300 pt-4 mt-4 flex items-center gap-2">
-          <button @click="openServerSettingsOverlay" class="text-argon-700 border rounded px-3 py-1 text-center cursor-pointer">
-            Server Settings
-          </button>
-          <button @click="openTroubleshooting" class="text-argon-700 border rounded px-3 py-1 text-center cursor-pointer">
-            Troubleshooting
-          </button>
-          <button @click="closeOverlay" class="text-argon-700 border rounded px-3 py-1 text-center cursor-pointer">
-            Close
-          </button>
-        </div>
       </div>
 
+      <p v-if="isShowingDetails && restartError" role="alert" class="mt-4 text-base text-argon-error">{{ restartError }}</p>
+
     </div>
+    <footer v-if="canNavigate" class="mx-3 flex shrink-0 items-center justify-end gap-4 border-t border-slate-300/70 px-3 py-4 text-lg">
+      <button @click="closeOverlay" class="cursor-pointer rounded-md border border-argon-600 px-4 py-1 font-normal text-argon-600 hover:bg-argon-600/5">
+        Close
+      </button>
+    </footer>
   </OverlayBase>
 </template>
 <script setup lang="ts">
 import * as Vue from 'vue';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
+import { CommandLineIcon, PowerIcon, ShieldCheckIcon, ShieldExclamationIcon } from '@heroicons/vue/24/outline';
+import { confirm } from '@tauri-apps/plugin-dialog';
+import {
+  DropdownMenuArrow,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from 'reka-ui';
+import MoreIcon from '../assets/more.svg';
+import DiagnosticIcon from '../assets/diagnostics.svg?component';
+import DebugIcon from '../assets/debug.svg?component';
+import RestartIcon from '../assets/restart.svg?component';
+import ServerReplaceIcon from '../assets/server-replace.svg?component';
+import AlertIcon from '../assets/alert.svg?component';
 import OverlayBase from './OverlayBase.vue';
 import basicEmitter from '../emitters/basicEmitter.ts';
 import { ServerType } from '../interfaces/IConfig.ts';
 import { getConfig } from '../stores/config.ts';
 import InstallProgress from '../components/InstallProgress.vue';
-import { getInstaller, getBot } from '../stores/startup.ts';
+import Spinner from '../components/Spinner.vue';
+import ServerReplacementProgress from '../components/ServerReplacementProgress.vue';
+import { getInstaller, getBot, getServerMaintenance, getServers } from '../stores/startup.ts';
+import { getWalletKeys } from '../stores/wallets.ts';
+import ServerMaintenancePopover from './ServerMaintenancePopover.vue';
 import { getMyMiningSeats } from '../stores/myMiningSeats.ts';
-import { getEthereumBeaconApiUrl } from '../lib/EthereumClient.ts';
 import ArgonBlocksOverlay from './ArgonBlocksOverlay.vue';
 import BitcoinBlocksOverlay from './BitcoinBlocksOverlay.vue';
 import CountupClock from '../components/CountupClock.vue';
-import ActiveBidsOverlayButton from './ActiveBidsOverlayButton.vue';
-import BotHistoryOverlayButton from './BotHistoryOverlayButton.vue';
+import BotStatusPopover from './BotStatusPopover.vue';
 import EthereumSyncPopover from './EthereumSyncPopover.vue';
+import ServerDiagnostics from './troubleshooting/ServerDiagnostics.vue';
+import DebugPackage from './troubleshooting/DebugPackage.vue';
+import SSHAccess from './troubleshooting/SSHAccess.vue';
+import AdvancedRestart from './troubleshooting/AdvancedRestart.vue';
 
 dayjs.extend(utc);
 
@@ -194,11 +277,17 @@ const config = getConfig();
 const installer = getInstaller();
 const myMiningSeats = getMyMiningSeats();
 const bot = getBot();
+const maintenance = getServerMaintenance();
+const servers = getServers();
+const walletKeys = getWalletKeys();
 
 const isOpen = Vue.ref(false);
+const isActionsMenuOpen = Vue.ref(false);
 const isLoaded = Vue.ref(false);
+const page = Vue.ref<'overview' | 'server-diagnostics' | 'debug-package' | 'ssh' | 'options-for-restart'>('overview');
 
 const showInstallComplete = Vue.ref(false);
+const restartError = Vue.ref('');
 
 const ethereumSyncState = Vue.computed(() => {
   return bot.state?.ethereumSync;
@@ -230,6 +319,18 @@ const overlayMode = Vue.computed<'loading' | 'installing' | 'installComplete' | 
   return 'details';
 });
 
+const isShowingDetails = Vue.computed(() => overlayMode.value === 'details' || overlayMode.value === 'installComplete');
+const canNavigate = Vue.computed(() => isShowingDetails.value || !!config.serverReplacement);
+const hasPendingReplacement = Vue.computed(
+  () => !!config.serverReplacement && config.serverReplacement.phase !== 'complete',
+);
+const replacementIsWorking = Vue.computed(() => {
+  const phase = config.serverReplacement?.phase;
+  if (phase === 'installing') return !servers.replacementError;
+  if (!['preparing', 'switching', 'activating'].includes(phase ?? '')) return false;
+  return servers.isRunning || installer.isRunning;
+});
+
 const lastBitcoinActivityAt = Vue.computed(() => {
   const lastActivity = myMiningSeats.serverState.bitcoinBlocksLastUpdatedAt;
   return lastActivity ? dayjs.utc(lastActivity).local() : null;
@@ -249,13 +350,25 @@ const overlayTitle = Vue.computed(() => {
   if (overlayMode.value === 'installing') {
     return `${config.isServerInstalled ? 'Upgrading' : 'Installing'} Your ${serverType()} Machine...`;
   }
-  if (overlayMode.value === 'installComplete') {
-    return `${serverType()} Machine Ready`;
-  }
   if (overlayMode.value === 'error') {
     return `Error Installing Your ${serverType()} Machine`;
   }
-  return `${serverType()} Machine Details`;
+  if (isShowingDetails.value) {
+    switch (page.value) {
+      case 'server-diagnostics':
+        return 'Server Diagnostics';
+      case 'debug-package':
+        return 'Debugging Package';
+      case 'ssh':
+        return 'SSH Access to Your Server';
+      case 'options-for-restart':
+        return 'Advanced Restart';
+    }
+  }
+  if (overlayMode.value === 'installComplete') {
+    return `${serverType()} Machine Ready`;
+  }
+  return 'Server';
 });
 
 function serverType() {
@@ -277,25 +390,31 @@ function serverIdentity() {
 }
 
 function closeOverlay() {
+  isActionsMenuOpen.value = false;
   isOpen.value = false;
   showInstallComplete.value = false;
 }
 
-function formatBlock(blockNumber?: number) {
-  if (blockNumber === undefined) return '--';
-  return blockNumber.toLocaleString();
-}
+async function restartHost() {
+  const shouldRestart = await confirm(
+    'This briefly interrupts services. The app will back up application data, reboot the server, and reconnect.',
+    { title: 'Reboot Server', okLabel: 'Reboot', cancelLabel: 'Cancel' },
+  );
+  if (!shouldRestart) return;
 
-function openTroubleshooting() {
-  basicEmitter.emit('openTroubleshootingOverlay', { screen: 'overview' });
-}
-
-function openServerSettingsOverlay() {
-  basicEmitter.emit('openServerSettingsOverlay');
+  restartError.value = '';
+  try {
+    await servers.restartHost();
+  } catch (error) {
+    restartError.value = String(error);
+  }
 }
 
 async function openOverlay() {
+  page.value = 'overview';
+  isActionsMenuOpen.value = false;
   showInstallComplete.value = false;
+  restartError.value = '';
   isOpen.value = true;
   await bot.refreshState().catch(() => undefined);
 }
@@ -323,21 +442,15 @@ Vue.onMounted(async () => {
   await config.load();
   isLoaded.value = true;
 });
-
-function formatEthereumSyncStatus(mode?: string, lastError?: string) {
-  switch (mode) {
-    case 'needsBootstrap':
-      return 'Waiting for one-time sudo bootstrap';
-    case 'idle':
-      return 'Idle and ready to sync';
-    case 'submitting':
-      return 'Submitting verifier maintenance transactions';
-    case 'error':
-      return lastError ? `Sync error: ${lastError}` : 'Sync error';
-    case 'disabled':
-      return 'Disabled';
-    default:
-      return getEthereumBeaconApiUrl(config.ethereumBeaconApiUrl) ? 'Configured' : 'Disabled';
-  }
-}
 </script>
+
+<style scoped>
+.reboot-needed-icon {
+  animation-duration: 3s;
+}
+
+[StatsBox]:hover [DetailsHint],
+:deep(button:focus-visible [DetailsHint]) {
+  opacity: 1;
+}
+</style>

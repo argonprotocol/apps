@@ -88,8 +88,14 @@ export async function stopDevEnvironment(profile: DevProfile, reset = false): Pr
     }
     for (const { instance } of owned) {
       const { instanceDir } = getDevPaths(instance);
-      const vmDir = Path.join(instanceDir, 'virtual-machine');
-      for (const directory of [Path.join(vmDir, 'app', 'server'), vmDir]) {
+      const vmNames = Fs.existsSync(instanceDir)
+        ? Fs.readdirSync(instanceDir).filter(name => name === 'virtual-machine' || name.startsWith('virtual-machine-'))
+        : [];
+      const vmDirectories = vmNames.flatMap(name => {
+        const vmDir = Path.join(instanceDir, name);
+        return [Path.join(vmDir, 'app', 'server'), vmDir];
+      });
+      for (const directory of vmDirectories) {
         if (['docker-compose.yml', 'docker-compose.yaml'].some(file => Fs.existsSync(Path.join(directory, file)))) {
           const env = { ...process.env };
           delete env.COMPOSE_PROJECT_NAME;

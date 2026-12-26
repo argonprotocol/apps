@@ -1,19 +1,18 @@
 import { Db } from './Db';
-import { BaseDirectory, remove } from '@tauri-apps/plugin-fs';
+import { BaseDirectory, exists, remove } from '@tauri-apps/plugin-fs';
 import { AdvancedRestartOption } from '../interfaces/IAdvancedRestartOption';
 import { SSH } from './SSH';
 import { ServerAdmin } from './ServerAdmin';
 import { Config } from './Config.ts';
-import Installer from './Installer.ts';
-import { LocalMachine } from './LocalMachine.ts';
+import type { Servers } from './Servers.ts';
 import { invokeWithTimeout } from './tauriApi.ts';
 import PluginSql from '@tauri-apps/plugin-sql';
 import { ServerType } from '../interfaces/IConfig.ts';
+import { LocalMachine } from './LocalMachine.ts';
 
 export default class Restarter {
   private readonly dbPromise: Promise<Db>;
 
-  private _server?: ServerAdmin;
   private readonly _config: Config;
 
   constructor(dbPromise: Promise<Db>, config: Config) {
@@ -22,53 +21,50 @@ export default class Restarter {
   }
 
   public async getServer() {
-    if (!this._server) {
-      const connection = await SSH.getOrCreateConnection();
-      this._server = new ServerAdmin(connection, this._config.serverDetails);
-    }
-    return this._server;
+    const connection = await SSH.getOrCreateConnection(this._config.serverDetails);
+    return new ServerAdmin(connection, this._config.serverDetails);
   }
 
-  public async run(toRestart: Set<AdvancedRestartOption>, installer: Installer): Promise<void> {
+  public async run(toRestart: Set<AdvancedRestartOption>, servers: Servers): Promise<void> {
+    if (servers.isRestarting || servers.isRunning) throw new Error('Wait for the host restart to finish.');
+    if (toRestart.has(AdvancedRestartOption.RebootServer)) {
+      await servers.restartHost();
+      return;
+    }
+
+    const installer = servers.installer;
     const isFullServerWipe = toRestart.has(AdvancedRestartOption.CompletelyWipeAndReinstallCloudMachine);
-    if (isFullServerWipe) {
-      installer.stop();
-      let server: ServerAdmin | undefined;
+    const hasServerCommands = [
+      AdvancedRestartOption.CompletelyWipeAndReinstallCloudMachine,
+      AdvancedRestartOption.ResyncBitcoinBlocksOnCloudMachine,
+      AdvancedRestartOption.ResyncArgonBlocksOnCloudMachine,
+      AdvancedRestartOption.ResyncBiddingDataOnCloudMachine,
+      AdvancedRestartOption.RestartDockers,
+    ].some(option => toRestart.has(option));
+    if (hasServerCommands) {
+      servers.isRunning = true;
       try {
-        server = await this.getServer();
-      } catch (error) {
-        const errorString = String(error).toLowerCase();
-        console.log('Error connecting to server to wipe it:', errorString);
-        if (errorString.includes('connection refused') || errorString.includes('host unreachable')) {
-          // Server is likely already wiped, continue
-          if (installer.isDockerHostProxy) {
-            await LocalMachine.remove().catch(() => null);
+        if (isFullServerWipe) {
+          installer.stop();
+          let server: ServerAdmin | undefined;
+          try {
+            server = await this.getServer();
+          } catch (error) {
+            if (!installer.isDockerHostProxy) throw error;
+            // Recover an already-removed VM, but never infer data loss from an SSH error alone.
+            if (await exists(await LocalMachine.directory(this._config.serverDetails.localVmId))) throw error;
           }
+          await server?.completelyWipeEverything();
+        } else {
+          const server = await this.getServer();
+          await server.assertNoSecurityUpdatesRunning();
+          if (toRestart.has(AdvancedRestartOption.ResyncBitcoinBlocksOnCloudMachine)) await server.resyncBitcoin();
+          if (toRestart.has(AdvancedRestartOption.ResyncArgonBlocksOnCloudMachine)) await server.resyncMiner();
+          if (toRestart.has(AdvancedRestartOption.ResyncBiddingDataOnCloudMachine)) await server.resyncBot();
+          if (toRestart.has(AdvancedRestartOption.RestartDockers)) await server.restartDocker();
         }
-      }
-      await server?.completelyWipeEverything();
-    } else {
-      if (toRestart.has(AdvancedRestartOption.ResyncBitcoinBlocksOnCloudMachine)) {
-        const server = await this.getServer();
-        await server.resyncBitcoin();
-      }
-
-      if (toRestart.has(AdvancedRestartOption.ResyncArgonBlocksOnCloudMachine)) {
-        const server = await this.getServer();
-        await server.resyncMiner();
-      }
-
-      if (toRestart.has(AdvancedRestartOption.ResyncBiddingDataOnCloudMachine)) {
-        const server = await this.getServer();
-        await server.persistBotSyncStartFrame();
-        await server.stopBotDocker();
-        await server.deleteBotStorageFiles();
-        await server.startBotDocker();
-      }
-
-      if (toRestart.has(AdvancedRestartOption.RestartDockers)) {
-        const server = await this.getServer();
-        await server.restartDocker();
+      } finally {
+        servers.isRunning = false;
       }
     }
 
@@ -77,7 +73,9 @@ export default class Restarter {
       if (isFullServerWipe) {
         this._config.isServerInstalled = false;
         if (this._config.serverDetails.type === ServerType.LocalComputer) {
+          const { localVmId } = this._config.serverDetails;
           this._config.resetField('serverDetails');
+          if (localVmId) this._config.serverDetails = { ...this._config.serverDetails, localVmId };
         }
       }
       await this.migrateToFreshLocalDatabase(toRestart.has(AdvancedRestartOption.ReloadAppUi));

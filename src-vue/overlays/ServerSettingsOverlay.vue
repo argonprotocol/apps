@@ -1,7 +1,13 @@
 <template>
-  <OverlayBase :isOpen="isOpen" @close="closeOverlay" @pressEsc="closeOverlay" class="w-[760px]">
+  <OverlayBase
+    :isOpen="isOpen"
+    :showCloseIcon="!isSavingSettings"
+    @close="closeOverlay"
+    @pressEsc="closeOverlay"
+    class="w-[760px]"
+  >
     <template #title>
-      <div class="grow text-2xl font-bold">Server Settings</div>
+      <div class="grow text-2xl font-bold">Ethereum Settings</div>
     </template>
 
     <div class="px-5 pt-4 pb-5 text-base text-slate-700">
@@ -90,20 +96,24 @@
       <div class="mt-6 flex flex-wrap gap-2 border-t border-dashed border-slate-300 pt-4">
         <button
           @click="saveServerSettings()"
-          :disabled="isSavingSettings"
+          :disabled="isSavingSettings || servers.isRestarting"
           class="border-argon-600/50 text-argon-700 rounded border px-3 py-1 text-center disabled:cursor-not-allowed disabled:opacity-50"
         >
           <template v-if="isSavingSettings">Saving…</template>
-          <template v-else>Apply Server Settings</template>
+          <template v-else>Apply Ethereum Settings</template>
         </button>
         <button
           @click="saveServerSettings({ disableBeaconSync: true })"
-          :disabled="isSavingSettings || config.ethereumBeaconApiUrl === ''"
+          :disabled="isSavingSettings || servers.isRestarting || config.ethereumBeaconApiUrl === ''"
           class="rounded border border-slate-300 px-3 py-1 text-center text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
           Disable Beacon Sync
         </button>
-        <button @click="closeOverlay" class="rounded border border-slate-300 px-3 py-1 text-center text-slate-700">
+        <button
+          @click="closeOverlay"
+          :disabled="isSavingSettings"
+          class="rounded border border-slate-300 px-3 py-1 text-center text-slate-700 disabled:opacity-50"
+        >
           Close
         </button>
       </div>
@@ -127,7 +137,7 @@ import {
   getEthereumBeaconApiUrl,
   getEthereumExecutionRpcUrl,
 } from '../lib/EthereumClient.ts';
-import { getBot, getInstaller } from '../stores/startup.ts';
+import { getBot, getInstaller, getServers } from '../stores/startup.ts';
 import { getConfig } from '../stores/config.ts';
 import { SERVER_ENV_VARS } from '../lib/Env.ts';
 
@@ -142,6 +152,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const bot = getBot();
 const config = getConfig();
 const installer = getInstaller();
+const servers = getServers();
 
 const isOpen = Vue.ref(false);
 const beaconApiUrlInput = Vue.ref('');
@@ -177,10 +188,12 @@ Vue.onMounted(async () => {
 });
 
 function closeOverlay() {
+  if (isSavingSettings.value) return;
   isOpen.value = false;
 }
 
 async function saveServerSettings(args: { disableBeaconSync?: boolean } = {}) {
+  if (servers.isRestarting) return;
   settingsActionError.value = '';
   settingsActionMessage.value = '';
   isSavingSettings.value = true;

@@ -49,8 +49,7 @@ export class MiningFrameHistory {
     frameId: number,
     snapshot?: Pick<IMiningFrameDetail, 'winningBids'> & { blockHash: string },
   ): Promise<IMiningFrameDetail> {
-    const miningFrameFile = this.storage.miningFrameFile(frameId);
-    const persisted = (await miningFrameFile.exists()) ? await miningFrameFile.get() : null;
+    const persisted = this.storage.frames.hasDetail(frameId) ? this.storage.frames.getDetail(frameId) : null;
 
     const mining = new Mining(this.mainchainClients);
     const detail = await mining.fetchCurrentFrameDetail({
@@ -71,10 +70,9 @@ export class MiningFrameHistory {
   private async getHistoricalDetail(frameId: number): Promise<IMiningFrameDetail> {
     const finalizedFrameId = this.getFinalizedFrameId();
     const isFinalized = frameId <= finalizedFrameId;
-    const miningFrameFile = this.storage.miningFrameFile(frameId);
 
-    if (isFinalized && (await miningFrameFile.exists())) {
-      const cached = await miningFrameFile.get();
+    if (isFinalized && this.storage.frames.hasDetail(frameId)) {
+      const cached = this.storage.frames.getDetail(frameId);
       if (cached.auctionSeatCount !== undefined && this.hasCompleteSlots(cached.slots)) {
         return cached;
       }
@@ -83,17 +81,14 @@ export class MiningFrameHistory {
     const detail = await this.buildHistoricalDetail(frameId);
 
     if (frameId <= finalizedFrameId) {
-      await miningFrameFile.mutate(x => {
-        Object.assign(x, detail);
-      });
+      this.storage.frames.saveDetail(detail);
     }
 
     return detail;
   }
 
   private async buildHistoricalDetail(frameId: number): Promise<IMiningFrameDetail> {
-    const miningFrameFile = this.storage.miningFrameFile(frameId);
-    const persisted = (await miningFrameFile.exists()) ? await miningFrameFile.get() : null;
+    const persisted = this.storage.frames.hasDetail(frameId) ? this.storage.frames.getDetail(frameId) : null;
 
     const frame = this.miningFrames.framesById[frameId];
     const needsSlots = !this.hasCompleteSlots(persisted?.slots);
@@ -108,10 +103,7 @@ export class MiningFrameHistory {
 
     let lastBidRequest = Promise.resolve(persisted?.myLastBidMicrogons);
     if (persisted?.myLastBidMicrogons == null) {
-      lastBidRequest = this.storage
-        .historyFile(frameId + 1)
-        .get()
-        .then(history => this.extractMyLastBidMicrogons(history));
+      lastBidRequest = Promise.resolve(this.extractMyLastBidMicrogons(this.storage.history.get(frameId + 1)));
     }
 
     const [auctionApi, seatApi, myLastBidMicrogons] = await Promise.all([

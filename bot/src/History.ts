@@ -42,26 +42,15 @@ export class History {
   }
 
   public get recent(): Promise<IHistoryFile> {
-    return new Promise(async (resolve, reject) => {
-      const activities: IBotActivity[] = [];
-      let lastModifiedAt: Date | undefined;
-      try {
-        const historyFile = await this.storage.historyFile(this.cohortStartingFrameId).get();
-        lastModifiedAt = historyFile.lastModifiedAt;
-        activities.push(...historyFile.activities.slice(-20));
-        resolve({
-          lastModifiedAt,
-          activities,
-        });
-      } catch (error) {
-        reject(error);
-      }
+    return this.queue.onIdle().then(() => {
+      const { activities, lastModifiedAt } = this.storage.history.get(this.cohortStartingFrameId, 20);
+      return { activities, lastModifiedAt };
     });
   }
 
   public async getForFrame(frameId: number, blockWatch: BlockWatch): Promise<IHistoryFile> {
     await this.queue.onIdle();
-    const history = await this.storage.historyFile(frameId).get();
+    const history = this.storage.history.get(frameId);
     if (this.isShuttingDown) return history;
 
     const repair = this.fundingRepairs.get(frameId) ?? { retryAfter: 0, checkedBlocks: new Set<number>() };
@@ -91,19 +80,16 @@ export class History {
 
   public async getSubmittedBidCount(cohortActivationFrameId: number): Promise<number> {
     await this.queue.onIdle();
-    const history = await this.storage.historyFile(cohortActivationFrameId).get();
+    const history = this.storage.history.get(cohortActivationFrameId);
     return Mining.summarizeBidHistory(history)?.submittedBidCount ?? 0;
   }
 
   public async getBidMaxima(frameId: number): Promise<Record<string, bigint>> {
-    return (await this.storage.historyFile(frameId).get()).preparedBidMaxima ?? {};
+    return this.storage.history.getBidMaxima(frameId);
   }
 
   public async saveBidMaxima(frameId: number, maxima: Record<string, bigint>): Promise<void> {
-    const saved = await this.storage.historyFile(frameId).mutate(history => {
-      Object.assign((history.preparedBidMaxima ??= {}), maxima);
-    });
-    if (!saved) throw new Error('Could not save mining bid maxima before submission');
+    this.storage.history.saveBidMaxima(frameId, maxima);
   }
 
   public initCohort({
@@ -398,27 +384,21 @@ export class History {
       }
 
       if (fundingByActivity.size) {
-        let changed = false;
-        const saved = await this.storage.historyFile(frameId).mutate(history => {
-          // Merge into the latest file, after any live appends. Each block's verified identities publish together.
-          for (const activity of history.activities) {
-            const recovered = fundingByActivity.get(activity.id);
-            if (
-              activity.type !== BotActivityType.BidReceived ||
-              activity.data.fundingAddress !== undefined ||
-              !recovered ||
-              recovered.activity.type !== BotActivityType.BidReceived ||
-              recovered.activity.blockNumber !== activity.blockNumber ||
-              recovered.activity.data.bidderAddress !== activity.data.bidderAddress
-            ) {
-              continue;
-            }
-            activity.data.fundingAddress = recovered.fundingAddress;
-            changed = true;
-          }
-          return changed;
+        // Merge verified identities into current rows without replacing live appends.
+        this.storage.history.updateActivities(frameId, activity => {
+          const recovered = fundingByActivity.get(activity.id);
+          if (
+            activity.type !== BotActivityType.BidReceived ||
+            activity.data.fundingAddress !== undefined ||
+            !recovered ||
+            recovered.activity.type !== BotActivityType.BidReceived ||
+            recovered.activity.blockNumber !== activity.blockNumber ||
+            recovered.activity.data.bidderAddress !== activity.data.bidderAddress
+          )
+            return false;
+          activity.data.fundingAddress = recovered.fundingAddress;
+          return true;
         });
-        if (changed && !saved) throw new Error('Could not save recovered bid funding.');
       }
       // Finalized state cannot later reveal a different funder. Unverifiable records retain their address.
       checkedBlocks.add(blockNumber);
@@ -430,11 +410,7 @@ export class History {
       (activity as IBotActivity).id ??= this.createId(activity.tick);
       const frameId = ((activity as IBotActivity).frameId ??= this.cohortStartingFrameId);
       this.lastActivityTick = Math.max(this.lastActivityTick, activity.tick);
-      void this.queue.add(() =>
-        this.storage.historyFile(frameId).mutate(history => {
-          history.activities.push(...(activities as IBotActivity[]));
-        }),
-      );
+      void this.queue.add(() => this.storage.history.append(frameId, [activity as IBotActivity]));
     }
   }
 }

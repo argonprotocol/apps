@@ -6,6 +6,7 @@ import {
   findRuntimeModuleError,
   groupEventsByExtrinsic,
   type IBlock,
+  type IBlockEarningsSummary,
   type IBotStateFile,
   type IMiningIndex,
   type ISubaccountMiner,
@@ -21,7 +22,6 @@ import type {
   RuntimeSystemEventRecord,
 } from '@argonprotocol/apps-core/src/BlockWatch.ts';
 import type { Storage } from './Storage.ts';
-import { readdir } from 'node:fs/promises';
 
 /** Captures mining facts for one block; BlockSync owns replay order and checkpoints. */
 export class MiningCapture {
@@ -71,71 +71,43 @@ export class MiningCapture {
     this.accountMiners = new AccountMiners(this.accountset, miners);
   }
 
-  public async rewindAfter(checkpoint: Pick<IBlockHeaderInfo, 'blockNumber' | 'frameId' | 'tick'>): Promise<void> {
+  public rewindAfter(checkpoint: Pick<IBlockHeaderInfo, 'blockNumber' | 'frameId' | 'tick'>): void {
     const { blockNumber, frameId, tick } = checkpoint;
     const checkpointFrameId = frameId ?? this.miningFrames.getForTick(tick);
-    // Transition rewards and fees belong to the previous frame. Older finalized files are untouched.
+    // Transition rewards and fees belong to the previous frame. Older finalized frames are untouched.
     const firstAffectedFrame = Math.max(0, checkpointFrameId - 1);
 
-    for (const filename of await readdir(this.storage.botEarningsDir)) {
-      const match = /^frame-(\d+)\.json$/.exec(filename);
-      if (!match) continue;
-      const storedFrameId = Number(match[1]);
-      if (storedFrameId < firstAffectedFrame) continue;
-
-      await this.storage.earningsFile(storedFrameId).mutate(earnings => {
-        let changed = false;
-        for (const number of Object.keys(earnings.earningsByBlock)) {
-          const earningsBlockNumber = Number(number);
-          if (earningsBlockNumber <= blockNumber) continue;
-          delete earnings.earningsByBlock[earningsBlockNumber];
-          changed = true;
+    this.storage.transaction(() => {
+      for (const frameId of this.storage.earnings.frameIds()) {
+        if (frameId < firstAffectedFrame) continue;
+        const earnings = this.storage.earnings.getFrame(frameId);
+        this.storage.earnings.removeBlocksAfter(frameId, blockNumber);
+        if (earnings.lastBlockNumber > blockNumber) {
+          if (earnings.firstBlockNumber > blockNumber) {
+            earnings.firstBlockNumber = 0;
+            earnings.lastBlockNumber = 0;
+            this.storage.earnings.clearRates(frameId);
+          } else {
+            earnings.lastBlockNumber = blockNumber;
+          }
         }
-        if (earnings.lastBlockNumber <= blockNumber) return changed;
+        this.storage.earnings.saveFrame({ ...earnings, lastModifiedAt: new Date() });
+      }
 
-        if (earnings.firstBlockNumber > blockNumber) {
-          // This entire file came from the abandoned suffix. Replay will initialize it again.
-          earnings.firstBlockNumber = 0;
-          earnings.lastBlockNumber = 0;
-          earnings.microgonToUsd = [];
-          earnings.microgonToBtc = [];
-          earnings.microgonToArgonot = [];
-        } else {
-          // Keep the canonical prefix of a frame that straddles the checkpoint.
-          earnings.lastBlockNumber = blockNumber;
-        }
-        return true;
-      });
-    }
-
-    for (const filename of await readdir(this.storage.botBidsDir)) {
-      const match = /^frame-(\d+)-(\d+)\.json$/.exec(filename);
-      if (!match) continue;
-      const biddingFrameId = Number(match[1]);
-      const activationFrameId = Number(match[2]);
-      if (biddingFrameId < firstAffectedFrame) continue;
-
-      const bidsFile = this.storage.bidsFile(biddingFrameId, activationFrameId);
-      if ((await bidsFile.get()).lastBlockNumber > blockNumber) {
-        // Clear winners before their completion marker so a failed write can retry this cleanup.
-        await this.storage.miningFrameFile(biddingFrameId).mutate(frame => {
+      for (const auction of this.storage.auctions.keys()) {
+        const { cohortBiddingFrameId: biddingFrameId, cohortActivationFrameId: activationFrameId } = auction;
+        if (biddingFrameId < firstAffectedFrame) continue;
+        const bids = this.storage.auctions.getAuction(biddingFrameId, activationFrameId);
+        this.storage.auctions.removeFeesAfter(biddingFrameId, activationFrameId, blockNumber);
+        if (bids.lastBlockNumber > blockNumber) {
+          const frame = this.storage.frames.getDetail(biddingFrameId);
           frame.winningBids = [];
           frame.slots = [];
           frame.totalBidCount = 0;
           if ((frame.auctionCloseTick ?? 0) > tick) delete frame.auctionCloseTick;
-        });
-      }
+          this.storage.frames.saveDetail(frame);
 
-      await bidsFile.mutate(bids => {
-        let changed = false;
-        for (const number of Object.keys(bids.transactionFeesByBlock)) {
-          const feeBlockNumber = Number(number);
-          if (feeBlockNumber <= blockNumber) continue;
-          delete bids.transactionFeesByBlock[feeBlockNumber];
-          changed = true;
-        }
-        if (bids.lastBlockNumber > blockNumber) {
-          // Zero means unavailable to BotSyncer until replay captures the replacement auction.
+          // A zero completion marker keeps this auction unavailable until replay replaces it.
           bids.lastBlockNumber = 0;
           bids.seatCountWon = 0;
           bids.microgonsBidTotal = 0n;
@@ -143,18 +115,19 @@ export class MiningCapture {
           bids.micronotsStakedPerSeat = 0n;
           bids.microgonsToBeMinedPerBlock = 0n;
           bids.allMinersCount = 0;
-          changed = true;
         }
-        return changed;
-      });
-    }
+        this.storage.auctions.save({ ...bids, lastModifiedAt: new Date() });
+      }
+    });
   }
 
   public async processBlock(
     block: IBlock,
     blockEvents: Pick<Awaited<ReturnType<BlockWatch['getEventsWithSpec']>>, 'api' | 'events'>,
+    saveCheckpoint?: (state: Pick<IBotStateFile, 'hasMiningBids' | 'hasMiningSeats'>) => void,
   ): Promise<Pick<IBotStateFile, 'hasMiningBids' | 'hasMiningSeats'>> {
     const { api, events } = blockEvents;
+    const writes: (() => void)[] = [];
     const blockNumber = block.number;
     const cohortEarningsAtFrameId = await this.accountMiners.onBlock(
       block,
@@ -181,76 +154,84 @@ export class MiningCapture {
       earningsFrameId,
       block,
       events,
+      writes,
       microgonExchangeRateTo?.ARGNOT,
     );
-    let sampledExchangeRateFrameId: number | undefined;
-    await this.storage.earningsFile(earningsFrameId).mutate(async x => {
-      const replayingStoredBlock = x.lastBlockNumber >= blockNumber;
-      x.frameFirstTick = this.miningFrames.getTickStart(earningsFrameId);
-      x.frameRewardTicksRemaining = this.miningFrames.getFrameRewardTicksRemaining(earningsFrameId);
-      x.firstBlockNumber ||= blockNumber;
-      x.lastBlockNumber = blockNumber;
+    const frame = this.storage.earnings.getFrame(earningsFrameId);
+    const replayingStoredBlock = frame.lastBlockNumber >= blockNumber;
+    frame.frameFirstTick = this.miningFrames.getTickStart(earningsFrameId);
+    frame.frameRewardTicksRemaining = this.miningFrames.getFrameRewardTicksRemaining(earningsFrameId);
+    frame.firstBlockNumber ||= blockNumber;
+    frame.lastBlockNumber = blockNumber;
+    frame.lastModifiedAt = new Date();
 
-      const secondsSinceLastExchangeRate = this.lastExchangeRateDate
-        ? (new Date().getTime() - this.lastExchangeRateDate.getTime()) / 1000
-        : null;
-      const checkedExchangeRateThisHour = secondsSinceLastExchangeRate !== null && secondsSinceLastExchangeRate < 3600;
-      const checkedExchangeRateThisFrame = this.lastExchangeRateFrameId === earningsFrameId;
+    const secondsSinceLastExchangeRate = this.lastExchangeRateDate
+      ? (Date.now() - this.lastExchangeRateDate.getTime()) / 1000
+      : Infinity;
+    const checkedExchangeRateThisHour = secondsSinceLastExchangeRate < 3600;
+    const checkedExchangeRateThisFrame = this.lastExchangeRateFrameId === earningsFrameId;
+    const sampleExchangeRate = !replayingStoredBlock && (!checkedExchangeRateThisFrame || !checkedExchangeRateThisHour);
+    if (sampleExchangeRate) microgonExchangeRateTo ??= await this.currency.fetchMainchainRates(api);
 
-      if (!replayingStoredBlock && (!checkedExchangeRateThisFrame || !checkedExchangeRateThisHour)) {
-        microgonExchangeRateTo ??= await this.currency.fetchMainchainRates(api);
-        x.microgonToUsd.push(microgonExchangeRateTo.USD);
-        x.microgonToBtc.push(microgonExchangeRateTo.BTC);
-        x.microgonToArgonot.push(microgonExchangeRateTo.ARGNOT);
-        sampledExchangeRateFrameId = earningsFrameId;
+    const cohortEarnings = Object.entries(cohortEarningsAtFrameId);
+    const authoredEarnings = cohortEarnings.find(([, earnings]) => earnings.argonsMined || earnings.argonotsMined);
+    const miningEarnings = authoredEarnings ?? cohortEarnings[0];
+    let blockEarnings: IBlockEarningsSummary | undefined;
+    if (miningEarnings) {
+      // Block rewards belong to the author; mint payouts belong to all of our active seats.
+      const microgonsMintedByCohort: Record<number, bigint> = {};
+      let microgonsMinted = 0n;
+      for (const [cohortId, earnings] of cohortEarnings) {
+        if (!earnings.argonsMinted) continue;
+        microgonsMintedByCohort[Number(cohortId)] = earnings.argonsMinted;
+        microgonsMinted += earnings.argonsMinted;
       }
-
-      const cohortEarnings = Object.entries(cohortEarningsAtFrameId);
-      const authoredEarnings = cohortEarnings.find(([, earnings]) => earnings.argonsMined || earnings.argonotsMined);
-      const miningEarnings = authoredEarnings ?? cohortEarnings[0];
-      if (miningEarnings) {
-        // Block rewards belong to its author; mint payouts belong to all of our active seats.
-        const microgonsMintedByCohort: Record<number, bigint> = {};
-        let microgonsMinted = 0n;
-        for (const [cohortId, earnings] of cohortEarnings) {
-          if (!earnings.argonsMinted) continue;
-          microgonsMintedByCohort[Number(cohortId)] = earnings.argonsMinted;
-          microgonsMinted += earnings.argonsMinted;
-        }
-
-        x.earningsByBlock[blockNumber] = {
-          blockHash: block.hash,
-          authorCohortActivationFrameId: Number(miningEarnings[0]),
-          authorAddress: block.author,
-          blockMinedAt: tickDate.toString(),
-          microgonFeesCollected: authoredEarnings ? ((await api.query.blockRewards.blockFees()) ?? 0n) : 0n,
-          micronotsMined: miningEarnings[1].argonotsMined,
-          microgonsMined: miningEarnings[1].argonsMined,
-          microgonsMinted,
-          microgonsMintedByCohort,
-        };
-      } else {
-        // there's a chance we've re-orged and the block is not a mining block anymore, so clear it
-        delete x.earningsByBlock[blockNumber];
-      }
-    });
-    if (isFrameChange) {
-      // Rewards for this transition went to the prior frame; initialize the new file for later blocks.
-      await this.storage.earningsFile(currentFrameId).mutate(x => {
-        x.frameRewardTicksRemaining = this.miningFrames.getFrameRewardTicksRemaining(currentFrameId);
-        x.frameFirstTick = this.miningFrames.getTickStart(currentFrameId);
-        x.firstBlockNumber ||= blockNumber;
-        x.lastBlockNumber = blockNumber;
-
-        if (microgonExchangeRateTo && x.microgonToArgonot.length === 0) {
-          x.microgonToUsd.push(microgonExchangeRateTo.USD);
-          x.microgonToBtc.push(microgonExchangeRateTo.BTC);
-          x.microgonToArgonot.push(microgonExchangeRateTo.ARGNOT);
-          sampledExchangeRateFrameId = currentFrameId;
-        }
-      });
+      blockEarnings = {
+        blockHash: block.hash,
+        authorCohortActivationFrameId: Number(miningEarnings[0]),
+        authorAddress: block.author,
+        blockMinedAt: tickDate.toString(),
+        microgonFeesCollected: authoredEarnings ? ((await api.query.blockRewards.blockFees()) ?? 0n) : 0n,
+        micronotsMined: miningEarnings[1].argonotsMined,
+        microgonsMined: miningEarnings[1].argonsMined,
+        microgonsMinted,
+        microgonsMintedByCohort,
+      };
     }
 
+    let sampledExchangeRateFrameId: number | undefined;
+    this.storage.transaction(() => {
+      for (const write of writes) write();
+      this.storage.earnings.saveFrame(frame);
+      this.storage.earnings.saveBlock(earningsFrameId, blockNumber, blockEarnings);
+      if (sampleExchangeRate && microgonExchangeRateTo) {
+        this.storage.earnings.appendRate(earningsFrameId, {
+          microgonToUsd: microgonExchangeRateTo.USD,
+          microgonToBtc: microgonExchangeRateTo.BTC,
+          microgonToArgonot: microgonExchangeRateTo.ARGNOT,
+        });
+        sampledExchangeRateFrameId = earningsFrameId;
+      }
+      if (isFrameChange) {
+        // Transition rewards went to the prior frame; initialize the new frame for later blocks.
+        const nextFrame = this.storage.earnings.getFrame(currentFrameId);
+        nextFrame.frameRewardTicksRemaining = this.miningFrames.getFrameRewardTicksRemaining(currentFrameId);
+        nextFrame.frameFirstTick = this.miningFrames.getTickStart(currentFrameId);
+        nextFrame.firstBlockNumber ||= blockNumber;
+        nextFrame.lastBlockNumber = blockNumber;
+        nextFrame.lastModifiedAt = new Date();
+        this.storage.earnings.saveFrame(nextFrame);
+        if (microgonExchangeRateTo && this.storage.earnings.get(currentFrameId).microgonToArgonot.length === 0) {
+          this.storage.earnings.appendRate(currentFrameId, {
+            microgonToUsd: microgonExchangeRateTo.USD,
+            microgonToBtc: microgonExchangeRateTo.BTC,
+            microgonToArgonot: microgonExchangeRateTo.ARGNOT,
+          });
+          sampledExchangeRateFrameId = currentFrameId;
+        }
+      }
+      saveCheckpoint?.({ hasMiningBids, hasMiningSeats });
+    });
     if (sampledExchangeRateFrameId !== undefined) {
       this.lastExchangeRateDate = new Date();
       this.lastExchangeRateFrameId = sampledExchangeRateFrameId;
@@ -265,6 +246,7 @@ export class MiningCapture {
     biddingFrameId: number,
     block: IBlock,
     events: readonly RuntimeSystemEventRecord[],
+    writes: (() => void)[],
     argonotPriceAtBid?: bigint,
   ): Promise<{ hasMiningBids: boolean; hasMiningSeats: boolean }> {
     const blockNumber = block.number;
@@ -300,9 +282,11 @@ export class MiningCapture {
         const historicalBidsPerSlot = await api.query.miningSlot.historicalBidsPerSlot();
         const latestHistoricalBidStats = historicalBidsPerSlot[0];
 
-        await this.storage.miningFrameFile(biddingFrameId).mutate(x => {
+        writes.push(() => {
+          const x = this.storage.frames.getDetail(biddingFrameId);
           x.auctionCloseTick = block.tick;
           x.totalBidCount = latestHistoricalBidStats?.bidsCount ?? x.totalBidCount;
+          this.storage.frames.saveDetail(x);
         });
       }
 
@@ -321,93 +305,91 @@ export class MiningCapture {
         const historicalBidsPerSlot = await api.query.miningSlot.historicalBidsPerSlot();
         const latestClosedBidStats = historicalBidsPerSlot[1];
         const activeMiners = await api.query.miningSlot.activeMinersCount();
-        const lastBidsFile = this.storage.bidsFile(biddingFrameIdOfNewCohort, activationFrameIdOfNewCohort);
+        const auction = this.storage.auctions.getAuction(biddingFrameIdOfNewCohort, activationFrameIdOfNewCohort);
         argonotPriceAtBid ??= await this.currency
           .fetchMainchainRates(api, { updateOffchainRates: false })
-          .then(x => x.ARGNOT);
+          .then(rates => rates.ARGNOT);
         const winningBids: (IWinningBid & { micronotsStakedPerSeat: bigint })[] = [];
-        await lastBidsFile.mutate(async x => {
-          x.seatCountWon = 0;
-          x.microgonsBidTotal = 0n;
-          x.argonotPriceAtBid = argonotPriceAtBid;
-          x.biddingFrameRewardTicksRemaining = 0;
-          x.lastBlockNumber = blockNumber;
-          x.allMinersCount = activeMiners;
+        auction.seatCountWon = 0;
+        auction.microgonsBidTotal = 0n;
+        auction.argonotPriceAtBid = argonotPriceAtBid;
+        auction.biddingFrameRewardTicksRemaining = 0;
+        auction.lastBlockNumber = blockNumber;
+        auction.allMinersCount = activeMiners;
 
-          if (x.microgonsToBeMinedPerBlock === 0n) {
-            x.microgonsToBeMinedPerBlock = await this.mining.fetchMicrogonsPerBlockForMiner(
-              api,
-              activationFrameIdOfNewCohort,
-            );
-          }
+        if (auction.microgonsToBeMinedPerBlock === 0n) {
+          auction.microgonsToBeMinedPerBlock = await this.mining.fetchMicrogonsPerBlockForMiner(
+            api,
+            activationFrameIdOfNewCohort,
+          );
+        }
 
-          let bidPosition = 0;
-          let ourMicronotsStaked = 0n;
-          for (const miner of newMiners) {
-            if (!('bid' in miner)) continue;
-            const address = miner.accountId;
-            const microgonsPerSeat = miner.bid;
-            const lastBidAtTick = 'bidAtTick' in miner ? miner.bidAtTick : undefined;
-            const ourSubAccount = this.accountset.subAccountsByAddress[address];
-            if (ourSubAccount) {
-              hasMiningSeats = true;
-              x.seatCountWon += 1;
-              x.microgonsBidTotal += microgonsPerSeat;
-              ourMicronotsStaked += miner.argonots;
-            }
-            winningBids.push({
-              address,
-              fundingAddress: 'externalFundingAccount' in miner ? (miner.externalFundingAccount ?? address) : undefined,
-              subAccountIndex: ourSubAccount?.index,
-              lastBidAtTick,
-              bidPosition,
-              microgonsPerSeat,
-              micronotsStakedPerSeat: miner.argonots,
-            });
-            bidPosition++;
+        let bidPosition = 0;
+        let ourMicronotsStaked = 0n;
+        for (const miner of newMiners) {
+          if (!('bid' in miner)) continue;
+          const address = miner.accountId;
+          const microgonsPerSeat = miner.bid;
+          const lastBidAtTick = 'bidAtTick' in miner ? miner.bidAtTick : undefined;
+          const ourSubAccount = this.accountset.subAccountsByAddress[address];
+          if (ourSubAccount) {
+            hasMiningSeats = true;
+            auction.seatCountWon += 1;
+            auction.microgonsBidTotal += microgonsPerSeat;
+            ourMicronotsStaked += miner.argonots;
           }
-          x.micronotsStakedPerSeat = x.seatCountWon ? ourMicronotsStaked / BigInt(x.seatCountWon) : 0n;
-        });
-        // The completed auction's winner list belongs to mining-frame history, not the bid totals file.
-        await this.storage.miningFrameFile(biddingFrameIdOfNewCohort).mutate(x => {
+          winningBids.push({
+            address,
+            fundingAddress: 'externalFundingAccount' in miner ? (miner.externalFundingAccount ?? address) : undefined,
+            subAccountIndex: ourSubAccount?.index,
+            lastBidAtTick,
+            bidPosition,
+            microgonsPerSeat,
+            micronotsStakedPerSeat: miner.argonots,
+          });
+          bidPosition++;
+        }
+        auction.micronotsStakedPerSeat = auction.seatCountWon ? ourMicronotsStaked / BigInt(auction.seatCountWon) : 0n;
+        auction.lastModifiedAt = new Date();
+        writes.push(() => this.storage.auctions.save(auction));
+        // The completed auction's winner list belongs to mining-frame history.
+        writes.push(() => {
+          const x = this.storage.frames.getDetail(biddingFrameIdOfNewCohort);
           x.auctionCloseTick ??= block.tick;
           x.totalBidCount = latestClosedBidStats?.bidsCount ?? x.totalBidCount;
           for (const bid of winningBids) {
             bid.fundingAddress ??= x.winningBids.find(previous => previous.address === bid.address)?.fundingAddress;
           }
           x.winningBids = winningBids;
+          this.storage.frames.saveDetail(x);
         });
       }
     }
 
-    const feeBidsFile = this.storage.bidsFile(biddingFrameId, biddingFrameId + 1);
-
     // Closed cohorts get their totals from NewMiners; sample live cohort terms only at the current frame.
     if (currentFrameId >= this.miningFrames.currentFrameId) {
       const currentCohortActivationFrameId = currentFrameId + 1;
-      const currentBidsFile = this.storage.bidsFile(currentFrameId, currentCohortActivationFrameId);
-      await currentBidsFile.mutate(async x => {
-        if (x.micronotsStakedPerSeat === 0n) {
-          x.micronotsStakedPerSeat = await (api.query.miningSlot.argonotsPerMiningSeat() ?? Promise.resolve(0n));
-        }
-        if (x.microgonsToBeMinedPerBlock === 0n) {
-          x.microgonsToBeMinedPerBlock = await this.mining.fetchMicrogonsPerBlockForMiner(
-            api,
-            currentCohortActivationFrameId,
-          );
-        }
-        x.biddingFrameRewardTicksRemaining = this.miningFrames.getFrameRewardTicksRemaining(currentFrameId);
-        x.lastBlockNumber = blockNumber;
-      });
+      const auction = this.storage.auctions.getAuction(currentFrameId, currentCohortActivationFrameId);
+      if (auction.micronotsStakedPerSeat === 0n) {
+        auction.micronotsStakedPerSeat = await (api.query.miningSlot.argonotsPerMiningSeat() ?? Promise.resolve(0n));
+      }
+      if (auction.microgonsToBeMinedPerBlock === 0n) {
+        auction.microgonsToBeMinedPerBlock = await this.mining.fetchMicrogonsPerBlockForMiner(
+          api,
+          currentCohortActivationFrameId,
+        );
+      }
+      auction.biddingFrameRewardTicksRemaining = this.miningFrames.getFrameRewardTicksRemaining(currentFrameId);
+      auction.lastBlockNumber = blockNumber;
+      auction.lastModifiedAt = new Date();
+      writes.push(() => this.storage.auctions.save(auction));
     }
 
-    // Keep fees by block so replay can replace or remove a reorged fee; BotSyncer sums these for cohort cost.
-    await feeBidsFile.mutate(x => {
-      if (biddingTransactionFees > 0n) {
-        x.transactionFeesByBlock[blockNumber] = biddingTransactionFees;
-      } else {
-        delete x.transactionFeesByBlock[blockNumber];
-      }
+    // A replay replaces or removes this block's fee without rewriting the auction's earlier fees.
+    writes.push(() => {
+      const auction = this.storage.auctions.getAuction(biddingFrameId, biddingFrameId + 1);
+      this.storage.auctions.save({ ...auction, lastModifiedAt: new Date() });
+      this.storage.auctions.saveFee(biddingFrameId, biddingFrameId + 1, blockNumber, biddingTransactionFees);
     });
     return { hasMiningBids, hasMiningSeats };
   }

@@ -11,6 +11,7 @@ use sp_core::ed25519;
 use std::borrow::Cow;
 use std::fmt::Display;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -290,8 +291,20 @@ impl SSH {
         event_progress_key: String,
         timeout_duration: Duration,
     ) -> Result<()> {
+        let path = Utils::get_embedded_path(app, file_name)?;
+        self.upload_local_file(app, path, remote_path, event_progress_key, timeout_duration)
+            .await
+    }
+
+    pub async fn upload_local_file(
+        &self,
+        app: &AppHandle,
+        path: PathBuf,
+        remote_path: &str,
+        event_progress_key: String,
+        timeout_duration: Duration,
+    ) -> Result<()> {
         let app = app.clone();
-        let file_name = file_name.to_string();
         let remote_path = remote_path.to_string();
         let transfer_client = self.transfer_client.clone();
         let config = self.config.clone();
@@ -302,11 +315,11 @@ impl SSH {
                     let client =
                         Self::get_or_connect_client(&mut client, &config, Duration::from_secs(10))
                             .await?;
-                    Self::upload_embedded_file_on_client(
+                    Self::upload_local_file_on_client(
                         client,
                         &config,
                         &app,
-                        &file_name,
+                        &path,
                         &remote_path,
                         &event_progress_key,
                     )
@@ -319,15 +332,14 @@ impl SSH {
         .map_err(|e| anyhow::anyhow!("SSH worker thread failed: {e}"))?
     }
 
-    async fn upload_embedded_file_on_client(
+    async fn upload_local_file_on_client(
         client: &mut SSHClient,
         config: &SSHConfig,
         app: &AppHandle,
-        file_name: &str,
+        path: &Path,
         remote_path: &str,
         event_progress_key: &str,
     ) -> Result<()> {
-        let path = Utils::get_embedded_path(app, file_name)?;
         let file = File::open(&path).await?;
 
         let escaped_remote = shell_escape_remote_path(remote_path);
@@ -347,7 +359,7 @@ impl SSH {
                 let percent = ((total.saturating_mul(100)) / file_size) as i32;
                 if percent != last_percent {
                     last_percent = percent;
-                    trace!("Uploading {file_name}: {percent}%");
+                    trace!("Uploading {}: {percent}%", path.display());
                     app.emit(event_progress_key, percent)?;
                 }
             }
@@ -415,7 +427,7 @@ impl SSH {
         }
 
         // Ensure local directory exists and create/truncate the file
-        if let Some(parent) = std::path::Path::new(local_download_path).parent() {
+        if let Some(parent) = Path::new(local_download_path).parent() {
             tokio::fs::create_dir_all(parent).await.ok();
         }
         let file = File::create(local_download_path).await?;

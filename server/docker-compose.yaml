@@ -28,8 +28,9 @@ services:
     env_file:
       - ../config/.env.state
     volumes:
-      - $ARGON_DATA_FOLDER:/data
+      - $ARGON_DATA_FOLDER/router:/data
       - $ROOT/logs:/logs:ro
+      - $ROOT/maintenance-status:/host-maintenance:ro
     environment:
       - PORT=8080
       - ARGON_CHAIN=${ARGON_CHAIN}
@@ -61,8 +62,8 @@ services:
     environment:
       - GATEWAY_CERT_IP=${GATEWAY_CERT_IP:-}
     volumes:
-      - $ROOT/config/letsencrypt:/etc/letsencrypt
-      - $ROOT/config/nginx-certs:/etc/nginx-certs
+      - $ROOT/gateway/letsencrypt:/etc/letsencrypt
+      - $ROOT/gateway/nginx-certs:/etc/nginx-certs
     ports:
       - '${GATEWAY_CERTBOT_HTTP_PORT:-0}:80'
     healthcheck:
@@ -87,7 +88,7 @@ services:
     depends_on:
       - router
     volumes:
-      - $ROOT/config/nginx-certs:/etc/nginx/certs:ro
+      - $ROOT/gateway/nginx-certs:/etc/nginx/certs:ro
     ports:
       - '${GATEWAY_PORT:-443}:443'
     healthcheck:
@@ -170,7 +171,7 @@ services:
       --experimental-rpc-endpoint=listen-addr=0.0.0.0:9945,methods=safe,rate-limit-trust-proxy-headers=true,max-connections=${ARGON_SAFE_RPC_MAX_CONNECTIONS:-200}
       --sync=fast
       --network-backend=libp2p
-      --validator
+      ${ARGON_VALIDATOR_FLAG---validator}
       --notebook-archive-hosts=${NOTEBOOK_ARCHIVE_HOSTS}
       --chain=${ARGON_NODE_CHAIN:-${ARGON_CHAIN}}
       --detailed-log-output
@@ -204,6 +205,7 @@ services:
       retries: 12
   bot:
     <<: [*common-config, *readonly-config]
+    stop_grace_period: 2m
     build:
       context: ./bot
       dockerfile: Dockerfile
@@ -226,8 +228,7 @@ services:
       - ARGON_CHAIN=${ARGON_CHAIN}
       - DATADIR=/data
     volumes:
-      - $ARGON_CONFIG_FOLDER/walletMiningBot.json:/run/argon/walletMiningBot.json:ro
-      - $ARGON_CONFIG_FOLDER/walletVaultDelegate.json:/run/argon/walletVaultDelegate.json:ro
+      - $ARGON_CONFIG_FOLDER:/run/argon:ro
       - $ARGON_CONFIG_FOLDER/bidding:/run/argon/bidding
       - $ARGON_DATA_FOLDER:/data
     profiles:

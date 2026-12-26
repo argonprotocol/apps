@@ -1,11 +1,15 @@
+import { nanoid } from 'nanoid';
 import packageJson from '../../package.json';
 import { Db } from './Db';
 import {
   ConfigSchema,
   IConfig,
+  type IConfigData,
   IConfigCertificationDetailsSchema,
   IConfigDefaults,
   IConfigStringified,
+  type IConfigServerDetails,
+  type IConfigServerRecord,
   InstallStepKey,
   InstallStepStatus,
   MiningSetupStatus,
@@ -55,14 +59,14 @@ export class Config implements IConfig {
   public hasDbMigrationError: boolean;
   public isRestarting: boolean;
   // Session-only credentials are never included in the persisted config fields.
-  public digitalOceanApiKey?: string;
+  private unlockedDigitalOceanApiKey?: string;
 
   private _loadedDeferred!: IDeferred<void>;
 
   private _db!: Db;
   private _fieldsToSave: Set<string> = new Set();
   private _dbPromise: Promise<Db>;
-  private _loadedData!: IConfig;
+  private _loadedData!: IConfigData;
   private _rawData = {} as IConfigStringified;
   constructor(dbPromise: Promise<Db>) {
     ensureOnlyOneInstance(this.constructor);
@@ -97,12 +101,7 @@ export class Config implements IConfig {
         dbFields.lastBitcoinLockRenewalNotificationDay,
       ) as IConfig['lastBitcoinLockRenewalNotificationDay'],
       upstreamOperator: Config.getDefault(dbFields.upstreamOperator) as IConfig['upstreamOperator'],
-      serverDetails: {
-        ipAddress: '',
-        sshUser: '',
-        type: ServerType.DigitalOcean,
-        workDir: '~',
-      },
+      servers: { records: [] },
       miningSetupStatus: Config.getDefault(dbFields.miningSetupStatus) as MiningSetupStatus,
       vaultingSetupStatus: Config.getDefault(dbFields.vaultingSetupStatus) as VaultingSetupStatus,
       onboardingSetupStatus: Config.getDefault(dbFields.onboardingSetupStatus) as OnboardingSetupStatus,
@@ -143,7 +142,9 @@ export class Config implements IConfig {
           'hasActivatedStabilizerBuys',
           'hasConnectedDiscord',
           'serverAdd',
-          'serverDetails',
+          'servers',
+          'digitalOceanAccount',
+          'serverReplacement',
           'isServerInstalled',
           'biddingRules',
           'miningGoals',
@@ -162,7 +163,7 @@ export class Config implements IConfig {
           'certificationDetails',
         ];
 
-    for (const key of Object.keys(defaults) as (keyof IConfig)[]) {
+    for (const key of Object.keys(dbFields) as (keyof typeof dbFields)[]) {
       this._fieldsToSave.add(key);
       if (!preserveFields.includes(key)) {
         const defaultValue = defaults[key as keyof IConfigDefaults]();
@@ -171,10 +172,13 @@ export class Config implements IConfig {
       }
     }
     if (replacementData) {
-      Object.assign(this._loadedData, replacementData);
-      for (const [key, value] of Object.entries(replacementData)) {
+      const { serverDetails, serverAdd, ...storedFields } = replacementData;
+      Object.assign(this._loadedData, storedFields);
+      for (const [key, value] of Object.entries(storedFields)) {
         this._tryFieldsToSave(key as keyof typeof dbFields, value);
       }
+      if (serverAdd) this.serverAdd = serverAdd;
+      if (serverDetails && !replacementData.servers) this.serverDetails = serverDetails;
     }
     const data = Config.extractDataToSave(this._fieldsToSave, this._rawData);
     const db = await this._dbPromise;
@@ -218,7 +222,8 @@ export class Config implements IConfig {
         this.hasDbMigrationError = true;
       }
 
-      for (const [key, value] of Object.entries(defaults)) {
+      for (const key of Object.keys(dbFields) as (keyof typeof dbFields)[]) {
+        const value = defaults[key];
         let rawValue = dbRawData[key as keyof typeof dbRawData];
         if (key === dbFields.bootstrapDetails && rawValue !== undefined && rawValue !== '') {
           const bootstrapDetails = JsonExt.parse(rawValue);
@@ -234,15 +239,9 @@ export class Config implements IConfig {
             fieldsToSave.add(key);
           }
         }
-        const schemaField = ConfigSchema.shape[key as keyof IConfig] as unknown as ZodAny | undefined;
+        const schemaField = ConfigSchema.shape[key] as unknown as ZodAny | undefined;
         if (schemaField && rawValue !== undefined && rawValue !== '') {
           const data = JsonExt.parse(rawValue);
-          if (key === dbFields.serverDetails && data && typeof data === 'object' && 'port' in data) {
-            data.sshPort ??= data.port;
-            delete data.port;
-            rawValue = JsonExt.stringify(data, 2);
-            fieldsToSave.add(key);
-          }
 
           const isValid = schemaField.safeParse(data);
           if (!isValid?.success) {
@@ -270,7 +269,6 @@ export class Config implements IConfig {
           }
         }
         if (rawValue === undefined || rawValue === '') {
-          // eslint-disable-next-line @typescript-eslint/no-unsafe-call
           let defaultValue = value();
           if (key === dbFields.miningGoals && retiredGoal?.success) {
             const { seatGoalType, seatGoalCount, seatGoalPercent, seatGoalInterval } = retiredGoal.data;
@@ -294,13 +292,6 @@ export class Config implements IConfig {
         }
 
         rawData[key as keyof typeof rawData] = rawValue;
-        if (key === dbFields.serverDetails) {
-          // Ensure old serverDetails without type are set to DigitalOcean
-          loadedData.serverDetails.type ??= ServerType.DigitalOcean;
-          loadedData.serverDetails.workDir ??= '~';
-          fieldsToSave.add(key);
-          rawData[dbFields.serverDetails] = JsonExt.stringify(loadedData.serverDetails, 2);
-        }
       }
       if (clearFakeUpstream) {
         fieldsToSave.add(dbFields.bootstrapDetails);
@@ -310,10 +301,14 @@ export class Config implements IConfig {
       }
 
       const dataToSave = Config.extractDataToSave(fieldsToSave, rawData);
+      const servers = loadedData.servers as IConfig['servers'];
+      if (servers.activeId && !servers.records.some(record => record.id === servers.activeId)) {
+        throw new Error('The active server record is missing. Restore the app configuration before continuing.');
+      }
       await db.configTable.insertOrReplace(dataToSave);
 
       this._db = db;
-      this._loadedData = loadedData as IConfig;
+      this._loadedData = loadedData as IConfigData;
       this._rawData = rawData;
       this._loadedDeferred.resolve();
     } catch (e) {
@@ -489,57 +484,106 @@ export class Config implements IConfig {
     return this.getField('serverAdd');
   }
   public set serverAdd(value: IConfig['serverAdd']) {
-    if (value?.digitalOcean !== this.serverAdd?.digitalOcean) this.digitalOceanApiKey = undefined;
     this.setField('serverAdd', value);
   }
 
+  public get digitalOceanApiKey(): string | undefined {
+    return this.unlockedDigitalOceanApiKey;
+  }
+
+  public async saveDigitalOceanApiKey(apiKey: string, authentication: EncryptionAuthentication): Promise<void> {
+    const encryptedApiKey = await new EncryptionSecret().encrypt(apiKey, authentication);
+    const account = { encryptedApiKey };
+    const serialized = JsonExt.stringify(account, 2);
+    await this._db.configTable.insertOrReplace({ digitalOceanAccount: serialized });
+    this._loadedData.digitalOceanAccount = account;
+    this._rawData.digitalOceanAccount = serialized;
+    this._fieldsToSave.delete('digitalOceanAccount');
+    this.unlockedDigitalOceanApiKey = apiKey;
+  }
+
+  public get digitalOceanAccount(): IConfig['digitalOceanAccount'] {
+    return this.getField('digitalOceanAccount');
+  }
+  public set digitalOceanAccount(value: IConfig['digitalOceanAccount']) {
+    this.unlockedDigitalOceanApiKey = undefined;
+    this.setField('digitalOceanAccount', value);
+  }
+
   public readEncryptedSecrets(): { digitalOceanApiKey?: string } {
-    const ciphertext = this.serverAdd?.digitalOcean?.encryptedApiKey;
+    const ciphertext = this.digitalOceanAccount?.encryptedApiKey;
     return ciphertext ? { digitalOceanApiKey: ciphertext } : {};
   }
 
   public async unlock(secrets: Map<string, string>, authentication: EncryptionAuthentication): Promise<void> {
-    const connection = this.serverAdd?.digitalOcean;
-    if (!connection) return;
+    const account = this.digitalOceanAccount;
+    if (!account) return;
 
-    this.digitalOceanApiKey = undefined;
-    if (!connection.apiKey) {
-      this.digitalOceanApiKey = secrets.get(connection.encryptedApiKey!);
+    this.unlockedDigitalOceanApiKey = undefined;
+    if (!account.apiKey) {
+      this.unlockedDigitalOceanApiKey = secrets.get(account.encryptedApiKey!);
       return;
     }
 
     try {
-      const encryptedApiKey = await new EncryptionSecret().encrypt(connection.apiKey, authentication);
-      this.serverAdd = { ...this.serverAdd, digitalOcean: { encryptedApiKey } };
-      await this.save();
-      this.digitalOceanApiKey = connection.apiKey;
+      await this.saveDigitalOceanApiKey(account.apiKey, authentication);
     } catch (error) {
       console.warn('Unable to secure the saved DigitalOcean credential; reconnect it to retry server setup.', error);
     }
   }
 
   public async replaceEncryptedSecrets(replacements: Record<string, string>, transaction = this._db): Promise<void> {
-    const ciphertext = this.serverAdd?.digitalOcean?.encryptedApiKey;
+    const ciphertext = this.digitalOceanAccount?.encryptedApiKey;
     const replacement = ciphertext && replacements[ciphertext];
     if (!replacement) return;
-    const serverAdd = {
-      ...this.serverAdd,
-      digitalOcean: { ...this.serverAdd?.digitalOcean, encryptedApiKey: replacement },
-    };
-    const serialized = JsonExt.stringify(serverAdd, 2);
-    await transaction.configTable.insertOrReplace({ serverAdd: serialized });
+    const digitalOceanAccount = { encryptedApiKey: replacement };
+    const serialized = JsonExt.stringify(digitalOceanAccount, 2);
+    await transaction.configTable.insertOrReplace({ digitalOceanAccount: serialized });
     transaction.afterCommit(() => {
-      this._loadedData.serverAdd = serverAdd;
-      this._rawData.serverAdd = serialized;
-      this._fieldsToSave.delete('serverAdd');
+      this._loadedData.digitalOceanAccount = digitalOceanAccount;
+      this._rawData.digitalOceanAccount = serialized;
+      this._fieldsToSave.delete('digitalOceanAccount');
     });
   }
 
-  public get serverDetails(): IConfig['serverDetails'] {
-    return this.getField('serverDetails');
+  public get servers(): IConfig['servers'] {
+    return this.getField('servers');
   }
-  public set serverDetails(value: IConfig['serverDetails']) {
-    this.setField('serverDetails', value);
+  public set servers(value: IConfig['servers']) {
+    this.setField('servers', value);
+  }
+
+  public get serverDetails(): IConfigServerDetails {
+    const servers = this.servers;
+    return (
+      servers.records.find(record => record.id === servers.activeId)?.details ??
+      (Config.getDefault('serverDetails') as IConfigServerDetails)
+    );
+  }
+  public set serverDetails(details: IConfigServerDetails) {
+    const servers = this.servers;
+    const active = servers.records.find(record => record.id === servers.activeId);
+    if (active) {
+      this.servers = {
+        ...servers,
+        records: servers.records.map(record => (record.id === active.id ? { ...record, details } : record)),
+      };
+      return;
+    }
+    if (!details.ipAddress) return;
+    const record: IConfigServerRecord = {
+      id: nanoid(),
+      details,
+      serverAdd: details.type === ServerType.DigitalOcean ? { digitalOcean: {} } : (this.serverAdd ?? {}),
+    };
+    this.servers = { activeId: record.id, records: [...servers.records, record] };
+  }
+
+  public get serverReplacement(): IConfig['serverReplacement'] {
+    return this.getField('serverReplacement');
+  }
+  public set serverReplacement(value: IConfig['serverReplacement']) {
+    this.setField('serverReplacement', value);
   }
 
   public get serverInstaller(): IConfig['serverInstaller'] {
@@ -572,7 +616,7 @@ export class Config implements IConfig {
 
   public get isServerAdded(): boolean {
     const serverAdd = this.getField('serverAdd');
-    const serverDetails = this.getField('serverDetails');
+    const serverDetails = this.serverDetails;
     const isServerInstalled = this.getField('isServerInstalled');
     const hasServerIp = !!serverDetails?.ipAddress && serverDetails.ipAddress !== '0.0.0.0';
     return isServerInstalled || hasServerIp || (serverAdd ? !!Object.keys(serverAdd).length : false);
@@ -731,14 +775,28 @@ export class Config implements IConfig {
     this._loadedData.stabilizerBuyAlert = settings;
   }
 
-  public async saveServerHostKey(hostKey: string): Promise<void> {
-    const details = { ...this.serverDetails, sshHostKey: hostKey };
-    const serialized = JsonExt.stringify(details, 2);
-    await this._db.configTable.insertOrReplace({ serverDetails: serialized });
+  public async saveServerHostKey(hostKey: string, details = this.serverDetails): Promise<void> {
+    const servers = this.servers;
+    const record = servers.records.find(
+      server =>
+        server.details?.ipAddress === details.ipAddress &&
+        (server.details.sshPort ?? 22) === (details.sshPort ?? 22) &&
+        server.details.sshUser === details.sshUser,
+    );
+    if (!record?.details) throw new Error('The saved SSH server changed while connecting.');
+    const updated = {
+      ...servers,
+      records: servers.records.map(server => {
+        if (server.id === record.id) return { ...server, details: { ...record.details!, sshHostKey: hostKey } };
+        return server;
+      }),
+    };
+    const serialized = JsonExt.stringify(updated, 2);
+    await this._db.configTable.insertOrReplace({ servers: serialized });
 
-    this._loadedData.serverDetails = details;
-    this._rawData.serverDetails = serialized;
-    this._fieldsToSave.delete(dbFields.serverDetails);
+    this._loadedData.servers = updated;
+    this._rawData.servers = serialized;
+    this._fieldsToSave.delete('servers');
   }
 
   public async saveBitcoinLockRenewalReminderDay(day: string): Promise<void> {
@@ -761,16 +819,6 @@ export class Config implements IConfig {
     await this.commitChanges();
   }
 
-  public hasStoredField(field: keyof IConfig): boolean {
-    return this._rawData[field] !== undefined;
-  }
-
-  public resetField(field: keyof typeof dbFields) {
-    this._throwErrorIfNotLoaded();
-    (this as any)[field] = defaults[field]();
-    this._fieldsToSave.add(field);
-  }
-
   private async commitChanges(changes: Partial<IConfigStringified> = {}) {
     this._throwErrorIfNotLoaded();
 
@@ -789,16 +837,26 @@ export class Config implements IConfig {
     }
   }
 
-  private getField<T extends keyof IConfig>(field: T): IConfig[T] {
+  public hasStoredField(field: keyof IConfig): boolean {
+    return this._rawData[field] !== undefined;
+  }
+
+  public resetField(field: keyof IConfigDefaults) {
+    this._throwErrorIfNotLoaded();
+    (this as any)[field] = defaults[field]();
+    if (field !== 'serverDetails') this._fieldsToSave.add(field);
+  }
+
+  private getField<T extends keyof typeof dbFields>(field: T): IConfigData[T] {
     this._throwErrorIfNotLoaded();
     return this._loadedData[field];
   }
 
-  private setField<T extends keyof IConfig>(field: T, value: IConfig[T], trySaveToDb = true): void {
+  private setField<T extends keyof typeof dbFields>(field: T, value: IConfigData[T], trySaveToDb = true): void {
     this._throwErrorIfNotLoaded();
     this._loadedData[field] = value;
     if (trySaveToDb) {
-      this._tryFieldsToSave((dbFields as any)[field], value);
+      this._tryFieldsToSave(field, value);
     }
   }
 
@@ -829,7 +887,7 @@ export class Config implements IConfig {
     return toSave;
   }
 
-  public static getDefault(field: keyof typeof dbFields) {
+  public static getDefault(field: keyof IConfigDefaults) {
     return defaults[field]();
   }
 }
@@ -859,7 +917,9 @@ const dbFields = {
   upstreamOperator: 'upstreamOperator',
 
   serverAdd: 'serverAdd',
-  serverDetails: 'serverDetails',
+  servers: 'servers',
+  digitalOceanAccount: 'digitalOceanAccount',
+  serverReplacement: 'serverReplacement',
   serverInstaller: 'serverInstaller',
   oldestFrameIdToSync: 'oldestFrameIdToSync',
   latestFrameIdProcessed: 'latestFrameIdProcessed',
@@ -885,6 +945,9 @@ const defaults: IConfigDefaults = {
   experimental: () => ({}),
   lastBitcoinLockRenewalReminderDay: () => '',
   lastBitcoinLockRenewalNotificationDay: () => '',
+  servers: () => ({ records: [] }),
+  digitalOceanAccount: () => undefined,
+  serverReplacement: () => undefined,
   miningSetupStatus: () => MiningSetupStatus.None,
   vaultingSetupStatus: () => VaultingSetupStatus.None,
   onboardingSetupStatus: () => OnboardingSetupStatus.None,

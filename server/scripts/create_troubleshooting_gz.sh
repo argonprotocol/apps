@@ -280,7 +280,7 @@ SINCE="$(date -u -d '48 hours ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -v -4
 # Data folders
 echo "[*] Copying data folders"
 shopt -s nullglob
-server_data_paths=("$ROOT_DIR"/data/argon/bot* "$ROOT_DIR"/data/argon/router.sqlite*)
+server_data_paths=("$ROOT_DIR"/data/argon/bot* "$ROOT_DIR"/data/argon/router.sqlite* "$ROOT_DIR"/data/argon/router)
 shopt -u nullglob
 
 if (( ${#server_data_paths[@]} )); then

@@ -1,4 +1,5 @@
 import * as Vue from 'vue';
+import { useIntervalFn } from '@vueuse/core';
 import { defineStore } from 'pinia';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { confirm, message } from '@tauri-apps/plugin-dialog';
@@ -20,6 +21,8 @@ import { enrollUpstreamRecovery, publishOwnServer, publishOwnServerEndpoint } fr
 import handleFatalError from './helpers/handleFatalError.ts';
 import { SSH } from '../lib/SSH.ts';
 import Installer from '../lib/Installer.ts';
+import { Servers } from '../lib/Servers.ts';
+import type { ServerMaintenance } from '../lib/ServerMaintenance.ts';
 import { Bot } from '../lib/Bot.ts';
 import { type EncryptionAuthentication } from '../lib/EncryptionSecret.ts';
 import { getEthereumOutboundTransferTracker } from './moveToEthereum.ts';
@@ -36,9 +39,70 @@ export const useStartupStore = defineStore('startup', () => {
   const errorMessage = Vue.ref('');
   const startup = Vue.shallowRef<Vue.Reactive<AppStartup>>();
   const installer = Vue.shallowRef<Vue.Reactive<Installer>>();
+  const servers = Vue.shallowRef<Vue.Reactive<Servers>>();
   const bot = Vue.shallowRef<Vue.Reactive<Bot>>();
   let initialization: Promise<void> | undefined;
   let needsReload = false;
+
+  const replacementPolling = useIntervalFn(
+    () => void servers.value?.refreshServerReplacement().catch(() => undefined),
+    10_000,
+    { immediate: false },
+  );
+  Vue.watch(
+    () => servers.value && getConfig().serverReplacement?.phase,
+    phase => {
+      if (phase === 'installing') {
+        void servers.value?.refreshServerReplacement().catch(() => undefined);
+        replacementPolling.resume();
+      } else {
+        replacementPolling.pause();
+      }
+    },
+  );
+
+  Vue.watch(
+    () => {
+      const manager = servers.value;
+      if (!manager) return false;
+      if (!manager.installer.isLoaded || manager.installer.isRunning) return false;
+      if (manager.isRunning || manager.isRestarting) return false;
+      if (manager.maintenance.isUpdatingSecurity || manager.replacementError) return false;
+
+      const config = getConfig();
+      return config.isLoaded && config.isServerInstalled && config.serverReplacement?.phase === 'activating';
+    },
+    ready => {
+      if (!ready) return;
+      const manager = servers.value;
+      const operation = getConfig().serverReplacement;
+      if (!manager || operation?.phase !== 'activating') return;
+
+      void manager.makeServerActive(operation.serverId).catch(error => {
+        manager.replacementError = error instanceof Error ? error.message : String(error);
+      });
+    },
+    { immediate: true },
+  );
+
+  Vue.watch(
+    [
+      () => servers.value && getConfig().serverDetails,
+      () => servers.value && getConfig().isServerInstalled,
+      () => servers.value && getConfig().servers.activeId,
+    ],
+    (_current, _previous, onCleanup) => {
+      const maintenance = servers.value?.maintenance;
+      if (!maintenance || !getConfig().isServerInstalled) return;
+
+      void maintenance.refresh();
+      const interval = setInterval(() => void maintenance.refresh(), 6 * 60 * 60_000);
+      onCleanup(() => {
+        clearInterval(interval);
+        maintenance.clear();
+      });
+    },
+  );
 
   function initialize(authentication?: EncryptionAuthentication): Promise<void> {
     const compatibility = useRuntimeCompatibility();
@@ -129,8 +193,8 @@ export const useStartupStore = defineStore('startup', () => {
       void appStartup.isReadyPromise.catch(() => undefined);
       SSH.setConfig(config as Config, walletKeys);
 
-      const serverInstaller = Vue.reactive(
-        new Installer(config as Config, walletKeys, {
+      const serverManager = Vue.reactive(
+        new Servers(config as Config, walletKeys, getServerApiClient(), {
           refreshPrunedClient: refreshPrunedClientFromConfig,
           isAppUpdateBlockingInstall: isAppUpdateBlockingServerInstall,
           publishOwnServer,
@@ -142,6 +206,8 @@ export const useStartupStore = defineStore('startup', () => {
           ensureMiningBidProxy: () => getMiningSetup().ensureProxyReady(),
         }),
       );
+      servers.value = serverManager;
+      const serverInstaller = serverManager.installer;
       installer.value = serverInstaller;
       const serverBot = Vue.reactive(new Bot(config as Config, getDbPromise(), getServerApiClient()));
       bot.value = serverBot;
@@ -228,6 +294,7 @@ export const useStartupStore = defineStore('startup', () => {
     errorMessage,
     startup,
     installer,
+    servers,
     bot,
     initialize,
     importFromMnemonic,
@@ -244,6 +311,17 @@ export function getInstaller(): Vue.Reactive<Installer> {
   const installer = useStartupStore().installer;
   if (!installer) throw new Error('Installer startup has not initialized.');
   return installer;
+}
+
+export function getServers(): Servers {
+  const servers = useStartupStore().servers;
+  if (!servers) throw new Error('Server management has not initialized.');
+  return servers as Servers;
+}
+
+export function getServerMaintenance(): Vue.Reactive<ServerMaintenance> {
+  const maintenance = getServers().maintenance;
+  return maintenance;
 }
 
 export function getBot(): Vue.Reactive<Bot> {

@@ -1,13 +1,16 @@
 import { expect, it, vi } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as Path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Storage } from '../../bot/src/Storage.ts';
 import { InstallStepKey, ServerType } from '../interfaces/IConfig.ts';
 import { ServerAdmin, BiddingRulesUpgradeRequiredError } from '../lib/ServerAdmin.ts';
+import { LocalMachine } from '../lib/LocalMachine.ts';
+import * as Env from '../lib/Env.ts';
 import { Config } from '../lib/Config.ts';
-import { JsonExt } from '@argonprotocol/apps-core';
-import { DEPLOY_ENV_FILE } from '../lib/Env.ts';
+import { JsonExt, NetworkConfig } from '@argonprotocol/apps-core';
 
 it('imports bidding rules and mining history without restoring retired settings', async () => {
   const rules = {
@@ -20,7 +23,7 @@ it('imports bidding rules and mining history without restoring retired settings'
       if (command.includes('docker ps')) return ['', 0] as const;
       if (command.includes('/server/bot/package.json')) return [JSON.stringify({ biddingRulesVersion: 2 }), 0] as const;
       if (command.includes('/server/.env')) return ['', 0] as const;
-      if (command === 'cat /root/data/argon/bot-state.json 2>/dev/null || true') {
+      if (command.includes('bot-state.json')) {
         return [JSON.stringify({ hasMiningBids: true, hasMiningSeats: false }), 0] as const;
       }
       if (command.includes('biddingRules.json')) {
@@ -214,72 +217,93 @@ it('reads installer failure details from the case-sensitive failure marker', asy
 });
 
 it.skipIf(process.platform === 'win32')(
-  'keeps the deployment configuration valid when preparation fails and a new installer retries',
+  'stops when the local data path cannot be set, then retries with the same project and ports',
   async () => {
-    const workDir = fs.mkdtempSync(Path.join(tmpdir(), 'argon-env-upgrade-'));
+    const root = fs.mkdtempSync(Path.join(tmpdir(), 'argon-compose-'));
+    const serverDir = Path.join(root, 'server');
+    const envPath = Path.join(serverDir, '.env');
+    const vmFolder = Path.join(root, 'Local VM');
+    const installed = 'COMPOSE_PROJECT_NAME=existing-install\nBITCOIN_P2P_PORT=18499\nARGON_P2P_PORT=30400\n';
+    fs.mkdirSync(serverDir);
+    fs.writeFileSync(envPath, installed);
+    fs.writeFileSync(Path.join(serverDir, Env.DEPLOY_ENV_FILE), 'ROOT=..\nDATA_DIR="$ROOT/data"\n');
+
+    const getVmFolder = vi.spyOn(ServerAdmin, 'virtualMachineFolder').mockResolvedValue(vmFolder);
+    const devEnv = vi.spyOn(Env, 'SERVER_ENV_VARS', 'get').mockReturnValue({
+      ...Env.SERVER_ENV_VARS,
+      ARGON_ARCHIVE_NODE: 'ws://archive.test:9944',
+      ARGON_BOOTNODES: 'test-bootstrap',
+      BITCOIN_ADDNODE: 'bitcoin.test',
+      NOTEBOOK_ARCHIVE_HOSTS: 'https://notebooks.test',
+      NOTARY_ALIAS_CONTAINER_ID: 'test-notary',
+    });
+    const dockerLog = Path.join(root, 'docker.log');
+    let interruptSetup = true;
+    const connection = {
+      isDockerHostProxy: true,
+      runCommandWithTimeout: async (command: string) => {
+        if (command.startsWith('sudo -n systemctl show argon-security-updates.service'))
+          return ['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4];
+        if (command.includes('/tmp/installer.lock') || command.includes('nohup ')) return ['', 0];
+        const shell =
+          `sudo() { "$@"; }; docker() { echo "$*" >> "$DOCKER_LOG"; }\n` +
+          (interruptSetup ? 'sed() { echo "interrupted" >&2; return 73; }\n' : '');
+        const result = spawnSync('/bin/bash', ['-c', shell + command], {
+          encoding: 'utf8',
+          env: { ...process.env, DOCKER_LOG: dockerLog },
+        });
+        return [result.stdout + result.stderr, result.status ?? 1];
+      },
+    };
+    const server = new ServerAdmin(connection as any, {
+      ipAddress: '127.0.0.1',
+      sshUser: 'root',
+      type: ServerType.LocalComputer,
+      workDir: root,
+    });
+
     try {
-      const serverDir = Path.join(workDir, 'server');
-      fs.mkdirSync(serverDir);
-      const envPath = Path.join(serverDir, '.env');
-      const env = 'COMPOSE_PROJECT_NAME=mainnet-existing\nGATEWAY_PORT=443\n';
-      fs.writeFileSync(envPath, env);
-      fs.writeFileSync(Path.join(serverDir, DEPLOY_ENV_FILE), 'ARGON_CHAIN=dev-docker\n');
-      let failCopy = true;
-      let installerStarted = false;
-      const connection = {
-        isDockerHostProxy: false,
-        runCommandWithTimeout: async (command: string) => {
-          if (command.includes('nohup')) {
-            installerStarted = true;
-            return ['', 0] as [string, number];
-          }
-          if (command.includes('/tmp/installer.lock')) return ['', 0] as [string, number];
-          // Fail after cp has written its destination, at the real filesystem boundary.
-          const script = failCopy ? `cp() { command cp "$@"; return 1; }\n${command}` : command;
-          const result = spawnSync('/bin/sh', ['-c', script], { encoding: 'utf8' });
-          return [result.stdout + result.stderr, result.status ?? 1] as [string, number];
-        },
-      };
-      const details = { ipAddress: '203.0.113.10', sshUser: 'root', type: ServerType.CustomServer, workDir };
-      const server = new ServerAdmin(connection as any, details);
-      const preparation = server.startInstallerScript().catch(error => error as Error);
+      await expect(server.startInstallerScript()).rejects.toThrow(
+        'Could not prepare server configuration: interrupted',
+      );
 
-      const failure = await preparation;
-      expect(fs.readFileSync(envPath, 'utf8')).toBe(env);
-      expect(failure).toBeInstanceOf(Error);
-      expect(installerStarted).toBe(false);
-
-      failCopy = false;
-      const resumedServer = new ServerAdmin(connection as any, details);
-      await resumedServer.startInstallerScript();
-      expect(fs.readFileSync(envPath, 'utf8')).toContain('COMPOSE_PROJECT_NAME=mainnet-existing\n');
-      expect(fs.readFileSync(envPath, 'utf8')).toContain('GATEWAY_CERTBOT_HTTP_PORT=80\n');
-      expect(installerStarted).toBe(true);
+      interruptSetup = false;
+      await server.startInstallerScript();
+      const loaded = spawnSync(
+        '/bin/bash',
+        [
+          '-c',
+          '. "$1"; printf "%s\\n" "$COMPOSE_PROJECT_NAME" "$BITCOIN_P2P_PORT" "$ARGON_P2P_PORT" "$DATA_DIR"',
+          'bash',
+          envPath,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(loaded.status).toBe(0);
+      expect(loaded.stdout.trimEnd().split('\n')).toEqual([
+        'existing-install',
+        '18499',
+        '30400',
+        Path.join(vmFolder, 'app/data'),
+      ]);
+      expect(fs.readFileSync(dockerLog, 'utf8')).toContain(
+        'network connect --alias notary.localhost existing-install-net test-notary',
+      );
     } finally {
-      fs.rmSync(workDir, { recursive: true, force: true });
+      devEnv.mockRestore();
+      getVmFolder.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
     }
   },
 );
 
-it('reads the Docker Compose project name from the remote server', async () => {
-  const connection = {
-    runCommandWithTimeout: vi.fn().mockResolvedValue(['COMPOSE_PROJECT_NAME=mainnet-existing\n', 0]),
-  };
-  const server = new ServerAdmin(connection as any, {
-    ipAddress: '127.0.0.1',
-    sshUser: 'root',
-    type: ServerType.CustomServer,
-    workDir: '/root',
-  });
-
-  await expect(server.getComposeProjectName()).resolves.toBe('mainnet-existing');
-  expect(connection.runCommandWithTimeout).toHaveBeenCalledWith('cat /root/server/.env 2>/dev/null || true', 10e3);
-});
-
 it('rejects an invalid existing Docker Compose project name', async () => {
   const connection = {
     isDockerHostProxy: false,
-    runCommandWithTimeout: vi.fn().mockResolvedValueOnce(['COMPOSE_PROJECT_NAME=$(touch /tmp/injected)\n', 0]),
+    runCommandWithTimeout: vi
+      .fn()
+      .mockResolvedValueOnce(['LoadState=not-found\nActiveState=inactive\nSubState=dead', 4])
+      .mockResolvedValueOnce(['COMPOSE_PROJECT_NAME=$(touch /tmp/injected)\n', 0]),
   };
   const server = new ServerAdmin(connection as any, {
     ipAddress: '127.0.0.1',
@@ -289,119 +313,176 @@ it('rejects an invalid existing Docker Compose project name', async () => {
   });
 
   await expect(server.startInstallerScript()).rejects.toThrow('Invalid Docker Compose project name');
-  expect(connection.runCommandWithTimeout).toHaveBeenCalledOnce();
+  expect(connection.runCommandWithTimeout).toHaveBeenCalledTimes(2);
 });
 
-it('resyncs only the Argon chain data directory', async () => {
-  const connection = {
-    runCommandWithTimeout: vi.fn().mockResolvedValueOnce(['/root/data/argon\n', 0]).mockResolvedValue(['', 0]),
-  };
-  const server = new ServerAdmin(connection as any, {
-    ipAddress: '127.0.0.1',
-    sshUser: 'root',
-    type: ServerType.CustomServer,
-    workDir: '/root',
-  });
+it.skipIf(process.platform === 'win32').each([ServerType.CustomServer, ServerType.LocalComputer])(
+  'resyncs %s chain data after a failed cleanup while retaining bot storage and node keys',
+  async type => {
+    const root = fs.mkdtempSync(Path.join(tmpdir(), 'argon-resync-'));
+    const argonDir = Path.join(root, 'data/argon');
+    const chainsDir = Path.join(argonDir, 'chains');
+    const bitcoinDir = Path.join(root, 'data/bitcoin');
+    const hostVmFolder = Path.join(root, 'Desktop VM');
+    const failureBin = Path.join(root, 'bin');
+    fs.mkdirSync(chainsDir, { recursive: true });
+    fs.mkdirSync(bitcoinDir, { recursive: true });
+    fs.mkdirSync(failureBin);
+    fs.writeFileSync(Path.join(failureBin, 'rm'), '#!/bin/sh\necho "Permission denied" >&2\nexit 1\n', { mode: 0o755 });
+    fs.writeFileSync(Path.join(chainsDir, 'block'), 'chain data');
+    fs.writeFileSync(Path.join(chainsDir, '.lock'), 'chain lock');
+    fs.writeFileSync(Path.join(bitcoinDir, 'block'), 'bitcoin data');
+    fs.writeFileSync(Path.join(argonDir, 'p2p.key'), 'synthetic node key');
+    const bot = new DatabaseSync(Path.join(argonDir, 'bot.sqlite'));
+    bot.exec("CREATE TABLE Earnings (amount TEXT); INSERT INTO Earnings VALUES ('123')");
 
-  await server.resyncMiner();
+    let failRemoval = true;
+    const isLocal = type === ServerType.LocalComputer;
+    const getVmFolder = vi.spyOn(ServerAdmin, 'virtualMachineFolder').mockResolvedValue(hostVmFolder);
+    const connection = {
+      isDockerHostProxy: isLocal,
+      runCommandWithTimeout: async (command: string) => {
+        if (command.includes('docker compose config')) {
+          const chain = command.includes('bitcoin-node') ? 'bitcoin' : 'argon';
+          const sourceRoot = isLocal ? Path.join(hostVmFolder, 'app') : root;
+          return [Path.join(sourceRoot, 'data', chain), 0];
+        }
+        const result = spawnSync('/bin/bash', ['-c', 'sudo() { "$@"; }; docker() { :; }\n' + command], {
+          encoding: 'utf8',
+          env: { ...process.env, PATH: failRemoval ? `${failureBin}:${process.env.PATH}` : process.env.PATH },
+        });
+        return [result.stdout + result.stderr, result.status ?? 1];
+      },
+    };
+    const server = new ServerAdmin(connection as any, {
+      ipAddress: '127.0.0.1',
+      sshUser: 'argon',
+      type,
+      workDir: root,
+    });
 
-  expect(connection.runCommandWithTimeout).toHaveBeenCalledWith(
-    'cd /root/server && sudo docker compose stop argon-miner',
-    60e3,
-  );
-  expect(connection.runCommandWithTimeout).toHaveBeenCalledWith(
-    'set -euo pipefail && sudo find "/root/data/argon/chains" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +',
-    60e3,
-  );
-  expect(connection.runCommandWithTimeout).toHaveBeenCalledWith(
-    'cd /root/server && sudo docker compose up argon-miner -d',
-    60e3,
-  );
-  expect(connection.runCommandWithTimeout).not.toHaveBeenCalledWith(
-    expect.stringContaining('"/root/data/argon"/*'),
-    expect.any(Number),
-  );
+    try {
+      await expect(server.resyncMiner()).rejects.toThrow('Could not clean directory');
+      expect(fs.readFileSync(Path.join(chainsDir, 'block'), 'utf8')).toBe('chain data');
+      failRemoval = false;
+      await server.resyncMiner();
+      await server.resyncBitcoin();
+      expect(fs.readdirSync(chainsDir)).toEqual([]);
+      expect(fs.readdirSync(bitcoinDir)).toEqual([]);
+      expect(fs.readFileSync(Path.join(argonDir, 'p2p.key'), 'utf8')).toBe('synthetic node key');
+      expect(fs.existsSync(Path.join(argonDir, 'bot.sqlite'))).toBe(true);
+      expect(bot.prepare('SELECT amount FROM Earnings').all()).toEqual([{ amount: '123' }]);
+    } finally {
+      getVmFolder.mockRestore();
+      bot.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it('converts Windows VM directories for Docker bind mounts', async () => {
+  const nativeDirectory = vi.spyOn(LocalMachine, 'directory').mockResolvedValue('C:\\test\\argon\\virtual-machine');
+  try {
+    expect(await ServerAdmin.virtualMachineFolder()).toBe('/c/test/argon/virtual-machine');
+  } finally {
+    nativeDirectory.mockRestore();
+  }
 });
 
 it.skipIf(process.platform === 'win32')(
-  'removes the bot checkpoint and replay files without deleting other server data',
+  'imports current mining history and preserves its start frame for resync',
   async () => {
-    const workDir = fs.mkdtempSync(Path.join(tmpdir(), 'argon-bot-reset-'));
-    const dataDir = Path.join(workDir, 'data', 'argon');
+    const root = fs.mkdtempSync(Path.join(tmpdir(), 'argon-bot-state-'));
+    const dataDir = Path.join(root, 'data/argon');
+    const envPath = Path.join(root, 'config/.env.state');
+    const jsonPath = Path.join(dataDir, 'bot-state.json');
+    const dbPath = Path.join(dataDir, 'bot.sqlite');
     fs.mkdirSync(dataDir, { recursive: true });
-    for (const name of [
-      'bot-state.json',
-      'bot-blocks.json.migrated',
-      'bot.sqlite',
-      'bot.sqlite-wal',
-      'bot.sqlite-shm',
-      'router.sqlite',
-    ]) {
-      fs.writeFileSync(Path.join(dataDir, name), 'data');
-    }
+    fs.mkdirSync(Path.dirname(envPath));
+    fs.mkdirSync(Path.join(root, 'server'));
+    fs.writeFileSync(envPath, 'OLDEST_FRAME_ID_TO_SYNC=150\nROUTER_RESTORE_KEY=unchanged\n');
+    fs.writeFileSync(
+      jsonPath,
+      JSON.stringify({ oldestFrameIdToSync: 158, hasMiningBids: true, hasMiningSeats: false }),
+    );
+
     const connection = {
-      runCommandWithTimeout: vi.fn(async (command: string) => {
-        execFileSync('/bin/sh', ['-c', command.replace(/^sudo /, '')]);
-        return ['', 0] as const;
-      }),
+      runCommandWithTimeout: async (command: string) => {
+        // The server runs GNU chmod. Translate --reference to the local equivalent on macOS.
+        const setup =
+          process.platform === 'darwin' ? 'chmod() { command chmod "$(stat -f %Lp "${1#--reference=}")" "$2"; }' : '';
+        const result = spawnSync('/bin/bash', ['-c', `sudo() { "$@"; }\ndocker() { :; }\n${setup}\n${command}`], {
+          env: { ...process.env, HOME: root },
+          encoding: 'utf8',
+        });
+        return [result.stdout + result.stderr, result.status ?? 1];
+      },
+      uploadFileWithTimeout: async (content: string, path: string) =>
+        fs.writeFileSync(Path.join(root, path.slice(2)), content),
     };
     const server = new ServerAdmin(connection as any, {
       ipAddress: '127.0.0.1',
       sshUser: 'root',
       type: ServerType.CustomServer,
-      workDir,
+      workDir: '~',
     });
-
     try {
-      await server.deleteBotStorageFiles();
-      expect(fs.readdirSync(dataDir)).toEqual(['router.sqlite']);
+      expect(await server.downloadConfigState()).toMatchObject({ hasMiningBids: true, hasMiningSeats: false });
+
+      fs.writeFileSync(dbPath, 'unreadable database');
+      await expect(server.resyncBot()).rejects.toThrow("Could not read the bot's saved state");
+      expect(fs.readFileSync(dbPath, 'utf8')).toBe('unreadable database');
+      fs.unlinkSync(dbPath);
+
+      const versionPath = Path.join(dataDir, 'storage-version.json');
+      fs.writeFileSync(versionPath, '{"version":-1}');
+      expect(() => new Storage(dataDir)).toThrow('Unsupported bot JSON storage version');
+      // Keep the WAL available to the read-only SQLite CLI on macOS.
+      const database = new DatabaseSync(dbPath);
+      try {
+        database.exec('SELECT key FROM States');
+        await expect(server.downloadConfigState()).rejects.toThrow('bot storage migration');
+        await expect(server.resyncBot()).rejects.toThrow('bot storage migration');
+        expect(fs.existsSync(jsonPath)).toBe(true);
+      } finally {
+        database.close();
+      }
+      fs.writeFileSync(versionPath, '{"version":2}');
+
+      const storage = new Storage(dataDir);
+      try {
+        expect(fs.existsSync(jsonPath)).toBe(false);
+        storage.updateBotState(state => (state.oldestFrameIdToSync = 0));
+        const network = NetworkConfig.networkName;
+        try {
+          NetworkConfig.networkName = 'dev-docker';
+          expect((await server.downloadConfigState()).oldestFrameIdToSync).toBe(0);
+          NetworkConfig.networkName = 'mainnet';
+          expect((await server.downloadConfigState()).oldestFrameIdToSync).toBe(150);
+        } finally {
+          NetworkConfig.networkName = network;
+        }
+        storage.updateBotState(state => {
+          state.oldestFrameIdToSync = 211;
+          state.hasMiningSeats = true;
+        });
+        // A stale JSON copy restored separately must not override the current SQLite state.
+        fs.writeFileSync(jsonPath, JSON.stringify({ oldestFrameIdToSync: 158, hasMiningSeats: false }));
+        expect(await server.downloadConfigState()).toMatchObject({ oldestFrameIdToSync: 211, hasMiningSeats: true });
+        fs.unlinkSync(jsonPath);
+        fs.writeFileSync(envPath, 'OLDEST_FRAME_ID_TO_SYNC=\nROUTER_RESTORE_KEY=unchanged\n');
+        vi.spyOn(server, 'downloadBackup').mockResolvedValue(undefined);
+        await server.resyncBot();
+        expect(fs.existsSync(dbPath)).toBe(false);
+        expect(fs.readFileSync(envPath, 'utf8')).toBe('OLDEST_FRAME_ID_TO_SYNC=211\nROUTER_RESTORE_KEY=unchanged\n');
+      } finally {
+        storage.close();
+      }
     } finally {
-      fs.rmSync(workDir, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
     }
   },
 );
-
-it('carries the bot recovery start frame across a bidding data resync', async () => {
-  const botStatePath = '/root/data/argon/bot-state.json';
-  const envPath = '/root/config/.env.state';
-  const pendingPath = `${envPath}.resync`;
-  const files = new Map([
-    [botStatePath, JSON.stringify({ oldestFrameIdToSync: 211, hasMiningBids: true })],
-    [envPath, 'OLDEST_FRAME_ID_TO_SYNC=\nROUTER_RESTORE_KEY=unchanged\n'],
-  ]);
-  const connection = {
-    runCommandWithTimeout: vi.fn(async (command: string) => {
-      if (command.startsWith('cat /root/data/argon/bot-state.json')) return [files.get(botStatePath) ?? '', 0] as const;
-      if (command === `cat ${envPath}`) return [files.get(envPath) ?? '', 0] as const;
-      if (command.startsWith('chmod --reference=') && command.includes(' && mv -- ')) {
-        files.set(envPath, files.get(pendingPath)!);
-        files.delete(pendingPath);
-        return ['', 0] as const;
-      }
-      if (command.startsWith('sudo rm -rf ')) {
-        files.delete(botStatePath);
-        return ['', 0] as const;
-      }
-      throw new Error(`Unexpected command: ${command}`);
-    }),
-    uploadFileWithTimeout: vi.fn(async (contents: string, path: string) => {
-      files.set(path, contents);
-    }),
-  };
-  const server = new ServerAdmin(connection as any, {
-    ipAddress: '127.0.0.1',
-    sshUser: 'root',
-    type: ServerType.CustomServer,
-    workDir: '/root',
-  });
-
-  await server.persistBotSyncStartFrame();
-  await server.deleteBotStorageFiles();
-
-  expect(files.has(botStatePath)).toBe(false);
-  expect(files.get(envPath)).toBe('OLDEST_FRAME_ID_TO_SYNC=211\nROUTER_RESTORE_KEY=unchanged\n');
-  await expect(server.persistBotSyncStartFrame()).resolves.toBeUndefined();
-});
 
 it('stops a bidding data resync when there is no recovery start frame to preserve', async () => {
   const connection = {
@@ -450,23 +531,4 @@ it('rejects contaminated Docker Compose output before an Argon resync', async ()
 
   await expect(server.resyncMiner()).rejects.toThrow('Invalid data directory returned for argon-miner');
   expect(connection.runCommandWithTimeout).toHaveBeenCalledOnce();
-});
-
-it('fails a directory cleanup when files remain', async () => {
-  const connection = {
-    runCommandWithTimeout: vi
-      .fn()
-      .mockResolvedValueOnce(['', 0])
-      .mockResolvedValueOnce(['/root/data/argon/chains/argon/db/full\n', 0]),
-  };
-  const server = new ServerAdmin(connection as any, {
-    ipAddress: '127.0.0.1',
-    sshUser: 'root',
-    type: ServerType.CustomServer,
-    workDir: '/root',
-  });
-
-  await expect(server.cleanDirectory('/root/data/argon/chains')).rejects.toThrow(
-    'Directory was not fully cleaned: /root/data/argon/chains',
-  );
 });

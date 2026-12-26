@@ -1,5 +1,7 @@
 import PluginSql, { QueryResult } from '@tauri-apps/plugin-sql';
 import { invoke } from '@tauri-apps/api/core';
+import { appConfigDir, basename, dirname, join } from '@tauri-apps/api/path';
+import { exists, readDir } from '@tauri-apps/plugin-fs';
 import { CohortFramesTable } from './db/CohortFramesTable';
 import { CohortsTable } from './db/CohortsTable';
 import { ConfigTable } from './db/ConfigTable';
@@ -34,6 +36,7 @@ import { WalletReceiptsTable } from './db/WalletReceiptsTable.ts';
 import { ObservedTransactionsTable } from './db/ObservedTransactionsTable.ts';
 
 export const SQL_TRANSACTION_SESSION_ID = crypto.randomUUID();
+const BACKUP_CREDENTIAL_CLEANUP_KEY = 'backupCredentialsRemoved';
 
 export class Db {
   public sql: PluginSql;
@@ -128,6 +131,9 @@ export class Db {
           await table.loadState();
         }
       }
+      void this.removePlaintextBackupCredentials().catch(error => {
+        console.warn('Could not clean DigitalOcean credentials from database backups.', error);
+      });
       return db;
     } catch (error) {
       if (typeof error == 'string' && error.startsWith('migration ') && retries < 1) {
@@ -249,6 +255,96 @@ export class Db {
   public static get relativePath() {
     return `${this.relativeDir}/database.sqlite`;
   }
+
+  private static async removePlaintextBackupCredentials(): Promise<void> {
+    const configDir = await appConfigDir();
+    const roots = [configDir];
+    const appId = await basename(configDir);
+    if (appId.startsWith('com.argon.desktop')) {
+      // The Desktop rename copied Operations data, leaving its original backups behind.
+      roots.push(await join(await dirname(configDir), appId.replace('com.argon.desktop', 'com.argon.operations')));
+    }
+
+    const backups: string[] = [];
+    for (const root of roots) {
+      for (const network of await readBackupDirectory(root)) {
+        if (!network.isDirectory || network.isSymlink) continue;
+        const networkDir = await join(root, network.name);
+        for (const instance of await readBackupDirectory(networkDir)) {
+          if (!instance.isDirectory || instance.isSymlink) continue;
+          const instanceDir = await join(networkDir, instance.name);
+          const folder = (await readBackupDirectory(instanceDir)).find(entry => entry.name === 'database-backups');
+          if (!folder?.isDirectory || folder.isSymlink) continue;
+          const backupDir = await join(instanceDir, folder.name);
+          for (const release of await readBackupDirectory(backupDir)) {
+            if (!release.isDirectory || release.isSymlink) continue;
+            const releaseDir = await join(backupDir, release.name);
+            for (const file of await readBackupDirectory(releaseDir)) {
+              if (!file.isFile || file.isSymlink) continue;
+              if (file.name === 'database.sqlite' || /^database-before-mnemonic-import-.+\.sqlite$/.test(file.name)) {
+                backups.push(await join(releaseDir, file.name));
+              }
+            }
+          }
+        }
+      }
+    }
+
+    for (const path of backups) {
+      let backup: PluginSql | undefined;
+      try {
+        backup = await PluginSql.load(`sqlite:${path}`, { autoCreate: false });
+        const credentials = await backup.select<{ key: string; path: string }[]>(`
+          SELECT config.key, credential.fullkey AS path
+          FROM Config AS config,
+            json_tree(CASE WHEN json_valid(config.value) THEN config.value ELSE '{}' END) AS credential
+          WHERE config.key IN ('serverCreation', 'serverAdd', 'digitalOceanAccount', 'servers', 'serverReplacement')
+            AND ((config.key = 'digitalOceanAccount' AND credential.path = '$')
+              OR credential.path GLOB '*.digitalOcean')
+            AND credential.key IN ('apiKey', 'encryptedApiKey')
+            AND credential.type = 'text'
+            AND (credential.value GLOB 'do_*' OR credential.value GLOB 'dop_*')
+        `);
+        if (!credentials.length) {
+          const [completed] = await backup.select<{ value: string }[]>('SELECT value FROM Config WHERE key = ?', [
+            BACKUP_CREDENTIAL_CLEANUP_KEY,
+          ]);
+          if (completed?.value === '1') continue;
+        }
+
+        // Invalidate earlier completion before redacting new keys, so failures retry the byte cleanup.
+        await backup.execute('DELETE FROM Config WHERE key = ?', [BACKUP_CREDENTIAL_CLEANUP_KEY]);
+        for (const credential of credentials) {
+          await backup.execute('UPDATE Config SET value = json_remove(value, ?) WHERE key = ?', [
+            credential.path,
+            credential.key,
+          ]);
+        }
+
+        // Also erase tokens deleted by previous releases but still present in free pages.
+        await backup.execute('VACUUM');
+        const [checkpoint] = await backup.select<{ busy: number }[]>('PRAGMA wal_checkpoint(TRUNCATE)');
+        if (checkpoint.busy !== 0) throw new Error('Database backup is busy; cleanup will retry at the next launch.');
+        await backup.execute('INSERT INTO Config (key, value) VALUES (?, ?)', [BACKUP_CREDENTIAL_CLEANUP_KEY, '1']);
+      } catch (error) {
+        console.warn('Could not clean DigitalOcean credentials from database backup:', path, error);
+      } finally {
+        // Omitting the path closes every plugin pool, including the active database.
+        await backup?.close(backup.path).catch(error => {
+          console.warn('Could not close database backup:', path, error);
+        });
+      }
+    }
+  }
+}
+
+async function readBackupDirectory(path: string) {
+  try {
+    if (await exists(path)) return await readDir(path);
+  } catch (error) {
+    console.warn('Could not read database backup directory:', path, error);
+  }
+  return [];
 }
 
 function normalizeSqlRows<T>(rows: T): T {

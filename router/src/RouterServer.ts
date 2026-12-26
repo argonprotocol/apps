@@ -1,5 +1,7 @@
 import express, { type Request, type Response } from 'express';
 import type { Server } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { parseEnv } from 'node:util';
 import {
   type ArgonClient,
   type ArgonCurrentQueryClient,
@@ -18,6 +20,10 @@ import {
   runtimeClient,
   bitcoinCooperativeReleaseRequestSchema,
   verifyBitcoinCooperativeReleaseRequest,
+  ServerMaintenanceSnapshotSchema,
+  getServerOsSupport,
+  getSecurityUpdateStatus,
+  type ServerMaintenanceStatus,
   type IBitcoinCooperativeReleaseResponse,
 } from '@argonprotocol/apps-core';
 import { u8aToHex } from '@argonprotocol/mainchain';
@@ -74,6 +80,7 @@ interface IRouterServerOptions {
   port?: number | string;
   localNodeUrl: string;
   mainNodeUrl: string;
+  maintenanceStatusPath?: string;
   auth?: IRouterServerAuthOptions;
 }
 
@@ -171,6 +178,46 @@ export class RouterServer {
         authEnabled: routerAuth.isEnabled,
         bitcoinCooperativeReleaseMailboxVersion: routerAuth.isEnabled ? 1 : 0,
       })),
+    );
+
+    app.get(
+      '/server-maintenance',
+      requireAdminOperatorAuth,
+      safeJsonRoute(async () => {
+        try {
+          const report = await readFile(this.options.maintenanceStatusPath ?? '/host-maintenance/status.json', 'utf8');
+          const snapshot = ServerMaintenanceSnapshotSchema.parse(JSON.parse(report));
+          const { osRelease, ubuntuReleases, proVersion, upgradeStamp, securityUpdates, ...status } = snapshot;
+          const updates = Number.parseInt(proVersion, 10) >= 35 ? status.updates : null;
+          const lastRun = updates?.data.attributes.unattended_upgrades_last_run;
+          if (updates && lastRun && upgradeStamp !== undefined && !/(?:Z|[+-]\d{2}:\d{2})$/i.test(lastRun)) {
+            const seconds = Number(upgradeStamp);
+            updates.data.attributes.unattended_upgrades_last_run = null;
+            if (Number.isSafeInteger(seconds) && seconds > 0) {
+              updates.data.attributes.unattended_upgrades_last_run = new Date(seconds * 1000).toISOString();
+            }
+          }
+          const response: ServerMaintenanceStatus = {
+            ...status,
+            updates,
+            ...getServerOsSupport(parseEnv(osRelease), ubuntuReleases),
+          };
+          if (securityUpdates) {
+            try {
+              response.securityUpdates = getSecurityUpdateStatus(securityUpdates);
+            } catch {
+              response.securityUpdatesError =
+                securityUpdates.error ?? 'Could not read security update results. Retry Report.';
+            }
+          }
+          return response;
+        } catch {
+          throw new RouterError(
+            'Host maintenance report is unavailable. Update the server installation and retry.',
+            503,
+          );
+        }
+      }),
     );
 
     app.post(

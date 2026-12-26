@@ -124,8 +124,8 @@
         <header class="relative flex flex-row items-center">
           <div>Operations</div>
           <NavigationMenuRoot
-            v-if="config.isServerInstalling || config.serverInstaller.errorType"
             orientation="vertical"
+            disable-click-trigger
             class="relative ml-1"
             :delay-duration="0"
             :skip-delay-duration="0"
@@ -138,15 +138,14 @@
               class="pointer-events-none absolute top-0 left-full flex h-[var(--reka-navigation-menu-indicator-size)] w-3 translate-y-[var(--reka-navigation-menu-indicator-position)] items-center justify-end data-[state=hidden]:opacity-0 data-[state=visible]:opacity-100"
             >
               <!-- prettier-ignore -->
-              <div class="relative -right-px h-0 w-0 border-y-[13px] border-r-[13px] border-y-transparent border-r-gray-900/20">
-                <!-- prettier-ignore -->
-                <div class="absolute -top-[11px] left-[2px] h-0 w-0 border-y-[11px] border-r-[11px] border-y-transparent border-r-argon-menu-bg" />
-              </div>
+              <svg width="13" height="26" viewBox="0 0 13 26" class="shrink-0 overflow-visible fill-argon-menu-bg stroke-gray-900/20">
+                <path d="M13 0 L0 13 L13 26" />
+              </svg>
             </NavigationMenuIndicator>
             <NavigationMenuViewport
               align="start"
               :style="serverMenuZIndex"
-              class="absolute top-[var(--reka-navigation-menu-viewport-top)] left-full ml-3 h-[var(--reka-navigation-menu-viewport-height)] w-[var(--reka-navigation-menu-viewport-width)] normal-case"
+              class="absolute top-[var(--reka-navigation-menu-viewport-top)] left-full -mt-4 ml-3 h-[var(--reka-navigation-menu-viewport-height)] w-[var(--reka-navigation-menu-viewport-width)] normal-case"
             />
           </NavigationMenuRoot>
           <div class="grow" />

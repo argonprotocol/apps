@@ -166,7 +166,7 @@ services:
       - SUBSTRATE_UPSTREAM_URL=http://upstream-miner:9945
       - SUBSTRATE_UPSTREAM_HOST_HEADER=localhost:9945
     volumes:
-      - ../../config/nginx-certs:/etc/nginx/certs:ro
+      - ../../gateway/nginx-certs:/etc/nginx/certs:ro
     ports:
       - '${UPSTREAM_GATEWAY_PORT:-0}:443'
     healthcheck:

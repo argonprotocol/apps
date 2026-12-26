@@ -9,7 +9,6 @@ import {
   NetworkConfig,
 } from '@argonprotocol/apps-core';
 import { type Storage } from './Storage.ts';
-import type { JsonStore } from './JsonStore.ts';
 import { MiningCapture } from './MiningCapture.ts';
 import type { BlockWatch, IBlockHeaderInfo } from '@argonprotocol/apps-core/src/BlockWatch.ts';
 
@@ -21,9 +20,6 @@ export interface ILastProcessed {
 
 export class BlockSync {
   public lastProcessed?: ILastProcessed;
-  public get botStateFile(): JsonStore<IBotStateFile> {
-    return this.storage.botStateFile();
-  }
   private inProcessSync?: IDeferred<void>;
   private needsProcessing = false;
 
@@ -199,7 +195,7 @@ export class BlockSync {
   }
 
   private async processNext(): Promise<boolean> {
-    const state = await this.botStateFile.get();
+    const state = this.storage.getBotState();
     await this.advanceFinalizedProcessed(state);
     const best = this.blockWatch.bestBlockHeader;
     const bestBlockNumber = best.blockNumber;
@@ -240,7 +236,6 @@ export class BlockSync {
       blockNumber,
       blockHash: blockMeta.hash,
     });
-    const { hasMiningBids, hasMiningSeats } = await this.miningCapture.processBlock(blockMeta, blockEvents);
     const tick = blockMeta.tick;
     const currentFrameId = blockMeta.frameId ?? this.miningFrames.getForTick(tick);
 
@@ -251,26 +246,28 @@ export class BlockSync {
       ? (finalizedHeader.frameId ?? this.miningFrames.getForTick(finalizedHeader.tick))
       : 0;
     const finalizedFrameId = Math.max(0, finalizedHeaderFrameId - 1);
-    // Publish the processed tip only after its bid and earnings files have been written.
-    await this.botStateFile.mutate(x => {
-      x.hasMiningBids ||= hasMiningBids || hasMiningSeats;
-      if (hasMiningBids) {
-        x.bidsLastModifiedAt = new Date();
-      }
-      if (hasMiningSeats) {
-        x.hasMiningSeats = true;
-      }
-      x.earningsLastModifiedAt = new Date();
-      x.currentTick = tick;
-      x.currentFrameId = currentFrameId;
-      x.finalizedFrameId = finalizedFrameId;
-      x.syncProgress = syncProgress;
-      x.lastProcessedBlockNumber = blockNumber;
-      x.lastProcessedBlockHash = blockMeta.hash;
-      if (header.isFinalized && blockNumber <= finalizedHeader.blockNumber) {
-        x.lastFinalizedProcessedBlockNumber = blockNumber;
-        x.lastFinalizedProcessedBlockHash = blockMeta.hash;
-      }
+    // Capture and its cursor share a commit; observers never see a partially captured block.
+    await this.miningCapture.processBlock(blockMeta, blockEvents, ({ hasMiningBids, hasMiningSeats }) => {
+      this.storage.updateBotState(x => {
+        x.hasMiningBids ||= hasMiningBids || hasMiningSeats;
+        if (hasMiningBids) {
+          x.bidsLastModifiedAt = new Date();
+        }
+        if (hasMiningSeats) {
+          x.hasMiningSeats = true;
+        }
+        x.earningsLastModifiedAt = new Date();
+        x.currentTick = tick;
+        x.currentFrameId = currentFrameId;
+        x.finalizedFrameId = finalizedFrameId;
+        x.syncProgress = syncProgress;
+        x.lastProcessedBlockNumber = blockNumber;
+        x.lastProcessedBlockHash = blockMeta.hash;
+        if (header.isFinalized && blockNumber <= finalizedHeader.blockNumber) {
+          x.lastFinalizedProcessedBlockNumber = blockNumber;
+          x.lastFinalizedProcessedBlockHash = blockMeta.hash;
+        }
+      });
     });
 
     this.lastSynchedTick = tick;
@@ -287,7 +284,7 @@ export class BlockSync {
   }
 
   private async restoreCheckpoint(): Promise<IBlockHeaderInfo> {
-    const state = await this.botStateFile.get();
+    const state = this.storage.getBotState();
     const finalizedHeader = this.blockWatch.finalizedBlockHeader;
     const capture = new MiningCapture(this.accountset, this.storage, this.mainchainClients, this.miningFrames);
 
@@ -348,23 +345,25 @@ export class BlockSync {
     const api = await this.blockWatch.getApi(checkpoint);
     await capture.restore(api);
 
-    if (checkpoint.blockNumber < state.lastProcessedBlockNumber) {
-      // Remove the abandoned suffix before the shorter cursor becomes observable.
-      await capture.rewindAfter(checkpoint);
-    }
-
-    // Save the restored cursor before publishing its capture and progress.
-    const anchor = finalizedProcessed;
-    await this.botStateFile.mutate(saved => {
+    this.storage.transaction(() => {
       if (checkpoint.blockNumber < state.lastProcessedBlockNumber) {
-        saved.earningsLastModifiedAt = new Date();
-        saved.bidsLastModifiedAt = new Date();
+        // Remove the abandoned suffix before the shorter cursor becomes observable.
+        capture.rewindAfter(checkpoint);
       }
-      saved.oldestFrameIdToSync = oldestFrameId;
-      saved.lastProcessedBlockNumber = checkpoint.blockNumber;
-      saved.lastProcessedBlockHash = checkpoint.blockHash;
-      saved.lastFinalizedProcessedBlockNumber = anchor.blockNumber;
-      saved.lastFinalizedProcessedBlockHash = anchor.blockHash;
+
+      // Save the restored cursor before publishing its capture and progress.
+      const anchor = finalizedProcessed;
+      this.storage.updateBotState(saved => {
+        if (checkpoint.blockNumber < state.lastProcessedBlockNumber) {
+          saved.earningsLastModifiedAt = new Date();
+          saved.bidsLastModifiedAt = new Date();
+        }
+        saved.oldestFrameIdToSync = oldestFrameId;
+        saved.lastProcessedBlockNumber = checkpoint.blockNumber;
+        saved.lastProcessedBlockHash = checkpoint.blockHash;
+        saved.lastFinalizedProcessedBlockNumber = anchor.blockNumber;
+        saved.lastFinalizedProcessedBlockHash = anchor.blockHash;
+      });
     });
 
     this.oldestFrameIdToSync = oldestFrameId;
@@ -426,7 +425,7 @@ export class BlockSync {
       blockHash = finalized.blockHash;
     }
 
-    await this.botStateFile.mutate(x => {
+    this.storage.updateBotState(x => {
       x.lastFinalizedProcessedBlockNumber = blockNumber;
       x.lastFinalizedProcessedBlockHash = blockHash;
     });

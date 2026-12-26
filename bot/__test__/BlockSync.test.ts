@@ -12,7 +12,7 @@ import {
 import { BlockSync } from '../src/BlockSync.ts';
 import { Storage } from '../src/Storage.ts';
 import { MiningFrameHistory } from '../src/MiningFrameHistory.ts';
-import { createDeferred, Currency, Mining, NetworkConfig } from '@argonprotocol/apps-core';
+import { createDeferred, Currency, Mining, NetworkConfig, JsonExt } from '@argonprotocol/apps-core';
 
 const dataDirs: string[] = [];
 afterEach(() => {
@@ -105,7 +105,9 @@ it.each([false, true])('caches network auctions (empty: %s)', async emptyAuction
     () => 4,
   );
   try {
-    await storage.miningFrameFile(3).mutate(cache => {
+    storage.transaction(() => {
+      const cache = storage.frames.getDetail(3);
+
       cache.totalBidCount = 1;
       cache.winningBids = [
         {
@@ -116,6 +118,8 @@ it.each([false, true])('caches network auctions (empty: %s)', async emptyAuction
           micronotsStakedPerSeat: 10n,
         },
       ];
+
+      storage.frames.saveDetail(cache);
     });
 
     const detail = await history.getDetail(3);
@@ -131,8 +135,11 @@ it.each([false, true])('caches network auctions (empty: %s)', async emptyAuction
     // Finalized history stays usable without the archive, even with no winners.
     minersByCohort.mockRejectedValue(new Error('archive offline'));
     const cachedDetail = await history.getDetail(3);
-    expect(cachedDetail).toMatchObject({ auctionSeatCount: 12, winningBids: detail.winningBids });
-    expect((await storage.miningFrameFile(3).get()).auctionSeatCount).toBe(12);
+    expect(cachedDetail).toMatchObject({
+      auctionSeatCount: 12,
+      winningBids: JsonExt.parse(JsonExt.stringify(detail.winningBids)),
+    });
+    expect(storage.frames.getDetail(3).auctionSeatCount).toBe(12);
     const liveDetail = await history.getDetail(4);
     expect(liveDetail.winningBids.map(bid => [bid.maxMicrogonsPerSeat, bid.fundedMaxMicrogonsPerSeat])).toEqual(
       emptyAuction
@@ -154,9 +161,11 @@ it.each([false, true])('caches network auctions (empty: %s)', async emptyAuction
             { address: 'another-miner', fundingAddress: 'another-account' },
           ],
     );
-    await storage.miningFrameFile(3).mutate(frame => {
+    {
+      const frame = storage.frames.getDetail(3);
       frame.slots = [];
-    });
+      storage.frames.saveDetail(frame);
+    }
     minersByCohort.mockResolvedValueOnce(
       emptyAuction ? [] : miners.map(({ externalFundingAccount: _, ...miner }) => miner),
     );
@@ -165,14 +174,16 @@ it.each([false, true])('caches network auctions (empty: %s)', async emptyAuction
       emptyAuction ? [] : ['funding-account', 'another-account'],
     );
     // Older complete caches remain usable without a new archive query to discover optional labels.
-    await storage.miningFrameFile(3).mutate(frame => {
+    {
+      const frame = storage.frames.getDetail(3);
       for (const bid of frame.winningBids) delete bid.fundingAddress;
-    });
+      storage.frames.saveDetail(frame);
+    }
     const olderDetail = await history.getDetail(3);
     expect(olderDetail.winningBids.map(bid => bid.fundingAddress)).toEqual(emptyAuction ? [] : [undefined, undefined]);
     expect(olderDetail.totalBidCount).toBe(emptyAuction ? 0 : 5);
   } finally {
-    await storage.close();
+    storage.close();
   }
 });
 
@@ -182,7 +193,7 @@ it('restarts from a JSON checkpoint without attributing rewards to the new cohor
   dataDirs.push(dataDir);
   let storage = new Storage(dataDir);
   const transition = { number: 120, hash: 'hash-120', author: 'our-miner', tick: 120, frameId: 4, isNewFrame: true };
-  await storage.close();
+  storage.close();
   fs.writeFileSync(
     Path.join(dataDir, 'bot-blocks.json'),
     JSON.stringify({
@@ -322,23 +333,44 @@ it('restarts from a JSON checkpoint without attributing rewards to the new cohor
   for (const attempt of [0, 1, 2, 3]) {
     storage = new Storage(dataDir);
     const blockSync = new BlockSync(accountset, storage, mainchainClients, miningFrames, blockWatch, 3);
-    await storage.migrate(miningFrames);
+    storage.migrate(miningFrames);
     try {
       if (attempt === 0) {
-        const savedState = await storage.botStateFile().get();
+        const savedState = storage.getBotState();
         getApi.mockRejectedValueOnce(new Error('Registration state unavailable'));
         const loads = await Promise.allSettled([blockSync.load(), blockSync.load()]);
         expect(loads.map(result => result.status)).toEqual(['rejected', 'rejected']);
-        expect(await storage.botStateFile().get()).toEqual(savedState);
-        expect(await storage.earningsFile(3).exists()).toBe(false);
+        expect(storage.getBotState()).toEqual(savedState);
+        expect(Boolean(storage.sql.prepare('SELECT 1 FROM FrameEarnings WHERE frameId = ?').get(3))).toBe(false);
 
         await expect(blockSync.load()).rejects.toThrow('fee RPC unavailable');
-        expect((await storage.botStateFile().get()).lastProcessedBlockNumber).toBe(119);
+        expect(storage.getBotState().lastProcessedBlockNumber).toBe(119);
+
+        const changes: string[] = [];
+        const unsubscribe = storage.events.on('data:updated', event => changes.push(event.data));
+        storage.sql.exec(`
+          CREATE TEMP TRIGGER fail_block_checkpoint BEFORE INSERT ON States
+          WHEN NEW.key = 'BotState' AND json_extract(NEW.valueJson, '$.lastProcessedBlockNumber') = 120
+          BEGIN
+            SELECT RAISE(ABORT, 'Block checkpoint write failed');
+          END;
+        `);
+        await expect(blockSync.start()).rejects.toThrow('Block checkpoint write failed');
+        expect(storage.getBotState().lastProcessedBlockNumber).toBe(119);
+        expect(storage.earnings.get(3).earningsByBlock).toEqual({});
+        expect(storage.earnings.get(4).microgonToArgonot).toEqual([]);
+        expect(storage.auctions.get(3, 4).seatCountWon).toBe(0);
+        expect(storage.frames.getDetail(3).winningBids).toEqual([]);
+        expect(changes).toEqual([]);
+        storage.sql.exec('DROP TRIGGER fail_block_checkpoint');
+        unsubscribe();
+
         for (const _retry of [0, 1]) {
           await blockSync.start();
-          expect((await storage.earningsFile(3).get()).earningsByBlock[120].authorCohortActivationFrameId).toBe(3);
-          // Model interruption after the earnings write but before the checkpoint write.
-          await storage.botStateFile().mutate(x => {
+          expect(storage.earnings.get(3).earningsByBlock[120].authorCohortActivationFrameId).toBe(3);
+          expect(storage.earnings.get(4).microgonToArgonot).toEqual([1n]);
+          // Older JSON snapshots could contain earnings ahead of their checkpoint; replay must remain idempotent.
+          storage.updateBotState(x => {
             x.lastProcessedBlockNumber = 119;
             x.lastProcessedBlockHash = 'hash-119';
             x.lastFinalizedProcessedBlockNumber = 119;
@@ -379,8 +411,8 @@ it('restarts from a JSON checkpoint without attributing rewards to the new cohor
         finishProcessing.resolve();
         await Promise.all([activePass, joinedStart, joinedLoad]);
         expect(processed).toEqual([120, 121]);
-        expect((await storage.botStateFile().get()).lastProcessedBlockNumber).toBe(121);
-        expect((await storage.earningsFile(4).get()).earningsByBlock[121].authorCohortActivationFrameId).toBe(4);
+        expect(storage.getBotState().lastProcessedBlockNumber).toBe(121);
+        expect(storage.earnings.get(4).earningsByBlock[121].authorCohortActivationFrameId).toBe(4);
 
         // A caught-up bot remains idle until another BlockWatch event.
         expect(vi.getTimerCount()).toBe(0);
@@ -415,7 +447,7 @@ it('restarts from a JSON checkpoint without attributing rewards to the new cohor
         try {
           await setImmediate();
           expect(shutdownFinished).toBe(false);
-          expect((await storage.botStateFile().get()).lastProcessedBlockNumber).toBe(121);
+          expect(storage.getBotState().lastProcessedBlockNumber).toBe(121);
         } finally {
           finishShutdownProcessing.resolve();
           await Promise.all([lastPass, shutdown]);
@@ -423,13 +455,13 @@ it('restarts from a JSON checkpoint without attributing rewards to the new cohor
         blockWatch.events.emit('best-blocks', [lastHeader]);
         await setImmediate();
         expect(processed).toEqual([120, 121, 122]);
-        expect((await storage.botStateFile().get()).lastProcessedBlockNumber).toBe(122);
-        expect((await storage.earningsFile(3).get()).earningsByBlock[120].authorCohortActivationFrameId).toBe(3);
+        expect(storage.getBotState().lastProcessedBlockNumber).toBe(122);
+        expect(storage.earnings.get(3).earningsByBlock[120].authorCohortActivationFrameId).toBe(3);
       } else {
         await blockSync.load();
-        expect((await storage.botStateFile().get()).lastProcessedBlockNumber).toBe(122);
-        expect((await storage.botStateFile().get()).oldestFrameIdToSync).toBe(3);
-        const earnings = await storage.earningsFile(3).get();
+        expect(storage.getBotState().lastProcessedBlockNumber).toBe(122);
+        expect(storage.getBotState().oldestFrameIdToSync).toBe(3);
+        const earnings = storage.earnings.get(3);
         expect(earnings.earningsByBlock[120]).toMatchObject({
           authorCohortActivationFrameId: 3,
           microgonsMined: 10n,
@@ -437,20 +469,23 @@ it('restarts from a JSON checkpoint without attributing rewards to the new cohor
         });
         expect(Object.keys(earnings.earningsByBlock)).toEqual(['120']);
         expect(earnings.microgonToUsd).toEqual([1n]);
-        expect((await storage.bidsFile(3, 4).get()).seatCountWon).toBe(1);
+        expect(storage.auctions.get(3, 4).seatCountWon).toBe(1);
       }
     } finally {
       await blockSync.stop();
-      await storage.close();
+      storage.close();
     }
     if (attempt === 1) {
       // An explicit resync removes the checkpoint; the same starting frame still reproduces the same earnings.
-      fs.rmSync(Path.join(dataDir, 'bot-state.json'));
+      const reset = new Storage(dataDir);
+      reset.sql.prepare("DELETE FROM States WHERE key = 'BotState'").run();
+      reset.close();
     }
     if (attempt === 2) {
       // An unusable upgrade checkpoint falls back to the configured starting frame and reproduces the same earnings.
-      fs.rmSync(Path.join(dataDir, 'bot-state.json'));
-      fs.rmSync(Path.join(dataDir, 'storage-version.json'));
+      const reset = new Storage(dataDir);
+      reset.sql.prepare("DELETE FROM States WHERE key IN ('BotState', 'StorageVersion')").run();
+      reset.close();
       fs.writeFileSync(
         Path.join(dataDir, 'bot-blocks.json'),
         JSON.stringify({ syncedToBlockNumber: 119, blocksByNumber: {} }),
@@ -464,7 +499,7 @@ it('recovers a replaced checkpoint after the archive client changes and persists
   const dataDir = fs.mkdtempSync(Path.join(os.tmpdir(), 'block-sync-reorg-'));
   dataDirs.push(dataDir);
   let storage = new Storage(dataDir);
-  await storage.botStateFile().mutate(x => {
+  storage.updateBotState(x => {
     x.oldestFrameIdToSync = 1;
     x.lastProcessedBlockNumber = 102;
     x.lastProcessedBlockHash = 'orphan-102';
@@ -473,7 +508,9 @@ it('recovers a replaced checkpoint after the archive client changes and persists
     x.earningsLastModifiedAt = new Date(1_000);
     x.bidsLastModifiedAt = new Date(1_000);
   });
-  await storage.earningsFile(1).mutate(x => {
+  storage.transaction(() => {
+    const x = storage.earnings.get(1);
+
     x.firstBlockNumber = 100;
     x.lastBlockNumber = 103;
     for (const number of [100, 101, 102, 103]) {
@@ -488,14 +525,22 @@ it('recovers a replaced checkpoint after the archive client changes and persists
         microgonFeesCollected: 0n,
       };
     }
+
+    storage.earnings.import(x);
   });
-  const orphanReward = (await storage.earningsFile(1).get()).earningsByBlock[103];
-  await storage.earningsFile(2).mutate(x => {
+  const orphanReward = storage.earnings.get(1).earningsByBlock[103];
+  storage.transaction(() => {
+    const x = storage.earnings.get(2);
+
     x.firstBlockNumber = 103;
     x.lastBlockNumber = 103;
     x.earningsByBlock[103] = orphanReward;
+
+    storage.earnings.import(x);
   });
-  await storage.bidsFile(1, 2).mutate(x => {
+  storage.transaction(() => {
+    const x = storage.auctions.get(1, 2);
+
     x.lastBlockNumber = 103;
     x.seatCountWon = 2;
     x.microgonsBidTotal = 20n;
@@ -504,16 +549,26 @@ it('recovers a replaced checkpoint after the archive client changes and persists
     x.microgonsToBeMinedPerBlock = 10n;
     x.allMinersCount = 10;
     x.transactionFeesByBlock = { 101: 1n, 102: 2n, 103: 3n };
+
+    storage.auctions.import(x);
   });
-  await storage.miningFrameFile(1).mutate(x => {
+  storage.transaction(() => {
+    const x = storage.frames.getDetail(1);
+
     x.auctionCloseTick = 102;
     x.totalBidCount = 2;
     x.winningBids = [{ address: 'orphan-miner', microgonsPerSeat: 10n, micronotsStakedPerSeat: 5n }];
+
+    storage.frames.saveDetail(x);
   });
-  await storage.bidsFile(0, 1).mutate(x => {
+  storage.transaction(() => {
+    const x = storage.auctions.get(0, 1);
+
     x.lastBlockNumber = 100;
     x.seatCountWon = 1;
     x.microgonsBidTotal = 7n;
+
+    storage.auctions.import(x);
   });
 
   const api = {} as ArgonApi;
@@ -592,34 +647,36 @@ it('recovers a replaced checkpoint after the archive client changes and persists
     replacement,
   ) as unknown as MainchainClients['archiveClientPromise'];
 
-  const checkpointBeforeRewind = await storage.botStateFile().get();
+  const checkpointBeforeRewind = storage.getBotState();
   await expect(blockSync.load()).rejects.toThrow('Registration state unavailable');
-  expect(await storage.botStateFile().get()).toEqual(checkpointBeforeRewind);
-  expect(Object.keys((await storage.earningsFile(1).get()).earningsByBlock)).toEqual(['100', '101', '102', '103']);
-  const rename = fs.promises.rename.bind(fs.promises);
-  const failedFeeWrite = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
-    if (to === storage.getPath('bot-bids/frame-1-2.json')) throw new Error('Fee write failed');
-    await rename(from, to);
-  });
+  expect(storage.getBotState()).toEqual(checkpointBeforeRewind);
+  expect(Object.keys(storage.earnings.get(1).earningsByBlock)).toEqual(['100', '101', '102', '103']);
+  const frameBeforeRewind = storage.frames.getDetail(1);
+  storage.sql.exec(`
+    CREATE TEMP TRIGGER fail_fee_write BEFORE INSERT ON MiningAuctions
+    WHEN NEW.cohortBiddingFrameId = 1 AND NEW.cohortActivationFrameId = 2
+    BEGIN
+      SELECT RAISE(ABORT, 'Fee write failed');
+    END;
+  `);
   await expect(blockSync.start()).rejects.toThrow('Fee write failed');
-  // Earnings can be trimmed before a later file fails; the old cursor keeps that retry restart-safe.
-  expect(await storage.botStateFile().get()).toEqual(checkpointBeforeRewind);
-  expect(Object.keys((await storage.earningsFile(1).get()).earningsByBlock)).toEqual(['100', '101']);
-  expect((await storage.miningFrameFile(1).get()).winningBids).toEqual([]);
-  expect((await storage.bidsFile(1, 2).get()).lastBlockNumber).toBe(103);
+  // Rewinding earnings, winners, fees and the cursor is one atomic change.
+  expect(storage.getBotState()).toEqual(checkpointBeforeRewind);
+  expect(Object.keys(storage.earnings.get(1).earningsByBlock)).toEqual(['100', '101', '102', '103']);
+  expect(storage.frames.getDetail(1)).toEqual(frameBeforeRewind);
+  expect(storage.auctions.get(1, 2).lastBlockNumber).toBe(103);
   await blockSync.stop();
-  await storage.close();
-  failedFeeWrite.mockRestore();
+  storage.close();
   storage = new Storage(dataDir);
   blockSync = new BlockSync(accountset, storage, mainchainClients, miningFrames, blockWatch);
   await blockSync.start();
-  expect((await storage.botStateFile().get()).lastProcessedBlockNumber).toBe(101);
-  expect((await storage.botStateFile().get()).earningsLastModifiedAt.getTime()).toBeGreaterThan(1_000);
-  expect((await storage.botStateFile().get()).bidsLastModifiedAt.getTime()).toBeGreaterThan(1_000);
-  expect(Object.keys((await storage.earningsFile(1).get()).earningsByBlock)).toEqual(['100', '101']);
-  expect((await storage.earningsFile(1).get()).lastBlockNumber).toBe(101);
-  expect((await storage.earningsFile(2).get()).lastBlockNumber).toBe(0);
-  expect(await storage.bidsFile(1, 2).get()).toMatchObject({
+  expect(storage.getBotState().lastProcessedBlockNumber).toBe(101);
+  expect(storage.getBotState().earningsLastModifiedAt.getTime()).toBeGreaterThan(1_000);
+  expect(storage.getBotState().bidsLastModifiedAt.getTime()).toBeGreaterThan(1_000);
+  expect(Object.keys(storage.earnings.get(1).earningsByBlock)).toEqual(['100', '101']);
+  expect(storage.earnings.get(1).lastBlockNumber).toBe(101);
+  expect(storage.earnings.get(2).lastBlockNumber).toBe(0);
+  expect(storage.auctions.get(1, 2)).toMatchObject({
     lastBlockNumber: 0,
     seatCountWon: 0,
     microgonsBidTotal: 0n,
@@ -629,9 +686,9 @@ it('recovers a replaced checkpoint after the archive client changes and persists
     allMinersCount: 0,
     transactionFeesByBlock: { 101: 1n },
   });
-  expect(await storage.miningFrameFile(1).get()).toMatchObject({ totalBidCount: 0, winningBids: [], slots: [] });
-  expect((await storage.miningFrameFile(1).get()).auctionCloseTick).toBeUndefined();
-  expect(await storage.bidsFile(0, 1).get()).toMatchObject({
+  expect(storage.frames.getDetail(1)).toMatchObject({ totalBidCount: 0, winningBids: [], slots: [] });
+  expect(storage.frames.getDetail(1).auctionCloseTick).toBeUndefined();
+  expect(storage.auctions.get(0, 1)).toMatchObject({
     lastBlockNumber: 100,
     seatCountWon: 1,
     microgonsBidTotal: 7n,
@@ -639,32 +696,32 @@ it('recovers a replaced checkpoint after the archive client changes and persists
   await blockSync.stop();
   expect(archive.disconnect).not.toHaveBeenCalled();
   expect(replacement.disconnect).not.toHaveBeenCalled();
-  await storage.close();
+  storage.close();
 
   const restarted = new Storage(dataDir);
-  expect(Object.keys((await restarted.earningsFile(1).get()).earningsByBlock)).toEqual(['100', '101']);
-  expect((await restarted.earningsFile(2).get()).earningsByBlock).toEqual({});
-  expect(await restarted.bidsFile(1, 2).get()).toMatchObject({
+  expect(Object.keys(restarted.earnings.get(1).earningsByBlock)).toEqual(['100', '101']);
+  expect(restarted.earnings.get(2).earningsByBlock).toEqual({});
+  expect(restarted.auctions.get(1, 2)).toMatchObject({
     lastBlockNumber: 0,
     transactionFeesByBlock: { 101: 1n },
   });
-  expect((await restarted.miningFrameFile(1).get()).winningBids).toEqual([]);
-  expect(await restarted.botStateFile().get()).toMatchObject({
+  expect(restarted.frames.getDetail(1).winningBids).toEqual([]);
+  expect(restarted.getBotState()).toMatchObject({
     lastProcessedBlockNumber: 101,
     lastProcessedBlockHash: 'shared-101',
     lastFinalizedProcessedBlockNumber: 100,
     lastFinalizedProcessedBlockHash: 'finalized-100',
   });
-  await restarted.botStateFile().mutate(x => {
+  restarted.updateBotState(x => {
     x.lastProcessedBlockNumber = 101;
     x.lastProcessedBlockHash = 'orphan-101';
   });
   blockWatch.latestHeaders = [{ ...headers[1], isFinalized: true }];
   const finalizedSync = new BlockSync(accountset, restarted, mainchainClients, miningFrames, blockWatch);
   await finalizedSync.start();
-  expect((await restarted.botStateFile().get()).lastProcessedBlockHash).toBe('shared-101');
+  expect(restarted.getBotState().lastProcessedBlockHash).toBe('shared-101');
   await finalizedSync.stop();
-  await restarted.close();
+  restarted.close();
   blockWatch.destroy();
 });
 
@@ -672,7 +729,7 @@ it('saves a finalized processed block behind the live tip for restart', async ()
   const dataDir = fs.mkdtempSync(Path.join(os.tmpdir(), 'block-sync-finalized-'));
   dataDirs.push(dataDir);
   const storage = new Storage(dataDir);
-  await storage.botStateFile().mutate(x => {
+  storage.updateBotState(x => {
     x.lastProcessedBlockNumber = 102;
     x.lastProcessedBlockHash = 'best-102';
     x.lastFinalizedProcessedBlockNumber = 100;
@@ -688,19 +745,24 @@ it('saves a finalized processed block behind the live tip for restart', async ()
   ] as IBlockHeaderInfo[];
   blockWatch.latestHeaders = headers;
   const blockSync = new BlockSync({} as Accountset, storage, mainchainClients, {} as MiningFrames, blockWatch);
-  const pendingPath = Path.join(dataDir, 'bot-state.json.tmp');
   await blockSync.start();
-  fs.mkdirSync(pendingPath);
+  storage.sql.exec(`
+    CREATE TEMP TRIGGER fail_checkpoint BEFORE INSERT ON States
+    WHEN NEW.key = 'BotState'
+    BEGIN
+      SELECT RAISE(ABORT, 'Checkpoint write failed');
+    END;
+  `);
   try {
     headers[1].isFinalized = true;
     blockWatch.latestHeaders = headers.slice(1);
     blockWatch.events.emit('finalized', [headers[1]]);
     await expect(blockSync.start()).rejects.toThrow();
-    expect((await storage.botStateFile().get()).lastFinalizedProcessedBlockNumber).toBe(100);
-    fs.rmSync(pendingPath, { recursive: true });
+    expect(storage.getBotState().lastFinalizedProcessedBlockNumber).toBe(100);
+    storage.sql.exec('DROP TRIGGER fail_checkpoint');
     await vi.waitFor(
       async () => {
-        expect((await storage.botStateFile().get()).lastFinalizedProcessedBlockNumber).toBe(101);
+        expect(storage.getBotState().lastFinalizedProcessedBlockNumber).toBe(101);
       },
       { timeout: 3000 },
     );
@@ -708,14 +770,14 @@ it('saves a finalized processed block behind the live tip for restart', async ()
     await blockSync.stop();
   }
   blockWatch.destroy();
-  await storage.close();
+  storage.close();
 
   const restarted = new Storage(dataDir);
-  expect(await restarted.botStateFile().get()).toMatchObject({
+  expect(restarted.getBotState()).toMatchObject({
     lastProcessedBlockNumber: 102,
     lastProcessedBlockHash: 'best-102',
     lastFinalizedProcessedBlockNumber: 101,
     lastFinalizedProcessedBlockHash: 'finalized-101',
   });
-  await restarted.close();
+  restarted.close();
 });

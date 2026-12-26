@@ -98,11 +98,12 @@ export enum BootstrapType {
   Public = 'Public',
 }
 
-export const ConfigServerAddDigitalOceanSchema = z.object({
+export const ConfigDigitalOceanAccountSchema = z.object({
   encryptedApiKey: z.string().optional(),
-  // Older configurations are migrated to encryptedApiKey when loaded.
+  // Older profiles retain plaintext only until account unlock encrypts it.
   apiKey: z.string().optional(),
 });
+export const ConfigServerAddDigitalOceanSchema = z.object({});
 export const ConfigServerAddLocalComputerSchema = z.object({});
 export const ConfigServerAddCustomServerSchema = z.object({
   port: z.number(),
@@ -122,11 +123,24 @@ export const ConfigServerDetailsSchema = z.object({
   sshPort: z.number().optional(),
   sshHostKey: z.string().optional(),
   gatewayPort: z.number().optional(),
+  digitalOceanDropletId: z.string().optional(),
+  localVmId: z.string().optional(),
   bootstrapEndpointIndex: z.number().int().nonnegative().optional(),
   bootstrapEndpointSequence: z.number().int().positive().optional(),
   sshUser: z.string(),
   type: z.nativeEnum(ServerType),
   workDir: z.string(),
+});
+
+export const ConfigServerRecordSchema = z.object({
+  id: z.string(),
+  details: ConfigServerDetailsSchema.optional(),
+  serverAdd: ConfigServerAddSchema,
+});
+
+export const ConfigServersSchema = z.object({
+  activeId: z.string().optional(),
+  records: z.array(ConfigServerRecordSchema),
 });
 
 export const ConfigCertificationDetailsSchema = z.object({
@@ -202,7 +216,10 @@ export const MiningAccountPreviousHistoryRecordSchema = z.object({
 // ---- Main Schema ---- //
 
 export const ConfigSchema = z.object({
-  experimental: z.object({ addressBook: z.boolean().optional() }),
+  experimental: z.object({
+    addressBook: z.boolean().optional(),
+    serverMaintenance: z.boolean().optional(),
+  }),
   version: z.string(),
   ethereumBeaconApiUrl: z.string().optional(),
   ethereumExecutionRpcUrl: z.string().optional(),
@@ -232,7 +249,15 @@ export const ConfigSchema = z.object({
   selectedTab: z.nativeEnum(TopTab),
 
   serverAdd: ConfigServerAddSchema.optional(),
-  serverDetails: ConfigServerDetailsSchema,
+  servers: ConfigServersSchema,
+  digitalOceanAccount: ConfigDigitalOceanAccountSchema.optional(),
+  serverReplacement: z
+    .object({
+      fromServerId: z.string(),
+      serverId: z.string(),
+      phase: z.enum(['preparing', 'installing', 'ready', 'switching', 'activating', 'complete']),
+    })
+    .optional(),
   serverInstaller: ConfigServerInstallerSchema,
   oldestFrameIdToSync: z.number(),
   latestFrameIdProcessed: z.number(),
@@ -286,7 +311,9 @@ export type IConfigServerDetails = z.infer<typeof ConfigServerDetailsSchema>;
 export type IConfigServerInstallDetails = z.infer<typeof ConfigServerInstallerSchema>;
 export type IConfigInstallStep = z.infer<typeof ConfigInstallerStep>;
 export type IConfigSyncDetails = z.infer<typeof ConfigSyncDetailsSchema>;
-export type IConfig = z.infer<typeof ConfigSchema>;
+export type IConfigServerRecord = z.infer<typeof ConfigServerRecordSchema>;
+export type IConfigData = z.infer<typeof ConfigSchema>;
+export type IConfig = IConfigData & { serverDetails: IConfigServerDetails };
 
 export type IConfigStringified = {
   [K in keyof IConfig]: string;
@@ -320,6 +347,9 @@ export interface IConfigDefaults {
 
   serverAdd: () => IConfig['serverAdd'];
   serverDetails: () => IConfig['serverDetails'];
+  servers: () => IConfig['servers'];
+  digitalOceanAccount: () => IConfig['digitalOceanAccount'];
+  serverReplacement: () => IConfig['serverReplacement'];
   serverInstaller: () => IConfig['serverInstaller'];
   oldestFrameIdToSync: () => IConfig['oldestFrameIdToSync'];
   latestFrameIdProcessed: () => IConfig['latestFrameIdProcessed'];

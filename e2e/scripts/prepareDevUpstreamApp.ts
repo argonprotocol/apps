@@ -86,7 +86,7 @@ export async function prepareDevUpstreamApp(args: {
   });
   output.progress('Preparing a usable upstream account');
   await actor.bootstrapUpstreamOperator({ client, operatorName: 'Testing' });
-  await Fs.cp(Path.join(repoDir, 'config/nginx-certs'), Path.join(appDir, 'config/nginx-certs'), { recursive: true });
+  await Fs.cp(Path.join(repoDir, 'gateway/nginx-certs'), Path.join(appDir, 'gateway/nginx-certs'), { recursive: true });
   const envState = parseEnv(await Fs.readFile(Path.join(appDir, 'config/.env.state'), 'utf8'));
   await Fs.writeFile(
     Path.join(appDir, 'config/.env.security'),

@@ -1,9 +1,24 @@
 import Fs from 'node:fs';
 import Os from 'node:os';
 import Path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { expect, it, vi } from 'vitest';
 import { buildLocalServices } from '../../dev/commands/start.ts';
 import { DevOutput } from '../../dev/output.ts';
+
+it('loads the public-network desktop launcher in Node without a browser asset loader', () => {
+  const launched = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', '--input-type=module', '-e', 'await import("./dev/desktop.ts");'],
+    {
+      cwd: Path.resolve(import.meta.dirname, '../..'),
+      env: { ...process.env, ARGON_NETWORK_NAME: 'mainnet' },
+      encoding: 'utf8',
+      timeout: 20_000,
+    },
+  );
+  expect(launched.status, launched.stderr).toBe(0);
+}, 30_000);
 
 it.skipIf(process.platform === 'win32').each([false, true])(
   'overlaps independent builds and drains child processes before returning (server fails: %s)',

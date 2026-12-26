@@ -29,13 +29,19 @@ import {
 } from '../interfaces/IConfig.ts';
 import { JsonExt, NetworkConfig } from '@argonprotocol/apps-core';
 import Restarter from '../lib/Restarter.ts';
+import { ServerAdmin } from '../lib/ServerAdmin.ts';
+import { MiningMachine } from '../lib/MiningMachine.ts';
 import PluginSql from '@tauri-apps/plugin-sql';
+import { MyVault } from '../lib/MyVault.ts';
 import { LocalMachine } from '../lib/LocalMachine.ts';
 import { AdvancedRestartOption } from '../interfaces/IAdvancedRestartOption.ts';
 import { invokeWithTimeout } from '../lib/tauriApi.ts';
-import { ServerAdmin } from '../lib/ServerAdmin.ts';
-import { MiningMachine } from '../lib/MiningMachine.ts';
-import { MyVault } from '../lib/MyVault.ts';
+import { exists as pathExists } from '@tauri-apps/plugin-fs';
+
+vi.mock('@tauri-apps/plugin-fs', async importOriginal => ({
+  ...(await importOriginal<typeof import('@tauri-apps/plugin-fs')>()),
+  exists: vi.fn(),
+}));
 
 const getStartupClient = vi.fn();
 const startupClients = { get: getStartupClient } as unknown as MainchainClients;
@@ -66,18 +72,11 @@ it('persists the first SSH identity and preserves it when resetting cannot be sa
     await waiting;
     return insert(values);
   });
-  const first = SSH.getOrCreateConnection(0);
-  let secondFinished = false;
-  const second = SSH.getOrCreateConnection(0).then(connection => {
-    secondFinished = true;
-    return connection;
-  });
+  const first = SSH.getOrCreateConnection(config.serverDetails, 0);
   await vi.waitFor(() => expect(save).toHaveBeenCalled());
-  expect(secondFinished).toBe(false);
   expect(config.serverDetails.sshHostKey).toBeUndefined();
   releaseSave();
-  const [connection, concurrent] = await Promise.all([first, second]);
-  expect(concurrent).toBe(connection);
+  const connection = await first;
   expect(connection.serverHostKey).toBe(serverKey);
   const server = new ServerAdmin(connection, config.serverDetails);
 
@@ -141,7 +140,7 @@ it('keeps the configured SSH identity when a different server fails enrollment',
     'available disk space',
   );
 
-  const connection = await SSH.getOrCreateConnection(0);
+  const connection = await SSH.getOrCreateConnection(config.serverDetails, 0);
   instanceChecks.delete(Config.prototype.constructor);
   const restarted = new Config(Promise.resolve(db));
   await restarted.load();
@@ -169,28 +168,26 @@ it('can load config defaults', async () => {
   expect(config.experimental).toStrictEqual({});
 });
 
-it.each([{}, { addressBook: true }, { addressBook: false }])(
-  'persists experimental features (%j) across restart',
-  async experimental => {
-    const db = await createTestDb();
-    try {
-      instanceChecks.delete(Config.prototype.constructor);
-      const config = new Config(Promise.resolve(db));
-      await config.load();
-      expect(config.experimental).toStrictEqual({});
-      expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).experimental!)).toStrictEqual({});
+it('persists experimental feature choices across restart', async () => {
+  const db = await createTestDb();
+  try {
+    instanceChecks.delete(Config.prototype.constructor);
+    const config = new Config(Promise.resolve(db));
+    await config.load();
+    expect(config.experimental).toStrictEqual({});
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).experimental!)).toStrictEqual({});
 
-      config.experimental = experimental;
-      await config.save();
-      instanceChecks.delete(Config.prototype.constructor);
-      const restarted = new Config(Promise.resolve(db));
-      await restarted.load();
-      expect(restarted.experimental).toStrictEqual(experimental);
-    } finally {
-      await db.close();
-    }
-  },
-);
+    const experimental = { addressBook: false, serverMaintenance: true };
+    config.experimental = experimental;
+    await config.save();
+    instanceChecks.delete(Config.prototype.constructor);
+    const restarted = new Config(Promise.resolve(db));
+    await restarted.load();
+    expect(restarted.experimental).toStrictEqual(experimental);
+  } finally {
+    await db.close();
+  }
+});
 
 it.each(['Day', 'Total'] as const)(
   'migrates saved seat goals and commits a %s goal independently of bidding rules',
@@ -431,7 +428,8 @@ it('publishes replaced secret ciphertext only after commit and keeps it through 
   instanceChecks.delete(Config.prototype.constructor);
   const config = new Config(Promise.resolve(db));
   await config.load();
-  config.serverAdd = { digitalOcean: { encryptedApiKey: 'encrypted-service-before' } };
+  config.digitalOceanAccount = { encryptedApiKey: 'encrypted-service-before' };
+  config.serverAdd = { digitalOcean: {} };
   await config.save();
 
   try {
@@ -443,22 +441,25 @@ it('publishes replaced secret ciphertext only after commit and keeps it through 
         throw new Error('Abort the settings change');
       }),
     ).rejects.toThrow('Abort the settings change');
-    expect(config.serverAdd?.digitalOcean?.encryptedApiKey).toBe('encrypted-service-before');
-    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).serverAdd!)).toEqual(config.serverAdd);
+    expect(config.digitalOceanAccount?.encryptedApiKey).toBe('encrypted-service-before');
+    expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).digitalOceanAccount!)).toEqual(
+      config.digitalOceanAccount,
+    );
 
-    // A dirty serverAdd must not later overwrite the replacement with its old serialized ciphertext.
+    // Saving a changed server choice must preserve the rotated credential.
     config.serverAdd = { ...config.serverAdd, localComputer: {} };
     config.selectedTab = TopTab.Mining;
     await db.transaction(async transaction => {
       await config.replaceEncryptedSecrets(replacements, transaction);
-      expect(config.serverAdd?.digitalOcean?.encryptedApiKey).toBe('encrypted-service-before');
+      expect(config.digitalOceanAccount?.encryptedApiKey).toBe('encrypted-service-before');
     });
     expect(config.readEncryptedSecrets()).toEqual({ digitalOceanApiKey: 'encrypted-service-after' });
     expect(config.serverAdd?.localComputer).toEqual({});
 
     await config.save();
     const stored = await db.configTable.fetchAllAsObject();
-    expect(JsonExt.parse(stored.serverAdd!)).toEqual(config.serverAdd);
+    expect(JsonExt.parse(stored.digitalOceanAccount!)).toEqual(config.digitalOceanAccount);
+    expect(JsonExt.parse(stored.serverAdd!)).toEqual({ digitalOcean: {}, localComputer: {} });
     expect(JsonExt.parse(stored.selectedTab!)).toBe(TopTab.Mining);
   } finally {
     await db.close();
@@ -660,25 +661,6 @@ it('does not recover operation state from cached mining or vault activity', asyn
   expect(config.hasMiningSeats).toBe(true);
 });
 
-it('migrates old server port field to sshPort', async () => {
-  const dbPromise = createMockedDbPromise({
-    serverDetails: JSON.stringify({
-      ipAddress: '127.0.0.1',
-      port: 2222,
-      sshUser: 'root',
-      type: ServerType.CustomServer,
-      workDir: '~',
-    }),
-  });
-  instanceChecks.delete(Config.prototype.constructor);
-  const config = new Config(dbPromise);
-
-  await config.load();
-
-  expect(config.serverDetails.sshPort).toBe(2222);
-  expect((config.serverDetails as any).port).toBeUndefined();
-});
-
 it.each(['loading', 'ARGON_NETWORK_NAME'])('clears fake upstream state stored with %s', async routerHost => {
   const dbPromise = createMockedDbPromise({
     bootstrapDetails: JsonExt.stringify({ type: BootstrapType.Public, routerHost }),
@@ -854,10 +836,10 @@ it('preserves contacts and connected Ethereum wallets when recreating the local 
   }
 });
 
-it('recreates a wiped local server instead of restoring its removed VM connection', async () => {
-  const db = await createTestDb();
+it.each([false, true])('recreates a wiped local server (already missing: %s)', async vmMissing => {
+  const { db, migrateToLatest } = await createTestDbAtMigration(47);
   const replacementDb = await createTestDb();
-  const pluginSqlLoad = vi.spyOn(PluginSql, 'load').mockResolvedValue(replacementDb.sql);
+  vi.spyOn(PluginSql, 'load').mockResolvedValue(replacementDb.sql);
   const activate = vi.spyOn(LocalMachine, 'activate').mockResolvedValue({ sshPort: 56285 });
 
   try {
@@ -870,6 +852,7 @@ it('recreates a wiped local server instead of restoring its removed VM connectio
           sshUser: 'argon',
           type: ServerType.LocalComputer,
           workDir: '/app',
+          localVmId: vmMissing ? undefined : 'replacement',
         },
         2,
       ),
@@ -879,13 +862,20 @@ it('recreates a wiped local server instead of restoring its removed VM connectio
         dismissedWelcomeToOperationsOverlay: true,
       }),
     });
+    await migrateToLatest();
     instanceChecks.delete(Config.prototype.constructor);
     const config = new Config(Promise.resolve(db));
     await config.load();
     activate.mockClear();
 
     const restarter = new Restarter(Promise.resolve(db), config);
-    vi.spyOn(restarter, 'getServer').mockResolvedValue({ completelyWipeEverything: vi.fn() } as any);
+    if (vmMissing) {
+      vi.spyOn(restarter, 'getServer').mockRejectedValue(new Error('connection refused'));
+      vi.spyOn(LocalMachine, 'directory').mockResolvedValue('/synthetic/virtual-machine');
+      vi.mocked(pathExists).mockResolvedValue(false);
+    } else {
+      vi.spyOn(restarter, 'getServer').mockResolvedValue({ completelyWipeEverything: vi.fn() } as any);
+    }
     vi.spyOn(restarter, 'deleteAndCreateLocalDatabase').mockResolvedValue();
     vi.spyOn(restarter, 'restart').mockImplementation(() => undefined);
 
@@ -895,7 +885,7 @@ it('recreates a wiped local server instead of restoring its removed VM connectio
         AdvancedRestartOption.RecreateLocalDatabase,
         AdvancedRestartOption.ReloadAppUi,
       ]),
-      { stop: vi.fn() } as any,
+      { installer: { stop: vi.fn(), isDockerHostProxy: true }, isRestarting: false, isRunning: false } as any,
     );
 
     instanceChecks.delete(Config.prototype.constructor);
@@ -903,7 +893,8 @@ it('recreates a wiped local server instead of restoring its removed VM connectio
     await restoredConfig.load();
 
     expect(restoredConfig.serverAdd).toEqual({ localComputer: {} });
-    expect(restoredConfig.serverDetails).toEqual(Config.getDefault('serverDetails'));
+    expect(restoredConfig.serverDetails).toMatchObject(Config.getDefault('serverDetails') as Config['serverDetails']);
+    expect(restoredConfig.serverDetails.localVmId).toBe(vmMissing ? undefined : 'replacement');
     expect(restoredConfig.isServerInstalled).toBe(false);
     expect(restoredConfig.certificationDetails).toEqual({
       hasSavedMnemonic: true,
@@ -911,15 +902,48 @@ it('recreates a wiped local server instead of restoring its removed VM connectio
     });
     expect(activate).not.toHaveBeenCalled();
   } finally {
-    activate.mockRestore();
-    pluginSqlLoad.mockRestore();
+    vi.mocked(pathExists).mockReset();
+    vi.restoreAllMocks();
     await db.close();
     await replacementDb.close();
   }
 });
 
-it('preserves a wiped remote server connection for reinstallation', async () => {
+it('preserves an unreachable local server instead of deleting its storage without a backup', async () => {
   const db = await createTestDb();
+  const config = new Config(Promise.resolve(db));
+  await config.load();
+  config.isServerInstalled = true;
+  config.serverDetails = { ipAddress: '127.0.0.1', sshUser: 'argon', type: ServerType.LocalComputer, workDir: '/app' };
+  await config.save();
+  const restarter = new Restarter(Promise.resolve(db), config);
+  vi.spyOn(restarter, 'getServer').mockRejectedValue(new Error('connection refused'));
+  vi.spyOn(LocalMachine, 'directory').mockResolvedValue('C:\\synthetic\\virtual-machine');
+  vi.mocked(pathExists).mockResolvedValue(true);
+  const removeVm = vi.spyOn(LocalMachine, 'remove').mockResolvedValue(undefined);
+  try {
+    await expect(
+      restarter.run(new Set([AdvancedRestartOption.CompletelyWipeAndReinstallCloudMachine]), {
+        installer: { stop: vi.fn(), isDockerHostProxy: true },
+        isRestarting: false,
+        isRunning: false,
+      } as any),
+    ).rejects.toThrow('connection refused');
+    const reloaded = new Config(Promise.resolve(db));
+    await reloaded.load();
+    expect(reloaded.isServerInstalled).toBe(true);
+    expect(reloaded.serverDetails).toEqual(config.serverDetails);
+    expect(pathExists).toHaveBeenCalledWith('C:\\synthetic\\virtual-machine');
+    expect(removeVm).not.toHaveBeenCalled();
+  } finally {
+    vi.mocked(pathExists).mockReset();
+    vi.restoreAllMocks();
+    await db.close();
+  }
+});
+
+it('preserves a wiped remote server connection for reinstallation', async () => {
+  const { db, migrateToLatest } = await createTestDbAtMigration(47);
   const replacementDb = await createTestDb();
   const pluginSqlLoad = vi.spyOn(PluginSql, 'load').mockResolvedValue(replacementDb.sql);
   const serverDetails = {
@@ -936,6 +960,7 @@ it('preserves a wiped remote server connection for reinstallation', async () => 
       serverDetails: JsonExt.stringify(serverDetails, 2),
       isServerInstalled: 'true',
     });
+    await migrateToLatest();
     const { walletKeys } = createTestWallet('//Alice');
     instanceChecks.delete(Config.prototype.constructor);
     const config = new Config(Promise.resolve(db));
@@ -952,7 +977,7 @@ it('preserves a wiped remote server connection for reinstallation', async () => 
         AdvancedRestartOption.RecreateLocalDatabase,
         AdvancedRestartOption.ReloadAppUi,
       ]),
-      { stop: vi.fn() } as any,
+      { installer: { stop: vi.fn() }, isRestarting: false, isRunning: false } as any,
     );
 
     instanceChecks.delete(Config.prototype.constructor);
@@ -960,7 +985,8 @@ it('preserves a wiped remote server connection for reinstallation', async () => 
     await restoredConfig.load();
 
     expect(restoredConfig.serverDetails).toEqual(serverDetails);
-    expect(restoredConfig.serverAdd).toEqual(serverAdd);
+    expect(restoredConfig.serverAdd).toEqual({ digitalOcean: {} });
+    expect(restoredConfig.digitalOceanAccount).toEqual(serverAdd.digitalOcean);
     expect(restoredConfig.isServerInstalled).toBe(false);
   } finally {
     pluginSqlLoad.mockRestore();
@@ -1077,4 +1103,48 @@ it('reminds on daily app opening, defers dialogs, and persists the displayed day
   await vi.waitFor(() => expect(config.lastBitcoinLockRenewalReminderDay).toBe('2026-12-08'));
   expect(reminder.isOpen).toBe(false);
   expect(JSON.parse((await db.configTable.fetchAllAsObject()).lastBitcoinLockRenewalReminderDay!)).toBe('2026-12-08');
+});
+
+it('migrates the installed server into a stable active record and retains its cloud credential after selecting a custom host', async () => {
+  const { db, migrateToLatest } = await createTestDbAtMigration(47);
+  const details = {
+    ipAddress: '203.0.113.10',
+    port: 2222,
+    sshUser: 'root',
+  };
+  await db.configTable.insertOrReplace({
+    serverDetails: JsonExt.stringify(details),
+    serverAdd: JsonExt.stringify({ digitalOcean: { encryptedApiKey: 'synthetic-encrypted-token' } }),
+    isServerInstalled: 'true',
+  });
+  await migrateToLatest();
+  try {
+    const config = new Config(Promise.resolve(db));
+    await config.load();
+    const activeId = config.servers.activeId!;
+    expect(config.servers.records).toHaveLength(1);
+    expect(config.serverDetails).toEqual({
+      ipAddress: details.ipAddress,
+      sshPort: 2222,
+      sshUser: 'root',
+      type: ServerType.DigitalOcean,
+      workDir: '~',
+    });
+    config.serverDetails = { ...config.serverDetails, bootstrapEndpointSequence: 7 };
+    config.serverAdd = { customServer: { ipAddress: '203.0.113.20', port: 22, sshUser: 'root' } };
+    await config.save();
+
+    const restarted = new Config(Promise.resolve(db));
+    await restarted.load();
+    expect(restarted.servers.activeId).toBe(activeId);
+    expect(restarted.servers.records).toHaveLength(1);
+    expect(restarted.serverDetails.bootstrapEndpointSequence).toBe(7);
+    expect(restarted.readEncryptedSecrets()).toEqual({ digitalOceanApiKey: 'synthetic-encrypted-token' });
+    const stored = await db.configTable.fetchAllAsObject();
+    expect(stored.serverDetails).toBeUndefined();
+    expect(stored.servers).not.toContain('synthetic-encrypted-token');
+    expect(stored.serverAdd).not.toContain('synthetic-encrypted-token');
+  } finally {
+    await db.close();
+  }
 });

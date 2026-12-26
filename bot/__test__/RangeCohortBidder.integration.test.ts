@@ -621,7 +621,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       expect(raised.myWinningBids.map(bid => bid.address)).toEqual([seats[0].address]);
       expect(raised.bidsAttempted).toBe(1);
       await waitFor(30_000, 'persisted custom-low increase and its fee', async () => {
-        const saved = await storage.historyFile(frameId).get();
+        const saved = storage.history.get(frameId);
         return saved.activities.some(
           activity =>
             activity.type === BotActivityType.BidsSubmitted &&
@@ -641,7 +641,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       expect(raised.bidsAttempted).toBe(1);
     } finally {
       await Promise.allSettled(bidders.map(bidder => bidder.stop(false)));
-      await storage.close();
+      storage.close();
       await rm(directory, { recursive: true, force: true });
     }
   }, 300_000);
@@ -750,10 +750,10 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       expect(await history.getBidMaxima(frameId)).toEqual(preparedMaxima);
       expect(increased.bidsAttempted).toBe(1);
       await waitFor(30_000, 'persisted maximum update', async () => {
-        const saved = await storage.historyFile(frameId).get();
+        const saved = storage.history.get(frameId);
         return Mining.summarizeBidHistory(saved)?.maximumMicrogons === maxBid;
       });
-      const saved = await storage.historyFile(frameId).get();
+      const saved = storage.history.get(frameId);
       expect(saved.activities).toContainEqual(
         expect.objectContaining({
           type: 'BidsSubmitted',
@@ -786,7 +786,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
         return (await client.query.miningSlot.standingBids(seats[0].address))?.max === 500_000n;
       });
       await waitFor(30_000, 'persisted lower maximum with no pending update', async () => {
-        const saved = await storage.historyFile(frameId).get();
+        const saved = storage.history.get(frameId);
         return (
           saved.activities.some(
             activity =>
@@ -804,7 +804,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
         return (await client.query.miningSlot.standingBids(seats[0].address))?.max === currentBid.bid;
       });
       await waitFor(30_000, 'persisted paid floor with no pending update', async () => {
-        const saved = await storage.historyFile(frameId).get();
+        const saved = storage.history.get(frameId);
         return (
           saved.activities.some(
             activity =>
@@ -826,7 +826,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       expect(winners.map(winner => winner.address)).toEqual([seats[0].address]);
     } finally {
       await Promise.allSettled(bidders.map(bidder => bidder.stop(false)));
-      await storage.close();
+      storage.close();
       await rm(directory, { recursive: true, force: true });
     }
   }, 300_000);
@@ -890,7 +890,7 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
           maxBid: committedMaximum,
         }).maxHash,
       );
-      await storage.close();
+      storage.close();
       restoredStorage = new Storage(directory);
       const restoredHistory = new History(restoredStorage, frameId);
 
@@ -958,8 +958,8 @@ describe.skipIf(SKIP_E2E)('Range cohort bidder', { tags: ['isolated-argon-networ
       expect(fundedMaximum).toBeLessThan(committedMaximum);
       expect(bidder.bidsAttempted).toBe(0);
     } finally {
-      await storage.close();
-      await restoredStorage?.close();
+      storage.close();
+      restoredStorage?.close();
       await rm(directory, { recursive: true, force: true });
     }
   }, 360_000);

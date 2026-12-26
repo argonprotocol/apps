@@ -61,7 +61,7 @@ it.each(['encrypted', 'plaintext', 'encryption failure', 'decryption failure'] a
     setActivePinia(createPinia());
     vi.stubGlobal('ResizeObserver', class {});
     await cryptoWaitReady();
-    const { createTestDb } = await import('./helpers/db.ts');
+    const { createTestDbAtMigration } = await import('./helpers/db.ts');
     const { setDbPromise } = await import('../stores/helpers/dbPromise.ts');
     const { WalletKeys } = await import('../lib/WalletKeys.ts');
     const { getConfig } = await import('../stores/config.ts');
@@ -118,7 +118,7 @@ it.each(['encrypted', 'plaintext', 'encryption failure', 'decryption failure'] a
         });
       throw new Error(`Unexpected native command: ${command}`);
     });
-    const db = await createTestDb();
+    const { db, migrateToLatest } = await createTestDbAtMigration(47);
     setDbPromise(Promise.resolve(db));
     external.clients = {
       get: () => new Promise(() => undefined),
@@ -140,6 +140,7 @@ it.each(['encrypted', 'plaintext', 'encryption failure', 'decryption failure'] a
             : { apiKey: token },
       }),
     });
+    await migrateToLatest();
     let promptCount = 0;
     let approvalOpen = false;
     const approve = async (prompt: import('../emitters/basicEmitter.ts').IAccountAuthenticationRequest) => {
@@ -170,8 +171,9 @@ it.each(['encrypted', 'plaintext', 'encryption failure', 'decryption failure'] a
       expect(external.native.mock.calls.some(([command]) => command === 'cleanup_mnemonic_files')).toBe(false);
       expect(promptCount).toBe(1);
       const saved = await db.configTable.fetchAllAsObject();
-      const connection = JsonExt.parse<IConfig['serverAdd']>(saved.serverAdd!)!.digitalOcean!;
-      expect(getConfig().serverAdd?.digitalOcean).toEqual(connection);
+      const connection = JsonExt.parse<NonNullable<IConfig['digitalOceanAccount']>>(saved.digitalOceanAccount!);
+      expect(JsonExt.parse<NonNullable<IConfig['serverAdd']>>(saved.serverAdd!).digitalOcean).toEqual({});
+      expect(getConfig().digitalOceanAccount).toEqual(connection);
       if (storage === 'encryption failure') {
         expect(connection.apiKey).toBe(token);
         expect(config.digitalOceanApiKey).toBeUndefined();
@@ -186,8 +188,8 @@ it.each(['encrypted', 'plaintext', 'encryption failure', 'decryption failure'] a
         expect(external.native.mock.calls.filter(([command]) => command === 'keychain_decrypt')).toHaveLength(1);
         config.selectedTab = 'Mining' as IConfig['selectedTab'];
         await config.save();
-        expect((await db.configTable.fetchAllAsObject()).serverAdd).not.toContain(token);
-        expect(saved.serverAdd).not.toContain(token);
+        expect((await db.configTable.fetchAllAsObject()).digitalOceanAccount).not.toContain(token);
+        expect(saved.digitalOceanAccount).not.toContain(token);
         expect(connection.apiKey).toBeUndefined();
         expect(provision).toHaveBeenCalledOnce();
         const bytes = Buffer.from(connection.encryptedApiKey!, 'base64');
@@ -201,7 +203,7 @@ it.each(['encrypted', 'plaintext', 'encryption failure', 'decryption failure'] a
         await vi.waitFor(() => expect(store.installer!.isRunning).toBe(false));
         expect(promptCount).toBe(1);
         expect(external.native).toHaveBeenCalledTimes(nativeAccesses);
-        expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).serverAdd!).digitalOcean).toEqual(connection);
+        expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).digitalOceanAccount!)).toEqual(connection);
       }
       expect(store.installer?.isRunning).toBe(false);
       expect(store.installer?.reasonToSkipInstall).not.toBe('InstallAlreadyRunning');
@@ -657,7 +659,7 @@ it.each([
       vi.stubGlobal('fetch', async () => Response.json({ '2.5.1': { maxSpecVersion: compatibleSpecVersion } }));
     }
     await cryptoWaitReady();
-    const { createTestDb } = await import('./helpers/db.ts');
+    const { createTestDbAtMigration } = await import('./helpers/db.ts');
     const { setDbPromise } = await import('../stores/helpers/dbPromise.ts');
     const { WalletKeys } = await import('../lib/WalletKeys.ts');
     const { Config } = await import('../lib/Config.ts');
@@ -693,7 +695,7 @@ it.each([
       }
       throw new Error(`Unexpected native command: ${command}`);
     });
-    const db = await createTestDb();
+    const { db, migrateToLatest } = await createTestDbAtMigration(47);
     setDbPromise(Promise.resolve(db));
     await db.configTable.insertOrReplace({
       walletAccountsHadPreviousLife: String(outcome === 'upstream recovery pending'),
@@ -714,6 +716,7 @@ it.each([
         bootstrapEndpointIndex: 2,
       }),
     });
+    await migrateToLatest();
     const endpointSecret = await reference.getOwnServerBootstrapEndpointSecret(2);
     let currentEndpoint: Uint8Array | undefined = await encryptBootstrapEndpoint(
       {
@@ -897,7 +900,7 @@ it.each([
         );
       }
       expect(
-        JsonExt.parse((await db.configTable.fetchAllAsObject()).serverDetails!).bootstrapEndpointSequence,
+        JsonExt.parse((await db.configTable.fetchAllAsObject()).servers!).records[0].details.bootstrapEndpointSequence,
       ).toBeUndefined();
 
       expect(getInstaller().isLoaded).toBe(true);
@@ -906,7 +909,8 @@ it.each([
       if (outcome === 'published') {
         await vi.waitFor(() => expect(store.isLoading).toBe(false));
         expect(
-          JsonExt.parse((await db.configTable.fetchAllAsObject()).serverDetails!).bootstrapEndpointSequence,
+          JsonExt.parse((await db.configTable.fetchAllAsObject()).servers!).records[0].details
+            .bootstrapEndpointSequence,
         ).toBeUndefined();
         const { publishOwnServerEndpoint } = await import('../stores/bootstrapRecovery.ts');
         endpointPublication = publishOwnServerEndpoint();
@@ -931,11 +935,11 @@ it.each([
         });
         await vi.waitFor(async () => {
           const settings = await db.configTable.fetchAllAsObject();
-          expect(JsonExt.parse(settings.serverDetails!).bootstrapEndpointSequence).toBe(2);
+          expect(JsonExt.parse(settings.servers!).records[0].details.bootstrapEndpointSequence).toBe(2);
         });
         const saved = await db.configTable.fetchAllAsObject();
-        expect(JsonExt.parse(saved.serverDetails!).bootstrapEndpointSequence).toBe(2);
-        expect(JsonExt.parse(saved.serverDetails!).ipAddress).toBe('203.0.113.10');
+        expect(JsonExt.parse(saved.servers!).records[0].details.bootstrapEndpointSequence).toBe(2);
+        expect(JsonExt.parse(saved.servers!).records[0].details.ipAddress).toBe('203.0.113.10');
         expect(saved.walletPreviousLifeRecovered).not.toBe('true');
         expect(getAppStartup().isRecoveringHistory).toBe(true);
         expect(external.decryptions).toBe(1);
@@ -947,7 +951,8 @@ it.each([
       if (outcome !== 'publication rejected' && outcome !== 'funding delayed') {
         await vi.waitFor(async () => {
           expect(
-            JsonExt.parse((await db.configTable.fetchAllAsObject()).serverDetails!).bootstrapEndpointSequence,
+            JsonExt.parse((await db.configTable.fetchAllAsObject()).servers!).records[0].details
+              .bootstrapEndpointSequence,
           ).toBe(expectedSequence);
         });
       }
@@ -959,9 +964,9 @@ it.each([
         expect(getAppStartup().isRecoveringHistory).toBe(false);
       }
       if (outcome === 'publication rejected' || outcome === 'funding delayed') {
-        expect(JsonExt.parse(saved.serverDetails!).bootstrapEndpointSequence).toBeUndefined();
+        expect(JsonExt.parse(saved.servers!).records[0].details.bootstrapEndpointSequence).toBeUndefined();
       } else {
-        expect(JsonExt.parse(saved.serverDetails!).bootstrapEndpointSequence).toBe(expectedSequence);
+        expect(JsonExt.parse(saved.servers!).records[0].details.bootstrapEndpointSequence).toBe(expectedSequence);
       }
       expect(saved.postWelcomeLaunchCount).toBe('3');
       expect(getInstaller().isLoaded).toBe(true);
@@ -983,7 +988,8 @@ it.each([
         await getInstaller().run();
         await vi.waitFor(async () => {
           expect(
-            JsonExt.parse((await db.configTable.fetchAllAsObject()).serverDetails!).bootstrapEndpointSequence,
+            JsonExt.parse((await db.configTable.fetchAllAsObject()).servers!).records[0].details
+              .bootstrapEndpointSequence,
           ).toBe(expectedSequence);
         });
         expect(external.decryptions).toBe(1);
@@ -999,9 +1005,9 @@ it.each([
         endpointIndex: 2,
         ssh: { user: 'argon', port: 2222 },
       });
-      expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).serverDetails!).bootstrapEndpointSequence).toBe(
-        expectedSequence,
-      );
+      expect(
+        JsonExt.parse((await db.configTable.fetchAllAsObject()).servers!).records[0].details.bootstrapEndpointSequence,
+      ).toBe(expectedSequence);
       expect(signatureVerify(challenge, retainedSigner!.sign(challenge), reference.defaultArgonAddress).isValid).toBe(
         true,
       );
@@ -1016,7 +1022,7 @@ it.each([
           port: 9443,
           sequence: expectedSequence + 1,
         });
-        expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).serverDetails!)).toMatchObject({
+        expect(JsonExt.parse((await db.configTable.fetchAllAsObject()).servers!).records[0].details).toMatchObject({
           gatewayPort: 9443,
           bootstrapEndpointSequence: expectedSequence + 1,
         });
