@@ -1,8 +1,7 @@
 import BigNumber from 'bignumber.js';
 import { bigNumberToBigInt } from './utils.js';
 import { MICROGONS_PER_ARGON, PriceIndex } from '@argonprotocol/mainchain';
-import { createDeferred } from './Deferred.js';
-import type IDeferred from './interfaces/IDeferred.js';
+import { createDeferred, type IDeferred } from './Deferred.js';
 import { NetworkConfig } from './NetworkConfig.js';
 import type { ArgonClient, ArgonQueryClient, MainchainClients } from './MainchainClients.ts';
 import type { IBlockHeaderInfo } from './BlockWatch.js';
@@ -119,8 +118,9 @@ export class Currency {
   public isLoadedPromise: Promise<void>;
   protected isLoadedDeferred: IDeferred<void>;
   private offchainRatesTimeout?: number;
-  private priceIndexSubscription?: () => void;
-  private priceIndexSubscriptionPromise?: Promise<void>;
+  private priceRoute?: { connection: Promise<ArgonClient> };
+  private priceIndexSubscription?: IDeferred<void>;
+  private unsubscribePriceIndex?: () => void;
   private lastPriceIndexStorageValue?: string;
   private initialLoadPromise?: Promise<void>;
   private historicalMainchainRates = new Map<string, Promise<IMainchainRates>>();
@@ -130,12 +130,6 @@ export class Currency {
     this.isLoadedDeferred = createDeferred<void>(false);
     this.isLoadedPromise = this.isLoadedDeferred.promise;
     void this.isLoadedPromise.catch(() => undefined);
-    this.clients.events.on('on-pruned-client', client => {
-      if (!this.priceIndexSubscription && !this.priceIndexSubscriptionPromise) return;
-      void this.replacePriceIndexSubscription(client).catch(e =>
-        console.error('[Currency] Error switching price index subscription client', e),
-      );
-    });
   }
 
   public async load(skipCache = false): Promise<void> {
@@ -315,10 +309,23 @@ export class Currency {
     api?: ArgonQueryClient,
     options: IFetchMainchainRatesOptions = {},
   ): Promise<IMainchainRates> {
-    api ??= await this.clients.prunedClientOrArchivePromise;
-    const current = await api.query.priceIndex.current();
+    if (api) {
+      const current = await api.query.priceIndex.current();
+      if (api === this.clients.currentClient) return this.updateMainchainRatesFromPriceIndex(current, options);
+      return this.calculateMainchainRates(current);
+    }
 
-    return await this.updateMainchainRatesFromPriceIndex(current, options);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const route = this.getPriceRoute();
+      try {
+        const client = await route.connection;
+        const current = await client.query.priceIndex.current();
+        if (route === this.getPriceRoute()) return this.updateMainchainRatesFromPriceIndex(current, options);
+      } catch (error) {
+        if (route === this.getPriceRoute()) throw error;
+      }
+    }
+    throw new Error('The price source changed during the quote. Please retry.');
   }
 
   public async fetchPriceIndex(api?: ArgonQueryClient): Promise<PriceIndex> {
@@ -362,35 +369,41 @@ export class Currency {
     return ratesPromise;
   }
 
-  private async subscribeToPriceIndex(client?: ArgonClient): Promise<void> {
-    if (this.priceIndexSubscription) return;
-    if (this.priceIndexSubscriptionPromise) return this.priceIndexSubscriptionPromise;
-
-    this.priceIndexSubscriptionPromise = this.startPriceIndexSubscription(client).catch(e => {
-      this.priceIndexSubscriptionPromise = undefined;
-      throw e;
-    });
-
-    return this.priceIndexSubscriptionPromise;
+  private getPriceRoute() {
+    const connection = this.clients.prunedClientOrArchivePromise;
+    if (this.priceRoute?.connection !== connection) this.priceRoute = { connection };
+    return this.priceRoute;
   }
 
-  private async replacePriceIndexSubscription(client: ArgonClient): Promise<void> {
-    if (this.priceIndexSubscription) {
-      this.priceIndexSubscription();
-    } else if (this.priceIndexSubscriptionPromise) {
-      await this.priceIndexSubscriptionPromise;
-      const unsubscribe = this.priceIndexSubscription as (() => void) | undefined;
-      unsubscribe?.();
+  private subscribeToPriceIndex(replace = false): Promise<void> {
+    const previous = this.priceIndexSubscription;
+    if (!previous) {
+      // Register through the loaded Currency instance so Vue observers see later route changes.
+      this.clients.events.on('runtime-ready', () => {
+        void this.subscribeToPriceIndex(true).catch(error =>
+          console.error('[Currency] Error switching price index subscription client', error),
+        );
+      });
+    } else if (!replace && !previous.isRejected) {
+      return previous.promise;
     }
 
-    this.priceIndexSubscription = undefined;
-    this.priceIndexSubscriptionPromise = undefined;
-    await this.subscribeToPriceIndex(client);
+    const subscription = createDeferred<void>();
+    this.priceIndexSubscription = subscription;
+    previous?.resolve(subscription.promise);
+    this.unsubscribePriceIndex?.();
+    this.unsubscribePriceIndex = undefined;
+    void this.watchPriceIndex(subscription).then(subscription.resolve, subscription.reject);
+    return subscription.promise;
   }
 
-  private async startPriceIndexSubscription(client?: ArgonClient): Promise<void> {
-    const subscriptionClient = client ?? (await this.clients.prunedClientOrArchivePromise);
-    const unsubscribe = await subscriptionClient.query.priceIndex.current(current => {
+  private async watchPriceIndex(subscription: IDeferred<void>): Promise<void> {
+    const isCurrent = () => this.priceIndexSubscription?.promise === subscription.promise && !subscription.isRejected;
+    const route = this.getPriceRoute();
+    const client = await route.connection;
+    if (!isCurrent()) return;
+    const unsubscribe = await client.query.priceIndex.current(current => {
+      if (!isCurrent()) return;
       const storageValue = JsonExt.stringify(current);
       if (storageValue && storageValue === this.lastPriceIndexStorageValue) return;
 
@@ -398,11 +411,8 @@ export class Currency {
         console.error('[Currency] Error updating subscribed price index', e),
       );
     });
-    this.priceIndexSubscription = () => {
-      unsubscribe();
-      this.priceIndexSubscription = undefined;
-      this.priceIndexSubscriptionPromise = undefined;
-    };
+    if (isCurrent()) this.unsubscribePriceIndex = unsubscribe;
+    else unsubscribe();
   }
 
   private async updateMainchainRatesFromPriceIndex(

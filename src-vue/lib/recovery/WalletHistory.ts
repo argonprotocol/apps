@@ -9,7 +9,7 @@ import {
   type IBidsFile,
 } from '@argonprotocol/apps-core';
 import type { Db } from '../Db.ts';
-import { FinalizedHistoryScheduler } from './Scheduler.ts';
+import { FinalizedHistoryScheduler, isRetryableHistoryRecoveryError } from './Scheduler.ts';
 import { findAddressActivity } from '../IndexerClient.ts';
 import { WalletForArgon } from '../WalletForArgon.ts';
 import { readCollectionReceipts, type IWalletHistoryRevisions, WalletsForArgon } from '../WalletsForArgon.ts';
@@ -126,9 +126,19 @@ export class WalletHistoryRecovery {
       const db = await this.dbPromise;
       const walletHistory = await db.syncStateTable.get(SyncStateKeys.WalletHistory);
       if (this.hasMatchingScope(walletHistory)) {
-        this.data.throughBlock = walletHistory!.asOfBlock;
+        this.includeBitcoinReceipts ||= Object.values(walletHistory.activityMasks).some(
+          mask => (mask & AccountActivityKind.BitcoinMint) !== 0,
+        );
+        const scannedThroughBlock = walletHistory.scannedThroughBlock ?? walletHistory.asOfBlock;
+        this.data.throughBlock = Math.min(
+          walletHistory.asOfBlock,
+          scannedThroughBlock,
+          ...(walletHistory.gaps ?? []).map(gap => gap.fromBlock - 1),
+        );
         this.data.state = 'queued';
-        return false;
+        return (
+          this.includeBitcoinReceipts || !!walletHistory.gaps?.length || scannedThroughBlock < walletHistory.asOfBlock
+        );
       }
 
       await db.syncStateTable.upsert(SyncStateKeys.WalletHistory, {
@@ -137,6 +147,9 @@ export class WalletHistoryRecovery {
         activityMasks: this.getActivityMasks(),
         recoveryVersion: walletHistoryRecoveryVersion,
       });
+      this.liveCoverageThroughBlock = 0;
+      this.pendingLiveGapThroughBlock = 0;
+      this.includeBitcoinReceipts = false;
       this.data.throughBlock = 0;
       this.data.state = 'queued';
       return true;
@@ -148,7 +161,7 @@ export class WalletHistoryRecovery {
   }
 
   public async hasCompleteCoverage(targetBlock: number): Promise<boolean> {
-    this.data.targetBlock = targetBlock;
+    this.data.targetBlock = Math.max(this.data.targetBlock, targetBlock);
     try {
       const db = await this.dbPromise;
       const walletHistory = await db.syncStateTable.get(SyncStateKeys.WalletHistory);
@@ -158,8 +171,17 @@ export class WalletHistoryRecovery {
       }
 
       this.liveCoverageThroughBlock = Math.max(this.liveCoverageThroughBlock, walletHistory.asOfBlock);
+      if (walletHistory.gaps?.some(gap => gap.toBlock > walletHistory.asOfBlock)) {
+        this.pendingLiveGapThroughBlock = Math.max(
+          this.pendingLiveGapThroughBlock,
+          walletHistory.scannedThroughBlock ?? 0,
+        );
+      }
       const isComplete = this.liveCoverageThroughBlock >= targetBlock;
-      if (isComplete) {
+      const scanIsComplete =
+        !walletHistory.gaps?.length &&
+        (walletHistory.scannedThroughBlock ?? walletHistory.asOfBlock) >= this.data.targetBlock;
+      if (isComplete && scanIsComplete) {
         this.data.state = 'ready';
         this.data.error = '';
       }
@@ -197,8 +219,8 @@ export class WalletHistoryRecovery {
     const targetBlock = this.data.targetBlock || this.blockWatch.finalizedBlockHeader.blockNumber;
     this.data.state = 'checking';
     this.data.error = '';
-    await this.prepare();
-    if (!this.includeBitcoinReceipts && (await this.hasCompleteCoverage(targetBlock))) return;
+    const needsRecovery = await this.prepare();
+    if (!needsRecovery && (await this.hasCompleteCoverage(targetBlock))) return;
     await this.recoverNow(targetBlock);
   }
 
@@ -224,7 +246,11 @@ export class WalletHistoryRecovery {
     address: string,
     blocksByNumber: Map<number, IIndexedWalletActivityBlock>,
     blockRange: [afterBlock: number, toBlock: number],
-  ): Promise<{ asOfBlock: number; definitionVersion: number }> {
+  ): Promise<{
+    asOfBlock: number;
+    definitionVersion: number;
+    gaps?: ISyncSchemas[SyncStateKeys.WalletHistory]['gaps'];
+  }> {
     const [afterBlock, toBlock] = blockRange;
     let activityMask = this.getActivityMasks()[address];
     if (activityMask === undefined) throw new Error(`Wallet history does not own ${address}`);
@@ -235,13 +261,6 @@ export class WalletHistoryRecovery {
       toBlock,
       activityMask,
     });
-    const firstGap = activity.coverage.gaps[0];
-    if (firstGap) {
-      throw new Error(
-        `Wallet history index has a coverage gap from block ${firstGap.fromBlock.toLocaleString()} to ${firstGap.toBlock.toLocaleString()}: ${firstGap.reason}`,
-      );
-    }
-
     for (const indexedBlock of activity.blocks) {
       if ((indexedBlock.activityMask & activityMask) === 0) continue;
 
@@ -261,20 +280,40 @@ export class WalletHistoryRecovery {
     return {
       asOfBlock: Math.max(afterBlock, activity.asOfBlock),
       definitionVersion: activity.definitionVersion,
+      gaps: activity.coverage.gaps,
     };
   }
 
   private async recover(targetBlock: number, force: boolean): Promise<number> {
     const db = await this.dbPromise;
     const savedState = await db.syncStateTable.get(SyncStateKeys.WalletHistory);
-    let afterBlock = force ? 0 : (savedState?.asOfBlock ?? 0);
-    if (!force && afterBlock >= targetBlock) return afterBlock;
+    const hasMatchingScope = this.hasMatchingScope(savedState);
+    if (hasMatchingScope) {
+      this.includeBitcoinReceipts ||= Object.values(savedState.activityMasks).some(
+        mask => (mask & AccountActivityKind.BitcoinMint) !== 0,
+      );
+    }
+    let confirmedThroughBlock = hasMatchingScope ? savedState.asOfBlock : 0;
+    let scannedThroughBlock = 0;
+    let previousGaps: NonNullable<ISyncSchemas[SyncStateKeys.WalletHistory]['gaps']> = [];
+    if (!force && hasMatchingScope) {
+      scannedThroughBlock = savedState.scannedThroughBlock ?? confirmedThroughBlock;
+      previousGaps = savedState.gaps ?? [];
+    }
+    let afterBlock = Math.min(
+      confirmedThroughBlock,
+      scannedThroughBlock,
+      ...previousGaps.map(gap => gap.fromBlock - 1),
+    );
+    if (!force && !this.includeBitcoinReceipts && afterBlock >= targetBlock) return afterBlock;
     if (force) {
       await db.syncStateTable.upsert(SyncStateKeys.WalletHistory, {
         ...savedState,
-        asOfBlock: 0,
+        asOfBlock: confirmedThroughBlock,
         addresses: [...new Set(this.ownedAddresses)].sort(),
-        activityMasks: this.getActivityMasks(),
+        activityMasks: this.getActivityMasks(this.includeBitcoinReceipts),
+        scannedThroughBlock: 0,
+        gaps: [],
       });
     }
 
@@ -288,41 +327,55 @@ export class WalletHistoryRecovery {
     if (definitionVersions.size !== 1) throw new Error('Wallet history index returned conflicting definition versions');
 
     let definitionVersion = indexedAccounts[0]?.definitionVersion ?? 0;
-    if (afterBlock > 0 && savedState?.definitionVersion !== definitionVersion) {
-      afterBlock = 0;
-      indexedBlocks.clear();
-      indexedAccounts = await Promise.all(
-        recoveryAddresses.map(address => this.findActivityBlocks(address, indexedBlocks, [afterBlock, targetBlock])),
-      );
-      definitionVersions = new Set(indexedAccounts.map(result => result.definitionVersion));
-      if (definitionVersions.size !== 1)
-        throw new Error('Wallet history index returned conflicting definition versions');
-      definitionVersion = indexedAccounts[0]?.definitionVersion ?? 0;
+    if (savedState?.definitionVersion !== definitionVersion) {
+      confirmedThroughBlock = 0;
+      this.liveCoverageThroughBlock = 0;
+      scannedThroughBlock = 0;
+      previousGaps = [];
+      if (afterBlock > 0) {
+        afterBlock = 0;
+        indexedBlocks.clear();
+        indexedAccounts = await Promise.all(
+          recoveryAddresses.map(address => this.findActivityBlocks(address, indexedBlocks, [afterBlock, targetBlock])),
+        );
+        definitionVersions = new Set(indexedAccounts.map(result => result.definitionVersion));
+        if (definitionVersions.size !== 1)
+          throw new Error('Wallet history index returned conflicting definition versions');
+        definitionVersion = indexedAccounts[0]?.definitionVersion ?? 0;
+      }
     }
     const recoveredThroughBlock = Math.min(targetBlock, ...indexedAccounts.map(result => result.asOfBlock));
+    const indexedGaps = indexedAccounts.flatMap(result => result.gaps ?? []);
+    const gaps = [...new Map(indexedGaps.map(gap => [`${gap.fromBlock}:${gap.toBlock}:${gap.reason}`, gap])).values()]
+      .filter(gap => gap.fromBlock <= recoveredThroughBlock && gap.toBlock > afterBlock)
+      .map(gap => ({
+        ...gap,
+        fromBlock: Math.max(gap.fromBlock, afterBlock + 1),
+        toBlock: Math.min(gap.toBlock, recoveredThroughBlock),
+      }));
+    const failures: unknown[] = gaps.map(gap => new Error(gap.reason));
     const backlog = [...indexedBlocks.values()]
       .filter(indexedBlock => indexedBlock.blockNumber <= recoveredThroughBlock)
+      .filter(indexedBlock => {
+        if (indexedBlock.blockNumber > scannedThroughBlock) return true;
+        return previousGaps.some(
+          gap => gap.fromBlock <= indexedBlock.blockNumber && indexedBlock.blockNumber <= gap.toBlock,
+        );
+      })
       .sort((left, right) => left.blockNumber - right.blockNumber);
     this.data.throughBlock = afterBlock;
     this.data.totalCount = backlog.length;
     this.data.state = 'restoring';
     const checkpoint = {
+      asOfBlock: confirmedThroughBlock,
       recoveryVersion: walletHistoryRecoveryVersion,
       addresses: [...new Set(this.ownedAddresses)].sort(),
-      activityMasks: this.getActivityMasks(),
+      activityMasks: this.getActivityMasks(this.includeBitcoinReceipts),
       definitionVersion,
     };
-    if (!backlog.length) {
-      await db.syncStateTable.upsert(SyncStateKeys.WalletHistory, {
-        asOfBlock: recoveredThroughBlock,
-        ...checkpoint,
-      });
-      return recoveredThroughBlock;
-    }
-
     for (let offset = 0; offset < backlog.length; offset += archivePrefetchSize) {
       const chunk = backlog.slice(offset, offset + archivePrefetchSize);
-      const prefetchedBlocks = await Promise.all(
+      const prefetchedBlocks = await Promise.allSettled(
         chunk.map(indexedBlock =>
           this.blockWatch.withBackgroundArchiveRead(async () => {
             const block = await this.blockWatch.getHeader(indexedBlock.blockNumber);
@@ -345,14 +398,35 @@ export class WalletHistoryRecovery {
               eventSnapshot,
               ownedAddresses: this.ownedAddresses,
             });
-            return { block, eventSnapshot, observed };
+            const transfersByWallet = this.recoveryWallets.map(wallet => {
+              const filter = new AccountEventsFilter(wallet.address, this.ownedAddresses);
+              filter.process(eventSnapshot.events);
+              return filter.transfers;
+            });
+            let prices;
+            if (transfersByWallet.some(transfers => transfers.length)) {
+              prices = await this.currency.fetchMainchainRatesAtBlock({ api: eventSnapshot.api, block });
+            }
+            return { block, eventSnapshot, observed, transfersByWallet, prices };
           }),
         ),
       );
 
       // Archive reads are parallel within a small window, while database writes
       // remain ordered exactly as they occurred on chain.
-      for (const { block, eventSnapshot, observed } of prefetchedBlocks) {
+      for (const [index, result] of prefetchedBlocks.entries()) {
+        if (result.status === 'rejected') {
+          failures.push(result.reason);
+          const blockNumber = chunk[index].blockNumber;
+          gaps.push({
+            fromBlock: blockNumber,
+            toBlock: blockNumber,
+            reason: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          });
+          continue;
+        }
+
+        const { block, eventSnapshot, observed, transfersByWallet, prices } = result.value;
         await this.walletReceiptsOwner.recordObservedTransactions(observed, eventSnapshot.api);
         await this.walletReceiptsOwner.recordFinalizedReceipts(
           readWalletReceipts(block, eventSnapshot.events, this.ownedAddresses),
@@ -363,16 +437,7 @@ export class WalletHistoryRecovery {
             for (const record of collections) await transaction.accountCollectionsTable.insert(record);
           });
         }
-        const transfersByWallet = this.recoveryWallets.map(wallet => {
-          const filter = new AccountEventsFilter(wallet.address, this.ownedAddresses);
-          filter.process(eventSnapshot.events);
-          return filter.transfers;
-        });
-        if (transfersByWallet.some(transfers => transfers.length)) {
-          const prices = await this.currency.fetchMainchainRatesAtBlock({
-            api: eventSnapshot.api,
-            block,
-          });
+        if (prices) {
           await db.transaction(async transaction => {
             for (const [index, wallet] of this.recoveryWallets.entries()) {
               await wallet.saveFinalizedTransfers(
@@ -385,20 +450,64 @@ export class WalletHistoryRecovery {
         }
       }
 
-      await db.syncStateTable.upsert(SyncStateKeys.WalletHistory, {
-        asOfBlock: chunk.at(-1)!.blockNumber,
+      const chunkEnd = chunk.at(-1)!.blockNumber;
+      const unattemptedGaps = previousGaps
+        .filter(gap => gap.toBlock > chunkEnd)
+        .map(gap => ({ ...gap, fromBlock: Math.max(gap.fromBlock, chunkEnd + 1) }));
+      await this.saveCoverage({
         ...checkpoint,
+        scannedThroughBlock: Math.max(scannedThroughBlock, chunkEnd),
+        gaps: [...gaps, ...unattemptedGaps],
       });
       this.data.completedCount += chunk.length;
-      this.data.throughBlock = chunk.at(-1)!.blockNumber;
-      this.liveCoverageThroughBlock = Math.max(this.liveCoverageThroughBlock, this.data.throughBlock);
+      if (
+        prefetchedBlocks.every(result => result.status === 'rejected' && isRetryableHistoryRecoveryError(result.reason))
+      ) {
+        throw new AggregateError(failures, 'Wallet history is temporarily unavailable. Recovery will retry.');
+      }
     }
 
-    await db.syncStateTable.upsert(SyncStateKeys.WalletHistory, {
-      asOfBlock: recoveredThroughBlock,
+    // A regressed indexer cannot clear holes beyond its current coverage.
+    for (const gap of previousGaps) {
+      if (gap.toBlock <= recoveredThroughBlock) continue;
+      gaps.push({ ...gap, fromBlock: Math.max(gap.fromBlock, recoveredThroughBlock + 1) });
+    }
+    const scanned = Math.max(scannedThroughBlock, recoveredThroughBlock);
+    await this.saveCoverage({
       ...checkpoint,
+      activityMasks: this.getActivityMasks(this.includeBitcoinReceipts && (gaps.length > 0 || scanned < targetBlock)),
+      scannedThroughBlock: scanned,
+      gaps,
     });
-    return recoveredThroughBlock;
+    if (gaps.length)
+      throw new AggregateError(
+        failures,
+        `Wallet history has ${gaps.length} missing block ranges. Retry to recover them.`,
+      );
+    return scanned;
+  }
+
+  private async saveCoverage({
+    asOfBlock,
+    scannedThroughBlock = asOfBlock,
+    gaps = [],
+    ...checkpoint
+  }: ISyncSchemas[SyncStateKeys.WalletHistory]): Promise<void> {
+    const recoveredThroughBlock = Math.max(0, Math.min(scannedThroughBlock, ...gaps.map(gap => gap.fromBlock - 1)));
+    // A failed rescan does not invalidate receipts already confirmed for this scope and definition.
+    const confirmedThroughBlock = Math.max(asOfBlock, recoveredThroughBlock);
+    const db = await this.dbPromise;
+    await db.syncStateTable.upsert(SyncStateKeys.WalletHistory, {
+      ...checkpoint,
+      asOfBlock: confirmedThroughBlock,
+      scannedThroughBlock,
+      gaps,
+    });
+    this.liveCoverageThroughBlock = Math.max(this.liveCoverageThroughBlock, recoveredThroughBlock);
+    this.data.throughBlock = recoveredThroughBlock;
+    if (gaps.some(gap => gap.toBlock > confirmedThroughBlock)) {
+      this.pendingLiveGapThroughBlock = Math.max(this.pendingLiveGapThroughBlock, scannedThroughBlock);
+    }
   }
 
   private async readMiningBidDetails(bids: IBidsFile, feePayerAddresses: readonly string[]): Promise<void> {
@@ -456,15 +565,18 @@ export class WalletHistoryRecovery {
     }
   }
 
-  private getActivityMasks(): Record<string, number> {
+  private getActivityMasks(includeBitcoinReceipts = false): Record<string, number> {
     const activityMasks: Record<string, number> = {};
     for (const wallet of this.recoveryWallets) {
       activityMasks[wallet.address] = (activityMasks[wallet.address] ?? 0) | custodyFlowActivityMask;
+      if (includeBitcoinReceipts) activityMasks[wallet.address] |= AccountActivityKind.BitcoinMint;
     }
     return Object.fromEntries(Object.entries(activityMasks).sort());
   }
 
-  private hasMatchingScope(walletHistory: ISyncSchemas[SyncStateKeys.WalletHistory] | null): boolean {
+  private hasMatchingScope(
+    walletHistory: ISyncSchemas[SyncStateKeys.WalletHistory] | null,
+  ): walletHistory is ISyncSchemas[SyncStateKeys.WalletHistory] {
     if (!walletHistory) return false;
     const activityMasks = this.getActivityMasks();
     const storedActivityMasks = walletHistory.activityMasks ?? {};

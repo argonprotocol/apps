@@ -116,6 +116,8 @@ export const useFinancialHistory = defineStore('financialHistory', () => {
     }
 
     const completedDomains = new Set<IFinancialHistoryDomain>();
+    const db = await getDbPromise();
+    const vaultRevenueRevision = db.vaultRevenueEventsTable.revision;
     try {
       const historyLoads: Promise<unknown>[] = [];
       if (enabledDomains.includes('bonds')) historyLoads.push(argonBonds.load());
@@ -126,7 +128,7 @@ export const useFinancialHistory = defineStore('financialHistory', () => {
       await Promise.all(historyLoads);
 
       const result = await restoreFinancialHistoryFromIndex({
-        db: await getDbPromise(),
+        db,
         blockWatch: getBlockWatch(),
         accountId: wallets.defaultArgonWallet.address,
         argonBonds,
@@ -220,7 +222,7 @@ export const useFinancialHistory = defineStore('financialHistory', () => {
       throw error;
     } finally {
       const publications: Array<{ domain: IFinancialHistoryDomain; promise: Promise<unknown> }> = [];
-      if (completedDomains.has('vaulting')) {
+      if (completedDomains.has('vaulting') || db.vaultRevenueEventsTable.revision !== vaultRevenueRevision) {
         publications.push({ domain: 'vaulting', promise: Promise.resolve(myVault.publishRecoveredHistory()) });
       }
       // Bitcoin lock and Fission replay publishes atomically while it releases its recovery quarantine.

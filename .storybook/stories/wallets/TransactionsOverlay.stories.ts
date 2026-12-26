@@ -16,6 +16,8 @@ import { createMiningBidHistory } from '../../scenarios/createMiningBidHistory.t
 import { useWallets } from '../../../src-vue/stores/wallets.ts';
 import { getMyMiningSeats } from '../../../src-vue/stores/myMiningSeats.ts';
 import { activeMiningCohorts } from '../../scenarios/miningOverlayFixtures.ts';
+import { getAddressBook } from '../../../src-vue/stores/addressBook.ts';
+import { save } from '@tauri-apps/plugin-dialog';
 
 const pendingCapitalTransaction = {
   id: 47,
@@ -90,10 +92,21 @@ const pendingExternalTransaction = {
 const meta = {
   title: 'Wallets/Transactions overlay',
   component: TransactionsOverlay,
-  beforeEach: () => {
+  beforeEach: async () => {
     MotionGlobalConfig.skipAnimations = true;
     const { wallets } = setupAppScenario({ selectedTab: TopTab.Mining });
     Object.assign(wallets, { on: fn(() => fn()) });
+    mocked(save).mockResolvedValue(null);
+    const addressBook = getAddressBook();
+    await addressBook.load();
+    addressBook.data.contacts = [
+      {
+        address: pendingExternalTransaction.metadataJson.externalAddress,
+        name: 'Example Recipient',
+        createdAt: new Date('2026-09-01T00:00:00Z'),
+        updatedAt: new Date('2026-09-01T00:00:00Z'),
+      },
+    ];
     mocked(getDbPromise).mockReturnValue(
       Promise.resolve({
         walletTransfersTable: { fetchAll: fn(async () => []) },
@@ -124,7 +137,30 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const MoveTransactions: Story = {};
+export const MoveTransactions: Story = {
+  beforeEach: async () => {
+    const db = await getDbPromise();
+    const transactions = await db.transactionsTable.fetchAll();
+    Object.assign(db.transactionsTable, {
+      fetchAll: fn(async () => [
+        ...transactions,
+        {
+          ...pendingCapitalTransaction,
+          id: 49,
+          extrinsicHash: '0xsynthetic-guarantee',
+          extrinsicType: ExtrinsicType.BitcoinRequestLock,
+          metadataJson: { bitcoin: { uuid: 'synthetic-guarantee', vaultId: 7, satoshis: 250_000n } },
+          status: TransactionStatus.Finalized,
+          isFinalized: true,
+          blockHash: '0xguarantee',
+        },
+      ]),
+    });
+  },
+  play: async () => {
+    await userEvent.click(await within(document.body).findByRole('button', { name: 'Transaction options' }));
+  },
+};
 
 export const VaultSetup: Story = {
   beforeEach: async () => {

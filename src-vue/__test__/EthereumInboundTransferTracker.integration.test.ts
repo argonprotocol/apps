@@ -58,17 +58,31 @@ describe('EthereumInboundTransferTracker integration', { tags: ['no-argon-networ
     getEthereumGatewayPauseReasonMock.mockResolvedValue(undefined);
   });
 
-  it('retries pending-transfer restoration after a transient database failure', async () => {
+  it('dismisses a saved failure during interrupted restoration and keeps it dismissed on retry', async () => {
     const db = await createTestDb();
-    const fetchAll = vi
-      .spyOn(db.crosschainInboundTransfersTable, 'fetchAll')
-      .mockRejectedValueOnce(new Error('temporary inbound read failure'));
     const walletKeys = createMockWalletKeys();
+    const failed = await insertTransferRecord(db, walletKeys.coreEthereumAddress, {
+      id: 'interrupted-restoration',
+      token: MoveToken.ARGN,
+      argonDestinationAddress: walletKeys.defaultArgonAddress,
+      sourceTxHash: `0x${'a1'.repeat(32)}`,
+      status: CrosschainInboundTransferStatus.SourceSubmitted,
+    });
+    await db.crosschainInboundTransfersTable.recordFailed({
+      id: failed.id,
+      failureReason: 'Ethereum transaction reverted.',
+    });
     const mainchainClient = createMainchainClient({ getProvenNonce: () => 0n });
+    const blockWatch = createBlockWatch(mainchainClient);
+    const startup = createDeferred<void>();
+    vi.spyOn(blockWatch, 'start').mockImplementationOnce(async () => {
+      await startup.promise;
+      throw new Error('temporary inbound RPC failure');
+    });
     const tracker = new EthereumInboundTransferTracker(
       Promise.resolve(db),
       createTransactionTracker(),
-      createBlockWatch(mainchainClient),
+      blockWatch,
       walletKeys,
       undefined,
       undefined,
@@ -78,9 +92,22 @@ describe('EthereumInboundTransferTracker integration', { tags: ['no-argon-networ
       },
     );
 
-    await expect(tracker.load()).rejects.toThrow('temporary inbound read failure');
+    tracker.data = reactive(tracker.data);
+    const failures = computed(() =>
+      Object.values(tracker.data.recordsById).filter(record => !record.isFailureAcknowledged),
+    );
+    const loading = tracker.load();
+    const rejected = expect(loading).rejects.toThrow('temporary inbound RPC failure');
+    const dismissing = tracker.dismissFailedTransfer(failed.id);
+    startup.resolve();
+    await rejected;
+    await dismissing;
+    expect((await db.crosschainInboundTransfersTable.get(failed.id))?.isFailureAcknowledged).toBe(true);
+    expect(failures.value).toEqual([]);
     await expect(tracker.load()).resolves.toBeUndefined();
-    expect(fetchAll).toHaveBeenCalledTimes(2);
+    expect(failures.value).toEqual([]);
+    expect(tracker.getTransfer(failed.id)).toBeUndefined();
+    await db.close();
   });
 
   it('persists a confirmed transfer and silently nudges the upstream server until Argon catches up', async () => {

@@ -328,9 +328,36 @@ describe('EthereumOutboundTransferTracker integration', { tags: ['no-argon-netwo
       ).toBe(0n);
       expect(tracker.hasSignerDependentTransfer(walletKeys.coreEthereumAddress)).toBe(false);
       expect(isCrosschainTransferActive(visible.value)).toBe(false);
-      await tracker.dismissFailedTransfer(id);
+      tracker.shutdown();
+      const startup = createDeferred<void>();
+      vi.spyOn(blockWatch.instance, 'start').mockImplementationOnce(async () => {
+        await startup.promise;
+        throw new Error('temporary outbound RPC failure');
+      });
+      const restored = new EthereumOutboundTransferTracker(
+        Promise.resolve(db),
+        transactions,
+        blockWatch.instance as any,
+        walletKeys,
+        () => new AccountSecurityBatch(async () => {}),
+        undefined,
+      );
+      restored.data = reactive(restored.data);
+      const failures = computed(() =>
+        Object.values(restored.data.recordsById).filter(record => !record.isFailureAcknowledged),
+      );
+      const loading = restored.load();
+      const rejected = expect(loading).rejects.toThrow('temporary outbound RPC failure');
+      const dismissing = restored.dismissFailedTransfer(id);
+      startup.resolve();
+      await rejected;
+      await dismissing;
       expect((await db.crosschainOutboundTransfersTable.get(id))?.isFailureAcknowledged).toBe(true);
-      expect(isCrosschainTransferVisible(visible.value)).toBe(false);
+      expect(failures.value).toEqual([]);
+      await restored.load();
+      expect(restored.data.transfersById[id]).toBeUndefined();
+      expect(failures.value).toEqual([]);
+      restored.shutdown();
     } finally {
       tracker.shutdown();
       await transactions.shutdown();
@@ -560,6 +587,14 @@ describe('EthereumOutboundTransferTracker integration', { tags: ['no-argon-netwo
         blockWatch.emitFinalized({ blockNumber: 21, blockHash: `0x${'35'.repeat(32)}` });
         await vi.waitFor(async () => {
           expect(await db.crosschainOutboundTransfersTable.fetchAll()).toHaveLength(1);
+          const restoredRequest = (await db.transactionsTable.fetchAll()).find(
+            record => record.id === historicalRequest.id,
+          )!;
+          expect(restoredRequest.blockExtrinsicEventsJson).toMatchObject([
+            { event: { section: 'crosschainTransfer', method: 'TransferOutStarted', data: { transferId } } },
+          ]);
+          expect(restoredRequest.status).toBe(TransactionStatus.Finalized);
+          expect(restoredRequest.isFailureAcknowledged).toBe(historicalRequest.isFailureAcknowledged);
           expect(await db.crosschainOutboundTransfersTable.get(historicalRequest.extrinsicHash)).toBeUndefined();
           expect(await db.crosschainOutboundTransfersTable.get(migrated.id)).toMatchObject({
             ...migrated,

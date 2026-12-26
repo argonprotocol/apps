@@ -116,7 +116,11 @@ export class FinalizedHistoryScheduler {
   }
 }
 
-function isRetryableHistoryRecoveryError(error: unknown): boolean {
+export function isRetryableHistoryRecoveryError(error: unknown): boolean {
+  if (error instanceof AggregateError) {
+    return error.errors.length > 0 && error.errors.every(isRetryableHistoryRecoveryError);
+  }
+
   const name = error instanceof Error ? error.name : '';
   if (name === 'AbortError' || name === 'TimeoutError' || error instanceof TypeError) return true;
 

@@ -1510,22 +1510,11 @@ export default class BitcoinLocks {
     }
 
     if (microgonLiquidity <= 0n || microgonsAtTargetPerBtc <= 0n) return 0n;
-
-    let lowerSatoshis = 0n;
-    let upperSatoshis = 1n;
-    while (this.argonLiquidityForSatoshis(upperSatoshis, microgonsAtTargetPerBtc) < microgonLiquidity) {
-      upperSatoshis *= 2n;
-    }
-
-    while (lowerSatoshis < upperSatoshis) {
-      const satoshis = (lowerSatoshis + upperSatoshis) / 2n;
-      if (this.argonLiquidityForSatoshis(satoshis, microgonsAtTargetPerBtc) >= microgonLiquidity) {
-        upperSatoshis = satoshis;
-      } else {
-        lowerSatoshis = satoshis + 1n;
-      }
-    }
-    return lowerSatoshis;
+    return BitcoinLock.satoshisRequiredForRedemptionAmount(
+      this.#currency.priceIndex,
+      microgonLiquidity,
+      microgonsAtTargetPerBtc,
+    );
   }
 
   public argonLiquidityForSatoshis(satoshis: bigint, microgonsAtTargetPerBtc?: bigint): bigint {

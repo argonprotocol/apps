@@ -824,7 +824,7 @@ import {
   getBitcoinLocks,
   getBitcoinTransactionOperations,
 } from '../../stores/bitcoin.ts';
-import { getMainchainClient, getMiningFrames } from '../../stores/mainchain.ts';
+import { getMiningFrames } from '../../stores/mainchain.ts';
 import { getWalletKeys } from '../../stores/wallets.ts';
 import BitcoinMempool from '../../lib/BitcoinMempool.ts';
 import { ESPLORA_HOST } from '../../lib/Env.ts';
@@ -901,11 +901,22 @@ const isAddingCosignerGuarantee = Vue.ref(false);
 const isLoadingCoverageTerms = Vue.ref(false);
 const isSubmittingCosignerGuarantee = Vue.ref(false);
 
-const maximumCoverageMicrogons = Vue.ref(0n);
+const coverageTerms = Vue.shallowRef<Awaited<ReturnType<typeof bitcoinLockResecuritize.readCoverageTerms>>>();
+const maximumCoverageMicrogons = Vue.computed(() => coverageTerms.value?.maximumCoverage ?? 0n);
 const requestedCoverageMicrogons = Vue.ref(0n);
-const coverageRateMicrogonsPerBtc = Vue.ref(0n);
-const currentBitcoinPriceMicrogonsPerBtc = Vue.ref(0n);
-const coverageSatoshis = Vue.ref(0n);
+const coverageSatoshis = Vue.computed(() => {
+  const quote = coverageTerms.value;
+  if (!quote || quote.marketRate <= 0n) return 0n;
+
+  return bigIntMin(
+    quote.lock.fundedSatoshis,
+    BitcoinLock.satoshisRequiredForRedemptionAmount(
+      quote.priceIndex,
+      requestedCoverageMicrogons.value,
+      quote.marketRate,
+    ),
+  );
+});
 const coverageFeeMicrogons = Vue.ref(0n);
 const coverageCouponCreditMicrogons = Vue.ref(0n);
 
@@ -931,8 +942,9 @@ let progressRefreshInterval: ReturnType<typeof setInterval> | undefined;
 let coverageProgressCleanupFns: (() => void)[] = [];
 let trackedCoverageTransactionId: number | undefined;
 let unsubscribeCoverageTicks: (() => void) | undefined;
-let coverageQuoteTick: number | undefined;
-let supportedBitcoinRunId = 0;
+let coverageSession = 0;
+let coverageRefreshTick: number | undefined;
+let coverageRefresh: Promise<typeof coverageTerms.value> | undefined;
 
 const sliderValue = Vue.computed<number[]>({
   get: () => {
@@ -1079,7 +1091,12 @@ const showChannelOverview = Vue.computed(
   () => hasChannelOverviewContent.value && !displayedChannel.value && !isShowingChannelForm.value,
 );
 
-const currentCoverageMicrogons = Vue.computed(() => displayedChannel.value?.securitizationCoverageMicrogons ?? 0n);
+const currentCoverageMicrogons = Vue.computed(
+  () =>
+    coverageTerms.value?.lock.securitizationCoverageMicrogons ??
+    displayedChannel.value?.securitizationCoverageMicrogons ??
+    0n,
+);
 const cosignerGuaranteeActionLabel = Vue.computed(() =>
   currentCoverageMicrogons.value > 0n ? 'Update Cosigner Guarantee' : 'Add Cosigner Guarantee',
 );
@@ -1401,22 +1418,7 @@ Vue.watch(
   { immediate: true },
 );
 
-Vue.watch(
-  [requestedCoverageMicrogons, currentBitcoinPriceMicrogonsPerBtc],
-  async ([coverageMicrogons, currentBitcoinPrice]) => {
-    updateCoverageFee();
-    const runId = ++supportedBitcoinRunId;
-    if (!coverageMicrogons || !currentBitcoinPrice) {
-      coverageSatoshis.value = 0n;
-      return;
-    }
-
-    const supportedSatoshis = await bitcoinLocks.satoshisForArgonLiquidity(coverageMicrogons, currentBitcoinPrice);
-    if (runId !== supportedBitcoinRunId) return;
-
-    coverageSatoshis.value = bigIntMin(displayedChannel.value?.fundedSatoshis ?? 0n, supportedSatoshis);
-  },
-);
+Vue.watch([requestedCoverageMicrogons, coverageTerms], updateCoverageFee);
 
 Vue.watch(
   defaultDisplayedChannel,
@@ -1647,8 +1649,13 @@ function navigateBack(): void {
 }
 
 function stopAddingCosignerGuarantee(): void {
+  coverageSession += 1;
+  coverageTerms.value = undefined;
+  coverageRefresh = undefined;
+  coverageRefreshTick = undefined;
   isAddingCosignerGuarantee.value = false;
   isLoadingCoverageTerms.value = false;
+  isSubmittingCosignerGuarantee.value = false;
 
   unsubscribeCoverageTicks?.();
   unsubscribeCoverageTicks = undefined;
@@ -1656,7 +1663,7 @@ function stopAddingCosignerGuarantee(): void {
 
 async function beginAddCosignerGuarantee(): Promise<void> {
   const channel = displayedChannel.value;
-  if (!channel || channel.lockId == null) return;
+  if (!channel || channel.lockId == null || isLoadingCoverageTerms.value) return;
 
   const pendingTxInfo = bitcoinLockResecuritize.getPendingResecuritizationTxInfo(channel.lockId);
   if (pendingTxInfo) {
@@ -1664,104 +1671,91 @@ async function beginAddCosignerGuarantee(): Promise<void> {
     return;
   }
 
+  const session = ++coverageSession;
   isAddingCosignerGuarantee.value = true;
   isLoadingCoverageTerms.value = true;
   coverageError.value = '';
-
   requestedCoverageMicrogons.value = channel.securitizationCoverageMicrogons ?? 0n;
 
   void bitcoinLockCoupons
     .refresh()
     .then(() => {
-      if (isAddingCosignerGuarantee.value) updateCoverageFee();
+      if (session === coverageSession) updateCoverageFee();
     })
     .catch(error => {
       console.warn('Unable to refresh the Bitcoin cosigner guarantee fee gift', error);
     });
 
   try {
-    await miningFrames.load();
+    await miningFrames.isLoadedPromise;
+    if (session !== coverageSession) return;
     await refreshCoverageTerms();
+    if (session !== coverageSession) return;
     updateCoverageFee();
 
     unsubscribeCoverageTicks?.();
     unsubscribeCoverageTicks = miningFrames.onTick(() => {
-      if (
-        !isAddingCosignerGuarantee.value ||
-        isSubmittingCosignerGuarantee.value ||
-        (coverageQuoteTick !== undefined && miningFrames.currentTick - coverageQuoteTick < 10)
-      ) {
-        return;
-      }
+      if (!isAddingCosignerGuarantee.value || isSubmittingCosignerGuarantee.value || coverageRefresh) return;
+      if (coverageRefreshTick !== undefined && miningFrames.currentTick - coverageRefreshTick < 10) return;
 
-      void refreshCoverageTerms()
-        .then(() => {
-          updateCoverageFee();
-        })
-        .catch(error => {
-          coverageError.value =
-            error instanceof Error ? error.message : 'Unable to refresh current cosigner guarantee terms.';
-        });
+      void refreshCoverageTerms().catch(error => {
+        if (session !== coverageSession) return;
+        coverageError.value =
+          error instanceof Error ? error.message : 'Unable to refresh current cosigner guarantee terms.';
+      });
     }).unsubscribe;
   } catch (error) {
+    if (session !== coverageSession) return;
     coverageError.value = error instanceof Error ? error.message : 'Unable to load current cosigner guarantee terms.';
   } finally {
-    isLoadingCoverageTerms.value = false;
+    if (session === coverageSession) isLoadingCoverageTerms.value = false;
   }
 }
 
-async function refreshCoverageTerms(): Promise<void> {
+function refreshCoverageTerms(): Promise<typeof coverageTerms.value> {
+  if (coverageRefresh) return coverageRefresh;
+
   const channel = displayedChannel.value;
-  if (!channel || channel.lockId == null) throw new Error('This Bitcoin channel is unavailable.');
+  if (!channel || channel.lockId == null) return Promise.reject(new Error('This Bitcoin channel is unavailable.'));
 
-  const client = await getMainchainClient(false);
-  const [, rates, vault, currentLock] = await Promise.all([
-    currency.fetchMainchainRates(client, { ignoreCache: true, updateOffchainRates: false }),
-    client.query.bitcoinLocks.microgonPerBtcHistory(),
-    vaults.refreshVault(channel.vaultId),
-    BitcoinLock.get(client, channel.lockId),
-  ]);
-  const eligibleRate = rates?.at(-1);
-  if (!eligibleRate || !vault || !currentLock) throw new Error('Current cosigner guarantee terms are unavailable.');
-
-  const [rateTick, rate] = eligibleRate;
-
-  await (await bitcoinLocks.getTable()).updateFromCurrentLock(channel, currentLock);
-
-  coverageRateMicrogonsPerBtc.value = bigIntMax(rate, channel.microgonsAtTargetPerBtc ?? 0n);
-  currentBitcoinPriceMicrogonsPerBtc.value = rate;
-  coverageQuoteTick = Number(rateTick);
-
-  const currentCoverage = channel.securitizationCoverageMicrogons ?? 0n;
-  const availableCoverage = vault.availableBitcoinSpace(channel.ownerAccount);
-  const maximumCoverageAtCurrentRate = BitcoinLock.calculateLiquidityPromised({
-    priceIndex: currency.priceIndex,
-    satoshis: channel.fundedSatoshis,
-    microgonsAtTargetPerBtc: coverageRateMicrogonsPerBtc.value,
-  });
-  const maximumCoverage =
-    currentCoverage + availableCoverage < maximumCoverageAtCurrentRate
-      ? currentCoverage + availableCoverage
-      : maximumCoverageAtCurrentRate;
-  maximumCoverageMicrogons.value = bigIntMax(maximumCoverage, currentCoverage);
+  const session = coverageSession;
+  coverageRefreshTick = miningFrames.currentTick;
+  const refresh = bitcoinLockResecuritize
+    .readCoverageTerms(channel)
+    .then(quote => {
+      if (session !== coverageSession || !props.open || !isAddingCosignerGuarantee.value) return;
+      if (displayedChannel.value?.uuid !== channel.uuid) return;
+      coverageTerms.value = quote;
+      requestedCoverageMicrogons.value = bigIntMax(
+        requestedCoverageMicrogons.value,
+        quote.lock.securitizationCoverageMicrogons,
+      );
+      coverageError.value = '';
+      return quote;
+    })
+    .finally(() => {
+      if (coverageRefresh === refresh) coverageRefresh = undefined;
+    });
+  coverageRefresh = refresh;
+  return refresh;
 }
 
 function updateCoverageFee(): void {
   const channel = displayedChannel.value;
-  const vault = channel ? vaults.vaultsById[channel.vaultId] : undefined;
-  if (!channel || !vault || !channel.scriptDetails || !coverageRateMicrogonsPerBtc.value) {
+  const quote = coverageTerms.value;
+  if (!channel || !quote || !channel.scriptDetails) {
     coverageFeeMicrogons.value = 0n;
     coverageCouponCreditMicrogons.value = 0n;
     return;
   }
 
   const totalFee = BitcoinLock.calculateResecuritizationFee({
-    vault,
-    currentCoverageMicrogons: channel.securitizationCoverageMicrogons ?? 0n,
+    vault: quote.vault,
+    currentCoverageMicrogons: quote.lock.securitizationCoverageMicrogons,
     replacementCoverageMicrogons: requestedCoverageMicrogons.value,
     createdAtBitcoinHeight: channel.scriptDetails.createdAtHeight,
     vaultClaimBitcoinHeight: channel.scriptDetails.vaultClaimHeight,
-    currentBitcoinHeight: bitcoinLocks.data.oracleBitcoinBlockHeight,
+    currentBitcoinHeight: quote.currentBitcoinHeight,
   });
 
   const coupon = getCosignerGuaranteeCoupon(channel);
@@ -1773,45 +1767,55 @@ function updateCoverageFee(): void {
     (coupon?.remainingFeeCreditMicrogons ?? 0n) + pendingCredit,
   );
   coverageFeeMicrogons.value =
-    walletKeys.defaultArgonAddress === vault.operatorAccountId ? 0n : totalFee - coverageCouponCreditMicrogons.value;
+    walletKeys.defaultArgonAddress === quote.vault.operatorAccountId
+      ? 0n
+      : totalFee - coverageCouponCreditMicrogons.value;
 }
 
 async function submitCosignerGuarantee(): Promise<void> {
   const channel = displayedChannel.value;
   if (!channel || isSubmittingCosignerGuarantee.value) return;
 
+  const session = coverageSession;
   isSubmittingCosignerGuarantee.value = true;
   coverageError.value = '';
   cleanupCoverageProgress();
 
   try {
-    await refreshCoverageTerms();
-    if (requestedCoverageMicrogons.value > maximumCoverageMicrogons.value) {
-      requestedCoverageMicrogons.value = maximumCoverageMicrogons.value;
+    const quote = await refreshCoverageTerms();
+    if (!quote || session !== coverageSession) return;
+    if (requestedCoverageMicrogons.value > quote.maximumCoverage) {
+      requestedCoverageMicrogons.value = quote.maximumCoverage;
       updateCoverageFee();
       throw new Error(`${channelCosignerLabel(channel)} capacity changed. Review the updated maximum and try again.`);
     }
 
-    const vault = vaults.vaultsById[channel.vaultId];
-    if (!vault) {
-      throw new Error(`${channelCosignerLabel(channel)} is currently unavailable.`);
-    }
-
     const securitizedSatoshis = bigIntMin(
-      channel.fundedSatoshis,
-      await bitcoinLocks.satoshisForArgonLiquidity(requestedCoverageMicrogons.value, coverageRateMicrogonsPerBtc.value),
+      quote.lock.fundedSatoshis,
+      BitcoinLock.satoshisRequiredForRedemptionAmount(
+        quote.priceIndex,
+        requestedCoverageMicrogons.value,
+        quote.coverageRate,
+      ),
     );
+    const txSigner = await walletKeys.getLiquidLockingSigner();
+    if (session !== coverageSession) return;
+
     const txInfo = await bitcoinLockResecuritize.submit({
       lock: channel,
-      vault,
+      vault: quote.vault,
       securitizedSatoshis,
-      microgonsAtTargetPerBtc: coverageRateMicrogonsPerBtc.value,
-      txSigner: await walletKeys.getLiquidLockingSigner(),
+      microgonsAtTargetPerBtc: quote.coverageRate,
+      client: quote.client,
+      priceIndex: quote.priceIndex,
+      currentCoverageMicrogons: quote.lock.securitizationCoverageMicrogons,
+      currentBitcoinHeight: quote.currentBitcoinHeight,
+      txSigner,
       operatorCoupon: getCosignerGuaranteeCoupon(channel),
     });
-
-    trackCoverageTransaction(txInfo);
+    if (session === coverageSession) trackCoverageTransaction(txInfo);
   } catch (error) {
+    if (session !== coverageSession) return;
     isSubmittingCosignerGuarantee.value = false;
     coverageError.value = error instanceof Error ? error.message : 'Unable to add a Bitcoin cosigner guarantee.';
   }
@@ -1867,7 +1871,7 @@ function keepOpenForRelatedConnector(event: PointerDownOutsideEvent) {
 
 Vue.onUnmounted(() => {
   if (progressRefreshInterval) clearInterval(progressRefreshInterval);
-  unsubscribeCoverageTicks?.();
+  stopAddingCosignerGuarantee();
   cleanupCoverageProgress();
 });
 </script>

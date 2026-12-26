@@ -221,6 +221,7 @@ const mocks = vi.hoisted(() => {
     },
     walletHistoryRecovery: { hasCompleteCoverage: vi.fn(async () => false) },
     db: {
+      vaultRevenueEventsTable: { revision: 0 },
       bitcoinFissionsTable: { fetchAll: vi.fn<() => Promise<IBitcoinFissionRecord[]>>(async () => []) },
       bitcoinSecuritizationHistoryTable: {
         getPublishedSnapshot: vi.fn<() => Promise<IBitcoinPublishedSecuritizationHistory | undefined>>(
