@@ -15,6 +15,7 @@ import type { HistoricalEvent } from '@argonprotocol/runtime-client/events';
 import type { IBitcoinFissionRecord, IBitcoinFissionRatchetRecord } from '../../interfaces/IBitcoinFissionRecord.ts';
 import { BitcoinLockStatus } from '../../interfaces/IBitcoinLockRecord.ts';
 import {
+  bitcoinLockAt,
   renewedBitcoinLockAt,
   type BitcoinLockRenewals,
   type IHistoricalBitcoinLiquidClose,
@@ -191,10 +192,10 @@ export class BitcoinFissionRecovery {
             const migrated = this.createMigratedRecord(
               migratedLock,
               canonicalLockId,
+              renewals,
               historicalLiquidCloseByUtxoId.get(migratedLock.utxoId),
               block.blockNumber,
               activeFission,
-              renewals,
             );
             if (!migrated) throw new Error(missingCreationMessage);
             replay.recordsByFissionId.set(fissionId, migrated);
@@ -261,10 +262,10 @@ export class BitcoinFissionRecovery {
           ? this.createMigratedRecord(
               lock,
               activeFission.lockId,
+              renewals,
               historicalLiquidCloseByUtxoId.get(lock.utxoId),
               Number.MAX_SAFE_INTEGER,
               activeFission,
-              renewals,
             )
           : undefined;
         if (!migrated) {
@@ -282,7 +283,12 @@ export class BitcoinFissionRecovery {
         if (replay.recordsByFissionId.has(lock.utxoId)) continue;
         const lockId = lockIdByHistoricalUtxoId.get(lock.utxoId) ?? lock.utxoId;
         if (failedLockIds.has(lockId) || recoveredLockIds.has(lockId)) continue;
-        const migrated = this.createMigratedRecord(lock, lockId, historicalLiquidCloseByUtxoId.get(lock.utxoId));
+        const migrated = this.createMigratedRecord(
+          lock,
+          lockId,
+          renewals,
+          historicalLiquidCloseByUtxoId.get(lock.utxoId),
+        );
         if (migrated) replay.recordsByFissionId.set(migrated.fissionId, migrated);
       }
       const failuresByLockId = new Map<number, string>();
@@ -366,15 +372,34 @@ export class BitcoinFissionRecovery {
   private createMigratedRecord(
     lock: IHistoricalBitcoinLockRecord,
     lockId: number,
+    renewals: BitcoinLockRenewals,
     close?: IHistoricalBitcoinLiquidClose,
     observedAtBlock?: number,
     activeFission?: IBitcoinFission,
-    renewals: BitcoinLockRenewals = [],
   ): IBitcoinFissionRecord | undefined {
     const fissionId = lock.utxoId;
     if (lock.status === BitcoinLockStatus.LockFailedAcknowledged && lock.fundedSatoshis === 0n) return;
     if (!lock.ratchets.some(ratchet => ratchet.mintAmount > 0n)) return;
-    if (observedAtBlock !== undefined && lock.removalBlockNumber != null && lock.removalBlockNumber < observedAtBlock) {
+
+    // A renewed Fission outlives its predecessor Lock.
+    const creationPosition = { blockNumber: lock.createdAtArgonBlock ?? 0 };
+    const originalLockId = bitcoinLockAt(lockId, creationPosition, renewals);
+    const backingLockIdAtRemoval = renewedBitcoinLockAt(
+      originalLockId,
+      creationPosition,
+      {
+        blockNumber: lock.removalBlockNumber ?? Number.MAX_SAFE_INTEGER,
+        extrinsicIndex: lock.removalExtrinsicIndex,
+      },
+      renewals,
+    );
+    const wasRenewedBeforeRemoval = backingLockIdAtRemoval !== originalLockId;
+    if (
+      !wasRenewedBeforeRemoval &&
+      observedAtBlock !== undefined &&
+      lock.removalBlockNumber != null &&
+      lock.removalBlockNumber < observedAtBlock
+    ) {
       return;
     }
     if (activeFission && !matchesMigratedFission(lock, lockId, activeFission, renewals)) return;
@@ -399,8 +424,9 @@ export class BitcoinFissionRecovery {
     }));
     // Older migrated Fissions retain zero on chain even after replay finds the Lock's creation block.
     const createdAtArgonBlock = activeFission?.createdAtArgonBlock ?? lock.createdAtArgonBlock ?? 0;
-    const wasReleased = lock.removalReason === 'released';
-    const wasLockTerminated = lock.removalReason === 'spent' || lock.removalReason === 'expired';
+    const removalReason = wasRenewedBeforeRemoval ? undefined : lock.removalReason;
+    const wasReleased = removalReason === 'released';
+    const wasLockTerminated = removalReason === 'spent' || removalReason === 'expired';
     const isClosed = wasReleased || wasLockTerminated;
     let closeTxFee = close?.closeTxFee;
     if (!close && wasLockTerminated) closeTxFee = 0n;

@@ -1990,9 +1990,14 @@ describe('Bitcoin Fission recovery', () => {
     expect(resumed.ratchets[0].mintPending).toBe(2_999_750n);
   });
 
-  it.each(['active', 'closed'] as const)(
-    'retains migrated repayment history after renewal of an %s Fission',
-    async state => {
+  it.each<{ state: 'active' | 'closed'; repaymentBlock?: number }>([
+    { state: 'active' },
+    { state: 'active', repaymentBlock: 190 },
+    { state: 'active', repaymentBlock: 208 },
+    { state: 'closed', repaymentBlock: 190 },
+  ])(
+    'retains migrated repayment history after predecessor expiry ($state, repayment at $repaymentBlock)',
+    async ({ state, repaymentBlock }) => {
       const db = await createTestDb();
       try {
         const root = createHistoricalBitcoinLockRecord(
@@ -2026,35 +2031,42 @@ describe('Bitcoin Fission recovery', () => {
           renewedAtArgonBlock: 200,
           ratchets: [],
         };
+        root.status = BitcoinLockStatus.Releasing;
+        root.removalBlockNumber = 205;
+        root.removalReason = 'expired';
+
         if (state === 'closed') {
           renewed.removalBlockNumber = 210;
           renewed.removalReason = 'spent';
         }
+        const createdAtArgonBlock = root.createdAtArgonBlock ?? 0;
         const current = new BitcoinFission({
           ownerAccount,
           fissionId: 7,
           liquidId: 7,
           lockId: 8,
-          satoshis: 9_900n,
+          satoshis: repaymentBlock === undefined ? 10_000n : 9_900n,
           microgonsAtTargetPerBtc: 10_000_000_000n,
-          liquidityPromised: 990_000n,
-          createdAtArgonBlock: root.createdAtArgonBlock ?? 0,
+          liquidityPromised: repaymentBlock === undefined ? 1_000_000n : 990_000n,
+          createdAtArgonBlock,
           ratchetNumber: 0,
-          lastUpdatedArgonBlock: 190,
+          lastUpdatedArgonBlock: repaymentBlock ?? createdAtArgonBlock,
         });
         const recovery = new BitcoinFissionRecovery(Promise.resolve(db), ownerAccount, () =>
           state === 'active' ? [current] : [],
         );
         await recovery.beginHistoryReplay({ replace: true });
-        await recovery.recoverBlock(historyBlock(190), [
-          historyEvent(163, 'bitcoinFissions', 'FissionRepaid', {
-            accountId: ownerAccount,
-            fissionId: 7,
-            satoshis: 100n,
-            liquidityRepaid: 10_000n,
-            redemptionAmount: 10_000n,
-          }),
-        ]);
+        if (repaymentBlock !== undefined) {
+          await recovery.recoverBlock(historyBlock(repaymentBlock), [
+            historyEvent(163, 'bitcoinFissions', 'FissionRepaid', {
+              accountId: ownerAccount,
+              fissionId: 7,
+              satoshis: 100n,
+              liquidityRepaid: 10_000n,
+              redemptionAmount: 10_000n,
+            }),
+          ]);
+        }
         if (state === 'closed') {
           await recovery.recoverBlock(historyBlock(210), [
             historyEvent(163, 'bitcoinFissions', 'FissionClosedByLock', {
@@ -2077,11 +2089,16 @@ describe('Bitcoin Fission recovery', () => {
         expect(record).toMatchObject({
           fissionId: 7,
           lockId: 8,
-          satoshis: 9_900n,
-          liquidityPromised: 990_000n,
-          repayments: [expect.objectContaining({ satoshis: 100n, liquidityRepaid: 10_000n })],
+          satoshis: repaymentBlock === undefined ? 10_000n : 9_900n,
+          liquidityPromised: repaymentBlock === undefined ? 1_000_000n : 990_000n,
         });
+        if (repaymentBlock === undefined) {
+          expect(record?.repayments).toEqual([]);
+        } else {
+          expect(record?.repayments).toEqual([expect.objectContaining({ satoshis: 100n, liquidityRepaid: 10_000n })]);
+        }
         expect(record?.closedAtArgonBlock).toBe(state === 'closed' ? 210 : undefined);
+        expect(record?.lastUpdatedArgonBlock).toBe(state === 'closed' ? 210 : (repaymentBlock ?? createdAtArgonBlock));
       } finally {
         await db.close();
       }
