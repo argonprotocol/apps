@@ -5,10 +5,10 @@ import {
   type BlockWatch,
   type MiningFrames,
   type IBitcoinFissionRatchet,
-  type IBitcoinFissionRepayment,
 } from '@argonprotocol/apps-core';
 import { compareCollectionLocations, type IAccountCollectionRecord } from '../db/AccountCollectionsTable.ts';
 import { readHistoricalIndexedEarnings } from './TreasuryPositions.ts';
+import { getBitcoinFissionOrigin } from '../BitcoinLiquid.ts';
 
 type BitcoinEarningInterval = { indexDelta: bigint; quantities: ReadonlyMap<number, bigint> };
 type EarningsIndexes = NonNullable<Awaited<ReturnType<typeof readHistoricalIndexedEarnings>>>['indexes'];
@@ -124,11 +124,20 @@ async function readBitcoinEarningIntervals({
   const changes = new Map<number, Map<number, bigint>>();
   for (const fission of fissions) {
     if (fission.ownerAccount !== receipt.account) continue;
-    if (!fission.hasCompleteRepaymentHistory || !fission.ratchets.length) return;
-    const history: (IBitcoinFissionRatchet | IBitcoinFissionRepayment)[] = [...fission.ratchets, ...fission.repayments];
+    if (!fission.hasCompleteRepaymentHistory) return;
+    const origin = getBitcoinFissionOrigin(fission, fissions);
+    if (!origin) return;
+    const transfers = fission.repaymentReservations.filter(
+      reservation => reservation.reservedFissionId !== fission.fissionId,
+    );
+    if (origin.reservation) transfers.push(origin.reservation);
+    const history = [...fission.ratchets, ...fission.repayments, ...transfers];
     const ratchetEventIndexes = new Map<IBitcoinFissionRatchet, number>();
     for (const ratchet of fission.ratchets) {
-      if (!fission.repayments.some(repayment => repayment.blockNumber === ratchet.blockNumber)) continue;
+      if (ratchet.eventIndex !== undefined) continue;
+      const hasRepayment = fission.repayments.some(repayment => repayment.blockNumber === ratchet.blockNumber);
+      const hasTransfer = transfers.some(transfer => transfer.blockNumber === ratchet.blockNumber);
+      if (!hasRepayment && !hasTransfer) continue;
 
       const events = await blockWatch.getEvents(await blockWatch.getHeader(ratchet.blockNumber));
       const eventIndex = events.findIndex(({ event }) => {
@@ -144,19 +153,27 @@ async function readBitcoinEarningIntervals({
     history.sort((left, right) => {
       const blockOrder = left.blockNumber - right.blockNumber;
       if (blockOrder) return blockOrder;
-      const leftIndex = 'liquidityRepaid' in left ? left.eventIndex : ratchetEventIndexes.get(left);
-      const rightIndex = 'liquidityRepaid' in right ? right.eventIndex : ratchetEventIndexes.get(right);
+      const leftIndex = left.eventIndex ?? ('amountMinted' in left ? ratchetEventIndexes.get(left) : undefined);
+      const rightIndex = right.eventIndex ?? ('amountMinted' in right ? ratchetEventIndexes.get(right) : undefined);
       if (leftIndex !== undefined && rightIndex !== undefined) return leftIndex - rightIndex;
-      if ('liquidityRepaid' in left || 'liquidityRepaid' in right) return 0;
       const extrinsicOrder = (left.extrinsicIndex ?? -1) - (right.extrinsicIndex ?? -1);
       if (extrinsicOrder) return extrinsicOrder;
-      return left.sourceRatchetIndex - right.sourceRatchetIndex;
+      if ('amountMinted' in left && 'amountMinted' in right) {
+        return left.sourceRatchetIndex - right.sourceRatchetIndex;
+      }
+      return 0;
     });
     let quantity = 0n;
     for (const event of history) {
       if (event.blockNumber > receipt.blockNumber) break;
       let next: bigint;
-      if ('liquidityRepaid' in event) {
+      if ('reservedFissionId' in event) {
+        if (event.reservedFissionId === fission.fissionId) {
+          next = quantity + event.liquidityPromised;
+        } else {
+          next = quantity - event.liquidityPromised;
+        }
+      } else if ('liquidityRepaid' in event) {
         next = quantity - event.liquidityRepaid;
       } else {
         if (event.liquidityPromised !== undefined) {

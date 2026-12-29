@@ -611,7 +611,7 @@ describe('FinancialHistoryImporter', () => {
                 bitcoin: {
                   asOfBlock: 100,
                   definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
-                  recoveryVersion: 14,
+                  recoveryVersion: 15,
                 },
               },
             })),
@@ -658,7 +658,7 @@ describe('FinancialHistoryImporter', () => {
                 bitcoin: {
                   asOfBlock: 90,
                   definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
-                  recoveryVersion: 14,
+                  recoveryVersion: 15,
                 },
               },
             })),
@@ -738,7 +738,7 @@ describe('FinancialHistoryImporter', () => {
           bitcoin: {
             asOfBlock: 100,
             definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
-            recoveryVersion: 14,
+            recoveryVersion: 15,
           },
         },
       }),
@@ -1033,12 +1033,12 @@ describe('FinancialHistoryImporter', () => {
     expect(result).toEqual({ importedBlockCount: 1, asOfBlock: 100, targetBlock: 100 });
     expect(await db.syncStateTable.get(SyncStateKeys.FinancialHistory)).toMatchObject({
       asOfBlock: 100,
-      recoveryVersions: { bitcoin: 14 },
+      recoveryVersions: { bitcoin: 15 },
       domainCheckpoints: {
         bitcoin: {
           asOfBlock: 100,
           definitionVersion: ACCOUNT_ACTIVITY_DEFINITION_VERSION,
-          recoveryVersion: 14,
+          recoveryVersion: 15,
         },
       },
     });

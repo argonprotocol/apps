@@ -30,20 +30,7 @@ export async function buildFeeWalletLink({
   feeWallets: readonly TxSigner[];
   expiresAt: number;
 }): Promise<SubmittableExtrinsic> {
-  const calls = client.tx.accountSecurity as
-    | ArgonClient['tx']['accountSecurity']
-    | PreviousRuntimeSpec.Transactions<'promise'>['accountSecurity'];
-  let link:
-    | ArgonClient['tx']['accountSecurity']['linkAccounts']
-    | PreviousRuntimeSpec.Transactions<'promise'>['accountSecurity']['linkFeeWallets'];
-  if ('linkAccounts' in calls && typeof calls.linkAccounts === 'function') {
-    link = calls.linkAccounts;
-  } else if ('linkFeeWallets' in calls && typeof calls.linkFeeWallets === 'function') {
-    link = calls.linkFeeWallets;
-  } else {
-    throw new Error('Wallet association is unavailable on this network. Check that you are using a supported network.');
-  }
-
+  const link = client.tx.accountSecurity.linkAccounts;
   const groups = await Promise.all(
     [account, ...feeWallets].map(wallet => resolveAccountCommitmentDefaultAccount(client, wallet.address)),
   );

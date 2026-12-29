@@ -6,6 +6,108 @@ import type { IBitcoinSecuritizationTerm } from '../interfaces/IBitcoinSecuritiz
 import { allocateBitcoinCosignerGuaranteeCosts } from '../lib/financials/BitcoinCosignerGuarantee.ts';
 
 describe('Bitcoin Liquid cosigner guarantee allocation', () => {
+  it('keeps reserved coverage with its Liquid after the original remainder closes', () => {
+    const original = createFission({
+      initialSatoshis: 100n,
+      satoshis: 60n,
+      liquidityPromised: 600n,
+      createdAtTick: 0,
+      closedAtArgonBlock: 199,
+      closedAtTick: 40,
+      ratchets: [
+        {
+          source: 'fission',
+          sourceRatchetIndex: 0,
+          ratchetNumber: 0,
+          microgonsAtTargetPerBtc: 1_000n,
+          liquidityPromised: 1_000n,
+          amountMinted: 1_000n,
+          amountBurned: 0n,
+          mintPending: 0n,
+          blockNumber: 159,
+          tick: 0,
+        },
+      ],
+      repaymentReservations: [
+        {
+          accountId: '5owner',
+          fissionId: 1,
+          reservedFissionId: 3,
+          gatewayActivityNonce: 91n,
+          satoshis: 40n,
+          liquidityPromised: 400n,
+          blockNumber: 179,
+          blockHash: '0x179',
+          blockTime: new Date(20_000),
+          tick: 20,
+          eventIndex: 0,
+        },
+      ],
+    });
+    const reserved = createFission({
+      origin: 'repayment-reservation',
+      originalFissionId: 1,
+      fissionId: 3,
+      liquidId: 1,
+      initialSatoshis: 40n,
+      satoshis: 40n,
+      liquidityPromised: 400n,
+      createdAtTick: 0,
+      closedAtArgonBlock: 239,
+      closedAtTick: 80,
+    });
+    const secondLiquid = createFission({
+      fissionId: 2,
+      liquidId: 2,
+      initialSatoshis: 60n,
+      satoshis: 60n,
+      createdAtTick: 40,
+      createdAtArgonBlock: 199,
+    });
+    const allocation = allocateBitcoinCosignerGuaranteeCosts({
+      terms: [createTerm()],
+      fissions: [original, reserved, secondLiquid],
+    });
+    // Liquid 1 uses 60 satoshis for 40 ticks and 40 for 80; Liquid 2 uses 60 for 60.
+    expect(allocation.costByLiquidId).toEqual(
+      new Map([
+        [1, 560n],
+        [2, 360n],
+      ]),
+    );
+    expect(allocation.unallocatedCost).toBe(80n);
+    expect(allocation.incompleteLiquidIds).toEqual(new Set());
+
+    // A legacy paydown can repay on_initialize before a new reservation later in the same block.
+    original.satoshis = 40n;
+    original.repaymentReservations[0].eventIndex = 1;
+    original.repaymentReservations[0].extrinsicIndex = 0;
+    original.repayments.push({
+      satoshis: 20n,
+      liquidityRepaid: 200n,
+      redemptionAmount: 200n,
+      blockNumber: 179,
+      blockHash: '0x179',
+      blockTime: new Date(20_000),
+      tick: 20,
+      eventIndex: 0,
+    });
+    secondLiquid.initialSatoshis = 80n;
+    secondLiquid.satoshis = 80n;
+    const afterLegacyPaydown = allocateBitcoinCosignerGuaranteeCosts({
+      terms: [createTerm()],
+      fissions: [original, reserved, secondLiquid],
+    });
+    expect(afterLegacyPaydown.costByLiquidId).toEqual(
+      new Map([
+        [1, 520n],
+        [2, 400n],
+      ]),
+    );
+    expect(afterLegacyPaydown.unallocatedCost).toBe(80n);
+    expect(afterLegacyPaydown.incompleteLiquidIds).toEqual(new Set());
+  });
+
   it('keeps the full term cost on the first Liquid until a later Liquid event redistributes it', () => {
     const terms = [createTerm({ endTick: undefined })];
     const firstLiquid = createFission({ fissionId: 1, liquidId: 1, createdAtTick: 10 });

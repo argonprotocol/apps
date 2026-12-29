@@ -597,13 +597,7 @@ export class TreasuryPositions {
     }
     const constants = client.consts.accountCommitments;
     const base = bigNumberToBigInt(constants.baseRewardShare.times(1_000_000));
-    const fullNotice =
-      'treasuryFullRewardNoticeFrames' in constants ? constants.treasuryFullRewardNoticeFrames : undefined;
-    const supply = await client.query.accountCommitments.circulationAtFrameStart();
-    if (fullNotice === undefined && (supply === null || supply >= constants.programExitCirculation)) {
-      for (const account of accounts) shares.set(account, supply === null ? base : 1_000_000n);
-      return shares;
-    }
+    const fullNotice = constants.treasuryFullRewardNoticeFrames;
 
     const managed = await client.query.accountSecurity.managedWalletOwnerByAccount.multi(accounts);
     if (managed === null) throw new Error('Account reward ownership is temporarily unavailable.');
@@ -646,7 +640,7 @@ export class TreasuryPositions {
         frameId: frameId ?? 0,
         record: commitments.get(owner)!,
         notices: [],
-        circulationAtFrameStart: supply,
+        circulationAtFrameStart: null,
         maxNoticeFrames: constants.maxNoticeFrames,
         programExitCirculation: constants.programExitCirculation,
         baseRewardShareParts: Number(base),

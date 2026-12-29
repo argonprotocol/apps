@@ -301,24 +301,17 @@ it('shows the effective collection and delayed reduction alongside the requested
 
 it('preserves a fractional circulation target when reopening a replacement still serving notice', async () => {
   const requestedTerms = { noticeFrames: 137, exitCirculation: 334_500_000_000n * 1_000_000n };
-  const snapshot = summarizeAccountCommitment({
+  const snapshot: AccountCommitmentReady = {
     ...enrollment,
     frameId: 400,
-    notices: [],
-    record: {
-      hasEnrolled: true,
-      commitment: {
-        initial: { noticeFrames: 365, exitCirculation: enrollment.programExitCirculation },
-        changedAtFrame: 115,
-        change: { type: 'Replace', value: requestedTerms },
-      },
-      transferInValueInMicrogons: enrollment.netExternalInvestmentInMicrogons,
-      transferOutValueInMicrogons: 0n,
-      reservedWithdrawableValueInMicrogons: 0n,
-      forfeitedEarningsInMicrogons: 0n,
-      investmentHistoryBackfilledToBlock: 0,
+    hasEnrolled: true,
+    currentTerms: { noticeFrames: 80, exitCirculation: enrollment.programExitCirculation },
+    pendingChange: {
+      kind: 'replace',
+      requestedTerms,
+      effectiveAtFrame: 480,
     },
-  });
+  };
   const { root, continued } = await mountOverlay({
     snapshot,
   });

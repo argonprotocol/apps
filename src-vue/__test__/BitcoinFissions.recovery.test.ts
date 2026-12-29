@@ -19,7 +19,7 @@ import * as Vue from 'vue';
 import type { IBitcoinFissionRecord } from '../interfaces/IBitcoinFissionRecord.ts';
 import type { IBitcoinLockSummary } from '../interfaces/IBitcoinLockSummary.ts';
 import type { IBitcoinSecuritizationTerm } from '../interfaces/IBitcoinSecuritizationTerm.ts';
-import { BitcoinFissions } from '../lib/BitcoinFissions.ts';
+import { BitcoinFissions, createBitcoinLiquids } from '../lib/BitcoinFissions.ts';
 import type { Db } from '../lib/Db.ts';
 import { BitcoinFissionsTable } from '../lib/db/BitcoinFissionsTable.ts';
 import { BitcoinLockStatus } from '../lib/db/BitcoinLocksTable.ts';
@@ -579,6 +579,17 @@ describe('Bitcoin Fission current state', () => {
         },
       } as unknown as ArgonClient;
       const creationBlock = { ...historyBlock(159), blockHash: `0x${'9f'.repeat(32)}` };
+      const creationEvents = [
+        historyEvent(159, 'bitcoinFissions', 'FissionCreated', {
+          accountId: ownerAccount,
+          fissionId: current.fissionId,
+          liquidId: current.liquidId,
+          lockId: current.lockId,
+          satoshis: current.satoshis,
+          microgonsAtTargetPerBtc: current.microgonsAtTargetPerBtc,
+          liquidityPromised: current.liquidityPromised,
+        }),
+      ];
       const creationClient = {
         ...client,
         query: {
@@ -606,6 +617,7 @@ describe('Bitcoin Fission current state', () => {
         finalizedBlockHeader: historyBlock(160),
         start: async () => undefined,
         getHeader: async () => creationBlock,
+        getEvents: async () => creationEvents,
         getLatestFinalizedSnapshot: async () => ({ api: client }),
         getApi: async (block: IBlockHeaderInfo) => (block.blockNumber === 159 ? creationClient : client),
       } as unknown as BlockWatch;
@@ -653,17 +665,7 @@ describe('Bitcoin Fission current state', () => {
       const finalization = fissions.recordFinalizedTransaction({
         tx: { id: 1, blockHeight: 159, blockHash: creationBlock.blockHash, blockExtrinsicIndex: 2 },
         txResult: {
-          events: [
-            historyEvent(159, 'bitcoinFissions', 'FissionCreated', {
-              accountId: ownerAccount,
-              fissionId: current.fissionId,
-              liquidId: current.liquidId,
-              lockId: current.lockId,
-              satoshis: current.satoshis,
-              microgonsAtTargetPerBtc: current.microgonsAtTargetPerBtc,
-              liquidityPromised: current.liquidityPromised,
-            }).event,
-          ],
+          events: creationEvents.map(record => record.event),
         },
       } as unknown as TransactionInfo);
       if (observationTiming === 'during finalization') {
@@ -954,6 +956,7 @@ describe('Bitcoin Fission current state', () => {
           bitcoinFissions: { fissionByOwnerAndId: { entries: async () => [] } },
         },
       } as unknown as ArgonClient;
+      let blockEvents: RuntimeSystemEventRecord[] = [];
       const blockWatch = {
         subscriptionClient: client,
         start: async () => undefined,
@@ -962,6 +965,7 @@ describe('Bitcoin Fission current state', () => {
           return block.blockNumber === 170 ? closedClient : client;
         },
         getHeader: async (blockNumber: keyof typeof blocks) => blocks[blockNumber],
+        getEvents: async () => blockEvents,
         getLatestFinalizedSnapshot: async () => ({ api: client }),
       } as unknown as BlockWatch;
       const fissions = new BitcoinFissions(Promise.resolve(db), ownerAccount, blockWatch, {
@@ -974,6 +978,7 @@ describe('Bitcoin Fission current state', () => {
         id: number,
       ) => {
         const block = blocks[blockNumber];
+        blockEvents = events;
         // Live finalization can reach post-processing before the tracker saves inclusion details.
         const hasStoredInclusion = blockNumber !== 159;
         await fissions.recordFinalizedTransaction({
@@ -1277,6 +1282,7 @@ describe('Bitcoin Fission current state', () => {
       getApi: async () => client,
       getLatestFinalizedSnapshot: async () => ({ api: client }),
       getHeader: async () => block,
+      getEvents: async () => creationEvents,
     } as unknown as BlockWatch;
     const fissions = new BitcoinFissions(Promise.resolve(db), ownerAccount, blockWatch);
     await fissions.load();
@@ -3076,6 +3082,659 @@ describe('Bitcoin Fission finalized events', () => {
     ]);
   });
 });
+
+it('uses block event positions when a submitted ratchet follows a reservation in the same block', async () => {
+  const db = await createTestDb();
+  const original = {
+    ...createFissionRecord({ fissionId: 7, liquidityPromised: 1_000n }),
+    initialSatoshis: 100n,
+    satoshis: 100n,
+    microgonsAtTargetPerBtc: 1_000_000_000n,
+  };
+  original.ratchets[0].microgonsAtTargetPerBtc = 1_000_000_000n;
+  await db.bitcoinFissionsTable.replaceRecord(original);
+  const block = historyBlock(160);
+  const reservation = {
+    ...historyEvent(167, 'bitcoinFissions', 'FissionRepaymentReserved', {
+      accountId: ownerAccount,
+      fissionId: 7,
+      reservedFissionId: 8,
+      gatewayActivityNonce: 91n,
+      satoshis: 40n,
+      liquidityPromised: 400n,
+    }),
+    phase: { type: 'ApplyExtrinsic' as const, value: 2 },
+  };
+  const ratchet = {
+    ...historyEvent(167, 'bitcoinFissions', 'FissionRatcheted', {
+      accountId: ownerAccount,
+      fissionId: 7,
+      ratchetNumber: 1,
+      microgonsAtTargetPerBtc: 1_500_000_000n,
+      liquidityPromised: 900n,
+      amountMinted: 300n,
+      amountBurned: 0n,
+    }),
+    phase: { type: 'ApplyExtrinsic' as const, value: 5 },
+  };
+  const preceding = Array.from({ length: 20 }, () =>
+    historyEvent(167, 'transactionPayment', 'TransactionFeePaid', {
+      who: ownerAccount,
+      actualFee: 0n,
+      tip: 0n,
+    }),
+  );
+  const events = [...preceding, reservation, ratchet];
+  const current = [
+    { ...original, satoshis: 60n, liquidityPromised: 900n, microgonsAtTargetPerBtc: 1_500_000_000n, ratchetNumber: 1 },
+    { ...original, fissionId: 8, satoshis: 40n, liquidityPromised: 400n },
+  ].map(fission => ({ ...fission, lastUpdatedArgonBlock: 160 }));
+  const client = {
+    consts: { bitcoinFissions: { minimumRatchetPercent: new BigNumber(0.05) } },
+    query: {
+      bitcoinFissions: {
+        fissionByOwnerAndId: {
+          entries: async () => current.map(value => [{ args: [ownerAccount, value.fissionId] }, value]),
+        },
+      },
+      mint: {
+        pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
+        pendingBitcoinMintsByIndex: { multi: async () => [] },
+      },
+    },
+  } as unknown as ArgonClient;
+  const blockWatch = {
+    subscriptionClient: client,
+    start: async () => undefined,
+    getHeader: async () => block,
+    getEvents: async () => events,
+    getApi: async () => client,
+    getLatestFinalizedSnapshot: async () => ({ api: client }),
+  } as unknown as BlockWatch;
+  const fissions = new BitcoinFissions(Promise.resolve(db), ownerAccount, blockWatch);
+  await fissions.load();
+  await fissions.recordFinalizedTransaction({
+    tx: { id: 1, blockHeight: 160, blockHash: block.blockHash, blockExtrinsicIndex: 5 },
+    txResult: { events: [ratchet.event] },
+  } as unknown as TransactionInfo);
+
+  const records = await db.bitcoinFissionsTable.fetchAll(ownerAccount);
+  expect(records[0].ratchets.at(-1)).toMatchObject({ eventIndex: 21, extrinsicIndex: 5 });
+  expect(records).toHaveLength(2);
+  expect(records[1]).toMatchObject({ microgonsAtTargetPerBtc: 1_000_000_000n, ratchetNumber: 0 });
+  await fissions.syncFinalizedBlock(block, events, client);
+  expect((await db.bitcoinFissionsTable.fetchAll(ownerAccount))[0].ratchets.at(-1)?.eventIndex).toBe(21);
+  await fissions.recovery.beginHistoryReplay();
+  await fissions.recovery.recoverBlock(block, [...preceding, reservation]);
+  const repaired = await publishRecoveredFissions(db, fissions.recovery);
+  expect(repaired[0]).toMatchObject({ satoshis: 60n, liquidityPromised: 900n });
+  expect(repaired[1]).toMatchObject({
+    satoshis: 40n,
+    liquidityPromised: 400n,
+    microgonsAtTargetPerBtc: 1_000_000_000n,
+  });
+  await fissions.shutdown();
+  await db.close();
+});
+
+it.each(['startup', 'settlement'] as const)('repairs missed reservation origins before %s publishes', async timing => {
+  const db = await createTestDb();
+  const original = {
+    ...createFissionRecord({ fissionId: 7, liquidityPromised: 1_000n }),
+    initialSatoshis: 100n,
+    satoshis: 100n,
+    microgonsAtTargetPerBtc: 1_000_000_000n,
+  };
+  original.ratchets[0].microgonsAtTargetPerBtc = 1_000_000_000n;
+  await db.bitcoinFissionsTable.replaceRecord(original);
+  const initial: IBitcoinFission = {
+    ...createCurrentFission(),
+    fissionId: 7,
+    liquidId: 7,
+    lockId: 7,
+    satoshis: 100n,
+    liquidityPromised: 1_000n,
+    microgonsAtTargetPerBtc: 1_000_000_000n,
+    ratchetNumber: 0,
+    lastUpdatedArgonBlock: 159,
+  };
+  const sourceSatoshis = timing === 'startup' ? 40n : 60n;
+  const remainder = {
+    ...initial,
+    satoshis: sourceSatoshis,
+    liquidityPromised: sourceSatoshis * 10n,
+    lastUpdatedArgonBlock: timing === 'startup' ? 161 : 160,
+  };
+  const reserved = { ...initial, fissionId: 8, satoshis: 40n, liquidityPromised: 400n, lastUpdatedArgonBlock: 160 };
+  const second = { ...initial, fissionId: 9, satoshis: 20n, liquidityPromised: 200n, lastUpdatedArgonBlock: 161 };
+  const admitted = timing === 'startup' ? [remainder, reserved, second] : [remainder, reserved];
+  let current = timing === 'startup' ? admitted : [initial];
+  let pending = timing === 'startup' ? [8, 9] : [];
+  let head = historyBlock(timing === 'startup' ? 161 : 159);
+  const reservations = new Map(
+    [160, 161].map((number, index) => [
+      number,
+      [
+        historyEvent(167, 'bitcoinFissions', 'FissionRepaymentReserved', {
+          accountId: ownerAccount,
+          fissionId: 7,
+          reservedFissionId: 8 + index,
+          gatewayActivityNonce: BigInt(91 + index),
+          satoshis: index === 0 ? 40n : 20n,
+          liquidityPromised: index === 0 ? 400n : 200n,
+        }),
+      ],
+    ]),
+  );
+  const client = {
+    consts: { bitcoinFissions: { minimumRatchetPercent: new BigNumber(0.05) } },
+    query: {
+      bitcoinFissions: {
+        fissionByOwnerAndId: {
+          entries: async () => current.map(value => [{ args: [ownerAccount, value.fissionId] }, value]),
+        },
+        reservedFissionIdsByOwnerLiquidAndGatewayNonce: {
+          entries: async () => pending.map(id => [{ args: [[ownerAccount, 7n], BigInt(83 + id)] }, [id]]),
+        },
+      },
+      stabilizerBuys: {
+        pendingLiquidRepayCountByAccountAndLiquid: {
+          entries: async () => (pending.length ? [[{ args: [ownerAccount, 7] }, pending.length]] : []),
+        },
+      },
+      mint: {
+        pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
+        pendingBitcoinMintsByIndex: { multi: async () => [] },
+      },
+    },
+  } as unknown as ArgonClient;
+  const parentClient = {
+    query: {
+      bitcoinFissions: {
+        fissionByOwnerAndId: async (_owner: string, id: number) => admitted.find(value => value.fissionId === id),
+      },
+    },
+  } as unknown as ArgonClient;
+  const blockWatch = {
+    subscriptionClient: client,
+    start: async () => undefined,
+    get finalizedBlockHeader() {
+      return head;
+    },
+    getHeader: async (number: number) => historyBlock(number),
+    getEventsWithSpec: async (block: IBlockHeaderInfo) => ({
+      api: client,
+      events: reservations.get(block.blockNumber) ?? [],
+      specVersion: 167,
+    }),
+    getApi: async (block: Pick<IBlockHeaderInfo, 'blockNumber'>) => (block.blockNumber === 161 ? parentClient : client),
+    getLatestFinalizedSnapshot: async () => ({ api: client }),
+  } as unknown as BlockWatch;
+  const fissions = new BitcoinFissions(Promise.resolve(db), ownerAccount, blockWatch);
+  await fissions.load();
+  if (timing === 'startup') {
+    const rows = await db.bitcoinFissionsTable.fetchAll(ownerAccount);
+    expect(rows.map(value => value.satoshis)).toEqual([40n, 40n, 20n]);
+    expect(rows[0].repaymentReservations).toHaveLength(2);
+    expect(fissions.getAll().filter(value => value.origin === 'repayment-reservation')).toHaveLength(2);
+  }
+  head = historyBlock(162);
+  current = admitted.filter(value => value.fissionId !== 8);
+  pending = pending.filter(id => id !== 8);
+  await fissions.syncFinalizedBlock(
+    head,
+    [
+      historyEvent(167, 'bitcoinFissions', 'FissionClosed', {
+        accountId: ownerAccount,
+        fissionId: 8,
+        redemptionAmount: 400n,
+      }),
+    ],
+    client,
+  );
+  const settled = await db.bitcoinFissionsTable.fetchAll(ownerAccount);
+  expect(settled.find(value => value.fissionId === 8)).toMatchObject({
+    origin: 'repayment-reservation',
+    satoshis: 40n,
+    liquidityPromised: 400n,
+    closedAtArgonBlock: 162,
+    repayments: [],
+  });
+  head = historyBlock(163);
+  current = current.map(value =>
+    value.fissionId === 7
+      ? {
+          ...value,
+          ratchetNumber: 1,
+          microgonsAtTargetPerBtc: 1_500_000_000n,
+          liquidityPromised: sourceSatoshis * 15n,
+          lastUpdatedArgonBlock: 163,
+        }
+      : value,
+  );
+  await fissions.syncFinalizedBlock(
+    head,
+    [
+      historyEvent(167, 'bitcoinFissions', 'FissionRatcheted', {
+        accountId: ownerAccount,
+        fissionId: 7,
+        ratchetNumber: 1,
+        microgonsAtTargetPerBtc: 1_500_000_000n,
+        liquidityPromised: sourceSatoshis * 15n,
+        amountMinted: sourceSatoshis * 5n,
+        amountBurned: 0n,
+      }),
+    ],
+    client,
+  );
+  expect(fissions.getAll().find(value => value.fissionId === 7)?.ratchetNumber).toBe(1);
+  expect(fissions.getLiquids()[0].originalSatoshis).toBe(100n);
+  expect(fissions.getLiquids()[0].history.at(-1)?.liquidityUnlocked).toBe(sourceSatoshis * 5n);
+  await fissions.shutdown();
+  await db.close();
+});
+
+it.each([false, true])('allows empty-database recovery during a pending reservation (full: %s)', async full => {
+  const db = await createTestDb();
+  const original: IBitcoinFission = {
+    ...createCurrentFission(),
+    fissionId: 7,
+    liquidId: 7,
+    lockId: 7,
+    satoshis: 100n,
+    liquidityPromised: 1_000n,
+    microgonsAtTargetPerBtc: 1_000_000_000n,
+    ratchetNumber: 0,
+    lastUpdatedArgonBlock: 159,
+  };
+  const reservedId = full ? 7 : 8;
+  const reservedSatoshis = full ? 100n : 40n;
+  const reserved = {
+    ...original,
+    fissionId: reservedId,
+    satoshis: reservedSatoshis,
+    liquidityPromised: reservedSatoshis * 10n,
+    lastUpdatedArgonBlock: full ? 159 : 160,
+  };
+  const admitted = full
+    ? [reserved]
+    : [{ ...original, satoshis: 60n, liquidityPromised: 600n, lastUpdatedArgonBlock: 160 }, reserved];
+  let current = admitted;
+  let pending = true;
+  let head = historyBlock(161);
+  const creation = historyEvent(167, 'bitcoinFissions', 'FissionCreated', {
+    accountId: ownerAccount,
+    fissionId: 7,
+    liquidId: 7,
+    lockId: 7,
+    satoshis: 100n,
+    microgonsAtTargetPerBtc: 1_000_000_000n,
+    liquidityPromised: 1_000n,
+  });
+  const reservation = historyEvent(167, 'bitcoinFissions', 'FissionRepaymentReserved', {
+    accountId: ownerAccount,
+    fissionId: 7,
+    reservedFissionId: reservedId,
+    gatewayActivityNonce: 91n,
+    satoshis: reservedSatoshis,
+    liquidityPromised: reservedSatoshis * 10n,
+  });
+  const client = {
+    consts: { bitcoinFissions: { minimumRatchetPercent: new BigNumber(0.05) } },
+    query: {
+      bitcoinFissions: {
+        fissionByOwnerAndId: {
+          entries: async () => current.map(value => [{ args: [ownerAccount, value.fissionId] }, value]),
+        },
+        reservedFissionIdsByOwnerLiquidAndGatewayNonce: {
+          entries: async () => (pending ? [[{ args: [[ownerAccount, 7n], 91n] }, [reservedId]]] : []),
+        },
+      },
+      stabilizerBuys: {
+        pendingLiquidRepayCountByAccountAndLiquid: {
+          entries: async () => (pending ? [[{ args: [ownerAccount, 7] }, 1n]] : []),
+        },
+      },
+      mint: {
+        pendingMintIndicesByLockId: Object.assign(async () => [], { multi: async () => [] }),
+        pendingBitcoinMintsByIndex: { multi: async () => [] },
+      },
+    },
+  } as unknown as ArgonClient;
+  const parentClient = {
+    query: { bitcoinFissions: { fissionByOwnerAndId: async () => reserved } },
+  } as unknown as ArgonClient;
+  const blockWatch = {
+    subscriptionClient: client,
+    start: async () => undefined,
+    get finalizedBlockHeader() {
+      return head;
+    },
+    getHeader: async (number: number) => historyBlock(number),
+    getEventsWithSpec: async (block: IBlockHeaderInfo) => ({
+      api: client,
+      specVersion: 167,
+      events: block.blockNumber === 159 ? [creation] : [reservation],
+    }),
+    getApi: async () => parentClient,
+  } as unknown as BlockWatch;
+  const fissions = new BitcoinFissions(Promise.resolve(db), ownerAccount, blockWatch);
+  await expect(fissions.load()).resolves.toBeUndefined();
+  await expect(fissions.currentLoadPromise).resolves.toBeUndefined();
+  expect(fissions.data.readiness).toBe('ready');
+  expect(fissions.getLiquids()[0].satoshis).toBe(100n);
+  expect(await db.bitcoinFissionsTable.fetchAll(ownerAccount)).toEqual([]);
+
+  await fissions.recovery.beginHistoryReplay({ replace: true });
+  await fissions.recovery.recoverBlock(historyBlock(159), [creation]);
+  await fissions.recovery.recoverBlock(historyBlock(160), [reservation]);
+  await publishRecoveredFissions(db, fissions.recovery, [], new Map(), records =>
+    fissions.publishRecoveredHistory(records),
+  );
+  expect(fissions.getLiquids()[0].originalSatoshis).toBe(100n);
+  expect(fissions.getLiquids()[0].satoshis).toBe(100n);
+  expect((await db.bitcoinFissionsTable.fetchAll(ownerAccount)).map(value => value.satoshis)).toEqual(
+    full ? [100n] : [60n, 40n],
+  );
+
+  current = admitted.filter(value => value.fissionId !== reservedId);
+  pending = false;
+  head = historyBlock(162);
+  await fissions.syncFinalizedBlock(
+    head,
+    [
+      historyEvent(167, 'bitcoinFissions', 'FissionClosed', {
+        accountId: ownerAccount,
+        fissionId: reservedId,
+        redemptionAmount: reservedSatoshis * 10n,
+      }),
+    ],
+    client,
+  );
+  expect(await db.bitcoinFissionsTable.getByFissionId(ownerAccount, reservedId)).toMatchObject({
+    satoshis: reservedSatoshis,
+    closedAtArgonBlock: 162,
+    repayments: [],
+  });
+  expect(fissions.getLiquids()[0].satoshis).toBe(full ? 0n : 60n);
+  await fissions.shutdown();
+  await db.close();
+});
+
+it('quarantines a missing reservation source without losing another Lock history', async () => {
+  const db = await createTestDb();
+  const original: IBitcoinFission = {
+    ...createCurrentFission(),
+    fissionId: 7,
+    liquidId: 7,
+    lockId: 7,
+    satoshis: 60n,
+    liquidityPromised: 600n,
+    microgonsAtTargetPerBtc: 1_000_000_000n,
+    ratchetNumber: 0,
+    createdAtArgonBlock: 0,
+    lastUpdatedArgonBlock: 160,
+  };
+  const unrelated = {
+    ...original,
+    fissionId: 9,
+    liquidId: 9,
+    lockId: 9,
+    satoshis: 100n,
+    liquidityPromised: 1_000n,
+    createdAtArgonBlock: 159,
+    lastUpdatedArgonBlock: 159,
+  };
+  const recovery = new BitcoinFissionRecovery(Promise.resolve(db), ownerAccount, () => [original, unrelated]);
+  await recovery.beginHistoryReplay({ replace: true });
+  await recovery.recoverBlock(historyBlock(159), [
+    historyEvent(167, 'bitcoinFissions', 'FissionCreated', {
+      accountId: ownerAccount,
+      fissionId: 9,
+      liquidId: 9,
+      lockId: 9,
+      satoshis: 100n,
+      microgonsAtTargetPerBtc: 1_000_000_000n,
+      liquidityPromised: 1_000n,
+    }),
+  ]);
+  await recovery.recoverBlock(historyBlock(160), [
+    historyEvent(167, 'bitcoinFissions', 'FissionRepaymentReserved', {
+      accountId: ownerAccount,
+      fissionId: 7,
+      reservedFissionId: 8,
+      gatewayActivityNonce: 91n,
+      satoshis: 40n,
+      liquidityPromised: 400n,
+    }),
+  ]);
+  await recovery.recoverBlock(historyBlock(161), [
+    historyEvent(167, 'bitcoinFissions', 'FissionClosed', {
+      accountId: ownerAccount,
+      fissionId: 8,
+      redemptionAmount: 400n,
+    }),
+  ]);
+  await expect(publishRecoveredFissions(db, recovery)).rejects.toThrow('history for lock 7');
+  expect((await db.bitcoinFissionsTable.fetchAll(ownerAccount)).map(value => value.fissionId)).toEqual([9]);
+  await db.close();
+});
+
+it('retains a migrated reserved child native zero birth after its remainder closes', async () => {
+  const db = await createTestDb();
+  const lock = createHistoricalBitcoinLockRecord(
+    createLock({
+      uuid: 'zero-birth-reservation',
+      utxoId: 7,
+      status: BitcoinLockStatus.LockFunded,
+      createdAt: '2026-01-01T00:00:00Z',
+    }),
+  );
+  lock.createdAtArgonBlock = 100;
+  lock.securitizedSatoshis = lock.satoshis = lock.fundedSatoshis = 100n;
+  lock.lockedTargetPrice = lock.liquidityPromised = 1_000n;
+  lock.ratchets = [
+    {
+      mintAmount: 1_000n,
+      mintPending: 0n,
+      liquidityPromised: 1_000n,
+      lockedTargetPrice: 1_000n,
+      securityFee: 0n,
+      txFee: 0n,
+      burned: 0n,
+      blockHeight: 150,
+      oracleBitcoinBlockHeight: 500,
+    },
+  ];
+  const child: IBitcoinFission = {
+    ...createCurrentFission(),
+    fissionId: 8,
+    liquidId: 7,
+    lockId: 7,
+    satoshis: 40n,
+    liquidityPromised: 400n,
+    microgonsAtTargetPerBtc: 1_000_000_000n,
+    ratchetNumber: 0,
+    createdAtArgonBlock: 0,
+    lastUpdatedArgonBlock: 160,
+  };
+  const recovery = new BitcoinFissionRecovery(Promise.resolve(db), ownerAccount, () => [child]);
+  await recovery.beginHistoryReplay({ replace: true });
+  await recovery.recoverBlock(historyBlock(160), [
+    historyEvent(167, 'bitcoinFissions', 'FissionRepaymentReserved', {
+      accountId: ownerAccount,
+      fissionId: 7,
+      reservedFissionId: 8,
+      gatewayActivityNonce: 91n,
+      satoshis: 40n,
+      liquidityPromised: 400n,
+    }),
+  ]);
+  await recovery.recoverBlock(historyBlock(161), [
+    historyEvent(167, 'bitcoinFissions', 'FissionClosed', {
+      accountId: ownerAccount,
+      fissionId: 7,
+      redemptionAmount: 600n,
+    }),
+  ]);
+  const records = await publishRecoveredFissions(db, recovery, [lock]);
+  expect(records.find(value => value.fissionId === 8)).toMatchObject({
+    origin: 'repayment-reservation',
+    createdAtArgonBlock: 0,
+    satoshis: 40n,
+    liquidityPromised: 400n,
+  });
+  await db.close();
+});
+
+it.each([
+  { origin: 'created' as const, ratchetBlock: 161 },
+  { origin: 'created' as const, ratchetBlock: 160 },
+  { origin: 'lock-migration' as const, ratchetBlock: 161 },
+])(
+  'recovers $origin reservation and ratchet at block $ratchetBlock without new capital or mints',
+  async ({ origin, ratchetBlock }) => {
+    const db = await createTestDb();
+    const original = {
+      ...createFissionRecord({ fissionId: 7, liquidityPromised: 1_000n }),
+      origin,
+      satoshis: 100n,
+      initialSatoshis: 100n,
+      microgonsAtTargetPerBtc: 1_000_000_000n,
+    };
+    original.ratchets[0].microgonsAtTargetPerBtc = 1_000_000_000n;
+    if (origin === 'lock-migration') {
+      original.ratchets[0].source = 'lock';
+      original.ratchets[0].microgonsAtTargetPerBtc = 1_000n;
+      delete original.ratchets[0].ratchetNumber;
+    }
+    await db.bitcoinFissionsTable.replaceRecord(original);
+
+    const reservation = historyEvent(167, 'bitcoinFissions', 'FissionRepaymentReserved', {
+      accountId: ownerAccount,
+      fissionId: 7,
+      reservedFissionId: 8,
+      gatewayActivityNonce: 91n,
+      satoshis: 40n,
+      liquidityPromised: 400n,
+    });
+    const recovery = new BitcoinFissionRecovery(Promise.resolve(db), ownerAccount);
+    await recovery.beginHistoryReplay();
+    const ratchet = historyEvent(167, 'bitcoinFissions', 'FissionRatcheted', {
+      accountId: ownerAccount,
+      fissionId: 7,
+      ratchetNumber: 1,
+      microgonsAtTargetPerBtc: 1_500_000_000n,
+      liquidityPromised: 900n,
+      amountMinted: 300n,
+      amountBurned: 0n,
+    });
+    if (ratchetBlock === 160) {
+      await recovery.recoverBlock(historyBlock(160), [reservation, ratchet]);
+    } else {
+      await recovery.recoverBlock(historyBlock(160), [reservation]);
+      await recovery.recoverBlock(historyBlock(ratchetBlock), [ratchet]);
+    }
+    // A duplicate older observation must not replace either portion's newer state.
+    await recovery.recoverBlock(historyBlock(160), [reservation]);
+    const beforePublication = await db.bitcoinFissionsTable.fetchAll(ownerAccount);
+    await db.execute(`CREATE TRIGGER RejectReservedFission BEFORE INSERT ON BitcoinFissions
+      WHEN NEW.fissionId = 8 BEGIN SELECT RAISE(ABORT, 'reserved write failed'); END`);
+    await expect(publishRecoveredFissions(db, recovery)).rejects.toThrow('reserved write failed');
+    expect(await db.bitcoinFissionsTable.fetchAll(ownerAccount)).toEqual(beforePublication);
+    await db.execute('DROP TRIGGER RejectReservedFission');
+    await publishRecoveredFissions(db, recovery);
+
+    const records = await db.bitcoinFissionsTable.fetchAll(ownerAccount);
+    const fissions = records.map(record => new BitcoinFission(record));
+    const [liquid] = createBitcoinLiquids({ fissions });
+    expect(fissions.map(value => value.satoshis)).toEqual([60n, 40n]);
+    expect(fissions.map(value => value.liquidityPromised)).toEqual([900n, 400n]);
+    expect(fissions.every(value => value.hasCompleteRepaymentHistory)).toBe(true);
+    expect(liquid.originalSatoshis).toBe(100n);
+    expect(liquid.history).toHaveLength(2);
+    expect(liquid.history[1]).toMatchObject({
+      liabilityBefore: 1_000n,
+      liabilityAfter: 1_300n,
+      liquidityUnlocked: 300n,
+    });
+    expect(fissions[0].repaymentReservations).toHaveLength(1);
+    expect(fissions[1]).toMatchObject({
+      origin: 'repayment-reservation',
+      originalFissionId: 7,
+      ratchets: [],
+      repayments: [],
+      microgonsAtTargetPerBtc: 1_000_000_000n,
+      ratchetNumber: 0,
+    });
+    expect(fissions.flatMap(value => value.ratchets).reduce((sum, value) => sum + value.amountMinted, 0n)).toBe(1_300n);
+
+    // A command can persist a newer current snapshot before ambient reservation history arrives.
+    await db.bitcoinFissionsTable.replaceRecord({ ...records[0], repaymentReservations: [] });
+    await db.execute('DELETE FROM BitcoinFissions WHERE ownerAccount = ? AND fissionId = 8', [ownerAccount]);
+    const incremental = new BitcoinFissionRecovery(Promise.resolve(db), ownerAccount, () => fissions);
+    await incremental.beginHistoryReplay();
+    await incremental.recoverBlock(historyBlock(160), [reservation]);
+    const repaired = await publishRecoveredFissions(db, incremental);
+    expect(repaired[0]).toMatchObject({
+      satoshis: 60n,
+      liquidityPromised: 900n,
+      ratchetNumber: 1,
+      microgonsAtTargetPerBtc: 1_500_000_000n,
+    });
+    expect(repaired[1]).toMatchObject({
+      satoshis: 40n,
+      liquidityPromised: 400n,
+      ratchetNumber: 0,
+      microgonsAtTargetPerBtc: 1_000_000_000n,
+    });
+
+    const closing = new BitcoinFissionRecovery(Promise.resolve(db), ownerAccount);
+    await closing.beginHistoryReplay();
+    await closing.recoverBlock(historyBlock(162), [
+      historyEvent(167, 'bitcoinFissions', 'FissionClosed', {
+        accountId: ownerAccount,
+        fissionId: 7,
+        redemptionAmount: 750n,
+      }),
+    ]);
+    await publishRecoveredFissions(db, closing);
+    const closedSource = (await db.bitcoinFissionsTable.fetchAll(ownerAccount))[0];
+    await db.bitcoinFissionsTable.replaceRecord({ ...closedSource, repaymentReservations: [] });
+    await db.execute('DELETE FROM BitcoinFissions WHERE ownerAccount = ? AND fissionId = 8', [ownerAccount]);
+    const repeated = new BitcoinFissionRecovery(Promise.resolve(db), ownerAccount, () => [fissions[1]]);
+    await repeated.beginHistoryReplay();
+    await repeated.recoverBlock(historyBlock(160), [reservation]);
+    await repeated.recoverBlock(historyBlock(160), [reservation]);
+    const retained = await publishRecoveredFissions(db, repeated);
+    expect(retained[0].closedAtArgonBlock).toBe(162);
+    expect(retained[1].closedAtArgonBlock).toBeUndefined();
+
+    const restarted = new BitcoinFissionRecovery(Promise.resolve(db), ownerAccount);
+    await restarted.beginHistoryReplay();
+    await restarted.recoverBlock(historyBlock(163), [
+      historyEvent(167, 'bitcoinFissions', 'FissionClosed', {
+        accountId: ownerAccount,
+        fissionId: 8,
+        redemptionAmount: 350n,
+      }),
+    ]);
+    await publishRecoveredFissions(db, restarted);
+    const settled = (await db.bitcoinFissionsTable.fetchAll(ownerAccount)).map(record => new BitcoinFission(record));
+    expect(settled[0]).toMatchObject({ satoshis: 60n, liquidityPromised: 900n });
+    expect(settled[1]).toMatchObject({
+      satoshis: 40n,
+      liquidityPromised: 400n,
+      closedAtArgonBlock: 163,
+      repayments: [],
+    });
+    expect(settled.every(value => value.hasCompleteRepaymentHistory)).toBe(true);
+    const settledLiquid = createBitcoinLiquids({ fissions: settled })[0];
+    expect(settledLiquid.originalSatoshis).toBe(100n);
+    expect(settledLiquid.activeFissions).toEqual([]);
+    await db.close();
+  },
+);
 
 function createFissionRecord({
   fissionId,

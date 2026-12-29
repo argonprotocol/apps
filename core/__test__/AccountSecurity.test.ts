@@ -13,23 +13,23 @@ import type { PreviousRuntimeSpec } from '../src/runtimeCompatibility.ts';
 
 describe('fee-wallet consent', () => {
   it.for([
-    { spec: 164, otherSubmitter: false },
-    { spec: 164, otherSubmitter: true },
-    { spec: 165, otherSubmitter: false },
-    { spec: 165, otherSubmitter: true },
+    { spec: 166, otherSubmitter: false },
+    { spec: 166, otherSubmitter: true },
+    { spec: 167, otherSubmitter: false },
+    { spec: 167, otherSubmitter: true },
   ])(
     'binds fee-wallet and required main consent to the exact call (runtime $spec, other submitter: $otherSubmitter)',
     async ({ spec, otherSubmitter }) => {
       await cryptoWaitReady();
       let registry = getOfflineRegistry();
-      if (spec === 164) {
+      if (spec === 166) {
         registry = new TypeRegistry();
-        const source = await readRuntimeSource('1.8.2');
+        const source = await readRuntimeSource('1.8.4');
         registry.setMetadata(new Metadata(registry, JSON.parse(source.metadataSource!).result));
       }
       const metadata = registry.metadata;
       const calls = decorateExtrinsics(registry, metadata, 15);
-      const method = spec === 164 ? 'linkFeeWallets' : 'linkAccounts';
+      const method = 'linkAccounts';
       const link = calls.accountSecurity[method];
       const keyring = new Keyring({ type: 'sr25519' });
       const account = new TxSigner(keyring.addFromUri('//Alice'));

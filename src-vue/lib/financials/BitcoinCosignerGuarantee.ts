@@ -1,5 +1,6 @@
 import { compareBlockPosition, type BlockPosition } from '../Utils.ts';
-import type { BitcoinFission } from '@argonprotocol/apps-core';
+import { BitcoinFission } from '@argonprotocol/apps-core';
+import { getBitcoinFissionOrigin } from '../BitcoinLiquid.ts';
 import { bitcoinLockAt } from '../recovery/BitcoinLockReplay.ts';
 import { bitcoinGuaranteeLockAt } from '../BitcoinSecuritizationTerms.ts';
 import type { IBitcoinLockRecord } from '../../interfaces/IBitcoinLockRecord.ts';
@@ -31,9 +32,15 @@ export function allocateBitcoinCosignerGuaranteeCosts(args: {
   const incompleteLiquidIds = new Set<number>();
   const locks = args.locks ?? [];
   const incompleteTerms = new Set<IBitcoinSecuritizationTerm>();
+  const fissions = args.fissions.map(fission => {
+    if (fission.origin !== 'repayment-reservation') return fission;
+    const origin = getBitcoinFissionOrigin(fission, args.fissions);
+    return new BitcoinFission({ ...fission, createdAtTick: origin?.reservation?.tick });
+  });
   let unallocatedCost = 0n;
-  for (const fission of args.fissions) {
+  for (const fission of fissions) {
     if (
+      fission.origin !== 'repayment-reservation' &&
       (fission.ratchetNumber ?? 0) > 0 &&
       !fission.ratchets?.some(
         ratchet => ratchet.source === 'fission' && ratchet.ratchetNumber === fission.ratchetNumber,
@@ -51,7 +58,7 @@ export function allocateBitcoinCosignerGuaranteeCosts(args: {
     termsByLockId.set(term.lockId, terms);
   }
 
-  for (const fission of args.fissions) {
+  for (const fission of fissions) {
     const terms = args.terms.filter(term => bitcoinFissionUsesTerm(fission, term, locks));
     const hasOpeningTerm = terms.some(
       term =>
@@ -71,16 +78,16 @@ export function allocateBitcoinCosignerGuaranteeCosts(args: {
   }
 
   for (const term of args.terms) {
-    const fissions = args.fissions.filter(fission => bitcoinFissionUsesTerm(fission, term, locks));
-    const hasMissingTicks = fissions.some(
+    const termFissions = fissions.filter(fission => bitcoinFissionUsesTerm(fission, term, locks));
+    const hasMissingTicks = termFissions.some(
       fission => fission.createdAtTick == null || (fission.closedAtArgonBlock != null && fission.closedAtTick == null),
     );
     if (incompleteTerms.has(term) || hasMissingTicks) {
-      for (const fission of fissions) incompleteLiquidIds.add(fission.liquidId);
+      for (const fission of termFissions) incompleteLiquidIds.add(fission.liquidId);
       unallocatedCost += term.addedNetSecurityFee;
       continue;
     }
-    const result = allocateTerm(term, fissions);
+    const result = allocateTerm(term, termFissions);
     for (const [liquidId, cost] of result.costByLiquidId) {
       costByLiquidId.set(liquidId, (costByLiquidId.get(liquidId) ?? 0n) + cost);
     }
@@ -100,6 +107,7 @@ function allocateTerm(
     fission.lastRatchetTick,
     ...(fission.ratchets ?? []).map(ratchet => ratchet.tick),
     ...(fission.repayments ?? []).map(repayment => repayment.tick),
+    ...fission.repaymentReservations.map(value => value.tick),
   ]);
   const latestEventTick = Math.max(
     term.startTick,
@@ -130,9 +138,12 @@ function allocateTerm(
     weightByLiquidId.set(liquidId, (weightByLiquidId.get(liquidId) ?? 0n) + amount * BigInt(ticks));
   };
   const open = (fission: BitcoinFission, tick: number) => {
-    const repayments = fission.repayments ?? [];
+    const repayments = fission.repayments.toSorted(BitcoinFission.compareHistoryPosition);
     const repaid = repayments.reduce((sum, repayment) => sum + repayment.satoshis, 0n);
     let remaining = fission.initialSatoshis ?? fission.satoshis + repaid;
+    remaining -= fission.repaymentReservations
+      .filter(value => value.reservedFissionId !== fission.fissionId && value.tick <= tick)
+      .reduce((sum, value) => sum + value.satoshis, 0n);
     for (const repayment of repayments) {
       if (repayment.tick <= tick) remaining -= repayment.satoshis;
     }
@@ -175,18 +186,30 @@ function allocateTerm(
   for (const fission of activeAtStart) open(fission, term.startTick);
 
   const repaymentSteps = overlapping.flatMap(fission => {
-    const repayments = fission.repayments ?? [];
+    const repayments = fission.repayments.toSorted(BitcoinFission.compareHistoryPosition);
     const repaid = repayments.reduce((sum, repayment) => sum + repayment.satoshis, 0n);
     let satoshisBefore = fission.initialSatoshis ?? fission.satoshis + repaid;
 
     return repayments.map(repayment => {
-      const step = { fission, repayment, satoshisBefore };
+      const transferred = fission.repaymentReservations
+        .filter(
+          value =>
+            value.reservedFissionId !== fission.fissionId &&
+            BitcoinFission.compareHistoryPosition(value, repayment) < 0,
+        )
+        .reduce((sum, value) => sum + value.satoshis, 0n);
+      const step = { fission, repayment, satoshisBefore: satoshisBefore - transferred };
       satoshisBefore -= repayment.satoshis;
       return step;
     });
   });
 
-  const ticks = new Set<number>();
+  const reservations = overlapping.flatMap(fission =>
+    fission.repaymentReservations.filter(value => value.fissionId !== value.reservedFissionId),
+  );
+  const ticks = new Set<number>(
+    reservations.filter(value => value.tick > term.startTick && value.tick <= observationTick).map(value => value.tick),
+  );
   for (const fission of overlapping) {
     for (const repayment of fission.repayments ?? []) {
       if (repayment.tick > term.startTick && repayment.tick <= observationTick) ticks.add(repayment.tick);
@@ -203,14 +226,54 @@ function allocateTerm(
     }
   }
   for (const tick of [...ticks].sort((left, right) => left - right)) {
-    for (const { fission, repayment, satoshisBefore } of repaymentSteps) {
-      if (repayment.tick !== tick) continue;
-      const allocation = active.get(fission.fissionId);
-      if (!allocation) continue;
+    const changes = [
+      ...reservations.filter(value => value.tick === tick).map(reservation => ({ reservation })),
+      ...repaymentSteps.filter(value => value.repayment.tick === tick),
+    ].sort((left, right) =>
+      BitcoinFission.compareHistoryPosition(
+        'reservation' in left ? left.reservation : left.repayment,
+        'reservation' in right ? right.reservation : right.repayment,
+      ),
+    );
+    for (const change of changes) {
+      if ('repayment' in change) {
+        const { fission, repayment, satoshisBefore } = change;
+        const allocation = active.get(fission.fissionId);
+        if (!allocation) continue;
 
-      const allocated = allocation.lots.reduce((sum, lot) => sum + lot.amount, 0n);
-      const returned = (allocated * repayment.satoshis) / satoshisBefore;
-      release(fission, tick, returned);
+        const allocated = allocation.lots.reduce((sum, lot) => sum + lot.amount, 0n);
+        const returned = (allocated * repayment.satoshis) / satoshisBefore;
+        release(fission, tick, returned);
+        continue;
+      }
+
+      const { reservation } = change;
+      const source = active.get(reservation.fissionId);
+      const original = overlapping.find(value => value.fissionId === reservation.fissionId);
+      if (!source || !original) continue;
+      let backing = original.initialSatoshis ?? original.originalSatoshis;
+      for (const prior of original.repaymentReservations) {
+        if (prior.reservedFissionId === original.fissionId) continue;
+        if (BitcoinFission.compareHistoryPosition(prior, reservation) >= 0) continue;
+        backing -= prior.satoshis;
+      }
+      for (const repayment of original.repayments) {
+        if (BitcoinFission.compareHistoryPosition(repayment, reservation) >= 0) continue;
+        backing -= repayment.satoshis;
+      }
+
+      const allocated = source.lots.reduce((sum, lot) => sum + lot.amount, 0n);
+      let remaining = (allocated * reservation.satoshis) / backing;
+      const lots: AvailableSatoshis[] = [];
+      for (const lot of source.lots) {
+        const amount = lot.amount < remaining ? lot.amount : remaining;
+        if (amount === 0n) continue;
+        lots.push({ ...lot, amount });
+        lot.amount -= amount;
+        remaining -= amount;
+      }
+      source.lots = source.lots.filter(lot => lot.amount > 0n);
+      active.set(reservation.reservedFissionId, { liquidId: source.liquidId, startedAt: source.startedAt, lots });
     }
     for (const fission of overlapping
       .filter(candidate => candidate.closedAtTick === tick)
@@ -218,7 +281,7 @@ function allocateTerm(
       release(fission, tick);
     }
     for (const fission of overlapping
-      .filter(candidate => candidate.createdAtTick === tick)
+      .filter(candidate => candidate.createdAtTick === tick && candidate.origin !== 'repayment-reservation')
       .sort((left, right) => left.fissionId - right.fissionId)) {
       open(fission, tick);
     }

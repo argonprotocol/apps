@@ -2,8 +2,15 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { createPinia, disposePinia, setActivePinia } from 'pinia';
 import { computed, createVNode, reactive, ref, shallowReactive } from 'vue';
 import { renderToString } from 'vue/server-renderer';
-import { type BlockWatch, type MainchainClients, NetworkConfig, UnitOfMeasurement } from '@argonprotocol/apps-core';
+import {
+  BitcoinFission,
+  type BlockWatch,
+  type MainchainClients,
+  NetworkConfig,
+  UnitOfMeasurement,
+} from '@argonprotocol/apps-core';
 import { PriceIndex } from '@argonprotocol/mainchain';
+import BigNumber from 'bignumber.js';
 import { WalletForEthereum } from '../lib/WalletForEthereum.ts';
 import { getWalletsForEthereum } from '../stores/wallets.ts';
 import { useMarketStabilizers } from '../stores/marketStabilizers.ts';
@@ -22,11 +29,21 @@ import { Currency } from '../lib/Currency.ts';
 import { getCurrency } from '../stores/currency.ts';
 import Dashboard from '../screens/market-stabilizers-screen/Dashboard.vue';
 import { bidOpportunity, buyOpportunity } from './helpers/stabilizerBuy.ts';
+import { getBitcoinFissions, getBitcoinLocks } from '../stores/bitcoin.ts';
+import { BitcoinFissions } from '../lib/BitcoinFissions.ts';
+import { BitcoinLockStatus } from '../interfaces/IBitcoinLockRecord.ts';
+import { createLock, createStore, DEFAULT_BITCOIN_LOCK_CONFIG } from './helpers/bitcoin.ts';
 
 vi.mock('../stores/wallets.ts', () => ({ getWalletsForEthereum: vi.fn() }));
 vi.mock('../stores/bitcoin.ts', () => ({
-  getBitcoinFissions: () => ({ getLiquids: () => [] }),
-  getBitcoinLocks: () => ({}),
+  getBitcoinFissions: vi.fn(() => ({
+    getLiquids: () => [],
+    data: {
+      reservedFissionIdsByGatewayNonce: new Map(),
+      blockedNewRepaymentLiquidIds: new Set(),
+    },
+  })),
+  getBitcoinLocks: vi.fn(() => ({})),
 }));
 vi.mock('../stores/stabilizerBuys.ts', () => ({
   getStabilizerBuys: vi.fn(() => ({ data: { buys: [], frameRewards: [], positions: [] } })),
@@ -35,6 +52,7 @@ vi.mock('../stores/stabilizerBuys.ts', () => ({
   useStabilizerBuyNavigation: () => ({}),
 }));
 vi.mock('../stores/mainchain.ts', () => ({
+  getMainchainClient: vi.fn(),
   getMiningFrames: () => ({ events: { on: () => () => undefined }, framesById: {} }),
 }));
 vi.mock('../stores/financials.ts', () => ({ useFinancials: vi.fn(() => ({})) }));
@@ -45,6 +63,70 @@ vi.mock('../screens/market-stabilizers-screen/BlankSlate.vue', () => ({ default:
 vi.mock('../screens/market-stabilizers-screen/components/StabilizerBuyOpportunity.vue', () => ({
   default: { render: () => null },
 }));
+
+it('releases an otherwise eligible attachment after the older unallocated repayment settles', async () => {
+  const db = await createTestDb();
+  const fissions = new BitcoinFissions(Promise.resolve(db), 'synthetic-owner');
+  fissions.data = reactive(fissions.data);
+  const fission = new BitcoinFission({
+    ownerAccount: fissions.ownerAccount,
+    fissionId: 7,
+    liquidId: 7,
+    lockId: 7,
+    satoshis: 100n,
+    liquidityPromised: 1_000n,
+    microgonsAtTargetPerBtc: 1_000_000_000n,
+    createdAtArgonBlock: 100,
+    ratchetNumber: 0,
+    lastUpdatedArgonBlock: 100,
+  });
+  fissions.data.fissionsById[7] = fission;
+  fissions.data.activeFissionIds.add(7);
+  const locks = createStore();
+  Object.defineProperty(locks, 'config', { value: DEFAULT_BITCOIN_LOCK_CONFIG });
+  locks.data.readiness = 'ready';
+  locks.data.oracleBitcoinBlockHeight = 100;
+  const lock = createLock({
+    uuid: 'synthetic-attachment-lock',
+    utxoId: 7,
+    status: BitcoinLockStatus.LockFunded,
+    createdAt: '2026-01-01',
+  });
+  lock.scriptDetails!.vaultClaimHeight = 100_000;
+  locks.data.locksByLockId[7] = lock;
+  vi.mocked(getBitcoinFissions).mockReturnValueOnce(fissions);
+  vi.mocked(getBitcoinLocks).mockReturnValueOnce(locks);
+  const buys = new StabilizerBuys({} as BlockWatch, fissions.ownerAccount, Promise.resolve(db));
+  buys.data.market = {
+    approvedPool: null,
+    prices: null,
+    matchingRate: BigNumber(1),
+    frameId: 12,
+    frameRewardTicksRemaining: 10,
+    maxPriceAgeTicks: 5,
+    maxPositiveBids: 10,
+    purchaseHoldFrames: 30,
+    liquidRepaymentRewardPercent: BigNumber(0),
+    auctionInclusionPercent: BigNumber(0),
+  };
+  vi.mocked(getStabilizerBuys).mockReturnValueOnce(buys);
+  vi.mocked(getWalletsForEthereum, { partial: true }).mockReturnValueOnce({ persistedWallets: [] });
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  try {
+    const market = useMarketStabilizers();
+    expect(market.liquidRepaymentWindows.get(7)).toBe(true);
+    fissions.data.blockedNewRepaymentLiquidIds.add(7);
+    expect(market.liquidRepaymentWindows.get(7)).toBe(false);
+    fissions.data.blockedNewRepaymentLiquidIds.clear();
+    expect(market.liquidRepaymentWindows.get(7)).toBe(true);
+  } finally {
+    disposePinia(pinia);
+    await fissions.shutdown();
+    await buys.close();
+    await db.close();
+  }
+});
 
 it('restores purchase totals and keeps known returns visible when a separate bid has only a fee record', async () => {
   const db = await createTestDb();

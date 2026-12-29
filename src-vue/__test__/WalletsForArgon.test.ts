@@ -88,7 +88,9 @@ describe('WalletsForArgon live balance tracking', () => {
           ...balances.query.ownership,
           holds: { multi: async (addresses: readonly string[]) => addresses.map(() => []) },
         },
-        accountCommitments: { activated: async () => registry.createType('bool', false) },
+        accountCommitments: {
+          programState: async () => registry.createType('PalletAccountCommitmentsProgramStatus', 'Inactive'),
+        },
         treasuryPositions: {
           ...balances.query.treasuryPositions,
           positionsByAccount: { multi: positionReads },
@@ -254,7 +256,7 @@ describe('WalletsForArgon live balance tracking', () => {
           operationalAccountBySubAccount: async () => null,
         },
         accountCommitments: {
-          activated: async () => true,
+          programState: async () => registry.createType('PalletAccountCommitmentsProgramStatus', 'Active'),
           commitmentsByDefaultAccount: async () => ({
             hasEnrolled: true,
             commitment: {
@@ -1051,7 +1053,9 @@ describe('WalletsForArgon live balance tracking', () => {
       ...api,
       query: {
         ...api.query,
-        accountCommitments: { activated: async () => registry.createType('bool', false) },
+        accountCommitments: {
+          programState: async () => registry.createType('PalletAccountCommitmentsProgramStatus', 'Inactive'),
+        },
         treasuryPositions: {
           ...api.query.treasuryPositions,
           miningMintIndex: async () =>

@@ -162,7 +162,11 @@ async function generateRuntimeClient(): Promise<void> {
   await import('./generateHistoricalEvents.js');
 
   if (source && !isLocal && !check) {
-    await Fs.writeFile(registryPath, `${JSON.stringify(effectiveRegistry, null, 2)}\n`);
+    const registryJson = await format(JSON.stringify(effectiveRegistry), {
+      ...(await resolveConfig(registryPath)),
+      filepath: registryPath,
+    });
+    await Fs.writeFile(registryPath, registryJson);
   }
 }
 
