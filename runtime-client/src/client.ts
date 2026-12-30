@@ -324,7 +324,14 @@ function queryOverride(
   attachedMethod?: PropertyKey,
 ): (typeof runtimeTypeOverrides.queries)[keyof typeof runtimeTypeOverrides.queries] | undefined {
   if (typeof section !== 'string' || typeof method !== 'string') return;
-  if (attachedMethod !== undefined && attachedMethod !== 'at' && attachedMethod !== 'multi') return;
+  if (
+    attachedMethod !== undefined &&
+    attachedMethod !== 'at' &&
+    attachedMethod !== 'multi' &&
+    attachedMethod !== 'entries' &&
+    attachedMethod !== 'entriesPaged'
+  )
+    return;
   return runtimeTypeOverrides.queries[`${section}.${method}` as keyof typeof runtimeTypeOverrides.queries];
 }
 

@@ -3,7 +3,16 @@ import { tmpdir } from 'node:os';
 import Path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { NetworkConfig } from '@argonprotocol/apps-core';
+import { BitcoinFission, NetworkConfig } from '@argonprotocol/apps-core';
+import { getOfflineRegistry, Keyring, type FrameSystemEventRecord } from '@argonprotocol/mainchain';
+import type { Vec } from '@polkadot/types-codec';
+import { hexToU8a, u8aConcat } from '@polkadot/util';
+import { readRuntimeSource } from '@argonprotocol/runtime-client/generation/readRuntimeSource';
+import rootPackage from '../../package.json' with { type: 'json' };
+import { AccountActivityDecoder } from '../../indexer/src/AccountActivity.ts';
+import { BitcoinFissionRecovery } from '../lib/recovery/BitcoinFissions.ts';
+import { BitcoinFissions, createBitcoinLiquids } from '../lib/BitcoinFissions.ts';
+import { createTestDb } from './helpers/db.ts';
 import { IndexerDb } from '../../indexer/src/IndexerDb.ts';
 import { createFinancialHistoryReplayTables, recoverFinancialHistoryReplayCapture } from './FinancialHistoryReplay.ts';
 import { CapturedHistoryReader } from './helpers/CapturedHistoryReader.ts';
@@ -13,6 +22,123 @@ describe('Financial history replay capture', () => {
 
   afterEach(async () => {
     if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+  });
+
+  it('replays spec 167 reservation splits from captured SCALE events', async () => {
+    temporaryDirectory = await mkdtemp(Path.join(tmpdir(), 'financial-history-reservations-'));
+    const corpusPath = Path.join(temporaryDirectory, 'replay.db');
+    const indexer = new IndexerDb(corpusPath);
+    const registry = getOfflineRegistry();
+    const source = await readRuntimeSource(rootPackage.resolutions['@argonprotocol/mainchain']);
+    indexer.recordRuntimeMetadata({
+      specVersion: 167,
+      blockHash: new Uint8Array(32).fill(1),
+      metadata: hexToU8a(JSON.parse(source.metadataSource!).result),
+    });
+    const accountId = new Keyring({ type: 'sr25519' }).addFromUri('//CorpusReservationOwner').address;
+    const pallet = registry.metadata.pallets.find(pallet => pallet.name.toString() === 'BitcoinFissions')!;
+    const events = [
+      {
+        FissionCreated: {
+          accountId,
+          fissionId: 7,
+          liquidId: 7,
+          lockId: 7,
+          satoshis: 100n,
+          microgonsAtTargetPerBtc: 1_000_000_000n,
+          liquidityPromised: 1_000n,
+        },
+      },
+      {
+        FissionRepaymentReserved: {
+          accountId,
+          fissionId: 7,
+          reservedFissionId: 8,
+          gatewayActivityNonce: 91n,
+          satoshis: 40n,
+          liquidityPromised: 400n,
+        },
+      },
+      {
+        FissionRatcheted: {
+          accountId,
+          fissionId: 7,
+          ratchetNumber: 1,
+          microgonsAtTargetPerBtc: 1_500_000_000n,
+          liquidityPromised: 900n,
+          amountMinted: 300n,
+          amountBurned: 0n,
+        },
+      },
+    ];
+    for (const [index, event] of events.entries()) {
+      const palletEvent = registry.createType('PalletBitcoinFissionsEvent', event);
+      const records = registry.createType<Vec<FrameSystemEventRecord>>('Vec<FrameSystemEventRecord>', [
+        {
+          phase: { ApplyExtrinsic: 2 },
+          event: u8aConcat(new Uint8Array([pallet.index.toNumber()]), palletEvent.toU8a()),
+          topics: [],
+        },
+      ]);
+      const activity = new AccountActivityDecoder().decode({
+        specVersion: 167,
+        eventGroups: [{ extrinsicIndex: 2, extrinsicEvents: records.map(record => record.event) }],
+      });
+      indexer.recordBlocks([
+        {
+          ...activity,
+          blockNumber: index + 1,
+          blockHash: new Uint8Array(32).fill(index + 1),
+          specVersion: 167,
+          systemEvents: records.toU8a(),
+        },
+      ]);
+    }
+    indexer.close();
+    const corpus = new DatabaseSync(corpusPath);
+    createFinancialHistoryReplayTables(corpus);
+    for (let blockNumber = 1; blockNumber <= events.length; blockNumber++) {
+      corpus
+        .prepare('INSERT INTO RecoveryHeaders (blockNumber, blockTime, tick, author) VALUES (?, ?, ?, ?)')
+        .run(blockNumber, blockNumber * 1_000, blockNumber, 'synthetic-author');
+    }
+    corpus.close();
+
+    const reader = new CapturedHistoryReader(corpusPath);
+    const db = await createTestDb();
+    try {
+      const recovery = new BitcoinFissionRecovery(Promise.resolve(db), accountId);
+      await recovery.beginHistoryReplay({ replace: true });
+      const blocks = reader.findActivityBlocks(accountId);
+      expect(blocks.map(block => block.blockNumber)).toEqual([1, 2, 3]);
+      for (const block of blocks) {
+        const { events: decoded } = await reader.getEventsWithSpec(block);
+        await recovery.recoverBlock(await reader.getHeader(block), decoded);
+      }
+      const prepared = await recovery.prepareHistoryReplay();
+      expect(prepared.failuresByLockId).toEqual(new Map());
+      const domain = new BitcoinFissions(Promise.resolve(db), accountId);
+      await db.transaction(async transaction => {
+        for (const record of prepared.records) await domain.saveRecoveredRecord(transaction, record, 3);
+      });
+      const persisted = (await db.bitcoinFissionsTable.fetchAll(accountId)).map(record => new BitcoinFission(record));
+      expect(persisted.map(fission => [fission.fissionId, fission.satoshis, fission.liquidityPromised])).toEqual([
+        [7, 60n, 900n],
+        [8, 40n, 400n],
+      ]);
+      expect(persisted[1].ratchets).toEqual([]);
+      const [liquid] = createBitcoinLiquids({ fissions: persisted });
+      expect(liquid.originalSatoshis).toBe(100n);
+      expect(liquid.history.at(-1)).toMatchObject({
+        liabilityBefore: 1_000n,
+        liabilityAfter: 1_300n,
+        liquidityUnlocked: 300n,
+      });
+      await recovery.finishHistoryReplay();
+    } finally {
+      reader.close();
+      await db.close();
+    }
   });
 
   it('recovers prior capture rows only for blocks whose hashes are unchanged', async () => {

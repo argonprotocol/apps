@@ -633,6 +633,19 @@ it('retries a linked collection publication without another payment and retains 
 
 it.each([
   {
+    name: 'a reserved portion that outlives its remainder',
+    reserveHalf: true,
+    firstQuantity: 200n,
+    secondQuantity: 200n,
+    frame2: 10n,
+    frame3: 15n,
+    finalIndex: 30n,
+    payments: [20n, 65n],
+    withheld: [0n, 0n],
+    expected: [{ 11: 20n }, { 11: 25n, 22: 40n }],
+    firstPaid: 45n,
+  },
+  {
     name: 'unequal earning periods',
     firstQuantity: 100n,
     secondQuantity: 200n,
@@ -796,12 +809,37 @@ it.each([
       },
     },
   });
-  await db.bitcoinFissionsTable.replaceRecords([first, second]);
+  const fissionRecords = [first, second];
+  if (scenario.reserveHalf) {
+    const { original, reserved } = BitcoinFission.applyRepaymentReservation({
+      record: first,
+      block: block(19),
+      eventIndex: 0,
+      event: {
+        section: 'bitcoinFissions',
+        method: 'FissionRepaymentReserved',
+        data: {
+          accountId: owner,
+          fissionId: 1,
+          reservedFissionId: 3,
+          gatewayActivityNonce: 91n,
+          satoshis: 50_000_000n,
+          liquidityPromised: 100n,
+        },
+      },
+    });
+    Object.assign(first, original);
+    reserved!.closedAtArgonBlock = 30;
+    reserved!.closedAtTick = 30;
+    reserved!.closedBlockTime = new Date(block(30).blockTime);
+    fissionRecords.push(reserved!);
+  }
+  await db.bitcoinFissionsTable.replaceRecords(fissionRecords);
   const domain = new BitcoinFissions(Promise.resolve(db), owner, chain, undefined, frames);
   domain.data = reactive(domain.data);
   domain.data.readiness = 'ready';
   // Publish through the actual domain handoff, rather than injecting an allocation into a fixture.
-  await domain.publishRecoveredHistory([first, second]);
+  await domain.publishRecoveredHistory(fissionRecords);
   const wallets = new WalletsForArgon({
     walletKeys: keys,
     dbPromise: Promise.resolve(db),

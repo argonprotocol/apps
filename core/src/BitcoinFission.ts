@@ -6,6 +6,7 @@ import type { IBlockHeaderInfo } from './BlockWatch.js';
 import type { ArgonClient, ArgonCurrentQueryClient, ArgonQueryClient } from './MainchainClients.js';
 import { bigIntAbs, bigIntMin } from './utils.js';
 import type { BitcoinLockFeeCoupon } from './interfaces/IBitcoinLockCoupon.js';
+import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 
 type BitcoinMintFissionHistoryEvent = Extract<HistoricalEvent, { section: 'mint'; method: 'BitcoinMint' }> & {
   data: { fissionId: number };
@@ -14,7 +15,11 @@ export type BitcoinFissionHistoryEvent =
   | Extract<HistoricalEvent, { section: 'bitcoinFissions' }>
   | BitcoinMintFissionHistoryEvent;
 type BitcoinFissionCreatedEvent = Extract<BitcoinFissionHistoryEvent, { method: 'FissionCreated' }>;
-type BitcoinFissionUpdateEvent = Exclude<BitcoinFissionHistoryEvent, BitcoinFissionCreatedEvent>;
+type BitcoinFissionReservationEvent = Extract<BitcoinFissionHistoryEvent, { method: 'FissionRepaymentReserved' }>;
+type BitcoinFissionUpdateEvent = Exclude<
+  BitcoinFissionHistoryEvent,
+  BitcoinFissionCreatedEvent | BitcoinFissionReservationEvent
+>;
 
 export class BitcoinFission implements IBitcoinFission {
   public ownerAccount: string;
@@ -23,6 +28,9 @@ export class BitcoinFission implements IBitcoinFission {
   public lockId: number;
   public satoshis: bigint;
   public initialSatoshis?: bigint;
+  public originalFissionId?: number;
+  public repaymentReservations: IBitcoinFissionReservation[];
+  public isReservedForRepayment: boolean;
   public microgonsAtTargetPerBtc: bigint;
   public liquidityPromised: bigint;
   public cosignerGuarantee?: BitcoinCosignerGuarantee;
@@ -30,7 +38,7 @@ export class BitcoinFission implements IBitcoinFission {
   public ratchetNumber: number;
   public lastRatchetTick?: number;
   public lastUpdatedArgonBlock?: number;
-  public origin?: 'created' | 'lock-migration';
+  public origin?: IBitcoinFission['origin'];
   public ratchets: IBitcoinFissionRatchet[];
   public repayments: IBitcoinFissionRepayment[];
   public createdAtTick?: number;
@@ -58,6 +66,9 @@ export class BitcoinFission implements IBitcoinFission {
     this.lockId = data.lockId;
     this.satoshis = data.satoshis;
     this.initialSatoshis = data.initialSatoshis;
+    this.originalFissionId = data.originalFissionId;
+    this.repaymentReservations = data.repaymentReservations ?? [];
+    this.isReservedForRepayment = data.isReservedForRepayment ?? false;
     this.microgonsAtTargetPerBtc = data.microgonsAtTargetPerBtc;
     this.liquidityPromised = data.liquidityPromised;
     this.cosignerGuarantee = data.cosignerGuarantee;
@@ -123,11 +134,12 @@ export class BitcoinFission implements IBitcoinFission {
   public static createRecordFromEvent(args: {
     block: IBlockHeaderInfo;
     event: BitcoinFissionCreatedEvent;
+    eventIndex?: number;
     extrinsicIndex?: number;
     transactionFee?: bigint;
     netSecurityFee?: bigint;
   }): IBitcoinFissionRecord {
-    const { block, event, extrinsicIndex, transactionFee, netSecurityFee } = args;
+    const { block, event, eventIndex, extrinsicIndex, transactionFee, netSecurityFee } = args;
     const { accountId: ownerAccount, ...fission } = event.data;
     const blockTime = new Date(block.blockTime);
     return {
@@ -156,6 +168,7 @@ export class BitcoinFission implements IBitcoinFission {
           blockHash: block.blockHash,
           blockTime,
           extrinsicIndex,
+          eventIndex,
         },
       ],
       createdAtTick: block.tick,
@@ -165,6 +178,68 @@ export class BitcoinFission implements IBitcoinFission {
       createdAt: blockTime,
       updatedAt: blockTime,
     };
+  }
+
+  public static applyRepaymentReservation(args: {
+    record: IBitcoinFissionRecord;
+    event: BitcoinFissionReservationEvent;
+    block: IBlockHeaderInfo;
+    eventIndex: number;
+    extrinsicIndex?: number;
+  }): { original: IBitcoinFissionRecord; reserved?: IBitcoinFissionRecord } {
+    const { record, event, block, eventIndex, extrinsicIndex } = args;
+    const reservations = record.repaymentReservations ?? [];
+    if (reservations.some(value => value.blockHash === block.blockHash && value.eventIndex === eventIndex)) {
+      return { original: record };
+    }
+
+    const reservation: IBitcoinFissionReservation = {
+      ...event.data,
+      blockNumber: block.blockNumber,
+      blockHash: block.blockHash,
+      blockTime: new Date(block.blockTime),
+      tick: block.tick,
+      eventIndex,
+      extrinsicIndex,
+    };
+    const original = { ...record, repaymentReservations: [...reservations] };
+    if (original.initialSatoshis === undefined) {
+      const repaidSatoshis = (record.repayments ?? []).reduce((sum, repayment) => sum + repayment.satoshis, 0n);
+      const transferredSatoshis = reservations
+        .filter(reservation => reservation.reservedFissionId !== record.fissionId)
+        .reduce((sum, reservation) => sum + reservation.satoshis, 0n);
+      original.initialSatoshis = record.satoshis + repaidSatoshis + transferredSatoshis;
+    }
+
+    original.repaymentReservations.push(reservation);
+    if (event.data.reservedFissionId === record.fissionId) return { original };
+
+    original.satoshis -= event.data.satoshis;
+    original.liquidityPromised -= event.data.liquidityPromised;
+    original.lastUpdatedArgonBlock = block.blockNumber;
+    if (
+      record.feeHistoryCompleteThroughBlock !== undefined &&
+      record.feeHistoryCompleteThroughBlock >= record.lastUpdatedArgonBlock
+    ) {
+      original.feeHistoryCompleteThroughBlock = block.blockNumber;
+    }
+
+    const reserved: IBitcoinFissionRecord = {
+      ...record,
+      origin: 'repayment-reservation',
+      originalFissionId: record.fissionId,
+      fissionId: event.data.reservedFissionId,
+      satoshis: event.data.satoshis,
+      initialSatoshis: event.data.satoshis,
+      liquidityPromised: event.data.liquidityPromised,
+      lastUpdatedArgonBlock: block.blockNumber,
+      feeHistoryCompleteThroughBlock: block.blockNumber,
+      ratchets: [],
+      repayments: [],
+      repaymentReservations: [],
+    };
+    BitcoinFission.clearClosure(reserved);
+    return { original, reserved };
   }
 
   public static applyEventToRecord(args: {
@@ -224,7 +299,11 @@ export class BitcoinFission implements IBitcoinFission {
       if (block.blockNumber < record.lastUpdatedArgonBlock) return record;
       const originalSatoshis =
         record.initialSatoshis ?? record.satoshis + repayments.reduce((sum, value) => sum + value.satoshis, 0n);
-      record.satoshis = originalSatoshis - record.repayments.reduce((sum, value) => sum + value.satoshis, 0n);
+      const transferred = (record.repaymentReservations ?? [])
+        .filter(value => value.reservedFissionId !== fissionId)
+        .reduce((sum, value) => sum + value.satoshis, 0n);
+      record.satoshis =
+        originalSatoshis - transferred - record.repayments.reduce((sum, value) => sum + value.satoshis, 0n);
       record.liquidityPromised -= repayment.liquidityRepaid;
       record.lastUpdatedArgonBlock = block.blockNumber;
       if (priorFeesAreComplete) record.feeHistoryCompleteThroughBlock = block.blockNumber;
@@ -249,6 +328,7 @@ export class BitcoinFission implements IBitcoinFission {
         blockHash: block.blockHash,
         blockTime,
         extrinsicIndex,
+        eventIndex: args.eventIndex,
       };
       const existingIndex = record.ratchets.findIndex(candidate => {
         return candidate.source === ratchet.source && candidate.sourceRatchetIndex === ratchet.sourceRatchetIndex;
@@ -300,10 +380,18 @@ export class BitcoinFission implements IBitcoinFission {
     }
 
     const repaidInBlock = (record.repayments ?? []).filter(repayment => repayment.blockNumber === closingBlock);
-    record.satoshis = beforeClose.satoshis - repaidInBlock.reduce((sum, repayment) => sum + repayment.satoshis, 0n);
+    const reservedInBlock = (record.repaymentReservations ?? []).filter(
+      value => value.blockNumber === closingBlock && value.reservedFissionId !== record.fissionId,
+    );
+    record.satoshis =
+      beforeClose.satoshis -
+      repaidInBlock.reduce((sum, repayment) => sum + repayment.satoshis, 0n) -
+      reservedInBlock.reduce((sum, reservation) => sum + reservation.satoshis, 0n);
     if (!record.ratchets?.some(ratchet => ratchet.blockNumber === closingBlock)) {
       record.liquidityPromised =
-        beforeClose.liquidityPromised - repaidInBlock.reduce((sum, repayment) => sum + repayment.liquidityRepaid, 0n);
+        beforeClose.liquidityPromised -
+        repaidInBlock.reduce((sum, repayment) => sum + repayment.liquidityRepaid, 0n) -
+        reservedInBlock.reduce((sum, reservation) => sum + reservation.liquidityPromised, 0n);
     }
   }
 
@@ -311,20 +399,21 @@ export class BitcoinFission implements IBitcoinFission {
     if (current.lockId < this.lockId) return;
     this.applyCurrentFields(current);
     this.reconcilePendingMints(current.pendingMints);
-    this.closedAtArgonBlock = undefined;
-    this.closedAtTick = undefined;
-    this.closedBlockHash = undefined;
-    this.closedBlockTime = undefined;
-    this.closedExtrinsicIndex = undefined;
-    this.closeReason = undefined;
-    this.redemptionAmount = undefined;
-    this.closeTxFee = undefined;
-    this.btcPriceAtCloseMicrogons = undefined;
+    BitcoinFission.clearClosure(this);
   }
 
   public enrichHistory(record: IBitcoinFission): void {
     this.origin ??= record.origin;
     this.initialSatoshis = record.initialSatoshis ?? this.initialSatoshis;
+    this.originalFissionId ??= record.originalFissionId;
+    const reservations = new Map(
+      this.repaymentReservations.map(value => [`${value.blockHash}:${value.eventIndex}`, value]),
+    );
+    for (const value of record.repaymentReservations ?? [])
+      reservations.set(`${value.blockHash}:${value.eventIndex}`, value);
+    this.repaymentReservations = [...reservations.values()].sort(
+      (left, right) => left.blockNumber - right.blockNumber || left.eventIndex - right.eventIndex,
+    );
     const repayments = new Map(
       this.repayments.map(repayment => [`${repayment.blockHash}:${repayment.eventIndex}`, repayment]),
     );
@@ -355,6 +444,7 @@ export class BitcoinFission implements IBitcoinFission {
               blockHash: current.blockHash ?? recovered.blockHash,
               blockTime: current.blockTime ?? recovered.blockTime,
               extrinsicIndex: current.extrinsicIndex ?? recovered.extrinsicIndex,
+              eventIndex: current.eventIndex ?? recovered.eventIndex,
             }
           : recovered,
       );
@@ -399,12 +489,20 @@ export class BitcoinFission implements IBitcoinFission {
             current => current.blockHash === repayment.blockHash && current.eventIndex === repayment.eventIndex,
           ),
       ) ?? false;
+    const hasAdditionalReservations =
+      record.repaymentReservations?.some(
+        value =>
+          !this.repaymentReservations.some(
+            current => current.blockHash === value.blockHash && current.eventIndex === value.eventIndex,
+          ),
+      ) ?? false;
     const recoveredCurrentIsNewer =
       recoveredLastUpdatedBlock > currentLastUpdatedBlock ||
       (recoveredLastUpdatedBlock === currentLastUpdatedBlock &&
         (record.ratchetNumber > this.ratchetNumber ||
           recoveredRepaymentIndex > currentRepaymentIndex ||
-          hasAdditionalRepayments));
+          hasAdditionalRepayments ||
+          hasAdditionalReservations));
     this.enrichHistory(record);
     if (recoveredCurrentIsNewer) this.applyCurrentFields(record);
     if (recoveredCloseIsNewer || recoveredCloseMatchesCurrent) {
@@ -429,6 +527,7 @@ export class BitcoinFission implements IBitcoinFission {
       lockId,
       ratchets: record.ratchets ?? [],
       repayments: record.repayments ?? [],
+      repaymentReservations: record.repaymentReservations ?? [],
       pendingMints: this.pendingMints,
     });
   }
@@ -487,15 +586,38 @@ export class BitcoinFission implements IBitcoinFission {
   }
 
   public get originalSatoshis(): bigint {
+    if (this.origin === 'repayment-reservation') return 0n;
     return (
       this.initialSatoshis ?? this.satoshis + this.repayments.reduce((sum, repayment) => sum + repayment.satoshis, 0n)
     );
   }
 
+  public static compareHistoryPosition(
+    this: void,
+    left: Pick<IBitcoinFissionRatchet, 'blockNumber' | 'eventIndex' | 'extrinsicIndex'>,
+    right: typeof left,
+  ): number {
+    if (left.blockNumber !== right.blockNumber) return left.blockNumber - right.blockNumber;
+    if (left.eventIndex !== undefined && right.eventIndex !== undefined) return left.eventIndex - right.eventIndex;
+    return (left.extrinsicIndex ?? -1) - (right.extrinsicIndex ?? -1);
+  }
+
+  public satoshisAt(position: Pick<IBitcoinFissionRatchet, 'blockNumber' | 'eventIndex' | 'extrinsicIndex'>): bigint {
+    const before = (value: typeof position) => BitcoinFission.compareHistoryPosition(value, position) <= 0;
+    const transferred = this.repaymentReservations
+      .filter(value => value.reservedFissionId !== this.fissionId && before(value))
+      .reduce((sum, value) => sum + value.satoshis, 0n);
+    const repaid = this.repayments.filter(before).reduce((sum, value) => sum + value.satoshis, 0n);
+    return (this.initialSatoshis ?? this.originalSatoshis) - transferred - repaid;
+  }
+
   public get hasCompleteRepaymentHistory(): boolean {
     if (this.initialSatoshis === undefined) return this.repayments.length === 0;
     const repaid = this.repayments.reduce((sum, repayment) => sum + repayment.satoshis, 0n);
-    return this.initialSatoshis - repaid === this.satoshis;
+    const transferred = this.repaymentReservations
+      .filter(value => value.reservedFissionId !== this.fissionId)
+      .reduce((sum, value) => sum + value.satoshis, 0n);
+    return this.initialSatoshis - transferred - repaid === this.satoshis;
   }
 
   public quoteGuaranteeReplacement(args: Parameters<BitcoinFission['calculateRatchetAmounts']>[0]) {
@@ -562,13 +684,50 @@ export class BitcoinFission implements IBitcoinFission {
     });
   }
 
-  public static async getPendingRepaymentLiquidIds(client: ArgonCurrentQueryClient, ownerAccount: string) {
+  public static async getPendingRepaymentLiquidIds(
+    client: Pick<ArgonCurrentQueryClient, 'query'>,
+    ownerAccount: string,
+  ) {
     const query = client.query.stabilizerBuys?.pendingLiquidRepayCountByAccountAndLiquid;
-    // The deployed runtime has no Liquid repayment purchases.
     if (!query) return new Set<number>();
 
     const entries = await query.entries(ownerAccount);
     return new Set((entries ?? []).filter(([, count]) => count > 0n).map(([key]) => key.args[1]));
+  }
+
+  public static async getRepaymentRestrictions(client: Pick<ArgonCurrentQueryClient, 'query'>, ownerAccount: string) {
+    const pendingRepaymentLiquidIds = await BitcoinFission.getPendingRepaymentLiquidIds(client, ownerAccount);
+    const blockedRepaymentLiquidIds = new Set<number>();
+    const blockedNewRepaymentLiquidIds = new Set<number>();
+    const reservedFissionIdsByGatewayNonce = new Map<bigint, readonly number[]>();
+    const queries: typeof client.query.bitcoinFissions | PreviousRuntimeSpec.Queries<'promise'>['bitcoinFissions'] =
+      client.query.bitcoinFissions;
+    const reservationQuery =
+      'reservedFissionIdsByOwnerLiquidAndGatewayNonce' in queries
+        ? client.query.bitcoinFissions.reservedFissionIdsByOwnerLiquidAndGatewayNonce
+        : undefined;
+    await Promise.all(
+      [...pendingRepaymentLiquidIds].map(async liquidId => {
+        if (!reservationQuery) {
+          blockedRepaymentLiquidIds.add(liquidId);
+          return;
+        }
+        const entries = await reservationQuery.entries([ownerAccount, BigInt(liquidId)]);
+        if (!entries?.length) {
+          blockedRepaymentLiquidIds.add(liquidId);
+          blockedNewRepaymentLiquidIds.add(liquidId);
+        }
+        for (const [key, ids] of entries ?? []) reservedFissionIdsByGatewayNonce.set(key.args[1], ids ?? []);
+      }),
+    );
+    const reservedFissionIds = new Set([...reservedFissionIdsByGatewayNonce.values()].flat());
+    return {
+      pendingRepaymentLiquidIds,
+      blockedRepaymentLiquidIds,
+      blockedNewRepaymentLiquidIds,
+      reservedFissionIdsByGatewayNonce,
+      reservedFissionIds,
+    };
   }
 
   public static async get(
@@ -621,6 +780,18 @@ export class BitcoinFission implements IBitcoinFission {
     });
   }
 
+  private static clearClosure(record: IBitcoinFission): void {
+    record.closedAtArgonBlock = undefined;
+    record.closedAtTick = undefined;
+    record.closedBlockHash = undefined;
+    record.closedBlockTime = undefined;
+    record.closedExtrinsicIndex = undefined;
+    record.closeReason = undefined;
+    record.redemptionAmount = undefined;
+    record.closeTxFee = undefined;
+    record.btcPriceAtCloseMicrogons = undefined;
+  }
+
   private static fromRuntime(
     ownerAccount: string,
     fissionId: number,
@@ -647,6 +818,7 @@ export class BitcoinFission implements IBitcoinFission {
     this.ratchetNumber = current.ratchetNumber;
     this.lastRatchetTick = current.lastRatchetTick;
     this.lastUpdatedArgonBlock = current.lastUpdatedArgonBlock;
+    this.isReservedForRepayment = current.isReservedForRepayment ?? false;
   }
 }
 
@@ -657,6 +829,9 @@ export interface IBitcoinFission {
   lockId: number;
   satoshis: bigint;
   initialSatoshis?: bigint;
+  originalFissionId?: number;
+  repaymentReservations?: IBitcoinFissionReservation[];
+  isReservedForRepayment?: boolean;
   microgonsAtTargetPerBtc: bigint;
   liquidityPromised: bigint;
   cosignerGuarantee?: BitcoinCosignerGuarantee;
@@ -664,7 +839,7 @@ export interface IBitcoinFission {
   ratchetNumber: number;
   lastRatchetTick?: number;
   lastUpdatedArgonBlock?: number;
-  origin?: 'created' | 'lock-migration';
+  origin?: 'created' | 'lock-migration' | 'repayment-reservation';
   ratchets?: IBitcoinFissionRatchet[];
   repayments?: IBitcoinFissionRepayment[];
   createdAtTick?: number;
@@ -712,6 +887,7 @@ export interface IBitcoinFissionRatchet {
   blockHash?: string;
   blockTime?: Date;
   extrinsicIndex?: number;
+  eventIndex?: number;
 }
 
 export type IBitcoinFissionRepayment = Omit<
@@ -723,6 +899,9 @@ export type IBitcoinFissionRepayment = Omit<
     eventIndex: number;
     extrinsicIndex?: number;
   };
+
+export type IBitcoinFissionReservation = BitcoinFissionReservationEvent['data'] &
+  Pick<IBitcoinFissionRepayment, 'blockNumber' | 'blockHash' | 'blockTime' | 'tick' | 'eventIndex' | 'extrinsicIndex'>;
 
 export interface IBitcoinFissionRatchetAmounts {
   sourceLiquidity: bigint;

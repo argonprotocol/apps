@@ -289,6 +289,7 @@ describe('deployed and next runtime core contracts', { tags: ['exclusive-argon-n
       const bitcoinHeight = (await quoteSnapshot.query.bitcoinUtxos.confirmedBitcoinBlockTip())!.blockHeight;
       const priceIndex = await Currency.fetchPriceIndex(quoteSnapshot);
       const quote = BitcoinLock.quoteRollover({
+        repaymentRestrictions: await BitcoinFission.getRepaymentRestrictions(quoteSnapshot, signer.address),
         lock: predecessor,
         lockFissions: [beforeRenewal],
         currentBitcoinHeight: bitcoinHeight,

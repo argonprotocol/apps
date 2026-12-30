@@ -48,6 +48,8 @@
     "lastRatchetTick": "number",
     "liquidId": "number",
     "repayLiquidId": "number",
+    "reservedFissionId": "number",
+    "originalFissionId": "number",
     "lockId": "number",
     "successorLockId": "number",
     "expiresAtBitcoinHeight": "number",
@@ -115,6 +117,7 @@
   "queries": {
     "bitcoinFissions.fissionIdsByLockId": "number[]",
     "bitcoinFissions.nextFissionIdByOwner": "number",
+    "bitcoinFissions.reservedFissionIdsByOwnerLiquidAndGatewayNonce": "number[]",
     "bitcoinLocks.nextBitcoinLockId": "number",
     "bitcoinUtxos.lockIdByScriptPubkey": "number",
     "blockSeal.lastTickWithVoteSeal": "number",
@@ -150,6 +153,7 @@
   "queryArgs": {
     "bitcoinFissions.fissionByOwnerAndId": ["string", "number"],
     "bitcoinFissions.fissionIdsByLockId": ["number"],
+    "bitcoinFissions.repaymentReservationByOwnerAndFissionId": ["string", "number"],
     "bitcoinLocks.lockIdsByOwnerAccount": ["string", "number"],
     "bitcoinLocks.lockIdsByVaultId": ["number", "number"],
     "bitcoinLocks.lockReleaseCosignHeightById": ["number"],

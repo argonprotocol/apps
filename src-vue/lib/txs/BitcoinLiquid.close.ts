@@ -31,7 +31,9 @@ export interface IBitcoinLiquidCloseMetadata {
   redemptionAmount: bigint;
 }
 
-type BitcoinLiquidCloseBuild = TransactionOperationBuild<IBitcoinLiquidCloseMetadata>;
+type BitcoinLiquidCloseBuild = TransactionOperationBuild<IBitcoinLiquidCloseMetadata> & {
+  fissions: BitcoinFission[];
+};
 
 export class BitcoinLiquidClose extends TransactionOperation<
   BitcoinLiquidCloseInput,
@@ -57,12 +59,12 @@ export class BitcoinLiquidClose extends TransactionOperation<
 
     const client = providedClient ?? (await getMainchainClient(false));
     const { api: snapshotClient } = await this.blockWatch.getLatestFinalizedSnapshot();
-    const { fissions, pendingRepaymentLiquidIds } = await this.fissions.loadCurrentState(snapshotClient);
-    if (pendingRepaymentLiquidIds.has(liquidId)) {
+    const { fissions, blockedRepaymentLiquidIds } = await this.fissions.loadCurrentState(snapshotClient);
+    if (blockedRepaymentLiquidIds.has(liquidId)) {
       throw new Error('A purchase is repaying this Liquid. Close will be available after it settles.');
     }
 
-    const liquidFissions = fissions.filter(fission => fission.liquidId === liquidId);
+    const liquidFissions = fissions.filter(fission => fission.liquidId === liquidId && !fission.isReservedForRepayment);
     if (!liquidFissions.length) throw new Error(`Liquid #${liquidId} is unavailable from current chain state.`);
     const lockIds = [...new Set(liquidFissions.map(fission => fission.lockId))];
     const releaseRequests = await Promise.all(
@@ -82,6 +84,7 @@ export class BitcoinLiquidClose extends TransactionOperation<
 
     return {
       client,
+      fissions: liquidFissions,
       txs: liquidFissions.map(fission => BitcoinFission.createCloseTx({ client, fissionId: fission.fissionId })),
       txSigner,
       tip,
@@ -98,9 +101,20 @@ export class BitcoinLiquidClose extends TransactionOperation<
     prepared: PreparedTransactionOperation<IBitcoinLiquidCloseMetadata, BitcoinLiquidCloseBuild>,
   ): Promise<void> {
     const { api } = await this.blockWatch.getLatestFinalizedSnapshot();
-    const pending = await BitcoinFission.getPendingRepaymentLiquidIds(api, this.fissions.ownerAccount);
-    if (pending.has(prepared.metadata.liquidId)) {
+    const restrictions = await BitcoinFission.getRepaymentRestrictions(api, this.fissions.ownerAccount);
+    if (restrictions.blockedRepaymentLiquidIds.has(prepared.metadata.liquidId)) {
       throw new Error('A purchase is repaying this Liquid. Close will be available after it settles.');
+    }
+    const snapshots = await api.query.bitcoinFissions.fissionByOwnerAndId.multi(
+      prepared.fissions.map(fission => [this.fissions.ownerAccount, fission.fissionId]),
+    );
+    for (const [index, fission] of prepared.fissions.entries()) {
+      const snapshot = snapshots?.[index];
+      const backingChanged =
+        snapshot?.satoshis !== fission.satoshis || snapshot?.lastUpdatedArgonBlock !== fission.lastUpdatedArgonBlock;
+      if (restrictions.reservedFissionIds.has(fission.fissionId) || backingChanged) {
+        throw new Error('This Liquid changed. Review its close again before submitting.');
+      }
     }
   }
 

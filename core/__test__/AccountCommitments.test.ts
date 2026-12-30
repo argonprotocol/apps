@@ -1,6 +1,5 @@
 import type { Option } from '@polkadot/types-codec';
 import type { PalletAccountCommitmentsCommitmentTerms } from '@polkadot/types/lookup';
-import type { PreviousRuntimeSpec } from '../src/runtimeCompatibility.js';
 import BigNumber from 'bignumber.js';
 import { runtimeClient } from '@argonprotocol/runtime-client';
 import { describe, expect, it } from 'vitest';
@@ -52,7 +51,7 @@ describe('account commitments', () => {
           operationalAccountBySubAccount: async (wallet: string) => (wallet === 'mining' ? 'operator' : null),
         },
         accountCommitments: {
-          activated: async () => activated,
+          programState: async () => ({ type: activated ? 'Active' : 'Inactive' }),
           commitmentsByDefaultAccount: async (account: string) =>
             account === 'vault' ? vaultRecord : standaloneRecord,
           investmentHistoryBackfilledToBlock: async () => globalHistoryStartBlock,
@@ -378,7 +377,7 @@ it('encodes commitment commands with the real deployed and candidate argument su
     const registry = deployed ? new TypeRegistry() : getOfflineRegistry();
     if (deployed)
       registry.setMetadata(
-        new Metadata(registry, JSON.parse((await readRuntimeSource('1.8.2')).metadataSource!).result),
+        new Metadata(registry, JSON.parse((await readRuntimeSource('1.8.4')).metadataSource!).result),
       );
     const calls = decorateExtrinsics(registry, registry.metadata, 15);
     const call = calls.accountCommitments.setCommitment;
@@ -390,19 +389,17 @@ it('encodes commitment commands with the real deployed and candidate argument su
       registry,
       tx: { accountCommitments: { setCommitment } },
     } as unknown as import('../src/MainchainClients.js').ArgonClient;
-    const terms = deployed ? { noticeFrames: 90, exitCirculation: programExitCirculation } : { noticeFrames: 90 };
+    const terms = { noticeFrames: 90 };
     const tx = buildSetAccountCommitment({ client, terms, withdrawableArgons: 0n, withdrawableArgonots: 0n });
-    expect(tx.method.args).toHaveLength(deployed ? 3 : 1);
+    expect(tx.method.args).toHaveLength(1);
     const encoded = registry
       .createType<
-        Option<PalletAccountCommitmentsCommitmentTerms | PreviousRuntimeSpec.PalletAccountCommitmentsCommitmentTerms>
+        Option<PalletAccountCommitmentsCommitmentTerms>
       >('Option<PalletAccountCommitmentsCommitmentTerms>', tx.method.args[0])
       .unwrap();
     expect(encoded.noticeFrames.toNumber()).toBe(90);
-    if ('exitCirculation' in encoded) expect(encoded.exitCirculation.toBigInt()).toBe(programExitCirculation);
-    if (!deployed)
-      expect(() =>
-        buildSetAccountCommitment({ client, terms, withdrawableArgons: 1n, withdrawableArgonots: 0n }),
-      ).toThrow('Starting-capital exclusions');
+    expect(() =>
+      buildSetAccountCommitment({ client, terms, withdrawableArgons: 1n, withdrawableArgonots: 0n }),
+    ).toThrow('Starting-capital exclusions');
   }
 });

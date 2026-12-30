@@ -259,9 +259,13 @@ export class BitcoinLock implements IBitcoinLock {
   /** Supply the Lock, Fissions, prices and constants from the same finalized snapshot. */
   public static quoteRollover(args: {
     lock: BitcoinLock;
-    lockFissions: readonly Pick<BitcoinFission, 'fissionId' | 'satoshis' | 'microgonsAtTargetPerBtc'>[];
+    lockFissions: readonly Pick<BitcoinFission, 'fissionId' | 'liquidId' | 'satoshis' | 'microgonsAtTargetPerBtc'>[];
+    repaymentRestrictions: Awaited<ReturnType<typeof BitcoinFission.getRepaymentRestrictions>> | undefined;
     currentBitcoinHeight: number;
-    consts: ArgonCurrentQueryClient['consts'];
+    consts: {
+      vaults: Pick<ArgonCurrentQueryClient['consts']['vaults'], 'bitcoinLockDurationBlocks'>;
+      bitcoinLocks: Pick<ArgonCurrentQueryClient['consts']['bitcoinLocks'], 'lockReclamationBlocks'>;
+    };
     minimumSatoshis: bigint;
     network: BitcoinNetwork;
     feeRatePerSatVb: bigint;
@@ -271,6 +275,7 @@ export class BitcoinLock implements IBitcoinLock {
     const {
       lock,
       lockFissions,
+      repaymentRestrictions,
       currentBitcoinHeight,
       consts,
       minimumSatoshis,
@@ -311,6 +316,12 @@ export class BitcoinLock implements IBitcoinLock {
     let redemptionAmount = 0n;
     for (const fission of lockFissions.toSorted((a, b) => a.fissionId - b.fissionId)) {
       if (remainingSatoshis === 0n) break;
+      if (!repaymentRestrictions)
+        throw new Error('Refresh this lock’s repayment reservations before quoting renewal fees.');
+      if (repaymentRestrictions.reservedFissionIds.has(fission.fissionId)) continue;
+      if (repaymentRestrictions.blockedRepaymentLiquidIds.has(fission.liquidId)) {
+        throw new Error('A Stabilizer Buy must finish repaying this Liquid before its Bitcoin can fund renewal fees.');
+      }
       const satoshis = bigIntMin(remainingSatoshis, fission.satoshis);
       redemptionAmount += BitcoinLock.calculateRedemptionAmount(
         priceIndex,
@@ -319,7 +330,8 @@ export class BitcoinLock implements IBitcoinLock {
       );
       remainingSatoshis -= satoshis;
     }
-    if (remainingSatoshis > 0n) throw new Error('This lock’s Liquid backing is incomplete. Refresh and try again.');
+    if (remainingSatoshis > 0n)
+      throw new Error('This lock does not have enough unreserved Liquid backing to fund renewal fees.');
 
     return {
       currentVaultClaimHeight: lock.vaultClaimHeight,

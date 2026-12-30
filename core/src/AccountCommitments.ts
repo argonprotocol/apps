@@ -1,15 +1,13 @@
-import type { CurrentRuntimeQueries, LiveQueryRecord, RuntimeQueryResult } from '@argonprotocol/runtime-client';
+import type { CurrentRuntimeQueries, HistoricalQueryRecord, LiveQueryRecord } from '@argonprotocol/runtime-client';
 import { FIXED_U128_ONE, fixedU128Multiply, fixedU128Rational } from './FixedU128.js';
 import type { ArgonClient, ArgonCurrentQueryClient } from './MainchainClients.js';
-import type { PreviousRuntimeSpec } from './runtimeCompatibility.js';
 
 type CommitmentRecord = LiveQueryRecord<'accountCommitments', 'commitmentsByDefaultAccount'>;
-type Commitment = NonNullable<CommitmentRecord['commitment']>;
-type CurrentCommitment = NonNullable<
-  RuntimeQueryResult<CurrentRuntimeQueries['accountCommitments']['commitmentsByDefaultAccount']>['commitment']
+type HistoricalCommitment = NonNullable<
+  HistoricalQueryRecord<'accountCommitments', 'commitmentsByDefaultAccount'>['commitment']
 >;
-export type CommitmentTerms = CurrentCommitment['initial'] &
-  Partial<Pick<Extract<Commitment['initial'], { exitCirculation: bigint }>, 'exitCirculation'>>;
+// Saved command drafts and calculations retain historical terms; current query records use the live shape.
+export type CommitmentTerms = HistoricalCommitment['initial'];
 type NoticeEntries = NonNullable<
   Awaited<
     ReturnType<CurrentRuntimeQueries['accountCommitments']['withdrawableFundsByAccountAndMaturityFrame']['entries']>
@@ -75,22 +73,17 @@ export async function readAccountCommitment(
     return { status: 'history-incomplete', defaultAccount };
   }
 
-  const circulationQuery = client.query.accountCommitments.circulationAtFrameStart();
   const noticesQuery = client.query.accountCommitments.withdrawableFundsByAccountAndMaturityFrame.entries(account);
   if (noticesQuery === null) return { status: 'unsupported' };
 
-  const [circulationAtFrameStart, notices, nextFrameId] = await Promise.all([
-    circulationQuery,
-    noticesQuery,
-    client.query.miningSlot.nextFrameId(),
-  ]);
+  const [notices, nextFrameId] = await Promise.all([noticesQuery, client.query.miningSlot.nextFrameId()]);
 
   return summarizeAccountCommitment({
     account,
     defaultAccount,
     frameId: Math.max(0, nextFrameId - 1),
     record,
-    circulationAtFrameStart,
+    circulationAtFrameStart: null,
     notices,
     maxNoticeFrames: client.consts.accountCommitments.maxNoticeFrames,
     programExitCirculation: client.consts.accountCommitments.programExitCirculation,
@@ -109,9 +102,7 @@ export async function readAccountCommitmentProgramState(client: Pick<ArgonCurren
   const state = client.query.accountCommitments.programState();
   if (state !== null) return (await state).type;
 
-  const activated = client.query.accountCommitments.activated();
-  if (activated === null) return null;
-  return (await activated) ? 'Active' : 'Inactive';
+  return null;
 }
 
 /** Resolve financial membership independently of the wallet's signing permissions. */
@@ -221,7 +212,7 @@ export function summarizeAccountCommitment({
     account,
     defaultAccount,
     frameId,
-    hasEnrolled: 'hasEnrolled' in record ? record.hasEnrolled : record.commitment !== null,
+    hasEnrolled: record.commitment !== null,
     treasuryFullRewardNoticeFrames,
     isOperator,
     programEnded,
@@ -404,15 +395,10 @@ export function buildSetAccountCommitment({
   withdrawableArgons: bigint;
   withdrawableArgonots: bigint;
 }) {
-  const setCommitment = client.tx.accountCommitments
-    .setCommitment as typeof client.tx.accountCommitments.setCommitment &
-    PreviousRuntimeSpec.Transactions<'promise'>['accountCommitments']['setCommitment'];
-  if (setCommitment.meta.args.length === 1) {
-    if (withdrawableArgons !== 0n || withdrawableArgonots !== 0n)
-      throw new Error('Starting-capital exclusions are unavailable on this runtime. Review your commitment again.');
-    return setCommitment(terms);
+  if (withdrawableArgons !== 0n || withdrawableArgonots !== 0n) {
+    throw new Error('Starting-capital exclusions are unavailable on this runtime. Review your commitment again.');
   }
-  return setCommitment(terms, withdrawableArgons, withdrawableArgonots);
+  return client.tx.accountCommitments.setCommitment(terms);
 }
 
 async function readAccountCommitmentGroup(client: Pick<ArgonCurrentQueryClient, 'query'>, account: string) {

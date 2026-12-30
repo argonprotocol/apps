@@ -20,6 +20,7 @@ type RepaymentState = IE2EOperationInspectState<
   {
     liquidId?: number;
     isPending: boolean;
+    hasUnreservedBitcoin: boolean;
     purchaseComplete: boolean;
     principal: string;
     repaidMicrogons: string;
@@ -43,13 +44,21 @@ export default new OperationalFlow<IBitcoinFlowContext, RepaymentState>(import.m
         const buys = refs.getStabilizerBuys();
         const buy = buys.data.buys.find(buy => liquid && buy.repayLiquidId === liquid.liquidId);
         const rewards = buys.data.frameRewards.find(rewards => rewards.admissionFrame === buy?.admissionFrame);
+        const settlementBlock = buy?.liquidRepaymentEvent?.blockNumber;
         const returnedSatoshis =
-          liquid?.fissions
-            .flatMap(fission => fission.repayments)
-            .reduce((sum, repayment) => sum + repayment.satoshis, 0n) ?? 0n;
+          liquid?.fissions.reduce((sum, fission) => {
+            const repaid = fission.repayments.reduce((total, repayment) => total + repayment.satoshis, 0n);
+            const closedByPaydown =
+              settlementBlock !== undefined &&
+              fission.closedAtArgonBlock === settlementBlock &&
+              fission.closedExtrinsicIndex === undefined &&
+              fission.closeReason === 'closed';
+            return sum + repaid + (closedByPaydown ? fission.satoshis : 0n);
+          }, 0n) ?? 0n;
         return {
           liquidId: liquid?.liquidId,
           isPending: liquid ? fissions.data.pendingRepaymentLiquidIds.has(liquid.liquidId) : false,
+          hasUnreservedBitcoin: liquid?.activeFissions.some(fission => !fission.isReservedForRepayment) ?? false,
           purchaseComplete: String(buy?.status) === 'Complete',
           principal: (buy?.principal ?? 0n).toString(),
           repaidMicrogons: (buy?.liquidRepaymentEvent?.microgonsBurned ?? 0n).toString(),
@@ -130,8 +139,13 @@ export default new OperationalFlow<IBitcoinFlowContext, RepaymentState>(import.m
       timeoutMs: 30_000,
       timeoutMessage: 'The attached Liquid did not show its pending repayment.',
     });
-    if (!pending.uiState.detailVisible || pending.uiState.canClose || pending.uiState.canRatchet)
-      throw new Error('The Liquid must disable Close and Ratchet while the desktop purchase is pending.');
+    if (!pending.uiState.detailVisible) throw new Error('The Liquid detail must remain open during a pending paydown.');
+    if (pending.chainState.hasUnreservedBitcoin && !pending.uiState.canClose) {
+      throw new Error('The Liquid must allow Close for the Bitcoin outside its pending paydown.');
+    }
+    if (!pending.chainState.hasUnreservedBitcoin && (pending.uiState.canClose || pending.uiState.canRatchet)) {
+      throw new Error('The Liquid must keep its reserved Bitcoin unavailable until settlement.');
+    }
     if (!(await flow.isVisible('MarketStabilizers')).exists)
       throw new Error('Opening the Liquid must keep the Stabilizers tab active.');
 

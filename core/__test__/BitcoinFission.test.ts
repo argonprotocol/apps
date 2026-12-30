@@ -1,10 +1,65 @@
-import { PriceIndex } from '@argonprotocol/mainchain';
+import { getOfflineRegistry, Keyring, PriceIndex } from '@argonprotocol/mainchain';
+import { decorateStorage } from '@polkadot/types/metadata/decorate';
+import { runtimeClient } from '@argonprotocol/runtime-client';
 import BigNumber from 'bignumber.js';
 import { describe, expect, it } from 'vitest';
 
 import { BitcoinFission } from '../src/BitcoinFission.ts';
 
 describe('BitcoinFission', () => {
+  it('uses the purchase reservation index while retaining the deployed Liquid-wide block', async () => {
+    const registry = getOfflineRegistry();
+    const storage = decorateStorage(registry, registry.metadata, 15);
+    const owner = new Keyring({ type: 'sr25519' }).addFromUri('//ReservationOwner').address;
+    const pendingKey = registry.createType('StorageKey', [
+      storage.stabilizerBuys.pendingLiquidRepayCountByAccountAndLiquid,
+      [owner, 7],
+    ]);
+    const reservationKey = registry.createType('StorageKey', [
+      storage.bitcoinFissions.reservedFissionIdsByOwnerLiquidAndGatewayNonce,
+      [[owner, 7], 91],
+    ]);
+    let reservedIds = [8];
+    const query = {
+      stabilizerBuys: {
+        pendingLiquidRepayCountByAccountAndLiquid: Object.assign(async () => 1n, {
+          entries: async () => [[pendingKey, registry.createType('u64', 1)]],
+        }),
+      },
+      bitcoinFissions: {
+        reservedFissionIdsByOwnerLiquidAndGatewayNonce: Object.assign(async () => null, {
+          entries: async () => [[reservationKey, registry.createType('Vec<u64>', reservedIds)]],
+        }),
+      },
+    };
+    const client = runtimeClient({ registry, query });
+    const restrictions = await BitcoinFission.getRepaymentRestrictions(client, owner);
+    expect(restrictions.pendingRepaymentLiquidIds).toEqual(new Set([7]));
+    expect(restrictions.blockedRepaymentLiquidIds).toEqual(new Set());
+    expect(restrictions.blockedNewRepaymentLiquidIds).toEqual(new Set());
+    expect(restrictions.reservedFissionIds).toEqual(new Set([8]));
+    expect(restrictions.reservedFissionIdsByGatewayNonce).toEqual(new Map([[91n, [8]]]));
+
+    // Terminal Lock cleanup can retire every reserved Fission before payout consumes the nonce index.
+    reservedIds = [];
+    expect((await BitcoinFission.getRepaymentRestrictions(client, owner)).blockedRepaymentLiquidIds).toEqual(new Set());
+    expect((await BitcoinFission.getRepaymentRestrictions(client, owner)).blockedNewRepaymentLiquidIds).toEqual(
+      new Set(),
+    );
+
+    query.bitcoinFissions.reservedFissionIdsByOwnerLiquidAndGatewayNonce.entries = async () => [];
+    expect((await BitcoinFission.getRepaymentRestrictions(client, owner)).blockedNewRepaymentLiquidIds).toEqual(
+      new Set([7]),
+    );
+
+    const deployed = runtimeClient({ registry, query: { ...query, bitcoinFissions: {} } });
+    expect((await BitcoinFission.getRepaymentRestrictions(deployed, owner)).blockedRepaymentLiquidIds).toEqual(
+      new Set([7]),
+    );
+    expect((await BitcoinFission.getRepaymentRestrictions(deployed, owner)).blockedNewRepaymentLiquidIds).toEqual(
+      new Set(),
+    );
+  });
   it('repairs stale action fees and close provenance without replacing newer current state', () => {
     const current = new BitcoinFission({
       ownerAccount: 'owner',

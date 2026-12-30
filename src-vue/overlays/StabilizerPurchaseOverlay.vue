@@ -236,7 +236,10 @@
                             <InformationCircleIcon class="size-4" />
                           </button>
                           <template #content>
-                            <p>
+                            <p v-if="bitcoinFissions.data.blockedNewRepaymentLiquidIds.has(liquid.liquidId)">
+                              Wait for this Liquid’s pending paydown to settle.
+                            </p>
+                            <p v-else>
                               A Bitcoin lock backing this Liquid expires too soon to cover the
                               {{ holdingPeriodDays }}-day holding period plus the 10-day release request window.
                             </p>
@@ -613,7 +616,7 @@ import {
   projectStabilizerBuyLiquidPaydown,
   projectStabilizerBuyPendingPaydowns,
 } from '../lib/financials/StabilizerBuys.ts';
-import { getBitcoinLocks } from '../stores/bitcoin.ts';
+import { getBitcoinFissions, getBitcoinLocks } from '../stores/bitcoin.ts';
 import type { StabilizerBuyPurchases } from '../lib/StabilizerBuyPurchases.ts';
 import { StabilizerBuys } from '../lib/StabilizerBuys.ts';
 
@@ -640,6 +643,7 @@ const walletKeys = getWalletKeys();
 
 const currency = getCurrency();
 const bitcoinLocks = getBitcoinLocks();
+const bitcoinFissions = getBitcoinFissions();
 const { satToBtcNm } = createNumeralHelpers(currency);
 const isLiquidAttachmentOpen = ref(false);
 const selectedLiquidId = ref(props.initialLiquidId);
@@ -726,6 +730,7 @@ const liquidPaydownEstimates = computed(() => {
   }
   const pending = projectStabilizerBuyPendingPaydowns({
     positions: market.data.positions,
+    reservedFissionIdsByGatewayNonce: bitcoinFissions.data.reservedFissionIdsByGatewayNonce,
     liquids: market.liquids,
     lockExpirations,
     priceIndex,

@@ -34,10 +34,11 @@ export const useMarketStabilizers = defineStore('marketStabilizers', () => {
   const liquidRepaymentWindows = computed(() => {
     const holdFrames = buys.data.market?.purchaseHoldFrames;
     return new Map(
-      availableLiquids.value.map(liquid => [
-        liquid.liquidId,
-        holdFrames === undefined ? undefined : liquid.hasRepaymentWindow(bitcoinLocks, holdFrames),
-      ]),
+      availableLiquids.value.map(liquid => {
+        if (bitcoinFissions.data.blockedNewRepaymentLiquidIds.has(liquid.liquidId)) return [liquid.liquidId, false];
+        if (holdFrames === undefined) return [liquid.liquidId, undefined];
+        return [liquid.liquidId, liquid.hasRepaymentWindow(bitcoinLocks, holdFrames)];
+      }),
     );
   });
   const frameRevision = ref(0);
@@ -119,6 +120,7 @@ export const useMarketStabilizers = defineStore('marketStabilizers', () => {
     }
     const forecasts = projectStabilizerBuyPendingPaydowns({
       positions: buys.data.positions,
+      reservedFissionIdsByGatewayNonce: bitcoinFissions.data.reservedFissionIdsByGatewayNonce,
       liquids: liquids.value,
       lockExpirations,
       priceIndex: currency.priceIndex,

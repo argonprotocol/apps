@@ -51,6 +51,45 @@ it.each([
   ).toMatchObject({ returnedAtTarget: returned, appliedMicrogons: budget, paydownPercent: 100 });
 });
 
+it('keeps the whole Liquid liability visible when a pending buy repays only its reservation', () => {
+  const priceIndex = new PriceIndex();
+  priceIndex.btcUsdPrice = BigNumber(1_000);
+  priceIndex.argonUsdTargetPrice = BigNumber(1);
+  priceIndex.argonUsdPrice = BigNumber(1);
+  const liquid = BitcoinLiquid.create({
+    liquidId: 10,
+    fissions: [60n, 40n].map(
+      (satoshis, index) =>
+        new BitcoinFission({
+          ownerAccount: 'synthetic-owner',
+          fissionId: index + 1,
+          liquidId: 10,
+          lockId: 1,
+          satoshis,
+          liquidityPromised: satoshis * 10n,
+          microgonsAtTargetPerBtc: 1_000_000_000n,
+          createdAtArgonBlock: 100,
+          ratchetNumber: 0,
+          lastUpdatedArgonBlock: 100,
+          isReservedForRepayment: index === 1,
+        }),
+    ),
+  });
+  const projected = projectStabilizerBuyLiquidPaydown({
+    microgons: 400n,
+    priceIndex,
+    liquid,
+    lockExpirations: new Map([[1, 1_000]]),
+    reservedFissionIds: [2],
+  });
+  expect(projected).toMatchObject({
+    liabilityBefore: 1_000n,
+    liquidityRepaid: 400n,
+    liabilityAfter: 600n,
+    repaidSatoshisByFission: new Map([[2, 40n]]),
+  });
+});
+
 it('returns whole-satoshi leftovers and caps payment to the selected Liquid in lock-expiry order', () => {
   const priceIndex = new PriceIndex();
   priceIndex.btcUsdPrice = BigNumber(10_000);
