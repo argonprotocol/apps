@@ -122,7 +122,7 @@
         class="max-h-full w-full max-w-xl overflow-y-auto rounded-lg border border-slate-300 bg-white p-6"
       >
         <h1 class="mb-4 text-xl font-bold text-slate-700">Recover Account Access</h1>
-        <FromMnemonic recovery-only @close="isRecovering = false" @recovered="openAccount" />
+        <FromMnemonic recovery-only allow-account-import @close="isRecovering = false" @recovered="openAccount" />
       </section>
       <section v-else-if="startup.errorMessage && !startup.isLoading" class="w-full max-w-sm text-center">
         <p class="mt-4 text-sm text-slate-600" role="alert">{{ startup.errorMessage }}</p>

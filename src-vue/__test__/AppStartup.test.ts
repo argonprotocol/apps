@@ -12,7 +12,12 @@ import { instanceChecks } from '../lib/Utils.ts';
 import { bitcoinLockHdPath, WalletKeys } from '../lib/WalletKeys.ts';
 import { BitcoinNetwork } from '@argonprotocol/bitcoin';
 import { EncryptionSecret, type KeyProtection } from '../lib/EncryptionSecret.ts';
-import { WalletRecoveryError, WalletSecrets } from '../lib/WalletSecrets.ts';
+import {
+  SavedWalletUnavailableError,
+  WalletImportPendingError,
+  WalletRecoveryError,
+  WalletSecrets,
+} from '../lib/WalletSecrets.ts';
 import { WalletsForEthereum } from '../lib/WalletsForEthereum.ts';
 import { WalletForEthereum } from '../lib/WalletForEthereum.ts';
 import { ServerAdmin } from '../lib/ServerAdmin.ts';
@@ -772,7 +777,7 @@ it.each(['not valid json', '{"meta":{}}'])(
     try {
       await fs.writeFile(path.join(directory, 'wallet.json'), contents);
       await fs.writeFile(path.join(directory, 'mnemonic'), startupMnemonic);
-      await expect(WalletSecrets.readSavedWallet()).rejects.toBeInstanceOf(WalletRecoveryError);
+      await expect(WalletSecrets.readSavedWallet()).rejects.toBeInstanceOf(SavedWalletUnavailableError);
       await expect(loadWallet()).rejects.toThrow('Your saved account could not be read.');
       expect(await fs.readFile(path.join(directory, 'wallet.json'), 'utf8')).toBe(contents);
       expect(keychain.key).toEqual(Buffer.alloc(32, 7));
@@ -782,6 +787,34 @@ it.each(['not valid json', '{"meta":{}}'])(
     }
   },
 );
+
+it('distinguishes missing wallet data from a pending import and unavailable storage', async () => {
+  const directory = await fs.mkdtemp(path.join(tmpdir(), 'argon-wallet-unavailable-'));
+  installWalletPrimitives(directory);
+  try {
+    await expect(WalletSecrets.readSavedWallet()).rejects.toBeInstanceOf(SavedWalletUnavailableError);
+
+    await fs.writeFile(path.join(directory, 'wallet.tmp.json'), 'pending import bytes');
+    await expect(WalletSecrets.readSavedWallet()).rejects.toBeInstanceOf(WalletImportPendingError);
+
+    const native = vi.mocked(invokeWithTimeout).getMockImplementation()!;
+    for (const filename of ['wallet.tmp.json', 'wallet.json']) {
+      if (filename === 'wallet.json') await fs.rm(path.join(directory, 'wallet.tmp.json'));
+      vi.mocked(invokeWithTimeout).mockImplementation(async (command, args, timeout) => {
+        if (command === 'read_wallet_file' && args.filename === filename) throw new Error('Synthetic access denied');
+        return native(command, args, timeout);
+      });
+      const error = await WalletSecrets.readSavedWallet().catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(WalletRecoveryError);
+      expect(error).not.toBeInstanceOf(SavedWalletUnavailableError);
+      expect(error).not.toBeInstanceOf(WalletImportPendingError);
+      expect(error).toMatchObject({ cause: { message: 'Synthetic access denied' } });
+    }
+  } finally {
+    vi.mocked(invokeWithTimeout).mockReset();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
 
 it.each([false, true])(
   'loads public identity readonly and restores signing (older metadata: %s)',

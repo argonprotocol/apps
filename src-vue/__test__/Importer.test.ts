@@ -29,6 +29,7 @@ import { SSH } from '../lib/SSH.ts';
 import { type IConfig, MiningSetupStatus, OnboardingSetupStatus, VaultingSetupStatus } from '../interfaces/IConfig.ts';
 import Restarter from '../lib/Restarter.ts';
 import { WalletKeys } from '../lib/WalletKeys.ts';
+import { AccountSecurity } from '../lib/AccountSecurity.ts';
 import { invokeWithTimeout } from '../lib/tauriApi.ts';
 import { hexToU8a } from '@argonprotocol/mainchain';
 
@@ -197,7 +198,11 @@ it('stops background sync before importing and keeps the current database on fai
   ]);
   importMocks.findMiningActivity.mockResolvedValue({ blocks: [], coverage: { gaps: [] } });
   vi.spyOn(Mining, 'fetchMiningSeatsForAccount').mockResolvedValue({});
-  vi.mocked(invokeWithTimeout).mockRejectedValueOnce(new Error('import failed'));
+  const native = vi.mocked(invokeWithTimeout).getMockImplementation()!;
+  vi.mocked(invokeWithTimeout).mockImplementation(async (command, args, timeout) => {
+    if (command === 'backup_current_instance_database_for_import') throw new Error('import failed');
+    return native(command, args, timeout);
+  });
   const deleteDatabase = vi.spyOn(Restarter.prototype, 'deleteAndCreateLocalDatabase').mockResolvedValue();
 
   await expect(new Importer(config, walletKeys, dbPromise).importFromMnemonic(mnemonic)).rejects.toThrow(
@@ -207,20 +212,25 @@ it('stops background sync before importing and keeps the current database on fai
   expect(invokeWithTimeout).toHaveBeenCalledWith('backup_current_instance_database_for_import', {}, 30_000);
   expect(importMocks.closeWallets).toHaveBeenCalledOnce();
   expect(importMocks.stopBlockWatch).toHaveBeenCalledOnce();
+  const backupCall = vi.mocked(invokeWithTimeout).mock.calls.findIndex(([command]) => {
+    return command === 'backup_current_instance_database_for_import';
+  });
   expect(importMocks.stopBlockWatch.mock.invocationCallOrder[0]).toBeLessThan(
-    vi.mocked(invokeWithTimeout).mock.invocationCallOrder[0],
+    vi.mocked(invokeWithTimeout).mock.invocationCallOrder[backupCall],
   );
   expect(deleteDatabase).not.toHaveBeenCalled();
 });
 
 it.each([
-  { interruption: 'deletion', activity: 'unused' },
-  { interruption: 'deletion', activity: 'history' },
-  { interruption: 'migration', activity: 'funds' },
-  { interruption: 'cleanup', activity: 'history' },
+  { interruption: 'deletion', activity: 'unused', walletFile: 'valid' },
+  { interruption: 'deletion', activity: 'history', walletFile: 'valid' },
+  { interruption: 'migration', activity: 'funds', walletFile: 'valid' },
+  { interruption: 'cleanup', activity: 'history', walletFile: 'valid' },
+  { interruption: 'migration', activity: 'history', walletFile: 'missing' },
+  { interruption: 'migration', activity: 'history', walletFile: 'corrupt' },
 ] as const)(
-  'finishes a staged import after $interruption is interrupted ($activity account)',
-  async ({ interruption, activity }) => {
+  'finishes a staged import after $interruption is interrupted ($activity account, $walletFile wallet)',
+  async ({ interruption, activity, walletFile }) => {
     const mnemonic = 'test test test test test test test test test test test junk';
     const previousMnemonic =
       'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
@@ -253,7 +263,11 @@ it.each([
     config.walletAccountsHadPreviousLife = activity === 'history';
     importMocks.getConfig.mockReturnValue(config);
     importMocks.getDbPromise.mockReturnValue(Promise.resolve(db));
-    importMocks.getWalletKeys.mockReturnValue(walletKeys);
+    importMocks.getWalletKeys.mockImplementation((options?: { optional: boolean }) => {
+      if (walletFile === 'valid') return walletKeys;
+      if (options?.optional) return;
+      throw new Error('Wallet startup has not finished.');
+    });
     const externalBalances = createDeferred<void>();
     const wallets = {
       hasFunds: false as boolean | undefined,
@@ -275,9 +289,19 @@ it.each([
     config.digitalOceanAccount = { encryptedApiKey };
     config.serverAdd = { digitalOcean: {} };
     await config.save();
-    const previousWallet = JSON.stringify({ encryptedMnemonic, meta: WalletKeys.deriveIdentity(previousMnemonic) });
-    await fs.writeFile(Path.join(importDirectory, 'wallet.json'), previousWallet);
+    let previousWallet: string | null = JSON.stringify({
+      encryptedMnemonic,
+      meta: WalletKeys.deriveIdentity(previousMnemonic),
+    });
+    if (walletFile === 'missing') previousWallet = null;
+    if (walletFile === 'corrupt') previousWallet = '{';
+    if (previousWallet !== null) await fs.writeFile(Path.join(importDirectory, 'wallet.json'), previousWallet);
     keychain.value = previousKey.toString('hex');
+    if (walletFile !== 'valid') {
+      const startupError =
+        walletFile === 'missing' ? 'Your saved account could not be found.' : 'Your saved account could not be read.';
+      await expect(WalletKeys.load({ db, config }, new AccountSecurity())).rejects.toThrow(startupError);
+    }
     const previousMnemonicPath = Path.join(importDirectory, 'mnemonic-backups', 'previous-account', 'mnemonic');
     const incomingMnemonicPath = Path.join(importDirectory, 'mnemonic');
     const unrelatedMnemonicPath = Path.join(importDirectory, 'mnemonic-backups', 'unconfirmed-account', 'mnemonic');
@@ -372,13 +396,37 @@ it.each([
 
     let expectedFailure = 'Synthetic interrupted database replacement';
     if (interruption === 'cleanup') expectedFailure = 'Could not remove old mnemonic files.';
+    if (walletFile === 'missing') {
+      await expect(importing.importFromMnemonic('test '.repeat(12))).rejects.toThrow('Enter a valid recovery phrase.');
+      vi.mocked(confirm).mockResolvedValueOnce(false);
+      await expect(importing.importFromMnemonic(mnemonic)).resolves.toBe(false);
+
+      const native = vi.mocked(invokeWithTimeout).getMockImplementation()!;
+      vi.mocked(invokeWithTimeout).mockImplementation(async (command, args, timeout) => {
+        if (command === 'backup_current_instance_database_for_import') throw new Error('Synthetic backup failure');
+        return native(command, args, timeout);
+      });
+      await expect(importing.importFromMnemonic(mnemonic)).rejects.toThrow('Synthetic backup failure');
+      vi.mocked(invokeWithTimeout).mockImplementation(native);
+
+      expect(importing.isImporting).toBe(false);
+      expect(keychain.value).toBe(previousKey.toString('hex'));
+      await expect(fs.stat(Path.join(importDirectory, 'wallet.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.stat(Path.join(importDirectory, 'wallet.tmp.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await db.walletsTable.fetchEthereumWallets()).toHaveLength(1);
+      expect(importMocks.closeWallets).not.toHaveBeenCalled();
+      expect(importMocks.stopBlockWatch).not.toHaveBeenCalled();
+      expect(importMocks.useWallets).not.toHaveBeenCalled();
+    }
     if (activity === 'unused') {
       wallets.hasFunds = undefined;
       await expect(importing.importFromMnemonic(mnemonic)).rejects.toThrow(
         'Could not check your existing account balances. Reload the app before replacing it.',
       );
       expect(keychain.value).toBe(previousKey.toString('hex'));
-      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8')).toBe(previousWallet);
+      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8').catch(() => null)).toBe(
+        previousWallet,
+      );
       wallets.hasFunds = false;
     }
     if (interruption === 'cleanup') {
@@ -386,11 +434,13 @@ it.each([
       await expect(importing.importFromMnemonic(mnemonic)).resolves.toBe(false);
       expect(importing.isImporting).toBe(false);
       expect(keychain.value).toBe(previousKey.toString('hex'));
-      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8')).toBe(previousWallet);
+      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8').catch(() => null)).toBe(
+        previousWallet,
+      );
       expect(await db.walletsTable.fetchEthereumWallets()).toHaveLength(1);
       vi.mocked(confirm).mockClear();
     }
-    if (activity === 'unused') {
+    if (activity === 'unused' || walletFile !== 'valid') {
       vi.spyOn(EncryptionSecret.prototype, 'create').mockRejectedValueOnce(
         new Error('Synthetic keychain write failure'),
       );
@@ -399,14 +449,28 @@ it.each([
       const staged = await fs.readFile(Path.join(importDirectory, 'wallet.tmp.json'), 'utf8');
       expect(staged).not.toContain(previousKey.toString('hex'));
       expect(staged).not.toContain(miniSecretFromUri(`${mnemonic}//wallet-encryption`).slice(2));
-      await expect(Importer.finishPendingImport({ dbPromise: Promise.resolve(db), config })).resolves.toBe(false);
-      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8')).toBe(previousWallet);
+      if (walletFile === 'valid') {
+        await expect(Importer.finishPendingImport({ dbPromise: Promise.resolve(db), config })).resolves.toBe(false);
+      } else {
+        await expect(Importer.finishPendingImport({ dbPromise: Promise.resolve(db), config })).rejects.toThrow();
+        await expect(importing.importFromMnemonic(previousMnemonic)).rejects.toThrow(
+          'Enter the recovery phrase for the account import already in progress.',
+        );
+        expect(await fs.readFile(Path.join(importDirectory, 'wallet.tmp.json'), 'utf8')).toBe(staged);
+        expect(keychain.value).toBe(previousKey.toString('hex'));
+        expect(await db.walletsTable.fetchEthereumWallets()).toHaveLength(1);
+      }
+      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8').catch(() => null)).toBe(
+        previousWallet,
+      );
     }
     const importResult = expect(importing.importFromMnemonic(mnemonic)).resolves.toBe(true);
     if (activity === 'funds') {
       await vi.waitFor(() => expect(importMocks.useWallets).toHaveBeenCalled());
       expect(keychain.value).toBe(previousKey.toString('hex'));
-      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8')).toBe(previousWallet);
+      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8').catch(() => null)).toBe(
+        previousWallet,
+      );
       wallets.hasFunds = true;
       externalBalances.resolve();
     }
@@ -415,9 +479,10 @@ it.each([
     // Outgoing services may still be reading until reload; import must leave their database intact.
     expect((await db.walletsTable.getDefaultArgon())?.address).toBe(walletKeys.defaultArgonAddress);
     expect(await db.select('SELECT id FROM Frames WHERE id = 42')).toEqual([{ id: 42 }]);
-    expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8')).toBe(previousWallet);
-    if (activity === 'unused') {
-      expect(confirm).not.toHaveBeenCalled();
+    expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8').catch(() => null)).toBe(previousWallet);
+    if (activity === 'unused' || walletFile !== 'valid') {
+      if (walletFile === 'valid') expect(confirm).not.toHaveBeenCalled();
+      else expect(confirm).toHaveBeenCalled();
       expect(exposeMnemonic).not.toHaveBeenCalled();
     } else {
       expect(confirm).toHaveBeenCalledOnce();
@@ -435,7 +500,7 @@ it.each([
         pending.wallet.encryptedMnemonic,
         ...pending.encryptedMnemonicCleanup,
       ]),
-    ).toEqual(activity === 'unused' ? [mnemonic] : [mnemonic, mnemonic, previousMnemonic]);
+    ).toEqual(activity === 'unused' || walletFile !== 'valid' ? [mnemonic] : [mnemonic, mnemonic, previousMnemonic]);
     await expect(EncryptionSecret.decryptWithKey(previousKey, [pending.wallet.encryptedMnemonic])).rejects.toThrow();
 
     // Startup owns database replacement before constructing the incoming account's services.
@@ -443,7 +508,9 @@ it.each([
       expectedFailure,
     );
     if (interruption !== 'cleanup')
-      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8')).toBe(previousWallet);
+      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8').catch(() => null)).toBe(
+        previousWallet,
+      );
     expect(await fs.readFile(previousMnemonicPath, 'utf8')).toBe(previousMnemonic);
     expect(await fs.readFile(incomingMnemonicPath, 'utf8')).toBe(mnemonic);
     expect(JSON.stringify(pending)).not.toContain(previousMnemonic);
@@ -467,7 +534,9 @@ it.each([
       pending.wallet,
     );
     if (interruption !== 'cleanup')
-      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8')).toBe(previousWallet);
+      expect(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8').catch(() => null)).toBe(
+        previousWallet,
+      );
 
     setActivePinia(createPinia());
     const freshStartup = useStartupStore();
@@ -487,7 +556,7 @@ it.each([
     expect(restartedConfig.readEncryptedSecrets()).toEqual({});
     expect(restartedConfig.isServerAdded).toBe(false);
     expect(JSON.parse(await fs.readFile(Path.join(importDirectory, 'wallet.json'), 'utf8'))).toEqual(pending.wallet);
-    if (activity === 'unused') {
+    if (activity === 'unused' || walletFile !== 'valid') {
       expect(await fs.readFile(previousMnemonicPath, 'utf8')).toBe(previousMnemonic);
       expect(await fs.readFile(incomingMnemonicPath, 'utf8')).toBe(mnemonic);
     } else {
@@ -498,6 +567,10 @@ it.each([
     await expect(fs.stat(Path.join(importDirectory, 'wallet.tmp.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 
     const address = WalletKeys.deriveIdentity(mnemonic).vaultingAddress;
+    const restored = await WalletKeys.load({ db: reopened, config: restartedConfig }, new AccountSecurity());
+    expect(restored.walletKeys.defaultArgonAddress).toBe(address);
+    expect(restored.walletKeys.canSign).toBe(true);
+    expect(await restored.walletKeys.exposeMasterMnemonic()).toBe(mnemonic);
     await reopened.walletsTable.upsertDefaultArgon({ address, keyReference: '//vaulting' });
     const committedKey = keychain.value;
     await reopened.close();

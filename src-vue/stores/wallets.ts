@@ -69,8 +69,10 @@ export async function initializeWalletKeys(
   return { ...loaded, walletKeys };
 }
 
-export function getWalletKeys(): WalletKeys {
-  if (!walletKeys) throw new Error('Wallet startup has not finished.');
+export function getWalletKeys(): WalletKeys;
+export function getWalletKeys(options: { optional: true }): WalletKeys | undefined;
+export function getWalletKeys(options?: { optional: true }): WalletKeys | undefined {
+  if (!walletKeys && !options?.optional) throw new Error('Wallet startup has not finished.');
   return walletKeys;
 }
 
