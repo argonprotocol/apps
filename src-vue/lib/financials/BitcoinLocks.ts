@@ -17,7 +17,7 @@ import type BitcoinLocks from '../BitcoinLocks.ts';
 import type { Db } from '../Db.ts';
 import type { IBitcoinSecuritizationTerm } from '../../interfaces/IBitcoinSecuritizationTerm.ts';
 import { allocateBitcoinCosignerGuaranteeCosts, bitcoinFissionUsesTerm } from './BitcoinCosignerGuarantee.ts';
-import { BitcoinLiquid } from '../BitcoinLiquid.ts';
+import { BitcoinLiquid, getBitcoinFissionOrigin } from '../BitcoinLiquid.ts';
 import {
   type ArgonApi,
   bigIntMax,
@@ -347,38 +347,42 @@ export function createBitcoinLiquidPositions(
       }
       const summary = summariesByLockId.get(fission.lockId);
       const ratchets = fission.ratchets;
-      const opening = ratchets[0];
-      if (!summary || !opening || summary.satoshis <= 0n) {
+      const origin = getBitcoinFissionOrigin(fission, liquidFissions);
+      const opening = origin?.ratchet;
+      if (!summary || !origin || !opening || summary.satoshis <= 0n) {
         hasCompleteReturn = false;
         hasCompleteCapital = false;
         continue;
       }
 
       const openingTarget = getFissionTargetValue(
-        { satoshis: fission.originalSatoshis },
+        { satoshis: origin.fission.originalSatoshis },
         opening.microgonsAtTargetPerBtc,
         opening.source,
       );
-      startingCapital += openingTarget;
-      performanceBitcoinValue += openingTarget;
+      if (fission.origin !== 'repayment-reservation') {
+        startingCapital += openingTarget;
+        performanceBitcoinValue += openingTarget;
+      }
       recordedPrincipal += fission.repayments.reduce((sum, repayment) => sum + repayment.redemptionAmount, 0n);
 
       const openedAt = fission.createdBlockTime ?? fission.createdAt;
-      if (openedAt) capitalFlows.push({ amount: openingTarget, occurredAt: openedAt.getTime() });
-      else {
+      if (!openedAt) {
         hasCompleteReturn = false;
         hasCompleteCapital = false;
+      } else if (fission.origin !== 'repayment-reservation') {
+        capitalFlows.push({ amount: openingTarget, occurredAt: openedAt.getTime() });
       }
       if (fission.closedAtArgonBlock !== undefined && !fission.closedBlockTime) hasCompleteCapital = false;
       for (const repayment of fission.repayments) {
         capitalFlows.push({
-          amount: (-openingTarget * repayment.satoshis) / fission.originalSatoshis,
+          amount: (-openingTarget * repayment.satoshis) / origin.fission.originalSatoshis,
           occurredAt: repayment.blockTime.getTime(),
         });
       }
       if (fission.closedBlockTime) {
         capitalFlows.push({
-          amount: (-openingTarget * fission.satoshis) / fission.originalSatoshis,
+          amount: (-openingTarget * fission.satoshis) / origin.fission.originalSatoshis,
           occurredAt: fission.closedBlockTime.getTime(),
         });
       }
@@ -395,7 +399,10 @@ export function createBitcoinLiquidPositions(
         ? fission.pendingMints.reduce((total, mint) => total + mint.remainingAmount, 0n)
         : historicalPending;
       pendingLiquidity += pending;
-      receivedLiquidity += bigIntMax((minted || fission.liquidityPromised) - pending - burned, 0n);
+      receivedLiquidity += bigIntMax(
+        (fission.origin === 'repayment-reservation' ? 0n : minted || fission.liquidityPromised) - pending - burned,
+        0n,
+      );
 
       if (activeFissionIds.has(fission.fissionId)) {
         recordedPrincipal += getFissionTargetValue(fission, fission.microgonsAtTargetPerBtc, 'fission');
@@ -608,7 +615,7 @@ export function applyBitcoinFissionValuation(args: {
   for (const fission of fissions) {
     const ratchets = fission.ratchets;
     const minted = ratchets.reduce((total, ratchet) => total + ratchet.amountMinted, 0n);
-    totalLiquidity += minted || fission.liquidityPromised;
+    if (fission.origin !== 'repayment-reservation') totalLiquidity += minted || fission.liquidityPromised;
     burnedLiquidity += ratchets.reduce((total, ratchet) => total + ratchet.amountBurned, 0n);
     transactionFees += ratchets.reduce((total, ratchet) => total + (ratchet.txFee ?? 0n), 0n);
     fissionGuaranteeFees += ratchets.reduce((total, ratchet) => total + (ratchet.netSecurityFee ?? 0n), 0n);
@@ -815,28 +822,51 @@ function createBitcoinPositionsAtCheckpoint({
     )
       return;
     const ratchets = fission.ratchets.filter(ratchet => isBeforeCollection(ratchet, cutoff));
+    const origin = getBitcoinFissionOrigin(fission, fissions);
+    const incoming = origin?.reservation;
+    if (fission.origin === 'repayment-reservation') {
+      if (!incoming) return;
+      if (!isBeforeCollection(incoming, cutoff)) continue;
+    }
     const latest = ratchets.at(-1);
-    if (!latest) continue;
+    if (!latest && !incoming) continue;
     if (!fission.hasCompleteRepaymentHistory) return;
     const repayments = fission.repayments.filter(repayment => isBeforeCollection(repayment, cutoff));
+    const repaymentReservations = fission.repaymentReservations.filter(value => isBeforeCollection(value, cutoff));
+    const basis = latest ?? incoming;
+    if (!basis) continue;
+
+    let liquidityPromised = incoming?.liquidityPromised ?? 0n;
+    if (latest) liquidityPromised = latest.liquidityPromised ?? latest.amountMinted;
+
+    const initialSatoshis = fission.initialSatoshis ?? fission.originalSatoshis;
+    const repaidSatoshis = repayments.reduce((sum, repayment) => sum + repayment.satoshis, 0n);
+    const transferredSatoshis = repaymentReservations
+      .filter(value => value.reservedFissionId !== fission.fissionId)
+      .reduce((sum, value) => sum + value.satoshis, 0n);
     const record = {
       ...fission,
       ratchets,
       repayments,
+      repaymentReservations,
       lockId: bitcoinLockAt(
         fission.lockId,
         cutoff,
         summaries.map(summary => summary.record),
       ),
-      initialSatoshis: fission.originalSatoshis,
-      satoshis: fission.originalSatoshis - repayments.reduce((sum, repayment) => sum + repayment.satoshis, 0n),
-      microgonsAtTargetPerBtc: latest.microgonsAtTargetPerBtc,
-      ratchetNumber: latest.ratchetNumber ?? 0,
-      lastRatchetTick: latest.tick,
-      liquidityPromised: latest.liquidityPromised ?? latest.amountMinted,
-      lastUpdatedArgonBlock: Math.max(latest.blockNumber, ...repayments.map(repayment => repayment.blockNumber)),
+      initialSatoshis,
+      satoshis: initialSatoshis - repaidSatoshis - transferredSatoshis,
+      microgonsAtTargetPerBtc: latest?.microgonsAtTargetPerBtc ?? fission.microgonsAtTargetPerBtc,
+      ratchetNumber: latest?.ratchetNumber ?? fission.ratchetNumber,
+      lastRatchetTick: latest?.tick ?? fission.lastRatchetTick,
+      liquidityPromised,
+      lastUpdatedArgonBlock: Math.max(
+        basis.blockNumber,
+        ...repayments.map(repayment => repayment.blockNumber),
+        ...repaymentReservations.map(value => value.blockNumber),
+      ),
     };
-    if (latest.source === 'lock') {
+    if (latest?.source === 'lock') {
       const satoshisAtRatchet =
         fission.originalSatoshis -
         repayments
@@ -845,6 +875,16 @@ function createBitcoinPositionsAtCheckpoint({
       if (satoshisAtRatchet <= 0n) return;
       record.microgonsAtTargetPerBtc = (latest.microgonsAtTargetPerBtc * SATOSHIS_PER_BITCOIN) / satoshisAtRatchet;
     }
+    for (const repayment of repayments) {
+      if (BitcoinFission.compareHistoryPosition(repayment, basis) <= 0) continue;
+      record.liquidityPromised -= repayment.liquidityRepaid;
+    }
+    for (const reservation of repaymentReservations) {
+      if (reservation.reservedFissionId === fission.fissionId) continue;
+      if (BitcoinFission.compareHistoryPosition(reservation, basis) <= 0) continue;
+      record.liquidityPromised -= reservation.liquidityPromised;
+    }
+
     const closed =
       fission.closedAtArgonBlock !== undefined &&
       isBeforeCollection(

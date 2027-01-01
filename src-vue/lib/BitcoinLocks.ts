@@ -2070,6 +2070,7 @@ export default class BitcoinLocks {
             Object.values(this.locksByLockId).some(lock => lock.ownerAccount === event.data.accountId)) &&
           (event.method === 'FissionCreated' ||
             event.method === 'FissionRatcheted' ||
+            event.method === 'FissionRepaymentReserved' ||
             event.method === 'FissionRepaid' ||
             event.method === 'FissionClosed' ||
             event.method === 'FissionClosedByLock')

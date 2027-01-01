@@ -68,7 +68,9 @@ export interface BitcoinLiquidRatchetInput {
   client?: ArgonClient;
 }
 
-type BitcoinLiquidRatchetBuild = TransactionOperationBuild<IBitcoinLiquidRatchetMetadata>;
+type BitcoinLiquidRatchetBuild = TransactionOperationBuild<IBitcoinLiquidRatchetMetadata> & {
+  fissions: BitcoinFission[];
+};
 
 export class BitcoinLiquidRatchet extends TransactionOperation<
   BitcoinLiquidRatchetInput,
@@ -253,6 +255,7 @@ export class BitcoinLiquidRatchet extends TransactionOperation<
       unavailableBalance: preview.amountToBurn + securityFee,
       includeExistentialDeposit: true,
       metadata,
+      fissions: ratchetFissions,
     };
   }
 
@@ -289,9 +292,20 @@ export class BitcoinLiquidRatchet extends TransactionOperation<
     prepared: PreparedTransactionOperation<IBitcoinLiquidRatchetMetadata, BitcoinLiquidRatchetBuild>,
   ): Promise<void> {
     const { api } = await this.blockWatch.getLatestFinalizedSnapshot();
-    const pending = await BitcoinFission.getPendingRepaymentLiquidIds(api, this.fissions.ownerAccount);
-    if (pending.has(prepared.metadata.liquidId)) {
+    const restrictions = await BitcoinFission.getRepaymentRestrictions(api, this.fissions.ownerAccount);
+    if (restrictions.blockedRepaymentLiquidIds.has(prepared.metadata.liquidId)) {
       throw new Error('A purchase is repaying this Liquid. Ratchet will be available after it settles.');
+    }
+    const snapshots = await api.query.bitcoinFissions.fissionByOwnerAndId.multi(
+      prepared.fissions.map(fission => [this.fissions.ownerAccount, fission.fissionId]),
+    );
+    for (const [index, fission] of prepared.fissions.entries()) {
+      const snapshot = snapshots?.[index];
+      const backingChanged =
+        snapshot?.satoshis !== fission.satoshis || snapshot?.lastUpdatedArgonBlock !== fission.lastUpdatedArgonBlock;
+      if (restrictions.reservedFissionIds.has(fission.fissionId) || backingChanged) {
+        throw new Error('This Liquid changed. Review its ratchet again before submitting.');
+      }
     }
   }
 
@@ -319,7 +333,7 @@ export class BitcoinLiquidRatchet extends TransactionOperation<
     vaultsById: Map<number, Vault>;
   }> {
     const queryClient = client ?? (await getMainchainClient(false));
-    const { fissions: currentFissions, pendingRepaymentLiquidIds } = await this.fissions.loadCurrentState(queryClient);
+    const { fissions: currentFissions, blockedRepaymentLiquidIds } = await this.fissions.loadCurrentState(queryClient);
     const liquidFissions = currentFissions.filter(fission => fission.liquidId === liquidId);
     if (!liquidFissions.length) throw new Error(`Liquid #${liquidId} is unavailable from current chain state.`);
 
@@ -327,11 +341,13 @@ export class BitcoinLiquidRatchet extends TransactionOperation<
       queryClient.consts.bitcoinFissions.minimumRatchetPercent.times(100).toNumber(),
     );
     const errors: string[] = [];
-    if (pendingRepaymentLiquidIds.has(liquidId)) {
+    if (blockedRepaymentLiquidIds.has(liquidId)) {
       errors.push('A purchase is repaying this Liquid. Ratchet will be available after it settles.');
     }
 
-    const lockIds = [...new Set(liquidFissions.map(fission => fission.lockId))];
+    const lockIds = [
+      ...new Set(liquidFissions.filter(fission => !fission.isReservedForRepayment).map(fission => fission.lockId)),
+    ];
     const [runtimeLocks, releaseRequests] = await Promise.all([
       queryClient.query.bitcoinLocks.locksById.multi(lockIds),
       Promise.all(lockIds.map(lockId => BitcoinLock.getReleaseRequest(queryClient, lockId))),
@@ -355,6 +371,10 @@ export class BitcoinLiquidRatchet extends TransactionOperation<
     let amountToBurn = 0n;
 
     for (const fission of liquidFissions) {
+      if (fission.isReservedForRepayment) {
+        skippedFissionIds.push(fission.fissionId);
+        continue;
+      }
       if (!fission.isRatchetAvailable({ microgonsAtTargetPerBtc, minimumRatchetPercent })) {
         skippedFissionIds.push(fission.fissionId);
         continue;

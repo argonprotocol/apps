@@ -9,7 +9,7 @@ type StoredFissionRatchet = IBitcoinFissionRatchetRecord &
 
 export class BitcoinFissionsTable extends BaseTable {
   private readonly recordFieldTypes: IFieldTypes = {
-    json: ['repayments'],
+    json: ['repayments', 'repaymentReservations'],
     bigint: [
       'satoshis',
       'initialSatoshis',
@@ -47,6 +47,8 @@ export class BitcoinFissionsTable extends BaseTable {
          fissions.lockId,
          fissions.satoshis,
          fissions.initialSatoshis,
+         fissions.originalFissionId,
+         fissions.repaymentReservations,
          fissions.microgonsAtTargetPerBtc,
          fissions.liquidityPromised,
          fissions.createdAtArgonBlock,
@@ -98,6 +100,7 @@ export class BitcoinFissionsTable extends BaseTable {
          tick,
          blockHash,
          blockTime,
+         eventIndex,
          extrinsicIndex
        FROM BitcoinFissionRatchets ratchets
        WHERE ratchets.ownerAccount = ?
@@ -222,8 +225,10 @@ export class BitcoinFissionsTable extends BaseTable {
          createdAt,
          updatedAt,
          repayments,
-         initialSatoshis
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         initialSatoshis,
+         originalFissionId,
+         repaymentReservations
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(ownerAccount, fissionId) DO UPDATE SET
          origin = excluded.origin,
          liquidId = excluded.liquidId,
@@ -251,6 +256,8 @@ export class BitcoinFissionsTable extends BaseTable {
          createdAt = excluded.createdAt,
          updatedAt = excluded.updatedAt,
          repayments = excluded.repayments,
+         originalFissionId = COALESCE(excluded.originalFissionId, BitcoinFissions.originalFissionId),
+         repaymentReservations = excluded.repaymentReservations,
          initialSatoshis = COALESCE(excluded.initialSatoshis, BitcoinFissions.initialSatoshis)`,
       toSqlParams([
         record.ownerAccount,
@@ -282,6 +289,8 @@ export class BitcoinFissionsTable extends BaseTable {
         record.updatedAt,
         record.repayments ?? [],
         record.initialSatoshis,
+        record.originalFissionId,
+        record.repaymentReservations ?? [],
       ]),
     );
   }
@@ -309,8 +318,9 @@ export class BitcoinFissionsTable extends BaseTable {
          tick,
          blockHash,
          blockTime,
+         eventIndex,
          extrinsicIndex
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(ownerAccount, fissionId, source, sourceRatchetIndex) DO UPDATE SET
          liquidId = excluded.liquidId,
          lockId = excluded.lockId,
@@ -328,6 +338,7 @@ export class BitcoinFissionsTable extends BaseTable {
          tick = excluded.tick,
          blockHash = excluded.blockHash,
          blockTime = excluded.blockTime,
+         eventIndex = excluded.eventIndex,
          extrinsicIndex = excluded.extrinsicIndex,
          updatedAt = CURRENT_TIMESTAMP`,
       toSqlParams([
@@ -351,6 +362,7 @@ export class BitcoinFissionsTable extends BaseTable {
         ratchet.tick,
         ratchet.blockHash,
         ratchet.blockTime,
+        ratchet.eventIndex,
         ratchet.extrinsicIndex,
       ]),
     );

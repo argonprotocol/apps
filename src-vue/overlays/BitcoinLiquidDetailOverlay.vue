@@ -125,8 +125,11 @@
               <p class="mt-2">
                 Repay
                 <FormattedMoney :microgons="repaymentAmount" :fixedCurrency="UnitOfMeasurement.ARGN" />
-                to release {{ satToBtcNm(liquid.satoshis).format('0,0.[00000000]') }} BTC to your Bitcoin wallet and end
-                this Liquid.
+                to release {{ satToBtcNm(repayableSatoshis).format('0,0.[00000000]') }} BTC to your Bitcoin wallet.
+                <template v-if="repayableSatoshis === liquid.satoshis">This ends the Liquid.</template>
+                <template v-else>
+                  Bitcoin reserved for pending purchases stays locked until those purchases settle.
+                </template>
               </p>
               <dl class="mt-3 grid grid-cols-[1fr_auto] gap-x-5 gap-y-1.5">
                 <dt>Repayment amount</dt>
@@ -880,7 +883,11 @@ const isBitcoinSettlementPending = Vue.computed(() =>
   liquid.value.fissions.some(fission => bitcoinLocks.getLockById(fission.lockId)?.activeReleaseId !== undefined),
 );
 const actionUnavailableReason = Vue.computed(() => {
-  if (bitcoinFissions.data.pendingRepaymentLiquidIds.has(liquid.value.liquidId)) {
+  if (
+    bitcoinFissions.data.blockedRepaymentLiquidIds.has(liquid.value.liquidId) ||
+    (liquid.value.activeFissions.length > 0 &&
+      liquid.value.activeFissions.every(fission => fission.isReservedForRepayment))
+  ) {
     return 'A Stabilizer Buy is repaying this Liquid. Ratchet and Close will be available after it settles.';
   }
   if (isBitcoinSettlementPending.value) return bitcoinSettlementPendingReason;
@@ -936,7 +943,15 @@ const fullHistory = Vue.computed(() => {
   });
 });
 const recentHistory = Vue.computed(() => fullHistory.value.slice(0, 3));
-const repaymentAmount = Vue.computed(() => liquid.value.getRepaymentAmount(currency.priceIndex));
+const repayableFissions = Vue.computed(() =>
+  liquid.value.activeFissions.filter(fission => !fission.isReservedForRepayment),
+);
+const repaymentAmount = Vue.computed(() =>
+  repayableFissions.value.reduce((sum, fission) => sum + fission.calculateRedemptionAmount(currency.priceIndex), 0n),
+);
+const repayableSatoshis = Vue.computed(() =>
+  repayableFissions.value.reduce((sum, fission) => sum + fission.satoshis, 0n),
+);
 const estimatedMintCompletionDate = Vue.computed(() =>
   dayjs()
     .add(liquid.value.estimatedMintFramesRemaining ?? 0, 'day')
@@ -1151,7 +1166,7 @@ function retryRatchet(): void {
       return;
     }
   }
-  confirmRatchet();
+  initializeActions();
 }
 
 function retryClose(): void {
@@ -1164,7 +1179,7 @@ function retryClose(): void {
       return;
     }
   }
-  confirmClose();
+  initializeActions();
 }
 
 function retryRatchetQuote(): void {
@@ -1466,6 +1481,33 @@ Vue.watch(isClosed, closed => {
   if (closed) stopTracking();
 });
 Vue.watch(actionUnavailableReason, () => initializeActions());
+Vue.watch(
+  () =>
+    liquid.value.activeFissions
+      .filter(fission => !fission.isReservedForRepayment)
+      .map(fission =>
+        [
+          fission.fissionId,
+          fission.satoshis,
+          fission.microgonsAtTargetPerBtc,
+          fission.liquidityPromised,
+          fission.ratchetNumber,
+          fission.lastUpdatedArgonBlock,
+        ].join(':'),
+      )
+      .join(','),
+  () => {
+    const transactions = [ratchetTransaction.value, closeTransaction.value];
+    if (
+      transactions.some(
+        transaction =>
+          transaction.status === 'pending' || (transaction.status === 'error' && transaction.retryAction === 'resume'),
+      )
+    )
+      return;
+    initializeActions();
+  },
+);
 Vue.onMounted(initializeActions);
 Vue.onUnmounted(stopTracking);
 </script>

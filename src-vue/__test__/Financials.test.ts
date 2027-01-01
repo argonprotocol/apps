@@ -3712,6 +3712,96 @@ describe('financial position accounting', () => {
       terms,
     });
     expect(collected[0].investments?.[0]).toMatchObject({ startingCapital: 100n, endingCapital: 105n });
+
+    const remainder = createBitcoinFissionFixture({
+      ...fission,
+      initialSatoshis: 100_000_000n,
+      satoshis: 60_000_000n,
+      liquidityPromised: 60n,
+      lastUpdatedArgonBlock: 160,
+      feeHistoryCompleteThroughBlock: 160,
+      repaymentReservations: [
+        {
+          accountId: fission.ownerAccount,
+          fissionId: 21,
+          reservedFissionId: 22,
+          gatewayActivityNonce: 91n,
+          satoshis: 40_000_000n,
+          liquidityPromised: 40n,
+          blockNumber: 160,
+          blockHash: '0x160',
+          blockTime: new Date('2026-01-02T00:00:00Z'),
+          tick: 20,
+          eventIndex: 0,
+        },
+      ],
+    });
+    const reserved = createBitcoinFissionFixture({
+      ...fission,
+      origin: 'repayment-reservation',
+      originalFissionId: 21,
+      fissionId: 22,
+      initialSatoshis: 40_000_000n,
+      satoshis: 40_000_000n,
+      liquidityPromised: 40n,
+      ratchets: [],
+      closedAtArgonBlock: 162,
+      closedAtTick: 30,
+      closedBlockTime: new Date('2026-01-03T00:00:00Z'),
+      redemptionAmount: 40n,
+      closeTxFee: 0n,
+      lastUpdatedArgonBlock: 162,
+      feeHistoryCompleteThroughBlock: 162,
+    });
+    const splitArgs = {
+      account: fission.ownerAccount,
+      summaries: [summary],
+      fissions: [remainder, reserved],
+      terms,
+      activeFissionIds: new Set([21]),
+      hasCurrentPrice: false,
+      collections: [{ ...collections[0], blockNumber: 161 }],
+    };
+    const [splitPosition] = createBitcoinLiquidPositions(splitArgs);
+    expect(splitPosition).toMatchObject({
+      investedCost: 100n,
+      receivedLiquidity: 100n,
+      performanceEndingCapital: 105n,
+    });
+    expect(splitPosition.capitalFlows?.map(flow => flow.amount)).toEqual([100n, -40n]);
+    const splitCheckpoints = createBitcoinReturnCheckpoints(splitArgs);
+    const beforeSettlement = splitCheckpoints.find(checkpoint => 'collection' in checkpoint);
+    const afterSettlement = splitCheckpoints.find(checkpoint => 'action' in checkpoint);
+    expect(beforeSettlement?.investments?.[0]).toMatchObject({ startingCapital: 100n, endingCapital: 105n });
+    expect(beforeSettlement?.investments?.[0].capitalFlows?.map(flow => flow.amount)).toEqual([100n]);
+    expect(afterSettlement?.investments?.[0]).toMatchObject({ startingCapital: 100n, endingCapital: 105n });
+    expect(afterSettlement?.investments?.[0].capitalFlows?.map(flow => flow.amount)).toEqual([100n, -40n]);
+
+    const sameBlockRepayment = {
+      satoshis: 20_000_000n,
+      liquidityRepaid: 20n,
+      redemptionAmount: 20n,
+      blockNumber: 160,
+      blockHash: '0x160',
+      blockTime: new Date('2026-01-02T00:00:00Z'),
+      tick: 20,
+      eventIndex: 0,
+    };
+    const sameBlockRemainder = createBitcoinFissionFixture({
+      ...remainder,
+      satoshis: 40_000_000n,
+      liquidityPromised: 40n,
+      repayments: [sameBlockRepayment],
+      repaymentReservations: [{ ...remainder.repaymentReservations[0], eventIndex: 1, extrinsicIndex: 0 }],
+    });
+    const endOfBlock = createBitcoinReturnCheckpoints({
+      ...splitArgs,
+      fissions: [sameBlockRemainder, reserved],
+    }).find(checkpoint => 'action' in checkpoint && checkpoint.action.blockNumber === 160);
+    // The whole block contains both the 20-unit repayment and the 40-unit reservation.
+    expect(endOfBlock?.investments?.[0]).toMatchObject({ startingCapital: 100n, endingCapital: 85n });
+    expect(endOfBlock?.investments?.[0].capitalFlows?.map(flow => flow.amount)).toEqual([100n, -20n]);
+
     const withholdingOnly = {
       ...collections[0],
       amounts: emptyCollectAmounts(),

@@ -7,7 +7,7 @@ import { Contract, JsonRpcProvider, Wallet, type ContractTransactionResponse } f
 import BigNumber from 'bignumber.js';
 import { erc20Abi, getAddress } from 'viem';
 import { TestEthereum } from '@argonprotocol/testing';
-import { BitcoinLock, NetworkConfig } from '@argonprotocol/apps-core';
+import { BitcoinLock, Currency, NetworkConfig, SATS_PER_BTC } from '@argonprotocol/apps-core';
 import { DelegateSubmitLane, EthereumBeaconSyncService, EthereumGatewayProverService } from '@argonprotocol/apps-bot';
 import { integrationAccountUri } from '@argonprotocol/apps-core/__test__/integrationNetwork.ts';
 import { startArgonTestNetwork } from '@argonprotocol/apps-core/__test__/startArgonTestNetwork.ts';
@@ -28,6 +28,8 @@ import { StabilizerBuyPurchases } from '../lib/StabilizerBuyPurchases.ts';
 import { WalletsForEthereum } from '../lib/WalletsForEthereum.ts';
 import { UpstreamOperatorClient } from '../lib/UpstreamOperatorClient.ts';
 import { BitcoinLiquidCreate } from '../lib/txs/BitcoinLiquid.create.ts';
+import { BitcoinLiquidRatchet } from '../lib/txs/BitcoinLiquid.ratchet.ts';
+import { BitcoinLiquidClose } from '../lib/txs/BitcoinLiquid.close.ts';
 import { BitcoinLockResecuritize } from '../lib/txs/BitcoinLock.resecuritize.ts';
 import { StabilizerBuyStatus } from '../interfaces/IStabilizerBuyPurchase.ts';
 import {
@@ -158,6 +160,20 @@ describe('Stabilizer Buy Liquid settlement', { tags: ['isolated-argon-network'] 
       await liquidCreation.waitForPostProcessing;
       const liquid = fissions.getLiquids()[0];
       const initialSatoshis = liquid.satoshis;
+      const ratchetLiquid = new BitcoinLiquidRatchet(
+        fissions,
+        transactionTracker,
+        currency,
+        bitcoinLocks,
+        vaults,
+        resecuritize,
+        upstream,
+        miningFrames.blockWatch,
+      );
+      const closeLiquid = new BitcoinLiquidClose(fissions, transactionTracker, currency, miningFrames.blockWatch);
+      await Promise.all([ratchetLiquid.load(), closeLiquid.load()]);
+      const closeInput = { liquidId: liquid.liquidId, txSigner, client };
+      const preparedClose = await closeLiquid.prepare(closeInput);
       const lockExpirations = new Map([[lock.lockId!, lock.scriptDetails!.vaultClaimHeight]]);
 
       buys = new StabilizerBuys(miningFrames.blockWatch, txSigner.address, Promise.resolve(db));
@@ -265,11 +281,17 @@ describe('Stabilizer Buy Liquid settlement', { tags: ['isolated-argon-network'] 
       expect(pending.heldPrincipal).toBe(admitted.principal);
       const held = await (await miningFrames.blockWatch.getFinalizedApi()).query.balances.holds(txSigner.address);
       expect(held?.find(hold => hold.id.type === 'StabilizerBuys')?.amount).toBe(admitted.principal);
+      const reservedFissionIds = fissions.data.reservedFissionIdsByGatewayNonce.get(gatewayNonce)!;
+      expect(reservedFissionIds).toHaveLength(1);
+      expect(fissions.data.blockedRepaymentLiquidIds.has(liquid.liquidId)).toBe(false);
+      const admittedLiquid = fissions.getLiquids().find(value => value.liquidId === liquid.liquidId)!;
+      expect(admittedLiquid.activeFissions.filter(value => !value.isReservedForRepayment).length).toBeGreaterThan(0);
       const forecast = projectStabilizerBuyLiquidPaydown({
         microgons: admitted.principal!,
         priceIndex: currency.priceIndex,
         repayment: pending.liquidRepayments[0],
-        liquid,
+        liquid: admittedLiquid,
+        reservedFissionIds,
         lockExpirations,
       })!;
       expect(forecast.paydownPercent).toBeGreaterThan(0);
@@ -279,13 +301,48 @@ describe('Stabilizer Buy Liquid settlement', { tags: ['isolated-argon-network'] 
         0n,
       );
       expect(returnedSatoshis).toBeGreaterThan(0n);
+      expect([...forecast.repaidSatoshisByFission!.keys()]).toEqual(reservedFissionIds);
+      await expect(closeLiquid.submit(closeInput, preparedClose)).rejects.toThrow('Review its close again');
+
+      // The admitted purchase retains its backing while a real application ratchet changes only the remainder.
+      oraclePrices.btc_usd_price *= 1.1;
+      await writeFile(priceFile, JSON.stringify(oraclePrices));
+      const ratchetRate = await waitFor(90_000, 'unreserved Bitcoin becomes eligible to ratchet', async () => {
+        const snapshot = await miningFrames.blockWatch.getFinalizedApi();
+        const prices = await Currency.fetchPriceIndex(snapshot);
+        const rate = prices.getSatoshiPriceInTargetMicrogons(SATS_PER_BTC);
+        const preview = await ratchetLiquid.previewRatchet(liquid.liquidId, rate, snapshot, prices);
+        if (!preview.canRatchet) return;
+        expect(preview.fissionIds.some(id => reservedFissionIds.includes(id))).toBe(false);
+        return rate;
+      });
+      const ratcheted = await ratchetLiquid.submit({
+        liquidId: liquid.liquidId,
+        microgonsAtTargetPerBtc: ratchetRate,
+        txSigner,
+        client,
+      });
+      await ratcheted.waitForPostProcessing;
+      const afterRatchet = fissions.getLiquids().find(value => value.liquidId === liquid.liquidId)!;
+      expect(afterRatchet.activeFissions.find(value => !value.isReservedForRepayment)?.ratchetNumber).toBe(1);
+      expect(afterRatchet.activeFissions.find(value => value.isReservedForRepayment)?.satoshis).toBe(returnedSatoshis);
+      expect(
+        projectStabilizerBuyLiquidPaydown({
+          microgons: admitted.principal!,
+          priceIndex: currency.priceIndex,
+          repayment: pending.liquidRepayments[0],
+          liquid: afterRatchet,
+          reservedFissionIds,
+          lockExpirations,
+        })?.repaidSatoshisByFission,
+      ).toEqual(forecast.repaidSatoshisByFission);
 
       // Independently check the purchase terms, rather than using the preview as the oracle.
       // In this price band the published redemption curve is 0.5618 + 0.3944 / R.
       // The purchase must afford the selected whole satoshis, but not one more.
       const repayment = pending.liquidRepayments[0];
       expect(repayment.purchaseRValue.toNumber()).toBeCloseTo(0.75 / 1.06, 3);
-      expect(liquid.fissions).toHaveLength(1);
+      expect(admittedLiquid.fissions).toHaveLength(2);
       const purchaseRate = new BigNumber('0.5618')
         .plus(new BigNumber('0.3944').div(repayment.purchaseRValue))
         .decimalPlaces(18, BigNumber.ROUND_DOWN);
@@ -325,7 +382,8 @@ describe('Stabilizer Buy Liquid settlement', { tags: ['isolated-argon-network'] 
           microgons: admitted.principal!,
           priceIndex: currency.priceIndex,
           repayment,
-          liquid,
+          liquid: admittedLiquid,
+          reservedFissionIds,
           lockExpirations,
         });
       });
@@ -348,7 +406,8 @@ describe('Stabilizer Buy Liquid settlement', { tags: ['isolated-argon-network'] 
         microgons: admitted.principal!,
         priceIndex: currency.priceIndex,
         repayment: retainedRepayment,
-        liquid,
+        liquid: admittedLiquid,
+        reservedFissionIds,
         lockExpirations,
       })!;
       expect(retainedForecast.burnedMicrogons).toBe(targetForecast.burnedMicrogons);

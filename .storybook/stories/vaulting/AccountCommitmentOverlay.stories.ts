@@ -86,7 +86,6 @@ export const ReducingCommitment: Story = {
       defaultAccount: enrollment.defaultAccount,
       frameId: enrollment.frameId,
       record: {
-        hasEnrolled: true,
         commitment: {
           initial: { noticeFrames: 90 },
           changedAtFrame: enrollment.frameId - 1,

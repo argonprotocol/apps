@@ -486,6 +486,7 @@ export function projectStabilizerBuyLiquidPaydown({
   lockExpirations = new Map<number, number>(),
   availableSatoshisByFission,
   availableLiquidityByFission,
+  reservedFissionIds,
 }: {
   microgons: bigint;
   priceIndex: PriceIndex;
@@ -494,6 +495,7 @@ export function projectStabilizerBuyLiquidPaydown({
   lockExpirations?: ReadonlyMap<number, number>;
   availableSatoshisByFission?: ReadonlyMap<number, bigint>;
   availableLiquidityByFission?: ReadonlyMap<number, bigint>;
+  reservedFissionIds?: readonly number[];
 }) {
   let purchaseRValue: BigNumber;
   let highWaterRValue: BigNumber;
@@ -540,7 +542,11 @@ export function projectStabilizerBuyLiquidPaydown({
     };
   }
 
-  const fissions = liquid.fissions.filter(fission => fission.closedAtArgonBlock == null && fission.satoshis > 0n);
+  const fissions = liquid.fissions.filter(fission => {
+    if (fission.closedAtArgonBlock != null || fission.satoshis <= 0n) return false;
+    if (reservedFissionIds) return reservedFissionIds.includes(fission.fissionId);
+    return !fission.isReservedForRepayment;
+  });
   if (fissions.some(fission => !lockExpirations.has(fission.lockId))) return;
   if (fissions.some(fission => fission.createdAtArgonBlock === undefined)) return;
   fissions.sort((left, right) => {
@@ -551,8 +557,8 @@ export function projectStabilizerBuyLiquidPaydown({
     return left.fissionId - right.fissionId;
   });
 
-  const totalSatoshis = fissions.reduce((sum, fission) => sum + fission.satoshis, 0n);
-  const liabilityBefore = fissions.reduce(
+  const totalSatoshis = liquid.activeFissions.reduce((sum, fission) => sum + fission.satoshis, 0n);
+  const liabilityBefore = liquid.activeFissions.reduce(
     (sum, fission) => sum + (availableLiquidityByFission?.get(fission.fissionId) ?? fission.liquidityPromised),
     0n,
   );
@@ -584,7 +590,7 @@ export function projectStabilizerBuyLiquidPaydown({
     let satoshis = availableSatoshis;
     if (satoshis === 0n) continue;
     let repayment = quoteRepayment(satoshis);
-    const partial = repayment.committed > remainingCommitment;
+    const partial = !reservedFissionIds && repayment.committed > remainingCommitment;
     if (partial) {
       let low = 0n;
       let high = satoshis - 1n;
@@ -632,11 +638,13 @@ export function projectStabilizerBuyPendingPaydowns({
   liquids,
   lockExpirations,
   priceIndex,
+  reservedFissionIdsByGatewayNonce,
 }: {
   positions: StabilizerBuys['snapshot']['positions'];
   liquids: readonly BitcoinLiquid[];
   lockExpirations: ReadonlyMap<number, number>;
   priceIndex: PriceIndex;
+  reservedFissionIdsByGatewayNonce?: ReadonlyMap<bigint, readonly number[]>;
 }) {
   const estimates = new Map<bigint, ReturnType<typeof projectStabilizerBuyLiquidPaydown>>();
   const availableSatoshis = new Map(
@@ -665,6 +673,7 @@ export function projectStabilizerBuyPendingPaydowns({
       lockExpirations,
       availableSatoshisByFission: availableSatoshis,
       availableLiquidityByFission: availableLiquidity,
+      reservedFissionIds: reservedFissionIdsByGatewayNonce?.get(repayment.gatewayActivityNonce),
     });
     if (!estimate) {
       unavailableLiquids.add(repayment.liquidId);

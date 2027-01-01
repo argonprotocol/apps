@@ -74,6 +74,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
     clients = new MainchainClients(network.archiveUrl, () => false);
     setMainchainClients(clients);
     client = await clients.get(false);
+    expect(client.runtimeVersion.specVersion.toNumber()).toBe(expectedRuntimeSpec);
   }, 240_000);
 
   afterAll(async () => {
@@ -84,7 +85,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
     await network?.stop();
   });
 
-  it.skipIf(expectedRuntimeSpec !== 165)(
+  it.skipIf(![166, 167].includes(expectedRuntimeSpec))(
     'publishes notice-only enrollment, reduction and zero-day opt-out from finalized transactions',
     async () => {
       const { walletKeys } = createTestWallet(
@@ -154,7 +155,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
     },
   );
 
-  it.skipIf(expectedRuntimeSpec !== 165)(
+  it.skipIf(![166, 167].includes(expectedRuntimeSpec))(
     'registers committed wallets atomically and completes an existing operator association',
     async () => {
       const { walletKeys } = createTestWallet(
@@ -539,7 +540,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
           client.tx.balances.forceSetBalance(account.address, 100_000_000n),
           client.tx.balances.forceSetBalance(mining.address, 20_000_000n),
         ];
-        if (!(await client.query.accountCommitments.activated())) {
+        if ((await client.query.accountCommitments.programState()).type === 'Inactive') {
           initialization.push(client.tx.accountCommitments.activate());
         }
         const historyStart = await client.query.accountCommitments.investmentHistoryBackfilledToBlock();
@@ -647,7 +648,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
           client.tx.balances.forceSetBalance(defaultSigner.address, 100_000_000n),
           client.tx.balances.forceSetBalance(miningSigner.address, 20_000_000n),
         ];
-        if (!(await client.query.accountCommitments.activated())) {
+        if ((await client.query.accountCommitments.programState()).type === 'Inactive') {
           initialization.push(client.tx.accountCommitments.activate());
         }
 
@@ -833,7 +834,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
         const account = await walletKeys.getDefaultArgonSigner();
         const delegate = await walletKeys.getVaultDelegateSigner();
         const initialization = [chain.tx.balances.forceSetBalance(account.address, 100_000_000n)];
-        if (!(await chain.query.accountCommitments.activated()))
+        if ((await chain.query.accountCommitments.programState()).type === 'Inactive')
           initialization.push(chain.tx.accountCommitments.activate());
         const historyStart = await chain.query.accountCommitments.investmentHistoryBackfilledToBlock();
         if (historyStart) initialization.push(chain.tx.accountCommitments.importInvestment(historyStart, [], true));
@@ -1044,7 +1045,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
       let restoredTracker: TransactionTracker | undefined;
       try {
         const chain = await harness.clients.get(false);
-        if (!(await chain.query.accountCommitments.activated())) {
+        if ((await chain.query.accountCommitments.programState()).type === 'Inactive') {
           const activation = await sudoSubmitAndFinalize(chain, chain.tx.accountCommitments.activate());
           if (activation.extrinsicError) throw activation.extrinsicError;
         }
@@ -1151,16 +1152,7 @@ describe('account commitment command across deployed and next runtimes', { tags:
         const seeded = await sudoSubmitAndFinalize(
           chain,
           chain.tx.utility.batchAll([
-            chain.tx.system.setStorage([
-              [positionKey, position.toHex()],
-              // This network postpones frame turns; define the opening circulation for an active program frame.
-              [
-                chain.registry
-                  .createType('StorageKey', chain.query.accountCommitments.circulationAtFrameStart.key()!)
-                  .toHex(),
-                u8aToHex(chain.registry.createType('u128', 20_000_000n * 1_000_000n).toU8a()),
-              ],
-            ]),
+            chain.tx.system.setStorage([[positionKey, position.toHex()]]),
             chain.tx.balances.forceSetBalance(custody, 100_000_000n),
           ]),
         );

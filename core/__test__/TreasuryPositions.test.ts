@@ -89,7 +89,7 @@ describe('account collection earnings', () => {
     const client = runtimeClient({
       consts: { treasuryPositions: { maxEarningChangesPerCall: registry.createType('u32', 2) } },
       query: {
-        accountCommitments: { activated: async () => registry.createType('bool', false) },
+        accountCommitments: { programState: async () => ({ type: 'Inactive' }) },
         stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
         treasuryPositions: {
           positionsByAccount: Object.assign(async () => position, { multi: async () => [position] }),
@@ -241,9 +241,9 @@ describe('account collection earnings', () => {
   });
 });
 
-const deployedMetadata = JSON.parse((await readRuntimeSource('1.8.2')).metadataSource!).result;
+const deployedMetadata = JSON.parse((await readRuntimeSource('1.8.4')).metadataSource!).result;
 
-describe('runtime 164 collection payouts', () => {
+describe('runtime 166 collection payouts', () => {
   const registry = new TypeRegistry();
   const metadata = new Metadata(registry, deployedMetadata);
   registry.setMetadata(metadata);
@@ -253,8 +253,7 @@ describe('runtime 164 collection payouts', () => {
   const operational = registry.createType('AccountId32', new Uint8Array(32).fill(22)).toString();
   const vault = registry.createType('AccountId32', new Uint8Array(32).fill(23)).toString();
   const terms = {
-    noticeFrames: settings.accountCommitments.maxNoticeFrames,
-    exitCirculation: (settings.accountCommitments.programExitCirculation * 3n) / 8n,
+    noticeFrames: settings.accountCommitments.treasuryFullRewardNoticeFrames / 2,
   };
   const ownerQueries = {
     accountSecurity: {
@@ -290,7 +289,7 @@ describe('runtime 164 collection payouts', () => {
       registry,
       consts: constants,
       query: {
-        accountCommitments: { activated: async () => registry.createType('bool', false) },
+        accountCommitments: { programState: async () => ({ type: 'Inactive' }) },
         miningSlot: { nextFrameId: nextFrame },
         stabilizerPools: { positionIdsByAccount: { multi: async () => [[]] } },
         treasuryPositions: {
@@ -345,9 +344,7 @@ describe('runtime 164 collection payouts', () => {
       query: {
         ...ownerQueries,
         accountCommitments: {
-          activated: async () => registry.createType('bool', true),
-          circulationAtFrameStart: async () =>
-            registry.createType('Option<u128>', settings.accountCommitments.programExitCirculation / 5n),
+          programState: async () => ({ type: 'Active' }),
           commitmentsByDefaultAccount: {
             multi: async (owners: readonly string[]) =>
               owners.map(owner =>
@@ -386,16 +383,16 @@ describe('runtime 164 collection payouts', () => {
     const positions = new TreasuryPositions();
     const earnings = await positions.readAccounts(client, [account], { frameId: 8, tick: 100 });
     expect(earnings[0].available).toMatchObject({
-      bondEarnings: 9n,
-      miningEarnings: 28n,
-      miningMints: 7n,
-      miningMicronots: 5n,
+      bondEarnings: 13n,
+      miningEarnings: 42n,
+      miningMints: 10n,
+      miningMicronots: 7n,
     });
     expect(earnings[0].collected.miningEarnings).toBe(31n);
 
     retainedPrice = null;
     const [withAverage] = await positions.readAccounts(client, [account], { frameId: 8, tick: 100 });
-    expect(withAverage.available.miningEarnings).toBe(28n);
+    expect(withAverage.available.miningEarnings).toBe(42n);
 
     retainedPrice = 2_000_000n;
     record = registry.createType('Option<PalletTreasuryPositionsPosition>', {
@@ -407,7 +404,7 @@ describe('runtime 164 collection payouts', () => {
     expect(remainingCost.available).toMatchObject({
       miningEarnings: 0n,
       miningMints: 0n,
-      miningMicronots: 2n,
+      miningMicronots: 3n,
     });
 
     // Referral rewards change the operational record's counters without changing a Collect payout.
@@ -436,9 +433,9 @@ describe('runtime 164 collection payouts', () => {
   });
 
   it.each([
-    { change: { Shorten: { noticeFrames: 1 } }, frameId: 372, expected: 208n },
-    { change: { Replace: null }, frameId: 8, expected: 499n },
-    { change: { Replace: null }, frameId: 372, expected: 10n },
+    { change: { Shorten: { noticeFrames: 1 } }, frameId: 372, expected: 505n },
+    { change: { Replace: null }, frameId: 8, expected: 744n },
+    { change: { Replace: null }, frameId: 372, expected: 500n },
   ])(
     'resolves unindexed linked ownership and $change terms at frame $frameId',
     async ({ change, frameId, expected }) => {
@@ -448,9 +445,7 @@ describe('runtime 164 collection payouts', () => {
         query: {
           ...ownerQueries,
           accountCommitments: {
-            activated: async () => registry.createType('bool', true),
-            circulationAtFrameStart: async () =>
-              registry.createType('Option<u128>', settings.accountCommitments.programExitCirculation / 5n),
+            programState: async () => ({ type: 'Active' }),
             commitmentsByDefaultAccount: {
               multi: async (owners: readonly string[]) =>
                 owners.map(owner =>

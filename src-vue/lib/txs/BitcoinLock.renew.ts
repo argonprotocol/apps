@@ -103,7 +103,9 @@ export class BitcoinLockRenew extends TransactionOperation<
     if (microgonsAtTargetPerBtc === undefined) throw new Error('Bitcoin pricing is unavailable. Try again.');
 
     let lockFissions: Parameters<typeof BitcoinLock.quoteRollover>[0]['lockFissions'] = [];
+    let repaymentRestrictions: Awaited<ReturnType<typeof BitcoinFission.getRepaymentRestrictions>> | undefined;
     if (lock.fissionedSatoshis > 0n) {
+      repaymentRestrictions = await BitcoinFission.getRepaymentRestrictions(snapshot, this.fissions.ownerAccount);
       const fissionIds = await BitcoinFission.idsByLock(snapshot, lockId);
       const fissions = await snapshot.query.bitcoinFissions.fissionByOwnerAndId.multi(
         fissionIds.map(id => [this.fissions.ownerAccount, id]),
@@ -120,6 +122,7 @@ export class BitcoinLockRenew extends TransactionOperation<
     const quote = BitcoinLock.quoteRollover({
       lock,
       lockFissions,
+      repaymentRestrictions,
       currentBitcoinHeight: tip.blockHeight,
       consts: snapshot.consts,
       minimumSatoshis,

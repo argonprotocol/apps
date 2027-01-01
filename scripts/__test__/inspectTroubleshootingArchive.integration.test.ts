@@ -134,7 +134,7 @@ describe('troubleshooting archive inspector', { tags: ['no-argon-network'] }, ()
     const result = spawnSync('yarn', ['troubleshoot:inspect', archive], { encoding: 'utf8' });
 
     expect(result.status).toBe(2);
-    expect(result.stderr).toContain('PAX header is larger than 65536 bytes');
+    expect(result.stderr).toContain(`${type} entry larger than maxMetaEntrySize`);
   });
 
   it('reports an unsupported TAR entry instead of silently skipping it', async () => {

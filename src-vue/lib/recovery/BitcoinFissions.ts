@@ -15,6 +15,7 @@ import type { HistoricalEvent } from '@argonprotocol/runtime-client/events';
 import type { IBitcoinFissionRecord, IBitcoinFissionRatchetRecord } from '../../interfaces/IBitcoinFissionRecord.ts';
 import { BitcoinLockStatus } from '../../interfaces/IBitcoinLockRecord.ts';
 import {
+  bitcoinLockAt,
   renewedBitcoinLockAt,
   type BitcoinLockRenewals,
   type IHistoricalBitcoinLiquidClose,
@@ -37,6 +38,7 @@ type DeferredFissionEvent = {
 
 type FissionHistoryReplay = {
   recordsByFissionId: Map<number, IBitcoinFissionRecord>;
+  durableRecordsByFissionId: ReadonlyMap<number, IBitcoinFissionRecord>;
   deferredEvents: DeferredFissionEvent[];
   currentFissionId?: number;
   currentFailureLockId?: number;
@@ -65,6 +67,7 @@ export class BitcoinFissionRecovery {
       const records = replace ? [] : await this.getTable().then(table => table.fetchAll(this.ownerAccount));
       this.replay = {
         recordsByFissionId: new Map(records.map(record => [record.fissionId, cloneRecord(record)])),
+        durableRecordsByFissionId: new Map(records.map(record => [record.fissionId, record])),
         deferredEvents: [],
         failureByFissionId: new Map(),
       };
@@ -113,7 +116,13 @@ export class BitcoinFissionRecovery {
           const activeFission = this.getActiveFissions().find(fission => fission.fissionId === fissionId);
           replay.currentFailureLockId = activeFission?.lockId;
         }
-        if (replay.failureByFissionId.has(fissionId)) continue;
+        const failure = replay.failureByFissionId.get(fissionId);
+        if (failure) {
+          if (event.section === 'bitcoinFissions' && event.method === 'FissionRepaymentReserved') {
+            replay.failureByFissionId.set(event.data.reservedFissionId, failure);
+          }
+          continue;
+        }
 
         const transactionFee = readTransactionFee(eventRecords, record, this.ownerAccount);
         const extrinsicIndex = readExtrinsicIndex(record);
@@ -140,6 +149,13 @@ export class BitcoinFissionRecovery {
         await this.applyEvent(replay, block, record, eventIndex, transactionFee, netSecurityFee);
       } catch (error) {
         if (!isolateFailures || !this.recordReplayFailure(replay, error)) throw error;
+        const { event } = record;
+        if (event.section === 'bitcoinFissions' && event.method === 'FissionRepaymentReserved') {
+          replay.failureByFissionId.set(
+            event.data.reservedFissionId,
+            replay.failureByFissionId.get(event.data.fissionId)!,
+          );
+        }
       } finally {
         replay.currentFissionId = undefined;
         replay.currentFailureLockId = undefined;
@@ -163,7 +179,13 @@ export class BitcoinFissionRecovery {
       }));
       for (const deferred of replay.deferredEvents) {
         const { fissionId, eventLockId, block, record, eventIndex, transactionFee, netSecurityFee } = deferred;
-        if (replay.failureByFissionId.has(fissionId)) continue;
+        const failure = replay.failureByFissionId.get(fissionId);
+        if (failure) {
+          if (record.event.section === 'bitcoinFissions' && record.event.method === 'FissionRepaymentReserved') {
+            replay.failureByFissionId.set(record.event.data.reservedFissionId, failure);
+          }
+          continue;
+        }
         const knownRecord = replay.recordsByFissionId.get(fissionId);
         let failureLockId = knownRecord?.lockId;
 
@@ -191,10 +213,10 @@ export class BitcoinFissionRecovery {
             const migrated = this.createMigratedRecord(
               migratedLock,
               canonicalLockId,
+              renewals,
               historicalLiquidCloseByUtxoId.get(migratedLock.utxoId),
               block.blockNumber,
               activeFission,
-              renewals,
             );
             if (!migrated) throw new Error(missingCreationMessage);
             replay.recordsByFissionId.set(fissionId, migrated);
@@ -204,7 +226,11 @@ export class BitcoinFissionRecovery {
           const message = error instanceof Error ? error.message : String(error);
           if (failureLockId === undefined) replay.unscopedFailure = message;
           else {
-            replay.failureByFissionId.set(fissionId, { message, lockId: failureLockId });
+            const failure = { message, lockId: failureLockId };
+            replay.failureByFissionId.set(fissionId, failure);
+            if (record.event.section === 'bitcoinFissions' && record.event.method === 'FissionRepaymentReserved') {
+              replay.failureByFissionId.set(record.event.data.reservedFissionId, failure);
+            }
           }
         }
       }
@@ -234,6 +260,16 @@ export class BitcoinFissionRecovery {
         if (replay.failureByFissionId.has(activeFission.fissionId)) continue;
         const existing = replay.recordsByFissionId.get(activeFission.fissionId);
         if (existing) {
+          let origin = existing;
+          while (origin.origin === 'repayment-reservation' && origin.originalFissionId !== undefined) {
+            const original = replay.recordsByFissionId.get(origin.originalFissionId);
+            if (!original) break;
+            origin = original;
+          }
+          // Reservations retain the zero birth block written by older Lock migrations.
+          if (activeFission.createdAtArgonBlock === 0 && origin.origin === 'lock-migration') {
+            existing.createdAtArgonBlock = 0;
+          }
           try {
             this.assertActiveStateMatchesHistory(existing, activeFission);
           } catch (error) {
@@ -261,10 +297,10 @@ export class BitcoinFissionRecovery {
           ? this.createMigratedRecord(
               lock,
               activeFission.lockId,
+              renewals,
               historicalLiquidCloseByUtxoId.get(lock.utxoId),
               Number.MAX_SAFE_INTEGER,
               activeFission,
-              renewals,
             )
           : undefined;
         if (!migrated) {
@@ -282,7 +318,12 @@ export class BitcoinFissionRecovery {
         if (replay.recordsByFissionId.has(lock.utxoId)) continue;
         const lockId = lockIdByHistoricalUtxoId.get(lock.utxoId) ?? lock.utxoId;
         if (failedLockIds.has(lockId) || recoveredLockIds.has(lockId)) continue;
-        const migrated = this.createMigratedRecord(lock, lockId, historicalLiquidCloseByUtxoId.get(lock.utxoId));
+        const migrated = this.createMigratedRecord(
+          lock,
+          lockId,
+          renewals,
+          historicalLiquidCloseByUtxoId.get(lock.utxoId),
+        );
         if (migrated) replay.recordsByFissionId.set(migrated.fissionId, migrated);
       }
       const failuresByLockId = new Map<number, string>();
@@ -329,6 +370,7 @@ export class BitcoinFissionRecovery {
         BitcoinFission.createRecordFromEvent({
           block,
           event,
+          eventIndex,
           extrinsicIndex: readExtrinsicIndex(record),
           transactionFee,
           netSecurityFee,
@@ -337,6 +379,30 @@ export class BitcoinFissionRecovery {
       return;
     }
     if (!existing) throw new Error(`Bitcoin Fission ${fissionId} history is missing its creation event`);
+
+    if (event.section === 'bitcoinFissions' && event.method === 'FissionRepaymentReserved') {
+      const { original, reserved } = applyBitcoinFissionReservation(
+        {
+          record: existing,
+          event,
+          block,
+          eventIndex,
+          extrinsicIndex: readExtrinsicIndex(record),
+        },
+        replay.durableRecordsByFissionId.get(fissionId),
+      );
+      replay.recordsByFissionId.set(fissionId, original);
+      if (reserved) {
+        const prior = replay.recordsByFissionId.get(reserved.fissionId);
+        if (prior) {
+          const merged = new BitcoinFission(prior);
+          merged.mergeFinalizedRecord(reserved);
+          Object.assign(reserved, merged);
+        }
+        replay.recordsByFissionId.set(reserved.fissionId, reserved);
+      }
+      return;
+    }
 
     let btcPriceAtCloseMicrogons: bigint | undefined;
     if (
@@ -366,15 +432,34 @@ export class BitcoinFissionRecovery {
   private createMigratedRecord(
     lock: IHistoricalBitcoinLockRecord,
     lockId: number,
+    renewals: BitcoinLockRenewals,
     close?: IHistoricalBitcoinLiquidClose,
     observedAtBlock?: number,
     activeFission?: IBitcoinFission,
-    renewals: BitcoinLockRenewals = [],
   ): IBitcoinFissionRecord | undefined {
     const fissionId = lock.utxoId;
     if (lock.status === BitcoinLockStatus.LockFailedAcknowledged && lock.fundedSatoshis === 0n) return;
     if (!lock.ratchets.some(ratchet => ratchet.mintAmount > 0n)) return;
-    if (observedAtBlock !== undefined && lock.removalBlockNumber != null && lock.removalBlockNumber < observedAtBlock) {
+
+    // A renewed Fission outlives its predecessor Lock.
+    const creationPosition = { blockNumber: lock.createdAtArgonBlock ?? 0 };
+    const originalLockId = bitcoinLockAt(lockId, creationPosition, renewals);
+    const backingLockIdAtRemoval = renewedBitcoinLockAt(
+      originalLockId,
+      creationPosition,
+      {
+        blockNumber: lock.removalBlockNumber ?? Number.MAX_SAFE_INTEGER,
+        extrinsicIndex: lock.removalExtrinsicIndex,
+      },
+      renewals,
+    );
+    const wasRenewedBeforeRemoval = backingLockIdAtRemoval !== originalLockId;
+    if (
+      !wasRenewedBeforeRemoval &&
+      observedAtBlock !== undefined &&
+      lock.removalBlockNumber != null &&
+      lock.removalBlockNumber < observedAtBlock
+    ) {
       return;
     }
     if (activeFission && !matchesMigratedFission(lock, lockId, activeFission, renewals)) return;
@@ -399,8 +484,9 @@ export class BitcoinFissionRecovery {
     }));
     // Older migrated Fissions retain zero on chain even after replay finds the Lock's creation block.
     const createdAtArgonBlock = activeFission?.createdAtArgonBlock ?? lock.createdAtArgonBlock ?? 0;
-    const wasReleased = lock.removalReason === 'released';
-    const wasLockTerminated = lock.removalReason === 'spent' || lock.removalReason === 'expired';
+    const removalReason = wasRenewedBeforeRemoval ? undefined : lock.removalReason;
+    const wasReleased = removalReason === 'released';
+    const wasLockTerminated = removalReason === 'spent' || removalReason === 'expired';
     const isClosed = wasReleased || wasLockTerminated;
     let closeTxFee = close?.closeTxFee;
     if (!close && wasLockTerminated) closeTxFee = 0n;
@@ -492,6 +578,75 @@ export class BitcoinFissionRecovery {
   }
 }
 
+/** Repair a reservation's historical basis while preserving the domain's newer durable source. */
+export function applyBitcoinFissionReservation(
+  args: Parameters<typeof BitcoinFission.applyRepaymentReservation>[0],
+  durable?: IBitcoinFissionRecord,
+): ReturnType<typeof BitcoinFission.applyRepaymentReservation> {
+  const { record, block, eventIndex, extrinsicIndex } = args;
+  const alreadyRecorded = record.repaymentReservations?.some(
+    reservation => reservation.blockHash === block.blockHash && reservation.eventIndex === eventIndex,
+  );
+  if (alreadyRecorded || !durable || durable.lastUpdatedArgonBlock < block.blockNumber) {
+    return BitcoinFission.applyRepaymentReservation(args);
+  }
+  if (record.initialSatoshis === undefined) {
+    throw new Error(`Bitcoin Fission ${record.fissionId} needs a full replay to recover its initial allocation`);
+  }
+
+  const position = { blockNumber: block.blockNumber, eventIndex, extrinsicIndex };
+  const history = [
+    ...record.ratchets,
+    ...(record.repayments ?? []),
+    ...(record.repaymentReservations ?? []).filter(reservation => reservation.reservedFissionId !== record.fissionId),
+  ]
+    .filter(fact => compareFissionHistoryPosition(fact, position) < 0)
+    .sort(compareFissionHistoryPosition);
+
+  let satoshis = record.initialSatoshis;
+  let liquidityPromised = 0n;
+  let microgonsAtTargetPerBtc: bigint | undefined;
+  let ratchetNumber = 0;
+  let lastRatchetTick: number | undefined;
+  for (const fact of history) {
+    if ('amountMinted' in fact) {
+      if (fact.liquidityPromised !== undefined) liquidityPromised = fact.liquidityPromised;
+      else if (fact.amountBurned > 0n) liquidityPromised = fact.amountMinted;
+      else liquidityPromised += fact.amountMinted;
+
+      microgonsAtTargetPerBtc = fact.microgonsAtTargetPerBtc;
+      if (fact.source === 'lock') {
+        microgonsAtTargetPerBtc = convertBitcoinTargetValueToPricePerBtc(fact.microgonsAtTargetPerBtc, satoshis);
+      }
+      ratchetNumber = fact.ratchetNumber ?? 0;
+      lastRatchetTick = fact.tick;
+    } else if ('liquidityRepaid' in fact) {
+      satoshis -= fact.satoshis;
+      liquidityPromised -= fact.liquidityRepaid;
+    } else {
+      satoshis -= fact.satoshis;
+      liquidityPromised -= fact.liquidityPromised;
+    }
+  }
+  if (microgonsAtTargetPerBtc === undefined) {
+    throw new Error(`Bitcoin Fission ${record.fissionId} needs a full replay to recover its reservation price`);
+  }
+
+  const beforeReservation = {
+    ...record,
+    satoshis,
+    liquidityPromised,
+    microgonsAtTargetPerBtc,
+    ratchetNumber,
+    lastRatchetTick,
+  };
+  const result = BitcoinFission.applyRepaymentReservation({ ...args, record: beforeReservation });
+  const original = new BitcoinFission(durable);
+  original.enrichHistory(result.original);
+  Object.assign(result.original, original);
+  return result;
+}
+
 /** Native Fissions begin at runtime 159; earlier Liquids are reconstructed from historical Locks. */
 export async function getHistoricalBitcoinFissions(client: ArgonApi, ownerAccount: string): Promise<BitcoinFission[]> {
   const entries = await client.query.bitcoinFissions.fissionByOwnerAndId.entries(ownerAccount);
@@ -499,6 +654,20 @@ export async function getHistoricalBitcoinFissions(client: ArgonApi, ownerAccoun
     if (!fission) return [];
     return [new BitcoinFission({ ...fission, ownerAccount, fissionId: key.args[1] })];
   });
+}
+
+function compareFissionHistoryPosition(
+  left: Pick<IBitcoinFissionRatchetRecord, 'blockNumber' | 'eventIndex' | 'extrinsicIndex'> &
+    Partial<Pick<IBitcoinFissionRatchetRecord, 'sourceRatchetIndex'>>,
+  right: typeof left,
+): number {
+  const order = BitcoinFission.compareHistoryPosition(left, right);
+  if (order) return order;
+  if (left.eventIndex !== undefined && right.eventIndex !== undefined) return 0;
+  if (left.sourceRatchetIndex !== undefined && right.sourceRatchetIndex !== undefined) {
+    return left.sourceRatchetIndex - right.sourceRatchetIndex;
+  }
+  throw new Error(`Bitcoin Fission history at block ${left.blockNumber} needs a full replay to recover event order`);
 }
 
 function readErrorMessage(error: unknown, fallback: string): string {
