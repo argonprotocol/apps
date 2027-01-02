@@ -274,6 +274,7 @@ export class AppSession {
       sessionIdentity.composeNetwork,
       appInstanceName,
     );
+    sessionData.appInstanceDirectory = appInstanceDirectory;
     const diagnostics = new AppSessionDiagnostics({
       appConfigId,
       networkName: sessionIdentity.composeNetwork,

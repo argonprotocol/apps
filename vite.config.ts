@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv, type OutputOptions, type Plugin } from 'vite';
+import { defineConfig, loadEnv, normalizePath, type OutputOptions, type Plugin } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import tailwindcss from '@tailwindcss/vite';
 import svgLoader from 'vite-svg-loader';
@@ -83,6 +83,7 @@ export default defineConfig(async ({ mode }) => {
   }
 
   const driverWs = getValidatedDriverWs(process.env.ARGON_DRIVER_WS);
+  const e2eDialogsPath = normalizePath(resolve(__dirname, 'src-vue/e2e/nativeDialogs.ts'));
   const disableHmr = !!driverWs && ['1', 'true'].includes(process.env.CI?.trim().toLowerCase() ?? '');
 
   return {
@@ -95,8 +96,18 @@ export default defineConfig(async ({ mode }) => {
     },
     optimizeDeps: {
       include: ['@ngraveio/bc-ur'],
+      exclude: driverWs ? ['@tauri-apps/plugin-dialog'] : [],
     },
     plugins: [
+      {
+        name: 'e2e-native-dialogs',
+        apply: 'serve',
+        enforce: 'pre',
+        resolveId(id, importer) {
+          if (!driverWs || id !== '@tauri-apps/plugin-dialog' || importer === e2eDialogsPath) return;
+          return e2eDialogsPath;
+        },
+      },
       wasm(),
       !isStorybook && reloadApplicationState(),
       !isStorybook && vitePluginTopLevelAwait(),

@@ -24,6 +24,7 @@ import basicEmitter from '../emitters/basicEmitter.ts';
 import type { IAppQueryFn, IAppQueryRefs } from '../interfaces/IAppQueryRefs.ts';
 import { WalletType } from '../lib/Wallet.ts';
 import { AccountHistoryRecovery } from './AccountHistoryRecovery.ts';
+import { respondToNextConfirmation } from './nativeDialogs.ts';
 
 type UnknownRecord = Record<string, unknown>;
 export const LOGGABLE_ARG_KEYS = [
@@ -1427,6 +1428,16 @@ async function runCommandInternal(command: string, argsInput: unknown, context: 
         console.error(`[E2E] Failed to load instance '${name}'`, error);
       });
     }, 0);
+    return { ok: true };
+  }
+
+  if (command === 'app.respondToNextDialog') {
+    if (import.meta.env.PROD || !__ARGON_DRIVER_WS__) {
+      throw new CommandError('disabled', `'${command}' is only available in development E2E sessions`);
+    }
+    const title = getString(args.title, 'title') as string;
+    const accepted = getBoolean(args.accepted, 'accepted', false);
+    respondToNextConfirmation({ title, accepted });
     return { ok: true };
   }
 

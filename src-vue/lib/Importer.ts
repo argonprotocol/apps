@@ -14,7 +14,7 @@ import {
 import { IS_LOCAL_BUILD, NETWORK_NAME } from './Env.ts';
 import { hasArgonWalletValue } from './WalletForArgon.ts';
 import { WalletKeys } from './WalletKeys.ts';
-import { WalletSecrets } from './WalletSecrets.ts';
+import { WalletRecoveryError, WalletSecrets } from './WalletSecrets.ts';
 import { EncryptionSecret } from './EncryptionSecret.ts';
 import { walletFileSchema } from '../interfaces/IWalletFile.ts';
 import { z } from 'zod';
@@ -31,6 +31,7 @@ import {
 } from './OperationalAccount.ts';
 import { findAddressActivity } from './IndexerClient.ts';
 import { hexToU8a } from '@argonprotocol/mainchain';
+import { cryptoWaitReady, mnemonicValidate } from '@polkadot/util-crypto';
 
 type IRecoveredAccountState = Pick<
   IConfig,
@@ -47,12 +48,12 @@ type IRecoveredAccountState = Pick<
 
 export default class Importer {
   private readonly config: Config;
-  private readonly walletKeys: WalletKeys;
+  private readonly walletKeys: WalletKeys | undefined;
   private readonly dbPromise: Promise<Db>;
 
   public failureToReadData: boolean;
 
-  constructor(config: Config, walletKeys: WalletKeys, dbPromise: Promise<Db>) {
+  constructor(config: Config, walletKeys: WalletKeys | undefined, dbPromise: Promise<Db>) {
     this.config = config;
     this.walletKeys = walletKeys;
     this.dbPromise = dbPromise;
@@ -61,7 +62,36 @@ export default class Importer {
   }
 
   public async importFromMnemonic(mnemonic: string, { removeMnemonicFiles = false } = {}): Promise<boolean> {
-    if (await this.walletKeys.matchesMnemonic(mnemonic)) return false;
+    mnemonic = mnemonic.trim().split(/\s+/).join(' ');
+    if (!mnemonicValidate(mnemonic)) throw new WalletRecoveryError('Enter a valid recovery phrase.');
+    await cryptoWaitReady();
+
+    const pendingRaw = await invokeWithTimeout<string | null>(
+      'read_wallet_file',
+      { filename: 'wallet.tmp.json' },
+      30e3,
+    );
+    if (pendingRaw !== null) {
+      const pending = pendingImportSchema.parse(JSON.parse(pendingRaw));
+      const identity = WalletKeys.deriveIdentity(mnemonic);
+      if (pending.wallet.meta && pending.wallet.meta.vaultingAddress !== identity.vaultingAddress) {
+        throw new WalletRecoveryError('Enter the recovery phrase for the account import already in progress.');
+      }
+      const key = hexToU8a(miniSecretFromUri(`${mnemonic}//wallet-encryption`));
+      if (!(await EncryptionSecret.decryptsTo(key, pending.wallet.encryptedMnemonic, mnemonic))) {
+        key.fill(0);
+        throw new WalletRecoveryError('Enter the recovery phrase for the account import already in progress.');
+      }
+      try {
+        await new EncryptionSecret().create(key, 'none', {}, { replaceExisting: true });
+      } finally {
+        key.fill(0);
+        new Restarter(this.dbPromise, this.config).restart();
+      }
+      return true;
+    }
+
+    if (await this.walletKeys?.matchesMnemonic(mnemonic)) return false;
 
     const importWalletKeys = WalletKeys.fromMnemonic(mnemonic);
     const { isUpgradedToOperations, ...recoveredState } = await this.inspectAccountState(importWalletKeys);
@@ -73,10 +103,13 @@ export default class Importer {
     const mnemonicsToRemove: string[] = [];
     if (removeMnemonicFiles) {
       mnemonicsToRemove.push(mnemonic);
-      if (this.walletKeys.canSign) mnemonicsToRemove.push(await this.walletKeys.exposeMasterMnemonic());
+      if (this.walletKeys?.canSign) mnemonicsToRemove.push(await this.walletKeys.exposeMasterMnemonic());
     }
 
-    await this.shutdownBackgroundSync();
+    if (this.walletKeys) {
+      await getWalletsForArgon().close();
+      getBlockWatch().stop();
+    }
     await invokeWithTimeout('backup_current_instance_database_for_import', {}, 30e3);
     const importedConfig: Partial<IConfig> = {
       showWelcomeOverlay: false,
@@ -187,6 +220,7 @@ export default class Importer {
   }
 
   public async recoverCurrentAccountState(): Promise<void> {
+    if (!this.walletKeys) throw new Error('Open your account before scanning for missing data.');
     await this.config.isLoadedPromise;
     const recovered = await this.inspectAccountState(this.walletKeys);
 
@@ -220,6 +254,7 @@ export default class Importer {
   }
 
   public async importFromServer(ipAddress: string) {
+    if (!this.walletKeys) throw new Error('Open your account before importing a server.');
     const serverDetails: IConfigServerDetails = {
       ipAddress,
       sshUser: this.config.serverDetails.sshUser,
@@ -370,11 +405,6 @@ export default class Importer {
       hasMiningBids,
       hasMiningSeats,
     };
-  }
-
-  private async shutdownBackgroundSync() {
-    await getWalletsForArgon().close();
-    getBlockWatch().stop();
   }
 
   private async fetchServerData(serverDetails: IConfigServerDetails): Promise<ITryServerData | undefined> {

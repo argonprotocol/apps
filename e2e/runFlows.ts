@@ -7,10 +7,11 @@ import { AppSession, type AppSessionOptions } from './AppSession.ts';
 import { FlowSession } from './FlowSession.ts';
 import { getFlow, listFlows } from './flows/index.ts';
 import stabilizerBuyFlow, { stabilizerBuySessionOptions } from './flows/operations/App.flow.stabilizerBuyAndBid.ts';
+import mnemonicRecoveryFlow from './flows/operations/App.flow.mnemonicRecovery.ts';
 
 const DISCOVERED_FLOW_NAMES = listFlows().map(flow => flow.name);
 const DEFAULT_FLOWS = DISCOVERED_FLOW_NAMES.filter(
-  name => name !== 'App.flow.runManual' && name !== stabilizerBuyFlow.name,
+  name => name !== 'App.flow.runManual' && name !== stabilizerBuyFlow.name && name !== mnemonicRecoveryFlow.name,
 );
 const DEFAULT_APP_PORT = 1420;
 let shutdownRequested = false;
@@ -95,6 +96,12 @@ async function main(): Promise<void> {
     if (flowNames.length !== 1 || !useTestNetwork)
       throw new Error('Run the Stabilizer buy-and-bid flow alone on an isolated test network.');
     Object.assign(sessionOptions, stabilizerBuySessionOptions);
+  }
+  if (flowNames.includes(mnemonicRecoveryFlow.name)) {
+    if (flowNames.length !== 1 || !useTestNetwork) {
+      throw new Error('Run mnemonic recovery alone on an isolated test network.');
+    }
+    sessionOptions.autoEnableOperations = false;
   }
   session = await FlowSession.start(sessionOptions);
 

@@ -29,7 +29,8 @@
     </div>
     <template v-else>
       <p class="text-md text-slate-500">
-      <template v-if="recoveryOnly">Enter your saved account's twelve-word mnemonic to restore access.</template>
+      <template v-if="recoveryOnly && allowAccountImport">Enter your twelve-word mnemonic to restore your account on this computer.</template>
+      <template v-else-if="recoveryOnly">Enter your saved account's twelve-word mnemonic to restore access.</template>
       <template v-else>You can import an existing account with nothing more than the twelve words that comprise your mnemonic. Enter the words below and click Import Account.</template>
     </p>
 
@@ -82,7 +83,7 @@ import { AccountSecurity } from '../../lib/AccountSecurity.ts';
 import NewPasscodeField from '../../components/NewPasscodeField.vue';
 import { useStartupStore } from '../../stores/startup.ts';
 import { getWalletKeys } from '../../stores/wallets.ts';
-import { WalletRecoveryError } from '../../lib/WalletSecrets.ts';
+import { SavedWalletUnavailableError, WalletImportPendingError, WalletRecoveryError } from '../../lib/WalletSecrets.ts';
 import type { EncryptionAuthentication } from '../../lib/EncryptionSecret.ts';
 import { getDbPromise } from '../../stores/helpers/dbPromise.ts';
 import { getConfig, type Config } from '../../stores/config.ts';
@@ -91,6 +92,7 @@ const props = withDefaults(
   defineProps<{
     showButton?: boolean;
     recoveryOnly?: boolean;
+    allowAccountImport?: boolean;
   }>(),
   {
     showButton: true,
@@ -193,14 +195,23 @@ async function importAccount() {
   try {
     const importedMnemonic = mnemonic.value.map(word => word.trim()).join(' ');
     if (props.recoveryOnly) {
-      if (!(await AccountSecurity.matchesSavedMnemonic(importedMnemonic))) {
+      let matchesSavedAccount = false;
+      try {
+        matchesSavedAccount = await AccountSecurity.matchesSavedMnemonic(importedMnemonic);
+      } catch (error) {
+        if (!props.allowAccountImport) throw error;
+        if (!(error instanceof SavedWalletUnavailableError) && !(error instanceof WalletImportPendingError))
+          throw error;
+      }
+      if (matchesSavedAccount) {
+        isSettingPasscode.value = true;
+        return false;
+      }
+      if (!props.allowAccountImport) {
         errorMessage.value = 'The recovery phrase does not match this saved account.';
         return false;
       }
-      isSettingPasscode.value = true;
-      return false;
-    }
-    if (await getWalletKeys().matchesMnemonic(importedMnemonic)) {
+    } else if (await getWalletKeys().matchesMnemonic(importedMnemonic)) {
       errorMessage.value = 'The mnemonic you entered is the same as your current account.';
       return false;
     }

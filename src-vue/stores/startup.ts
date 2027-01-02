@@ -29,6 +29,7 @@ import { getEthereumOutboundTransferTracker } from './moveToEthereum.ts';
 import { getLinkFeeWallets, restoreTransactions } from './transactionOperations.ts';
 import { waitForLoad } from '@argonprotocol/mainchain';
 import type { IWalletRecord } from '../lib/db/WalletsTable.ts';
+import { mnemonicValidate } from '@polkadot/util-crypto';
 
 export { type Installer, type Bot };
 
@@ -118,29 +119,43 @@ export const useStartupStore = defineStore('startup', () => {
   }
 
   async function importFromMnemonic(mnemonic: string): Promise<boolean> {
-    const walletKeys = getWalletKeys();
-    if (await walletKeys.matchesMnemonic(mnemonic)) return false;
+    mnemonic = mnemonic.trim().split(/\s+/).join(' ');
+    if (!mnemonicValidate(mnemonic)) throw new Error('Enter a valid recovery phrase.');
+
+    const walletKeys = getWalletKeys({ optional: true });
 
     const config = getConfig();
     const dbPromise = getDbPromise();
-    const wallets = useWallets();
-    await wallets.isLoadedPromise;
+    await config.load();
+    await dbPromise;
 
-    let hasAccountActivity = wallets.hasFunds === true || config.walletAccountsHadPreviousLife;
-    if (!hasAccountActivity) {
-      const db = await dbPromise;
-      const [transactions, transfers] = await Promise.all([
-        db.transactionsTable.fetchAll(),
-        db.walletTransfersTable.fetchAll(),
-      ]);
-      hasAccountActivity = transactions.length > 0 || transfers.length > 0;
-    }
-    if (!hasAccountActivity) {
-      await wallets.externalBalancesReady;
-      if (wallets.hasFunds === undefined) {
-        throw new Error('Could not check your existing account balances. Reload the app before replacing it.');
+    let hasAccountActivity = false;
+    if (walletKeys) {
+      const wallets = useWallets();
+      await wallets.isLoadedPromise;
+
+      hasAccountActivity = wallets.hasFunds === true || config.walletAccountsHadPreviousLife;
+      if (!hasAccountActivity) {
+        const db = await dbPromise;
+        const [transactions, transfers] = await Promise.all([
+          db.transactionsTable.fetchAll(),
+          db.walletTransfersTable.fetchAll(),
+        ]);
+        hasAccountActivity = transactions.length > 0 || transfers.length > 0;
       }
-      hasAccountActivity = wallets.hasFunds;
+      if (!hasAccountActivity) {
+        await wallets.externalBalancesReady;
+        if (wallets.hasFunds === undefined) {
+          throw new Error('Could not check your existing account balances. Reload the app before replacing it.');
+        }
+        hasAccountActivity = wallets.hasFunds;
+      }
+    } else {
+      const hasConfirmedRestore = await confirm(
+        'Restoring from these words replaces this computer’s saved account data and encryption key. Separately imported wallets and saved credentials cannot be restored from this phrase. Continue only if you have backed up any other accounts and credentials you need.',
+        { title: 'Restore Account', kind: 'warning', okLabel: 'Restore Account', cancelLabel: 'Cancel' },
+      );
+      if (!hasConfirmedRestore) return false;
     }
     if (hasAccountActivity) {
       const hasConfirmedBackup = await confirm(

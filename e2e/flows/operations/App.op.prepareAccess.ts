@@ -1,7 +1,7 @@
 import { mnemonicGenerate } from '@argonprotocol/mainchain';
 import { DriverClient } from '../../driver/client.ts';
 import type { IE2EFlowRuntime, IE2EOperationInspectState } from '../types.ts';
-import { pollEvery } from '../helpers/utils.ts';
+import { waitForAppReady } from '../helpers/waitForAppReady.ts';
 import { Operation } from './index.ts';
 
 interface IAppFlowContext {
@@ -62,24 +62,8 @@ export default new Operation<IAppFlowContext, IPrepareAccessState>(import.meta, 
 
     // Import always restarts the UI; a hidden Welcome overlay can still belong to the old session.
     await flow.waitForReload(appReloadMarker, { timeoutMs: 120_000 });
-    await pollEvery(
-      500,
-      async () => {
-        try {
-          await flow.command('app.waitForReady', { timeoutMs: 120_000 });
-          const appState = await flow.queryApp(refs => ({ showWelcomeOverlay: refs.config.showWelcomeOverlay }), {
-            timeoutMs: 1_000,
-          });
-          return appState?.showWelcomeOverlay === false;
-        } catch (error) {
-          if (!DriverClient.isRetryableConnectionError(error)) throw error;
-          return false;
-        }
-      },
-      {
-        timeoutMs: 120_000,
-        timeoutMessage: 'The imported account did not become ready after restarting the app.',
-      },
-    );
+    await waitForAppReady(flow);
+    const showWelcomeOverlay = await flow.queryApp(refs => refs.config.showWelcomeOverlay);
+    if (showWelcomeOverlay !== false) throw new Error('The imported account did not finish setup after reload.');
   },
 });

@@ -10,6 +10,10 @@ import { mnemonicValidate } from '@polkadot/util-crypto';
 
 export class WalletRecoveryError extends Error {}
 
+export class SavedWalletUnavailableError extends WalletRecoveryError {}
+
+export class WalletImportPendingError extends WalletRecoveryError {}
+
 export class WalletAuthenticationRequiredError extends Error {
   constructor(message = 'Unlock this transaction to continue signing.') {
     super(message);
@@ -74,21 +78,27 @@ export class WalletSecrets {
   }
 
   public static async readSavedWallet(): Promise<IWalletFile> {
+    let raw: string | null;
     try {
       const pending = await invokeWithTimeout<string | null>('read_wallet_file', { filename: 'wallet.tmp.json' }, 30e3);
       if (pending !== null) {
-        throw new WalletRecoveryError('An account import is still pending. Go back and choose Try again to finish it.');
+        throw new WalletImportPendingError(
+          'An account import is still pending. Go back and choose Try again, or enter its recovery phrase to finish it.',
+        );
       }
-      let raw = await invokeWithTimeout<string | null>('read_wallet_file', { filename: 'wallet.json' }, 30e3);
+      raw = await invokeWithTimeout<string | null>('read_wallet_file', { filename: 'wallet.json' }, 30e3);
       if (raw === null)
         raw = await invokeWithTimeout<string | null>('read_wallet_file', { filename: 'wallet.json.tmp' }, 30e3);
-      if (raw === null) throw new Error('No saved wallet is available.');
-      const wallet = JSON.parse(raw) as IWalletFile;
-      walletFileSchema.parse(wallet);
-      return wallet;
     } catch (error) {
       if (error instanceof WalletRecoveryError) throw error;
       throw new WalletRecoveryError('Your saved account could not be read.', { cause: error });
+    }
+
+    try {
+      if (raw === null) throw new Error('No saved wallet is available.');
+      return walletFileSchema.parse(JSON.parse(raw));
+    } catch (error) {
+      throw new SavedWalletUnavailableError('Your saved account could not be read.', { cause: error });
     }
   }
 
