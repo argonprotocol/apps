@@ -16,15 +16,25 @@ type HistoricalEventVersion = { spec: number; fields: HistoricalEventFields[] };
 export class AccountActivityCoverageError extends Error {}
 
 const changesByEvent = new Map<string, HistoricalEventVersion[]>();
+const tupleFieldsByEvent = new Map<string, string[][]>();
 for (const change of generatedEventChanges) {
-  const eventChanges = changesByEvent.get(`${change.section}.${change.method}`) ?? [];
+  const eventKey = `${change.section}.${change.method}`;
+  const eventChanges = changesByEvent.get(eventKey) ?? [];
   let specChange = eventChanges.at(-1);
   if (specChange?.spec !== change.spec) {
     specChange = { spec: change.spec, fields: [] };
     eventChanges.push(specChange);
-    changesByEvent.set(`${change.section}.${change.method}`, eventChanges);
+    changesByEvent.set(eventKey, eventChanges);
   }
-  if (change.fields) specChange.fields.push(change.fields);
+  if (change.fields) {
+    specChange.fields.push(change.fields);
+    const names = Object.keys(change.fields);
+    if (names.every((name, index) => name === String(index))) {
+      const tuples = tupleFieldsByEvent.get(eventKey) ?? [];
+      tuples.push(names);
+      tupleFieldsByEvent.set(eventKey, tuples);
+    }
+  }
 }
 const historicalEventKeys = new Set(changesByEvent.keys());
 
@@ -50,8 +60,10 @@ export function getHistoricalEventFieldAlternatives(
 }
 
 export function toHistoricalEvent(event: Pick<GenericEvent, 'data' | 'method' | 'section'>): HistoricalEvent | null {
-  if (!historicalEventKeys.has(`${event.section}.${event.method}`)) return null;
-  const names = event.data.names;
+  const eventKey = `${event.section}.${event.method}`;
+  if (!historicalEventKeys.has(eventKey)) return null;
+  const names =
+    event.data.names ?? tupleFieldsByEvent.get(eventKey)?.find(fields => fields.length === event.data.length);
   if (!names || names.length !== event.data.length || event.data.typeDef.length !== event.data.length) {
     throw new AccountActivityCoverageError(`${event.section}.${event.method} does not expose complete named metadata`);
   }

@@ -416,6 +416,11 @@ export const usePendingTransactions = defineStore('pendingTransactions', () => {
   async function acknowledgeTransaction(record: ITransactionRecord): Promise<void> {
     const owner = getTransactionWorkflowOwner(record);
     if (!owner) {
+      if (record.extrinsicType === ExtrinsicType.CrosschainTransferTransferOut) {
+        const { localTransferId } = record.metadataJson as ICrosschainTransferOutMetadata;
+        await outboundTracker.dismissFailedTransfer(localTransferId ?? record.extrinsicHash);
+        return;
+      }
       await transactionTracker.acknowledgeFailure(record.id);
     } else if ('transferState' in owner) {
       await outboundTracker.dismissFailedTransfer(owner.id);

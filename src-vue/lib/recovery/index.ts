@@ -776,6 +776,11 @@ async function restoreFinancialHistoryDomain(args: {
   let afterBlock = checkpoint?.asOfBlock ?? 0;
   if (args.force || recoveryVersionChanged || shouldRestartBitcoinRecovery) afterBlock = 0;
   if (domain === 'bonds' && (checkpoint?.partialRecovery || args.repairIncompleteBondHistory)) afterBlock = 0;
+  if (domain === 'vaulting' && checkpoint?.partialRecovery && args.ownedVaultId !== undefined) {
+    const capital = await db.vaultCapitalHistoryTable.fetchAll(accountId, args.ownedVaultId);
+    // Earlier partial imports skipped revenue before the vault's creation was known.
+    if (capital[0]?.eventType !== 'created') afterBlock = 0;
+  }
 
   if (domain === 'bonds') {
     if (!argonBonds) throw new Error('Bond history recovery is not configured');

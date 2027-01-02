@@ -56,7 +56,9 @@ export const useWalletActivity = defineStore('walletActivity', () => {
   const finalizedMiningFrameId = ref(blockWatch.finalizedBlockHeader?.frameId);
   const history = shallowRef<Parameters<typeof buildWalletActivity>[0]>({ transfers: [] });
   const isLoading = ref(true);
-  const error = ref('');
+  const readError = ref('');
+  const detailsError = ref('');
+  const error = computed(() => readError.value || detailsError.value);
   const queue = new SingleFileQueue();
   let disposed = false;
   let refreshRequested = false;
@@ -326,9 +328,9 @@ export const useWalletActivity = defineStore('walletActivity', () => {
         };
         if (disposed) return;
         history.value = snapshot;
-        error.value = '';
+        readError.value = '';
       } catch (cause) {
-        if (!disposed) error.value = cause instanceof Error ? cause.message : String(cause);
+        if (!disposed) readError.value = cause instanceof Error ? cause.message : String(cause);
       } finally {
         isLoading.value = false;
       }
@@ -337,7 +339,21 @@ export const useWalletActivity = defineStore('walletActivity', () => {
 
   async function retry(): Promise<void> {
     await Promise.allSettled([tracker.load(), recovery.retry()]);
+    await restoreDetails();
     await refresh();
+  }
+
+  async function restoreDetails(signal?: AbortSignal): Promise<void> {
+    if (tracker.data.readiness !== 'ready') return;
+
+    let failure: Error | undefined;
+    for (const info of tracker.data.txInfos) {
+      if (disposed || signal?.aborted) return;
+      if (!info.tx.blockExtrinsicEventsJson?.some(entry => !entry.event)) continue;
+      const result = await tracker.ensureStoredEvents(info);
+      if (result instanceof Error) failure ??= result;
+    }
+    if (!disposed && !signal?.aborted) detailsError.value = failure?.message ?? '';
   }
 
   function relatedTransactions(transaction: ITransactionRecord): ITransactionRecord[] {
@@ -473,6 +489,7 @@ export const useWalletActivity = defineStore('walletActivity', () => {
     recovery: recovery.data,
     error,
     refresh,
+    restoreDetails,
     readNetworkDetails,
     retrieveMiningDetails,
     transactionSteps,

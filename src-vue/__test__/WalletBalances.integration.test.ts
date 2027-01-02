@@ -171,6 +171,8 @@ describe
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
           recoveryVersion: 1,
           asOfBlock: recoveryTarget,
+          scannedThroughBlock: recoveryTarget,
+          gaps: [],
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {
             [walletKeys.defaultArgonAddress]: custodyFlowActivityMask,
@@ -349,6 +351,8 @@ describe
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
           recoveryVersion: 1,
           asOfBlock: targetBlock,
+          scannedThroughBlock: targetBlock,
+          gaps: [],
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {
             [walletKeys.defaultArgonAddress]: custodyFlowActivityMask,
@@ -411,6 +415,8 @@ describe
         await expect(db.syncStateTable.get(SyncStateKeys.WalletHistory)).resolves.toEqual({
           recoveryVersion: 1,
           asOfBlock: targetBlock - 2,
+          scannedThroughBlock: targetBlock - 2,
+          gaps: [],
           addresses: [...new Set([...walletsForArgon.addresses, walletKeys.legacyMiningHoldAddress])].sort(),
           activityMasks: {
             [walletKeys.defaultArgonAddress]: custodyFlowActivityMask,

@@ -1,7 +1,7 @@
 import { IServerStateRecord } from '../../interfaces/db/IServerStateRecord.ts';
 import { BaseTable, IFieldTypes } from './BaseTable.ts';
 import { convertFromSqliteFields, toSqlParams } from '../Utils.ts';
-import type { IBlockHeaderInfo } from '@argonprotocol/apps-core';
+import type { IBlockHeaderInfo, IIndexerSpec } from '@argonprotocol/apps-core';
 
 export enum SyncStateKeys {
   Server = 'Server',
@@ -45,7 +45,11 @@ export interface ISyncSchemas {
   [SyncStateKeys.Server]: IServerStateRecord;
   [SyncStateKeys.Wallet]: IWalletSyncState;
   [SyncStateKeys.WalletHistory]: {
+    /** Confirmed coverage survives an incomplete rescan of the same scope and definition. */
     asOfBlock: number;
+    /** Scan progress and holes describe repair work independently of confirmed coverage. */
+    scannedThroughBlock?: number;
+    gaps?: IIndexerSpec['/v2/activity/:address']['responseType']['coverage']['gaps'];
     addresses: string[];
     activityMasks: Record<string, number>;
     definitionVersion?: number;

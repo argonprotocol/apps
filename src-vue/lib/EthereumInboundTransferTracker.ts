@@ -266,8 +266,23 @@ export class EthereumInboundTransferTracker {
   }
 
   public async dismissFailedTransfer(id: string) {
+    await this.#loadPromise?.catch(() => undefined);
+
     const transfer = this.data.transfersById[id];
-    if (!transfer?.transferState.needsAttention) {
+    if (!transfer) {
+      const db = await this.dbPromise;
+      const record = await db.crosschainInboundTransfersTable.get(id);
+      if (!hasUnacknowledgedFailure(record)) return;
+
+      const acknowledged = await db.crosschainInboundTransfersTable.acknowledgeFailed(id);
+      if (acknowledged) {
+        const current = this.data.recordsById[id];
+        if (current) Object.assign(current, acknowledged);
+        else this.data.recordsById[id] = acknowledged;
+      }
+      return;
+    }
+    if (!transfer.transferState.needsAttention) {
       return;
     }
 

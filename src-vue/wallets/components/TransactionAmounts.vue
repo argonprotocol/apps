@@ -41,6 +41,7 @@
         </template>
         {{ token }}
         <template v-if="perSeat">/ seat</template>
+        <template v-else-if="coverage">covered</template>
       </span>
     </template>
   </template>
@@ -56,6 +57,7 @@ defineProps<{
   amounts: Partial<Record<MoveToken, bigint>>;
   ranges?: Partial<Record<MoveToken, ITransactionAmountRange>>;
   perSeat?: boolean;
+  coverage?: boolean;
   miningResult?: Pick<IMiningCohortFinancialRecord, 'id' | 'seatCountWon' | 'microgonsBidPerSeat'>;
 }>();
 </script>
